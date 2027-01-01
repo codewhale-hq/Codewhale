@@ -506,7 +506,7 @@ jobs:
         run: node scripts/release/windows-terminal-clipboard.mjs "target/${{ matrix.target }}/dist/codewhale.exe" "${{ runner.temp }}/windows-clipboard"
       - name: Retain Windows Terminal clipboard-to-draft evidence
         if: ${{ !cancelled() && matrix.platform == 'windows-x64' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-windows-clipboard-${{ github.sha }}
           path: ${{ runner.temp }}/windows-clipboard/
@@ -569,14 +569,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows static import qualification failed' }
       - name: Retain Windows import receipts
         if: always() && startsWith(matrix.platform, 'windows-')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-imports-${{ matrix.platform }}-${{ github.sha }}
           path: ${{ runner.temp }}/windows-imports-${{ matrix.platform }}/
           if-no-files-found: warn
           retention-days: ${{ inputs.retention_days }}
           overwrite: true
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: inputs.compiled_host_delivery && contains(format(',{0},', inputs.compiled_host_targets), format(',{0},', matrix.platform))
         with:
           name: codewhale-compiled-host-${{ matrix.platform }}
@@ -586,21 +586,21 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}
           overwrite: true
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.cli_artifact }}
           path: ${{ matrix.cli_artifact }}
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}
           overwrite: true
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.shim_artifact }}
           path: ${{ matrix.shim_artifact }}
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}
           overwrite: true
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.compat_tui_artifact }}
           path: ${{ matrix.compat_tui_artifact }}
@@ -640,7 +640,7 @@ jobs:
           fi
           SOURCE_DATE_EPOCH="${source_date_epoch}" \
             bash scripts/release/create-release-bundles.sh artifacts bundles
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: codewhale-bundles
           path: |
@@ -650,7 +650,7 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}
           overwrite: true
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: inputs.compiled_host_delivery
         with:
           name: codewhale-compiled-hosts
@@ -727,14 +727,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows installer static import qualification failed' }
       - name: Retain Windows installer import receipts
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-installer-imports-${{ github.sha }}
           path: ${{ runner.temp }}/windows-installer-imports/
           if-no-files-found: warn
           retention-days: ${{ inputs.retention_days }}
           overwrite: true
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: CodeWhaleSetup.exe
           path: scripts/installer/CodeWhaleSetup.exe
@@ -783,7 +783,7 @@ jobs:
             --signature release-assets/codewhale-artifacts-sha256.txt.sig \
             --release-version "${VERSION}"
           node scripts/release/assemble-release-assets.js --verify release-assets
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: codewhale-release-assets
           path: release-assets/*

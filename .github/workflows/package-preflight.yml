@@ -61,7 +61,7 @@ jobs:
           echo "Verified packages for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain Cargo verification
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cargo-verification-${{ github.sha }}
           path: ${{ runner.temp }}/package-preflight/verification.log
@@ -132,7 +132,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows static import qualification failed' }
       - name: Retain Windows import receipts
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-imports-${{ matrix.platform }}-${{ github.sha }}
           path: ${{ runner.temp }}/windows-imports-${{ matrix.platform }}/
@@ -145,7 +145,7 @@ jobs:
         run: node scripts/release/windows-terminal-clipboard.mjs "target/$env:TARGET/dist/codewhale.exe" "$env:RUNNER_TEMP/windows-clipboard"
       - name: Retain clipboard evidence
         if: always() && matrix.platform == 'windows-x64'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: preflight-windows-clipboard-${{ github.sha }}
           path: ${{ runner.temp }}/windows-clipboard/
