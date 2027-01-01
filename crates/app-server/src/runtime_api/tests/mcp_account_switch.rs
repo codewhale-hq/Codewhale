@@ -454,12 +454,25 @@ async fn mcp_auth_start_failure_after_clearing_grant_drops_live_connection() -> 
         root.join("mcp.json"),
         json!({"servers": {"supa": {"url": url}}}).to_string(),
     )?;
-    let (addr, _, handle) = spawn_test_server_with_root_token_mobile_workspace(
+    let fixture_manager = Arc::new(codewhale_engine::extension_host::ExtensionHostManager::new(
+        codewhale_engine::extension_host::ExtensionHostOptions {
+            root: Some(dir.path().join("host-home")),
+            ..Default::default()
+        },
+    ));
+    let _fixture_manager_guard =
+        codewhale_engine::extension_host::TestManagerGuard::install(Arc::clone(&fixture_manager));
+    let shutdown = RuntimeServerShutdown::default();
+    let (addr, _, handle) = spawn_test_server_with_root_token_mobile_workspace_and_overrides(
         root,
         dir.path().join("sessions"),
         None,
         false,
         workspace,
+        TestServerOverrides {
+            shutdown: Some(shutdown.clone()),
+            ..Default::default()
+        },
     )
     .await?
     .context("loopback runtime server required")?;
@@ -500,6 +513,9 @@ async fn mcp_auth_start_failure_after_clearing_grant_drops_live_connection() -> 
     assert_eq!(detail["connected"], false, "{detail}");
     assert_eq!(detail["auth_state"], "signed_out", "{detail}");
 
+    fixture_manager.shutdown().await;
+    assert!(shutdown.drain(ci_scaled(Duration::from_secs(10))).await);
     handle.abort();
+    let _ = handle.await;
     Ok(())
 }
