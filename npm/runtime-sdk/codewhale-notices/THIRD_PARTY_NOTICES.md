@@ -137,9 +137,9 @@ The embedded extension host bundle
 (`crates/engine/extension-host/dist/codewhale-extension-host.mjs`) contains these
 packages, as published by DeepSeek Harness:
 
-- `@deepseek-ai/cordis` 4.1.0
-- `@deepseek-ai/schemastery` 3.19.0
-- `@deepseek-ai/cosmokit` 1.9.0
+- `@deepseek-ai/cordis` 4.3.0
+- `@deepseek-ai/schemastery` 3.21.0
+- `@deepseek-ai/cosmokit` 1.11.0
 
 Upstream: <https://github.com/deepseek-ai/deepseek-harness> (`vendor/cordis`,
 `vendor/schemastery`, `vendor/cosmokit`)
@@ -170,10 +170,10 @@ SOFTWARE.
 
 ## DeepSeek Harness utility packages (`dsh-util-values`, `dsh-tools`, message compatibility) — MIT
 
-The same bundle contains `@deepseek-ai/dsh-util-values` 0.2.2-rc.1, and
+The same bundle contains `@deepseek-ai/dsh-util-values` 0.4.0-rc.2, and
 `crates/engine/extension-host/src/dsh/dsh-tools-compat.js` contains verbatim
-excerpts of `@deepseek-ai/dsh-tools` 0.2.2-rc.1 (`lib/index.js` and its shared
-`lib/shared-DTdn5dXO.js` chunk), under the same licence text.
+excerpts of `@deepseek-ai/dsh-tools` 0.4.0-rc.2 (`lib/index.js` and its shared
+`lib/shared-C64KO75P.js` chunk), under the same licence text.
 `crates/engine/extension-host/src/dsh/dsh-message-compat.js` contains verbatim
 excerpts of `@deepseek-ai/dsh-brand` 0.2.2-rc.1,
 `@deepseek-ai/dsh-llm` 0.2.2-rc.1, `@deepseek-ai/dsh-session` 0.2.2-rc.1,
@@ -837,7 +837,7 @@ The host and its offline composition reviewer also contain these packages.
 Vendored composition adaptations are recorded in
 `crates/engine/extension-host/src/dsh/upstream/UPSTREAM.json`.
 
-### `@deepseek-ai/cordis-plugin-group` 1.1.0
+### `@deepseek-ai/cordis-plugin-group` 1.3.0
 
 ```text
 MIT License
@@ -863,7 +863,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### `@deepseek-ai/cordis-plugin-include` 1.1.0
+### `@deepseek-ai/cordis-plugin-include` 1.3.0
 
 ```text
 MIT License
@@ -889,7 +889,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### `@deepseek-ai/cordis-plugin-loader` 1.1.0
+### `@deepseek-ai/cordis-plugin-loader` 1.3.0
 
 ```text
 MIT License
@@ -915,30 +915,22 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### `js-yaml` 4.3.3
+### `yaml` 2.9.1
 
 ```text
-(The MIT License)
+Copyright Eemeli Aro <eemeli@gmail.com>
 
-Copyright (C) 2011-2015 by Vitaly Puzrin
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
 ```
 
 ### `acorn` 8.18.0
