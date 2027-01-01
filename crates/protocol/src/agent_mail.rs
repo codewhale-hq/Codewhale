@@ -287,6 +287,10 @@ pub struct AgentMailEnvelope {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<AgentMailEvidenceRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_expires_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<AgentMailMessageId>,
     pub delivery_mode: AgentMailDeliveryMode,
     /// Explicit loop-breaking decision. It must agree with `delivery_mode`.
     pub trigger_turn: bool,
@@ -316,6 +320,12 @@ impl AgentMailEnvelope {
         self.source.validate()?;
         self.destination.validate()?;
         self.sender.validate()?;
+        validate_reply(
+            &self.message_id,
+            self.reply_expires_at,
+            self.in_reply_to.as_ref(),
+            self.delivery_mode,
+        )?;
         validate_summary_and_delivery(
             &self.summary,
             &self.evidence,
@@ -448,6 +458,8 @@ impl AgentMailEnvelope {
             && self.delivery_mode == other.delivery_mode
             && self.trigger_turn == other.trigger_turn
             && self.hop_count == other.hop_count
+            && self.reply_expires_at == other.reply_expires_at
+            && self.in_reply_to == other.in_reply_to
     }
 
     /// Checks whether a replayed API request describes this persisted message.
@@ -462,6 +474,8 @@ impl AgentMailEnvelope {
             && self.delivery_mode == request.delivery_mode
             && self.trigger_turn == request.trigger_turn
             && self.hop_count == request.hop_count
+            && self.reply_expires_at == request.reply_expires_at
+            && self.in_reply_to == request.in_reply_to
     }
 }
 
@@ -475,6 +489,10 @@ pub struct AgentMailSendRequest {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<AgentMailEvidenceRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_expires_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<AgentMailMessageId>,
     pub delivery_mode: AgentMailDeliveryMode,
     pub trigger_turn: bool,
     #[serde(default)]
@@ -486,6 +504,12 @@ impl AgentMailSendRequest {
         validate_opaque_id("source_thread_id", &self.source_thread_id)?;
         validate_opaque_id("destination_thread_id", &self.destination_thread_id)?;
         self.sender.validate()?;
+        validate_reply(
+            &self.message_id,
+            self.reply_expires_at,
+            self.in_reply_to.as_ref(),
+            self.delivery_mode,
+        )?;
         validate_summary_and_delivery(
             &self.summary,
             &self.evidence,
@@ -607,6 +631,26 @@ fn validate_bounded_text(
     Ok(())
 }
 
+fn validate_reply(
+    message_id: &AgentMailMessageId,
+    expires_at: Option<DateTime<Utc>>,
+    in_reply_to: Option<&AgentMailMessageId>,
+    delivery_mode: AgentMailDeliveryMode,
+) -> Result<(), AgentMailValidationError> {
+    if let Some(parent) = in_reply_to {
+        if parent == message_id
+            || expires_at.is_some()
+            || delivery_mode != AgentMailDeliveryMode::QueueOnly
+        {
+            return Err(AgentMailValidationError::new(
+                "in_reply_to",
+                "a reply must reference a different message, be queue-only and offer no reply",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_summary_and_delivery(
     summary: &str,
     evidence: &[AgentMailEvidenceRef],
@@ -687,6 +731,8 @@ mod tests {
             }],
             delivery_mode: AgentMailDeliveryMode::QueueOnly,
             trigger_turn: false,
+            reply_expires_at: None,
+            in_reply_to: None,
             hop_count: 0,
             status: AgentMailStatus::Queued,
             created_at: Utc::now(),
@@ -713,6 +759,28 @@ mod tests {
             AGENT_MAIL_EVENT_DELIVERY_FAILED,
             "agent_mail.delivery_failed"
         );
+    }
+
+    #[test]
+    fn review_reply_is_queue_only_and_part_of_replay_intent() {
+        let legacy = queued_envelope();
+        let mut reply = legacy.clone();
+        reply.in_reply_to = Some(AgentMailMessageId::new());
+        reply.validate().unwrap();
+        assert!(!reply.is_idempotent_replay_of(&legacy));
+        let roundtrip: AgentMailEnvelope =
+            serde_json::from_value(serde_json::to_value(&reply).unwrap()).unwrap();
+        assert_eq!(roundtrip, reply);
+        reply.delivery_mode = AgentMailDeliveryMode::WakeAtSafeBoundary;
+        reply.trigger_turn = true;
+        assert!(reply.validate().is_err());
+        reply.delivery_mode = AgentMailDeliveryMode::QueueOnly;
+        reply.trigger_turn = false;
+        reply.reply_expires_at = Some(Utc::now());
+        assert!(reply.validate().is_err());
+        reply.reply_expires_at = None;
+        reply.in_reply_to = Some(reply.message_id.clone());
+        assert!(reply.validate().is_err());
     }
 
     #[test]
