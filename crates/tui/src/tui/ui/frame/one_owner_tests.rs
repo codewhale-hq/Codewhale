@@ -163,7 +163,15 @@ fn composed_frame_paints_each_fact_once() {
             ("cost", super::session_cost_label(&app)),
             ("ttft", "ttft 400ms".to_string()),
         ];
-        facts.push(("context reading", format!("context {pct}%")));
+        facts.push((
+            "context reading",
+            format!(
+                "context {}",
+                crate::tui::context_meter::ContextReading::from_app(&app)
+                    .unwrap()
+                    .short()
+            ),
+        ));
         facts.push(("output rate", "40 avg tok/s".to_string()));
         facts.push(("agent count", "2 agents".to_string()));
         facts.push(("interrupt", "Esc to interrupt".to_string()));
@@ -224,7 +232,13 @@ fn idle_frame_keeps_permissions_and_last_turn_metrics() {
     // count (shed priority 7, ahead of the help hint) is shed by design.
     let rows = draw(&mut app, 120, 32);
     let permission = crate::tui::underwater::dial_chip(&app).0;
-    for reading in [permission.as_ref(), "context 4%", "40 avg tok/s", "↓ 1.2K"] {
+    let context = format!(
+        "context {}",
+        crate::tui::context_meter::ContextReading::from_app(&app)
+            .unwrap()
+            .short()
+    );
+    for reading in [permission.as_ref(), &context, "40 avg tok/s", "↓ 1.2K"] {
         assert_eq!(count_rows_containing(&rows, reading), 1, "{rows:?}");
     }
     assert_eq!(count_rows_containing(&rows, "Esc to interrupt"), 0);
@@ -264,7 +278,12 @@ fn row_presets_reclaim_rows_and_quiet_them_in_the_composed_frame() {
     let mut app = working_app();
     let permission = crate::tui::underwater::dial_chip(&app).0.into_owned();
     let (_, model) = app.effective_route_identity_display();
-    let context = format!("context {}%", super::info_context_percent(&app));
+    let context = format!(
+        "context {}",
+        crate::tui::context_meter::ContextReading::from_app(&app)
+            .unwrap()
+            .short()
+    );
     let full = draw(&mut app, width, height);
     let full_height = app.viewport.last_transcript_area.unwrap().height;
     for fact in [permission.as_str(), "Esc to interrupt", "tok/s", &context] {
@@ -499,7 +518,19 @@ fn statusline_full_frame_presets_preserve_transcript_composer_and_hitboxes() {
                     );
                     assert!(!composer.intersects(target.area), "{evidence}");
                 }
-                assert_eq!(count_rows_containing(&rows, "context 4%"), 1, "{evidence}");
+                assert_eq!(
+                    count_rows_containing(
+                        &rows,
+                        &format!(
+                            "context {}",
+                            crate::tui::context_meter::ContextReading::from_app(&app)
+                                .unwrap()
+                                .short()
+                        )
+                    ),
+                    1,
+                    "{evidence}"
+                );
             }
             if metrics == ChromeRowPreset::Compact {
                 if width >= 60 {
@@ -569,7 +600,12 @@ fn statusline_cost_shows_confirmed_dollars_only() {
         );
         let (rows, _) = draw_into(&mut app, &mut terminal);
         let metrics = rows.join("\n");
-        let reading = format!("context {}%", super::info_context_percent(&app));
+        let reading = format!(
+            "context {}",
+            crate::tui::context_meter::ContextReading::from_app(&app)
+                .unwrap()
+                .short()
+        );
         assert!(metrics.contains(&reading), "{metrics}");
         assert!(!metrics.contains('$'), "{width}: {metrics}");
         assert!(!metrics.contains("cost"), "{width}: {metrics}");
@@ -656,7 +692,7 @@ fn statusline_full_frame_context_reading_updates_below_and_at_warning() {
             let (rows, cursor) = draw_into(&mut app, &mut terminal);
             let evidence = format!("{width}x{height} context-{pct}\n{}", rows.join("\n"));
             eprintln!("{evidence}");
-            let label = format!("context {pct}%");
+            let label = format!("context ~{pct}%");
             assert_eq!(
                 count_rows_containing(&rows, &label),
                 usize::from(pct > 0),

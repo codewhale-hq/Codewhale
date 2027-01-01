@@ -785,7 +785,7 @@ fn narrow_footer_keeps_the_permission_context_reading_and_compact_action() {
         for width in [40, 45, 120] {
             let area = Rect::new(0, 0, width, 12);
             for model in ["deepseek-v4", long] {
-                let shown = bare_model_reading(model.to_owned(), width, Some((&label, 84)));
+                let shown = bare_model_reading(model.to_owned(), width, Some((&label, "84%")));
                 let segments = [
                     InfoSegment::new(InfoSegmentId::Model, "", shown, ChromeInk::MetadataValue),
                     InfoSegment::new(

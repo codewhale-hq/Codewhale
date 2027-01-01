@@ -2254,6 +2254,16 @@ struct ConfigRow {
 }
 
 impl ConfigRow {
+    fn saved(key: &str, value: impl ToString) -> Self {
+        Self {
+            key: key.to_owned(),
+            value: value.to_string(),
+            editable: true,
+            scope: ConfigScope::Saved,
+            facts: ConfigRowFacts::saved_setting(),
+        }
+    }
+
     fn edit_value(&self) -> &str {
         if self.key.starts_with("notifications.") {
             self.facts.effective.as_deref().unwrap_or(&self.value)
@@ -3335,34 +3345,11 @@ impl ConfigView {
                 facts: ConfigRowFacts::saved_setting()
                     .apply(SettingApplySemantics::UiNowEngineRestart),
             },
-            ConfigRow {
-                key: "work_surface_placement".to_string(),
-                value: settings.work_surface_placement.clone(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
-            ConfigRow {
-                key: "work_surface_top_height".to_string(),
-                value: settings.work_surface_top_height.to_string(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
-            ConfigRow {
-                key: "work_surface_side_width".to_string(),
-                value: settings.work_surface_side_width.to_string(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
-            ConfigRow {
-                key: "rail_panel".to_string(),
-                value: settings.rail_panel.clone(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
+            ConfigRow::saved("work_surface_placement", &settings.work_surface_placement),
+            ConfigRow::saved("work_surface_compact", settings.work_surface_compact),
+            ConfigRow::saved("work_surface_top_height", settings.work_surface_top_height),
+            ConfigRow::saved("work_surface_side_width", settings.work_surface_side_width),
+            ConfigRow::saved("rail_panel", &settings.rail_panel),
             ConfigRow {
                 key: "context_panel".to_string(),
                 value: settings.context_panel.to_string(),
@@ -11217,6 +11204,7 @@ context_window = 131072
             vec![
                 "chrome_density",
                 "work_surface_placement",
+                "work_surface_compact",
                 "work_surface_top_height",
                 "work_surface_side_width",
                 "rail_panel",
@@ -11238,6 +11226,7 @@ context_window = 131072
             vec![
                 "chrome_density",
                 "work_surface_placement",
+                "work_surface_compact",
                 "work_surface_top_height",
                 "work_surface_side_width",
                 "rail_panel",

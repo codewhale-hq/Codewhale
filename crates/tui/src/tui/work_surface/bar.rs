@@ -25,8 +25,15 @@ use unicode_width::UnicodeWidthStr;
 pub(super) struct SessionBar {
     state: BarState,
     drawn: Option<Drawn>,
-    pressed: Option<BarTarget>,
+    pressed: Option<Press>,
     readings: Vec<(String, Option<Instant>)>,
+}
+
+#[derive(Clone, Debug)]
+struct Press {
+    target: BarTarget,
+    area: Rect,
+    tab: Option<String>,
 }
 
 const FRESH: Duration = Duration::from_millis(1_100);
@@ -73,6 +80,8 @@ struct Drawn {
     theme: Theme,
     show: LogoShow,
     whale: Option<codewhale_ratatui::Picture<'static>>,
+    compact: bool,
+    beyond: usize,
 }
 
 impl Drawn {
@@ -83,6 +92,8 @@ impl Drawn {
             .selected(Some(0))
             .open_rows(self.open_rows)
             .show(self.show)
+            .compact(self.compact)
+            .beyond(self.beyond)
             .words(&self.words);
         match self.whale {
             Some(whale) => bar.whale(whale),
@@ -121,30 +132,13 @@ fn tabs(app: &App) -> Vec<BarTab<'static>> {
         .as_ref()
         .map(|thread| thread.title().to_owned())
         .or_else(|| app.session_title.clone())
-        .filter(|s| !s.trim().is_empty())
         .filter(|title| {
-            !app.history
-                .iter()
-                .find_map(|cell| match cell {
-                    crate::tui::history::HistoryCell::User { content } => Some(content),
-                    _ => None,
-                })
-                .is_some_and(|first| {
-                    let first = first.trim();
-                    first == title
-                        || title
-                            .strip_suffix('…')
-                            .is_some_and(|prefix| first.starts_with(prefix))
-                })
+            let title = title.trim();
+            !title.is_empty()
+                && title != codewhale_engine::session_manager::DEFAULT_SESSION_TITLE
+                && title != app.tr(MessageId::SessionsNewSessionTitle)
         })
-        .unwrap_or_else(|| {
-            let label = if app.launch.visible || !app.history.is_empty() {
-                MessageId::HelpSectionSessions
-            } else {
-                MessageId::LaunchNewSession
-            };
-            app.tr(label).into_owned()
-        });
+        .unwrap_or_else(|| app.tr(MessageId::OneSeaNewConversation).into_owned());
     let active = app.current_session_id.clone().unwrap_or_default();
     let mut tab = BarTab::new(active, title);
     if matches!(
@@ -226,7 +220,13 @@ pub(crate) fn prepare_bar(
         app.work_surface.bar.pressed = None;
     }
     state.place = edge;
-    if app.work_surface.bar.pressed != Some(BarTarget::Edge) {
+    if app
+        .work_surface
+        .bar
+        .pressed
+        .as_ref()
+        .is_none_or(|press| press.target != BarTarget::Edge)
+    {
         state.size = if app.work_surface.explicit_view {
             BarSize::Open
         } else {
@@ -247,8 +247,10 @@ pub(crate) fn prepare_bar(
         .min(budget)
         .saturating_sub(2)
         .max(1);
+    let compact = app.work_surface.compact;
     let preliminary = Bar::new(&[], &[])
         .state(&state)
+        .compact(compact)
         .open_rows(open_rows)
         .open_fact(open)
         .layout(frame);
@@ -288,6 +290,17 @@ pub(crate) fn prepare_bar(
             None
         } else {
             crate::tui::graphics::whale(theme)
+        },
+        compact,
+        beyond: if app.cloud_thread.is_some()
+            || app.launch.visible
+            || app.launch.workspace != app.workspace
+        {
+            0
+        } else {
+            app.launch
+                .total_workspace_sessions
+                .saturating_sub(app.launch.recent.len())
         },
     };
     let layout = drawn.widget(state).layout(frame);
@@ -422,6 +435,22 @@ pub(crate) fn paint_bar_overlay(f: &mut Frame, app: &App) -> Option<Rect> {
     None
 }
 
+fn tab_id(drawn: &Drawn, target: BarTarget) -> Option<String> {
+    let BarTarget::Tab(index) = target else {
+        return None;
+    };
+    drawn
+        .tabs
+        .get(index)
+        .filter(|_| index > 0)
+        .map(|tab| tab.id.to_string())
+}
+
+fn open_tab(app: &mut App, id: String) {
+    app.pending_launch_action = Some(LaunchAction::ResumeSession(id));
+    app.needs_redraw = true;
+}
+
 fn dispatch(app: &mut App, outcome: BarOutcome) {
     match outcome {
         BarOutcome::Moved(place) => super::dock_drag::commit_placement(app, place.into()),
@@ -434,19 +463,8 @@ fn dispatch(app: &mut App, outcome: BarOutcome) {
                 }
             }
         }
-        BarOutcome::Pressed(BarTarget::Tab(0) | BarTarget::MoreTabs) => {
+        BarOutcome::Pressed(BarTarget::Tab(_) | BarTarget::MoreTabs) => {
             app.pending_launch_action = Some(LaunchAction::BrowseSessions);
-        }
-        BarOutcome::Pressed(BarTarget::Tab(index)) => {
-            if let Some(tab) = app
-                .work_surface
-                .bar
-                .drawn
-                .as_ref()
-                .and_then(|d| d.tabs.get(index))
-            {
-                app.pending_launch_action = Some(LaunchAction::ResumeSession(tab.id.to_string()));
-            }
         }
         BarOutcome::Pressed(BarTarget::NewTab) => {
             app.pending_launch_action = Some(LaunchAction::NewSession);
@@ -525,8 +543,23 @@ pub(super) fn mouse(app: &mut App, mouse: MouseEvent) -> bool {
             return target.is_some();
         }
         MouseEventKind::Down(MouseButton::Left) if target.is_some() => {
-            session.pressed = target;
+            session.pressed = target.map(|target| Press {
+                target,
+                area: bar
+                    .hitboxes(drawn.frame, &drawn.theme)
+                    .into_iter()
+                    .find(|hit| hit.target == target)
+                    .map_or(Rect::new(at.x, at.y, 1, 1), |hit| hit.area),
+                tab: tab_id(drawn, target),
+            });
             state.press(&bar, drawn.frame, at, &drawn.theme)
+        }
+        MouseEventKind::Drag(MouseButton::Left)
+            if session.pressed.as_ref().is_some_and(|press| {
+                !matches!(press.target, BarTarget::Grip | BarTarget::Edge)
+            }) =>
+        {
+            return true;
         }
         MouseEventKind::Drag(MouseButton::Left) if session.pressed.is_some() => {
             let result = state.drag(drawn.frame, at);
@@ -540,11 +573,21 @@ pub(super) fn mouse(app: &mut App, mouse: MouseEvent) -> bool {
             result
         }
         MouseEventKind::Up(MouseButton::Left) if session.pressed.is_some() => {
-            let pressed = session.pressed.take();
-            if !matches!(pressed, Some(BarTarget::Grip | BarTarget::Edge)) && pressed != target {
-                state.cancel()
-            } else {
-                state.release()
+            let press = session.pressed.take();
+            match press {
+                Some(press)
+                    if !matches!(press.target, BarTarget::Grip | BarTarget::Edge)
+                        && target != Some(press.target)
+                        && !press.area.contains(at) =>
+                {
+                    state.cancel()
+                }
+                Some(Press { tab: Some(id), .. }) => {
+                    state.cancel();
+                    open_tab(app, id);
+                    return true;
+                }
+                _ => state.release(),
             }
         }
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
@@ -753,6 +796,152 @@ mod tests {
         );
         let (mode, _) = crate::tui::underwater::dial_chip(&app);
         assert_eq!(screen.matches(mode.as_ref()).count(), 1, "{screen}");
+    }
+
+    fn conversations(app: &mut App) {
+        app.current_session_id = Some("mine".into());
+        app.session_title =
+            Some("Please look at the authentication refresh code and tell me why".into());
+        app.launch.workspace = app.workspace.clone();
+        app.launch.recent = ["Investigate Windows startup", "Review Fleet scheduling"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, title)| crate::tui::app::LaunchRecentSession {
+                id: format!("other-{index}"),
+                title: title.into(),
+                updated_at: chrono::Utc::now(),
+                message_count: 2,
+                interrupted: false,
+            })
+            .collect();
+        app.launch.total_workspace_sessions = 9;
+        app.active_route_limits = Some(codewhale_config::route::RouteLimits {
+            context_tokens: Some(200_000),
+            ..Default::default()
+        });
+        app.last_billed_input_tokens = Some(84_000);
+    }
+
+    fn hit(app: &App, target: BarTarget) -> Rect {
+        let session = &app.work_surface.bar;
+        let drawn = session.drawn.as_ref().unwrap();
+        drawn
+            .widget(session.state)
+            .hitboxes(drawn.frame, &drawn.theme)
+            .into_iter()
+            .find(|hit| hit.target == target)
+            .unwrap_or_else(|| panic!("{target:?} has no target"))
+            .area
+    }
+
+    #[test]
+    fn the_compact_bar_is_one_row_that_names_the_conversation_and_its_context() {
+        for (width, meter) in [
+            (40, "42%"),
+            (60, "42%"),
+            (80, "42%"),
+            (120, "Context 42%"),
+            (160, "Context 42% · 84k / 200k"),
+        ] {
+            let mut app = app();
+            conversations(&mut app);
+            let (layout, screen) = draw(&mut app, width, 24);
+            let bar = screen.lines().next().unwrap();
+            assert_eq!(layout.bar.height, 1);
+            assert_eq!(layout.content.y, 1, "{screen}");
+            assert!(bar.contains(meter), "{width}: {bar}");
+            assert_eq!(screen.matches("42%").count(), 1, "{width}: {screen}");
+            assert!(bar.contains("Pleas"), "{width}: {bar}");
+            assert!(bar.contains('…'), "{width}: {bar}");
+            assert!(hit(&app, BarTarget::Tab(0)).width <= 32, "{width}: {bar}");
+            assert!(!hit(&app, BarTarget::NewTab).is_empty());
+            assert!(!hit(&app, BarTarget::MoreTabs).is_empty());
+            if width >= 120 {
+                assert!(bar.contains("+ New"), "{width}: {bar}");
+            }
+
+            app.work_surface.compact = false;
+            assert_eq!(draw(&mut app, width, 24).0.content.y, 2);
+        }
+    }
+
+    #[test]
+    fn the_new_and_more_controls_answer_a_shaky_click_across_redraws() {
+        for loading in [false, true] {
+            for width in [40, 60, 80, 120, 160] {
+                for (target, action) in [
+                    (BarTarget::NewTab, LaunchAction::NewSession),
+                    (BarTarget::MoreTabs, LaunchAction::BrowseSessions),
+                    (BarTarget::Tab(0), LaunchAction::BrowseSessions),
+                ] {
+                    let mut app = app();
+                    conversations(&mut app);
+                    app.is_loading = loading;
+                    draw(&mut app, width, 24);
+                    let area = hit(&app, target);
+                    let start = Position::new(area.x, area.y);
+                    let end = Position::new(area.right() - 1, area.y);
+                    assert!(mouse(&mut app, pointer(start, MouseEventKind::Moved)));
+                    let (_, tip) = draw(&mut app, width, 24);
+                    let name = if target == BarTarget::NewTab {
+                        "New conversation"
+                    } else if target == BarTarget::MoreTabs {
+                        "Sessions"
+                    } else {
+                        "Switch conversation"
+                    };
+                    assert!(tip.contains(name), "{width}: {tip}");
+                    mouse(
+                        &mut app,
+                        pointer(start, MouseEventKind::Down(MouseButton::Left)),
+                    );
+                    app.last_billed_input_tokens = Some(190_000);
+                    app.is_loading = !loading;
+                    draw(&mut app, width, 24);
+                    mouse(
+                        &mut app,
+                        pointer(end, MouseEventKind::Drag(MouseButton::Left)),
+                    );
+                    mouse(
+                        &mut app,
+                        pointer(end, MouseEventKind::Up(MouseButton::Left)),
+                    );
+                    assert_eq!(app.pending_launch_action, Some(action), "{width}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_opens_the_conversation_it_started_on_even_if_the_list_changes() {
+        let mut app = app();
+        conversations(&mut app);
+        draw(&mut app, 200, 24);
+        let area = hit(&app, BarTarget::Tab(1));
+        let at = Position::new(area.x + 1, area.y);
+        mouse(
+            &mut app,
+            pointer(at, MouseEventKind::Down(MouseButton::Left)),
+        );
+        app.launch.recent.reverse();
+        draw(&mut app, 200, 24);
+        mouse(&mut app, pointer(at, MouseEventKind::Up(MouseButton::Left)));
+        assert_eq!(
+            app.pending_launch_action,
+            Some(LaunchAction::ResumeSession("other-0".into()))
+        );
+
+        app.pending_launch_action = None;
+        mouse(
+            &mut app,
+            pointer(at, MouseEventKind::Down(MouseButton::Left)),
+        );
+        let away = Position::new(at.x, 12);
+        mouse(
+            &mut app,
+            pointer(away, MouseEventKind::Up(MouseButton::Left)),
+        );
+        assert_eq!(app.pending_launch_action, None);
     }
 
     #[test]

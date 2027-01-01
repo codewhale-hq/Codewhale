@@ -856,7 +856,7 @@ owner = "crates/engine/src/keybinding_table.rs"
 [[feature]]
 id = "settings"
 name = "Settings"
-summary = "A saved bottom workbar moves to the top once. Settings keeps your next choice and reports invalid configuration."
+summary = "A saved bottom workbar moves to the top once. Settings keeps your next placement and the compact workbar preference and reports invalid configuration."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md"
@@ -894,7 +894,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales have short workspace trust choices for small windows, show Fleet mail status and warn about edits lost on restore."
+summary = "All 15 locales explain workbar controls, context estimates and blocked conversation switches, offer compact trust choices, show Fleet mail status and warn about edits lost on restore."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
@@ -1054,7 +1054,7 @@ owner = "crates/config/src/local_reasoning.rs"
 [[feature]]
 id = "workbar"
 name = "Workbar"
-summary = "/workbar places the tasks, agents and context bar on any edge or hides it."
+summary = "/workbar places the tasks, agents and context bar on any edge or hides it. At the top or bottom, work_surface_compact keeps the closed bar to one row."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/tui/sidebar.rs"
@@ -1357,7 +1357,7 @@ owner = "crates/app-server/src/remote_control/computer.rs"
 [[feature]]
 id = "cloud-session-view"
 name = "Cloud conversation in the terminal"
-summary = "Start work on your account’s cloud computer with codewhale --cloud. Reopen the conversation with codewhale resume."
+summary = "Start work on your account’s cloud computer with codewhale --cloud. Reopen the conversation with codewhale resume. Starting another cloud conversation with the workbar keeps your draft."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.6"

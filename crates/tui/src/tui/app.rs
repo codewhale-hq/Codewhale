@@ -5906,6 +5906,9 @@ impl App {
 
     pub(crate) fn set_current_session_id(&mut self, session_id: Option<String>) {
         if self.current_session_id != session_id {
+            if self.current_session_id.is_some() && self.launch.workspace == self.workspace {
+                self.launch.refresh_recent();
+            }
             self.session_search_provider = None;
             self.settled_compaction = None;
             self.view_stack.remove_owned_evidence_pagers();

@@ -1279,6 +1279,7 @@ codewhale 还把用户偏好存储在：
   默认采用 `auto`，检测到 Ptyxis 等有兼容性问题的终端时会关闭同步输出。`on` 可覆盖这个自动判断。
   如果终端在重绘时闪屏，可以设为 `off`。
 - `work_surface_placement`（`bottom`、`top`、`left`、`right` 或 `off`；默认 `bottom`）：把任务面板——任务 / 待办 / Workers——放在输入框下方（默认的底部面板）、对话记录上方、侧边面板，或完全隐藏（`off`）。在窄终端上，侧边选择会回退到顶部布局，而不改变已保存的偏好。用 `/config work_surface_placement right --save`（或 `left` / `top` / `bottom` / `off`）实时设置。
+- `work_surface_compact`（`on`/`off`；默认 `on`）：任务面板收起时在顶部或底部只占一行，并使用较短的对话标题。`+ 新建` 会开始新对话，`还有 +2 个` 会打开会话列表，上下文读数显示窗口的占用情况，例如 `上下文 42% · 84k / 200k`。带 `~` 的是本机估算值，不带则由提供商统计。关闭后会显示更长的标题，并在栏下方留出一行。
 - `rail_panel`（`tasks`、`agents`、`background`、`files`、`notepad`、`context`、`git`、`price`；默认 `tasks`，别名键 `rail`）：任务面板显示哪个面板。面板选择与放置位置相互正交。`tasks` 是完整的实时工作列表（先是待办，然后是子智能体）；`agents` 收窄到子智能体行；`background` 列出后台 shell 和自动化；`files` 列出被触碰的文件；`notepad` 显示工作区笔记；`context` 是只读的会话事实列表；`git` 显示分支状态；`price` 显示成本。除 `context` 外的每个面板中，行都可选择、可点击，并会打开它们的详情界面。`Alt+!`/`Alt+@`/`Alt+#`/`Alt+$` 实时切换面板。
 - `work_surface_top_height`（5–40）和 `work_surface_side_width`（26–120）：顶部条带高度和侧边任务面板宽度的上限。两者通常通过拖动分隔线来持久化，而不是手工编辑；条带在上限之下仍会自动适配其内容。
 - `composer_density`（`compact`、`comfortable` 或 `spacious`，默认 `comfortable`）控制输入框内部的上下内边距。

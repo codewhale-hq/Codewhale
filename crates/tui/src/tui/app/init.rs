@@ -844,6 +844,7 @@ impl App {
                     work_surface_top_height,
                     work_surface_side_width,
                 );
+                state.compact = settings.work_surface_compact;
                 state.panel = crate::tui::work_surface::RailPanel::parse(&settings.rail_panel);
                 state
             },

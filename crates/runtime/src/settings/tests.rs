@@ -423,6 +423,21 @@ fn flat_ocean_treatment_leaves_the_theme_alone_and_is_dropped() {
 }
 
 #[test]
+fn work_surface_compact_defaults_to_one_row_and_saves_an_explicit_choice() {
+    let mut settings: Settings = toml::from_str("work_surface_placement = 'top'").unwrap();
+    assert!(settings.work_surface_compact);
+    for (value, expected) in [("off", false), ("on", true)] {
+        settings.set("work_surface_compact", value).unwrap();
+        let body = toml::to_string(&settings).unwrap();
+        let restored: Settings = toml::from_str(&body).unwrap();
+        assert_eq!(restored.work_surface_compact, expected);
+        assert_eq!(restored.work_surface_placement, "top");
+    }
+    assert!(settings.set("work_surface_compact", "maybe").is_err());
+    assert!(settings.work_surface_compact);
+}
+
+#[test]
 fn work_surface_placement_persists_all_placements_with_top_default() {
     let mut settings = Settings::default();
     assert_eq!(settings.work_surface_placement, "top");

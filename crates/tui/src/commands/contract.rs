@@ -132,6 +132,29 @@ pub(crate) const PENDING_GROUPS: &[&str] = &[];
 // Boundary-value mappings (D8)
 // ---------------------------------------------------------------------------
 
+pub(crate) fn prepare_fresh_session(
+    app: &App,
+    agent_preset: Option<String>,
+) -> Result<SessionNewReceipt, String> {
+    app.work_state_snapshot().map_err(|_| {
+        "Could not start a new session because Work state is busy; retry in a moment.".to_string()
+    })?;
+    let new_id = uuid::Uuid::new_v4().to_string();
+    let mode = to_command_mode(app.mode);
+    Ok(SessionNewReceipt {
+        truncated_id: codewhale_engine::session_manager::truncate_id(&new_id).to_string(),
+        sync: SessionSyncPayload {
+            session_id: Some(new_id),
+            messages: Vec::new(),
+            system_prompt: None,
+            model: app.model.clone(),
+            workspace: app.workspace.clone(),
+            mode,
+            agent_preset,
+        },
+    })
+}
+
 /// Map the TUI operating mode onto the portable command boundary value.
 pub(crate) fn to_command_mode(mode: AppMode) -> CommandMode {
     match mode {
@@ -925,24 +948,7 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
             }
         }
 
-        app.work_state_snapshot().map_err(|_| {
-            "Could not start a new session because Work state is busy; retry in a moment."
-                .to_string()
-        })?;
-        let new_id = uuid::Uuid::new_v4().to_string();
-        let mode = to_command_mode(app.mode);
-        Ok(SessionNewReceipt {
-            truncated_id: codewhale_engine::session_manager::truncate_id(&new_id).to_string(),
-            sync: SessionSyncPayload {
-                session_id: Some(new_id),
-                messages: Vec::new(),
-                system_prompt: None,
-                model: app.model.clone(),
-                workspace: app.workspace.clone(),
-                mode,
-                agent_preset,
-            },
-        })
+        prepare_fresh_session(&app, agent_preset)
     }
 
     fn load_session(&mut self, path: &str) -> Result<PathBuf, String> {

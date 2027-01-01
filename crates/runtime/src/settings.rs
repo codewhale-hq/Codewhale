@@ -302,6 +302,7 @@ pub struct Settings {
     pub focus_texture: String,
     /// Workbar edge (top by default), or off.
     pub work_surface_placement: String,
+    pub work_surface_compact: bool,
     /// Remembered total height (content plus divider) for top Work placement.
     pub work_surface_top_height: u16,
     /// Remembered total width (content plus divider) for side Work placement.
@@ -665,6 +666,7 @@ impl Default for Settings {
             // composer. Side rails are opt-in and fall back to the top strip
             // on narrow terminals.
             work_surface_placement: "top".to_string(),
+            work_surface_compact: true,
             // Cap, not fixed height: the top strip auto-fits its rows and
             // only grows to this many lines (user request, 2026-07-23).
             work_surface_top_height: 8,
@@ -1665,6 +1667,7 @@ impl Settings {
             "fancy_animations" | "fancy" | "animations" => "fancy_animations",
             "focus_texture" | "texture" => "focus_texture",
             "work_surface_placement" | "work_surface" | "work_rail" => "work_surface_placement",
+            "work_surface_compact" => "work_surface_compact",
             "rail_panel" | "rail" => "rail_panel",
             "work_surface_top_height" | "work_top_height" => "work_surface_top_height",
             "work_surface_side_width" | "work_side_width" => "work_surface_side_width",
@@ -1879,6 +1882,9 @@ impl Settings {
                 self.work_surface_placement = normalized;
                 self.work_surface_bottom_migrated = true;
                 self.work_surface_top_migrated = true;
+            }
+            "work_surface_compact" => {
+                self.work_surface_compact = parse_bool(value)?;
             }
             "rail_panel" | "rail" => {
                 let normalized = value.trim().to_ascii_lowercase();
@@ -2254,6 +2260,11 @@ impl Settings {
         rows.push(codewhale_command_contract::config::CommandSettingsRow {
             label: "work_surface:".to_string(),
             value: self.work_surface_placement.to_string(),
+            label_width: 20,
+        });
+        rows.push(codewhale_command_contract::config::CommandSettingsRow {
+            label: "work_surface_compact:".to_string(),
+            value: self.work_surface_compact.to_string(),
             label_width: 20,
         });
         rows.push(codewhale_command_contract::config::CommandSettingsRow {

@@ -988,6 +988,7 @@ use approval_routing::*;
 mod event_loop;
 mod handlers;
 mod human_requests;
+mod launch_action;
 pub(crate) mod mcp_account;
 pub(crate) mod model_list;
 mod preference_reset;

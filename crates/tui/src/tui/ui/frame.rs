@@ -13,6 +13,7 @@ use ratatui::buffer::{Buffer, CellDiffOption};
 /// Context window percentage for the metrics line's reading — the same
 /// snapshot the posture bar's ≥80% microcopy reads, so the two can never
 /// disagree.
+#[cfg(test)]
 pub(crate) fn info_context_percent(app: &App) -> u8 {
     crate::tui::phase_strip::context_percent_from_app(app)
 }
@@ -104,10 +105,13 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
                     _ => false,
                 })
     };
-    let pct = info_context_percent(app);
+    let reading = crate::tui::context_meter::ContextReading::from_app(app);
+    let pct = reading.map_or(0, |reading| reading.percent);
     let context_label = app.tr(MessageId::InfoLineContext);
     let context_value = format_context_percent_with_drop(
-        pct,
+        &reading
+            .filter(|_| pct > 0)
+            .map_or_else(|| "0%".to_string(), |reading| reading.short()),
         app.context_drop_notice,
         crate::tui::color_compat::ascii_safe_enabled(),
     );
@@ -192,7 +196,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
                     text: crate::tui::phase_strip::bare_model_reading(
                         model,
                         width,
-                        shows_context.then_some((context_label.as_ref(), pct)),
+                        shows_context.then_some((context_label.as_ref(), context_value.as_str())),
                     ),
                 }]
             });
@@ -203,9 +207,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
         }
     }
 
-    // The context reading: painted here and nowhere else, from 1% up, so the
-    // number is seen climbing (#5950). At the 80% cap the whole reading turns
-    // to the attention token.
+    // The metrics line owns the reading when the bar is hidden (#5950).
     if shows_context {
         segments.push(InfoSegment::new(
             InfoSegmentId::Context,
@@ -2580,7 +2582,7 @@ fn format_compact_token_drop(tokens: u64) -> String {
 }
 
 fn format_context_percent_with_drop(
-    pct: u8,
+    reading: &str,
     drop_notice: Option<(u64, std::time::Instant)>,
     ascii_safe: bool,
 ) -> String {
@@ -2590,11 +2592,11 @@ fn format_context_percent_with_drop(
     {
         let compact = format_compact_token_drop(dropped);
         if ascii_safe {
-            return format!("{pct}% -{compact}");
+            return format!("{reading} -{compact}");
         }
-        return format!("{pct}% ↓{compact}");
+        return format!("{reading} ↓{compact}");
     }
-    format!("{pct}%")
+    reading.to_owned()
 }
 
 pub(crate) fn estimated_context_tokens(app: &App) -> Option<i64> {
@@ -3177,7 +3179,7 @@ mod tests {
                 .into_iter()
                 .find(|segment| segment.id == InfoSegmentId::Context)
                 .unwrap_or_else(|| panic!("{pct}%: the context reading must be on the row"));
-            assert_eq!(segment.value, format!("{pct}%"));
+            assert_eq!(segment.value, format!("~{pct}%"));
             assert_eq!(
                 segment.ink,
                 codewhale_palette::ChromeInk::Info,
@@ -3188,7 +3190,7 @@ mod tests {
             for width in [40u16, 80, 160] {
                 let row = metrics_row(&app, width);
                 assert!(
-                    row.contains(&format!("context {pct}%")),
+                    row.contains(&format!("context ~{pct}%")),
                     "{pct}% at {width} columns: {row:?}"
                 );
             }
@@ -3206,7 +3208,7 @@ mod tests {
         for width in [40, 45] {
             let row = metrics_row(&app, width);
             assert!(
-                row.contains("/model") && row.contains("context 84%"),
+                row.contains("/model") && row.contains("context ~84%"),
                 "{row}"
             );
         }
@@ -3990,11 +3992,11 @@ mod pet_main_tests {
     fn context_drop_notice_formats_unicode_ascii_and_expires_after_ttl() {
         let now = std::time::Instant::now();
         assert_eq!(
-            format_context_percent_with_drop(42, Some((18_400, now)), false),
+            format_context_percent_with_drop("42%", Some((18_400, now)), false),
             "42% ↓18k"
         );
         assert_eq!(
-            format_context_percent_with_drop(42, Some((18_400, now)), true),
+            format_context_percent_with_drop("42%", Some((18_400, now)), true),
             "42% -18k"
         );
         let expired = now
@@ -4002,7 +4004,7 @@ mod pet_main_tests {
             .unwrap_or(now);
         if expired != now {
             assert_eq!(
-                format_context_percent_with_drop(42, Some((18_400, expired)), false),
+                format_context_percent_with_drop("42%", Some((18_400, expired)), false),
                 "42%"
             );
         }
