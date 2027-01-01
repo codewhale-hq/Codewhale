@@ -2,7 +2,10 @@ use anyhow::{Context as _, Result};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
+use crate::private_directory::PrivateDirectory;
 
 const PREFIX: &str = "codewhale-ephemeral-";
 const OWNER_LOCK: &str = ".owner.lock";
@@ -18,13 +21,44 @@ const PRIVATE_STATE: &[&str] = &[
 
 enum State {
     Persistent,
-    Active { path: PathBuf, _owner: File },
-    Discarded { path: PathBuf },
+    Active {
+        path: PathBuf,
+        owner: File,
+        closed: bool,
+        writers: usize,
+    },
+    Discarded {
+        path: PathBuf,
+    },
 }
 
-struct EphemeralStore(Mutex<State>);
+struct EphemeralStore {
+    state: Mutex<State>,
+    drained: Condvar,
+}
 
-static STORE: EphemeralStore = EphemeralStore(Mutex::new(State::Persistent));
+#[must_use]
+pub struct SessionWritePermit<'a> {
+    store: &'a EphemeralStore,
+}
+
+impl Drop for SessionWritePermit<'_> {
+    fn drop(&mut self) {
+        let mut state = self.store.state();
+        if let State::Active {
+            writers, closed, ..
+        } = &mut *state
+        {
+            *writers -= 1;
+            if *writers == 0 && *closed {
+                finish_discard(&mut state);
+                self.store.drained.notify_all();
+            }
+        }
+    }
+}
+
+static STORE: EphemeralStore = EphemeralStore::new();
 
 pub struct EphemeralSessionCleanup;
 
@@ -47,6 +81,37 @@ pub fn redirected(subdir: &str) -> Result<Option<PathBuf>> {
     STORE.redirected(subdir)
 }
 
+pub fn session_write_permit(root: &Path) -> Result<Option<SessionWritePermit<'static>>> {
+    STORE.write_permit(root)
+}
+
+pub fn discard_ephemeral_sessions_on_exit() {
+    if STORE
+        .state
+        .try_lock()
+        .is_ok_and(|state| !matches!(*state, State::Active { .. }))
+    {
+        return;
+    }
+    let (sent, done) = std::sync::mpsc::sync_channel::<()>(1);
+    if let Err(error) = std::thread::Builder::new()
+        .name("temporary-session-cleanup".into())
+        .spawn(move || {
+            discard_ephemeral_sessions();
+            drop(sent);
+        })
+    {
+        tracing::warn!(%error, "could not start temporary session cleanup");
+        return;
+    }
+    if matches!(
+        done.recv_timeout(Duration::from_millis(250)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ) {
+        tracing::warn!("temporary session cleanup deferred until the next ephemeral run");
+    }
+}
+
 pub fn discard_ephemeral_sessions() {
     STORE.discard();
 }
@@ -54,7 +119,7 @@ pub fn discard_ephemeral_sessions() {
 #[must_use]
 pub fn panic_text_for_disk(message: &str) -> &str {
     let persistent = STORE
-        .0
+        .state
         .try_lock()
         .is_ok_and(|state| matches!(*state, State::Persistent));
     if persistent {
@@ -65,8 +130,15 @@ pub fn panic_text_for_disk(message: &str) -> &str {
 }
 
 impl EphemeralStore {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(State::Persistent),
+            drained: Condvar::new(),
+        }
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.0
+        self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -106,7 +178,9 @@ impl EphemeralStore {
             fs::create_dir(path.join("sessions"))?;
             Ok(State::Active {
                 path,
-                _owner: owner,
+                owner,
+                closed: false,
+                writers: 0,
             })
         })();
         match prepared {
@@ -139,32 +213,139 @@ impl EphemeralStore {
         }
         match &*self.state() {
             State::Persistent => Ok(None),
-            State::Active { path, .. } => Ok(Some(path.join(subdir))),
-            State::Discarded { .. } => {
+            State::Active {
+                path,
+                closed: false,
+                ..
+            } => Ok(Some(path.join(subdir))),
+            State::Active { closed: true, .. } | State::Discarded { .. } => {
                 anyhow::bail!("this run keeps no record and its temporary store is closed")
             }
         }
     }
 
-    fn discard(&self) {
+    fn write_permit(&self, root: &Path) -> Result<Option<SessionWritePermit<'_>>> {
         let mut state = self.state();
-        let path = match &*state {
-            State::Persistent | State::Discarded { .. } => return,
-            State::Active { path, .. } => path.clone(),
-        };
-        *state = State::Discarded { path: path.clone() };
-        drop(state);
-        for attempt in 1..=REMOVE_ATTEMPTS {
-            match fs::remove_dir_all(&path) {
-                Ok(()) => return,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-                Err(error) if attempt == REMOVE_ATTEMPTS => {
-                    tracing::warn!(path = %path.display(), %error, "temporary session store could not be removed");
-                }
-                Err(_) => std::thread::yield_now(),
+        match &mut *state {
+            State::Persistent => Ok(None),
+            State::Active { path, .. } | State::Discarded { path } if !root.starts_with(path) => {
+                Ok(None)
             }
+            State::Active {
+                closed: false,
+                writers,
+                ..
+            } => {
+                *writers += 1;
+                Ok(Some(SessionWritePermit { store: self }))
+            }
+            _ => anyhow::bail!("this run keeps no record and its temporary store is closed"),
         }
     }
+
+    fn discard(&self) {
+        let mut state = self.state();
+        let State::Active { closed, .. } = &mut *state else {
+            return;
+        };
+        *closed = true;
+        let (mut state, _) = self
+            .drained
+            .wait_timeout_while(
+                state,
+                Duration::from_secs(6),
+                |state| matches!(state, State::Active { writers, .. } if *writers != 0),
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        finish_discard(&mut state);
+    }
+}
+
+fn finish_discard(state: &mut State) {
+    let State::Active {
+        path,
+        owner,
+        closed: true,
+        writers: 0,
+    } = state
+    else {
+        return;
+    };
+    if !remove_contents(path, owner) {
+        return;
+    }
+    let path = path.clone();
+    *state = State::Discarded { path: path.clone() };
+    remove_empty_root(&path);
+}
+
+fn remove_empty_root(path: &Path) {
+    if let Err(error) = fs::remove_dir(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "temporary session directory could not be removed");
+    }
+}
+
+fn remove_contents(path: &Path, owner: &File) -> bool {
+    for attempt in 1..=REMOVE_ATTEMPTS {
+        match remove_children_then_marker(path, owner) {
+            Ok(()) => return true,
+            Err(error) if attempt == REMOVE_ATTEMPTS => {
+                tracing::warn!(path = %path.display(), %error, "temporary session store could not be removed");
+            }
+            Err(_) => std::thread::yield_now(),
+        }
+    }
+    false
+}
+
+fn validate_owner(path: &Path, owner: &File) -> Result<()> {
+    let current = open_owner(path).context("missing temporary store owner")?;
+    anyhow::ensure!(
+        PrivateDirectory::same_file_identity(owner, &current)?,
+        "temporary store owner changed"
+    );
+    Ok(())
+}
+
+fn remove_children_then_marker(path: &Path, owner: &File) -> Result<()> {
+    let marker = path.join(OWNER_LOCK);
+    validate_owner(path, owner)?;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_name() == OWNER_LOCK {
+            continue;
+        }
+        let child = entry.path();
+        let metadata = fs::symlink_metadata(&child)?;
+        if metadata.is_dir() && regular_entry(&metadata) {
+            fs::remove_dir_all(&child)?;
+        } else {
+            remove_leaf(&child, &metadata)?;
+        }
+    }
+    validate_owner(path, owner)?;
+    for entry in fs::read_dir(path)? {
+        anyhow::ensure!(
+            entry?.file_name() == OWNER_LOCK,
+            "temporary session store is not empty"
+        );
+    }
+    fs::remove_file(marker)?;
+    Ok(())
+}
+
+fn remove_leaf(path: &Path, _metadata: &fs::Metadata) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+        if _metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return fs::remove_dir(path);
+        }
+    }
+    fs::remove_file(path)
 }
 
 fn owner_record(path: &Path) -> Option<String> {
@@ -185,7 +366,7 @@ fn regular_entry(metadata: &fs::Metadata) -> bool {
     !metadata.file_type().is_symlink()
 }
 
-fn claim_abandoned(path: &Path) -> Option<File> {
+fn open_owner(path: &Path) -> Option<File> {
     let expected = owner_record(path)?;
     let dir = fs::symlink_metadata(path).ok()?;
     if !dir.is_dir() || !regular_entry(&dir) {
@@ -210,7 +391,20 @@ fn claim_abandoned(path: &Path) -> Option<File> {
         }
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut owner = options.open(&lock).ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let owner = options.open(&lock).ok()?;
+    #[cfg(windows)]
+    crate::private_directory::validate_windows_file_shape(&owner, &lock).ok()?;
+    Some(owner)
+}
+
+fn claim_abandoned(path: &Path) -> Option<File> {
+    let expected = owner_record(path)?;
+    let mut owner = open_owner(path)?;
     owner.try_lock().ok()?;
     let mut record = Vec::new();
     (&mut owner)
@@ -226,8 +420,11 @@ fn sweep_abandoned(temp: &Path) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if let Some(_owner) = claim_abandoned(&path) {
-            let _ = fs::remove_dir_all(&path);
+        if let Some(owner) = claim_abandoned(&path)
+            && remove_contents(&path, &owner)
+        {
+            drop(owner);
+            remove_empty_root(&path);
         }
     }
 }
@@ -243,7 +440,7 @@ mod tests {
     use super::*;
 
     fn store() -> EphemeralStore {
-        EphemeralStore(Mutex::new(State::Persistent))
+        EphemeralStore::new()
     }
 
     #[test]

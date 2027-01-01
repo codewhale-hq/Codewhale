@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
+use codewhale_config::ephemeral_sessions::{SessionWritePermit, session_write_permit};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -394,6 +395,7 @@ pub(super) fn create_private_subagent_transcript(
     path: &Path,
     bytes: &[u8],
 ) -> Result<()> {
+    let _permit = session_write_permit(state_root)?;
     prepare_subagent_transcript_parent(state_root, path)?;
     let mut file = open_private_subagent_transcript(path, false)?;
     file.write_all(bytes)?;
@@ -407,6 +409,7 @@ pub(super) fn append_private_subagent_transcript(
     bytes: &[u8],
     durable: bool,
 ) -> Result<()> {
+    let _permit = session_write_permit(state_root)?;
     reject_state_path_symlinks(state_root, path)?;
     let mut file = open_private_subagent_transcript(path, true)?;
     if !bytes.is_empty() {
@@ -518,6 +521,7 @@ impl DurableSubAgentStore {
 
 pub(super) struct SubAgentStoreTransaction {
     _file: fs::File,
+    _permit: Option<SessionWritePermit<'static>>,
     thread: std::thread::ThreadId,
     pub(super) image: DurableSubAgentStore,
     pub(super) publishes: u64,
@@ -839,6 +843,7 @@ impl SubAgentStoreAuthority {
             valid_store_writer(writer),
             "invalid delegated writer identity"
         );
+        let _permit = session_write_permit(root)?;
         let _opening = acquire_store_transaction(root, path)?;
         ensure_subagent_store_cutover(root, path)?;
         let image = read_durable_subagent_store(root, path)?;
@@ -882,6 +887,7 @@ impl SubAgentStoreAuthority {
     }
 
     pub(super) fn begin(self: &Arc<Self>) -> Result<SubAgentStoreTransactionLease> {
+        let permit = session_write_permit(&self.state_root)?;
         anyhow::ensure!(
             self.transaction.lock().is_none(),
             "delegated store transaction already belongs to another thread"
@@ -912,6 +918,7 @@ impl SubAgentStoreAuthority {
         }
         *self.transaction.lock() = Some(SubAgentStoreTransaction {
             _file: file,
+            _permit: permit,
             thread: std::thread::current().id(),
             image,
             publishes: 0,
@@ -936,6 +943,7 @@ impl SubAgentStoreAuthority {
         terminal: Option<&str>,
         generation_prepare: Option<&str>,
     ) -> Result<HashSet<String>> {
+        let _permit = session_write_permit(&self.state_root)?;
         let mut current = self.transaction.lock();
         if let Some(tx) = current.as_mut()
             && tx.thread == std::thread::current().id()

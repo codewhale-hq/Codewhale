@@ -1185,7 +1185,7 @@ fn spawn_signal_cleanup_task() {
             codewhale_runtime::process_tree::kill_contained_trees_for_exit();
             crate::tui::ui::emergency_restore_terminal();
         }
-        codewhale_config::ephemeral_sessions::discard_ephemeral_sessions();
+        codewhale_config::ephemeral_sessions::discard_ephemeral_sessions_on_exit();
         std::process::exit(exit_code);
     });
 }
@@ -10411,7 +10411,7 @@ async fn run_interactive_with_notice(
 
 fn exit_refused(program: &str, message: &str) -> ! {
     eprintln!("{program}: {message}");
-    codewhale_config::ephemeral_sessions::discard_ephemeral_sessions();
+    codewhale_config::ephemeral_sessions::discard_ephemeral_sessions_on_exit();
     std::process::exit(2)
 }
 

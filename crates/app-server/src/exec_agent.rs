@@ -3545,7 +3545,7 @@ fn write_exec_stdout(text: &str) -> Result<()> {
                 codewhale_telemetry::ExitClass::Signal,
                 codewhale_telemetry::SIGNAL_FLUSH_TIMEOUT,
             );
-            codewhale_config::ephemeral_sessions::discard_ephemeral_sessions();
+            codewhale_config::ephemeral_sessions::discard_ephemeral_sessions_on_exit();
             // SAFETY: restores the default disposition and re-raises the
             // signal the write would have delivered without SIG_IGN.
             #[cfg(unix)]
