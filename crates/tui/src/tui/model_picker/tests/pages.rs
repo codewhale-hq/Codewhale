@@ -250,6 +250,9 @@ fn maker_back_keeps_the_provider_search_and_default_editor() {
     assert!(screen.contains("Esc back"), "{screen}");
     picker.update_query("no-such-model".into());
     assert_eq!(picker.model_row_count(), 0);
+    assert!(!picker.broaden_search());
+    let screen = render_text(&picker, 120, 32);
+    assert!(screen.contains("Press Esc to clear."), "{screen}");
     key(&mut picker, KeyCode::Esc);
     assert!(picker.query.is_empty());
     assert_eq!(picker.maker_filter, Some("moonshot"));
@@ -404,4 +407,20 @@ fn escape_broadens_a_maker_search_without_losing_the_query() {
     assert!(picker.history.is_empty());
     assert!(!picker.in_page());
     assert_eq!(picker.resolved_model(), "qwen-plus");
+}
+
+#[test]
+fn default_editor_keeps_its_provider_when_an_empty_search_is_cleared() {
+    let mut picker = test_picker();
+    picker.editing_default = true;
+    picker.view = ModelListView::Catalog;
+    picker.set_provider_filter(Some("openai".into()));
+    picker.update_query("no-such-model".into());
+    assert_eq!(picker.model_row_count(), 0);
+    let screen = render_text(&picker, 120, 32);
+    assert!(screen.contains("Press Esc to clear."), "{screen}");
+    key(&mut picker, KeyCode::Esc);
+    assert!(picker.query.is_empty());
+    assert!(picker.editing_default);
+    assert_eq!(picker.provider_filter.as_deref(), Some("openai"));
 }
