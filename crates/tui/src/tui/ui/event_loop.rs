@@ -6266,7 +6266,7 @@ pub(crate) async fn run_event_loop(
                 let gate_binding = shell_binding_for_key(app, &key);
                 match key.code {
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        let _ = engine_handle.send(Op::Shutdown).await;
+                        shutdown_tui_engine(app, &engine_handle).await;
                         return Ok(());
                     }
                     _ if gate_binding == Some(ShellBindingId::RedactionGateConfirm) => {
@@ -6333,7 +6333,7 @@ pub(crate) async fn run_event_loop(
                         }
                     }
                     _ if gate_binding == Some(ShellBindingId::RedactionGateQuit) => {
-                        let _ = engine_handle.send(Op::Shutdown).await;
+                        shutdown_tui_engine(app, &engine_handle).await;
                         return Ok(());
                     }
                     // Esc on the final-confirmation stage steps back to the
@@ -6345,7 +6345,7 @@ pub(crate) async fn run_event_loop(
                         app.redaction_gate_scroll.set(0);
                     }
                     KeyCode::Esc => {
-                        let _ = engine_handle.send(Op::Shutdown).await;
+                        shutdown_tui_engine(app, &engine_handle).await;
                         return Ok(());
                     }
                     KeyCode::Enter => {
@@ -6499,7 +6499,7 @@ pub(crate) async fn run_event_loop(
                 // owns the keys — the legacy handler below is unreachable
                 // once a modal is on the stack.
                 OnboardingKeyRoute::Quit => {
-                    let _ = engine_handle.send(Op::Shutdown).await;
+                    shutdown_tui_engine(app, &engine_handle).await;
                     return Ok(());
                 }
                 // #3927: no provider is selected and no route is activated.
@@ -6552,7 +6552,7 @@ pub(crate) async fn run_event_loop(
             if app.onboarding != OnboardingState::None {
                 match key.code {
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        let _ = engine_handle.send(Op::Shutdown).await;
+                        shutdown_tui_engine(app, &engine_handle).await;
                         return Ok(());
                     }
                     _ if app.onboarding == OnboardingState::TrustDirectory => {
@@ -6570,7 +6570,7 @@ pub(crate) async fn run_event_loop(
                             },
                         )?;
                         if quit {
-                            let _ = engine_handle.send(Op::Shutdown).await;
+                            shutdown_tui_engine(app, &engine_handle).await;
                             return Ok(());
                         }
                     }
@@ -6812,7 +6812,7 @@ pub(crate) async fn run_event_loop(
                     {
                         match ctrl_c_disposition(app) {
                             CtrlCDisposition::ConfirmExit => {
-                                let _ = engine_handle.send(Op::Shutdown).await;
+                                shutdown_tui_engine(app, &engine_handle).await;
                                 return Ok(());
                             }
                             _ => app.arm_quit(),
@@ -6920,7 +6920,7 @@ pub(crate) async fn run_event_loop(
 
             if crate::tui::thread_session::takes_ctrl_c(app, &key) {
                 if app.quit_is_armed() {
-                    let _ = engine_handle.send(Op::Shutdown).await;
+                    shutdown_tui_engine(app, &engine_handle).await;
                     return Ok(());
                 }
                 app.arm_quit();
@@ -7292,7 +7292,7 @@ pub(crate) async fn run_event_loop(
                             app.clear_composer_draft();
                         }
                         CtrlCDisposition::ConfirmExit => {
-                            let _ = engine_handle.send(Op::Shutdown).await;
+                            shutdown_tui_engine(app, &engine_handle).await;
                             return Ok(());
                         }
                         CtrlCDisposition::ArmExit => {
@@ -7305,7 +7305,7 @@ pub(crate) async fn run_event_loop(
                 KeyCode::Char('d')
                     if key.modifiers.contains(KeyModifiers::CONTROL) && app.input.is_empty() =>
                 {
-                    let _ = engine_handle.send(Op::Shutdown).await;
+                    shutdown_tui_engine(app, &engine_handle).await;
                     return Ok(());
                 }
                 // Agent focus: Esc on an empty composer returns to the main

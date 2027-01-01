@@ -1734,7 +1734,7 @@ async fn apply_command_result_inner(
     if let Some(action) = result.action {
         match action {
             AppAction::Quit => {
-                let _ = engine_handle.send(Op::Shutdown).await;
+                shutdown_tui_engine(app, engine_handle).await;
                 return Ok(true);
             }
             AppAction::LoadSession(path) => {

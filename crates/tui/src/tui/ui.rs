@@ -535,6 +535,40 @@ async fn spawn_tui_engine(
     handle
 }
 
+async fn shutdown_tui_engine(app: &mut App, handle: &EngineHandle) {
+    use codewhale_engine::core::engine::{
+        CancelReason, EngineRunCompletion, FOREGROUND_CHILD_SETTLE_GRACE,
+    };
+
+    if app.is_loading || app.dispatch_in_flight {
+        handle.cancel_with_reason(CancelReason::Internal);
+    }
+    let settle = async {
+        let shutdown = async {
+            if let Err(error) = handle.send(Op::Shutdown).await {
+                tracing::debug!(%error, "Engine already stopped accepting operations");
+            }
+            handle.wait_run_completion().await
+        };
+        tokio::pin!(shutdown);
+        let drain = async {
+            let mut events = handle.rx_event.write().await;
+            while events.recv().await.is_some() {}
+        };
+        tokio::select! {
+            result = &mut shutdown => result,
+            () = drain => shutdown.await,
+        }
+    };
+    match tokio::time::timeout(FOREGROUND_CHILD_SETTLE_GRACE, settle).await {
+        Ok(EngineRunCompletion::NormalReturn | EngineRunCompletion::NotObserved) => {}
+        Ok(EngineRunCompletion::AbnormalTermination) => {
+            tracing::warn!("Engine stopped before shutdown completed");
+        }
+        Err(_) => tracing::warn!("Engine shutdown timed out while leaving the terminal"),
+    }
+}
+
 async fn retire_tui_engine(
     app: &mut App,
     engine_handle: &EngineHandle,
@@ -2808,6 +2842,43 @@ fn completed_turn_cost_route_receipt(
 ) -> Option<String> {
     let route = completed_turn?.route.as_ref()?;
     Some(route.cost_envelope()?.receipt(audit))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn terminal_exit_drains_events_until_the_engine_finishes() {
+    use codewhale_engine::core::engine::{EngineRunCompletion, mock_engine_handle};
+    let _env = crate::test_support::lock_test_env();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut app = App::new(
+        crate::tui::test_support::test_tui_options(workspace.path()),
+        &Config::default(),
+    );
+    let mut engine = mock_engine_handle();
+    let events = engine.tx_event.clone();
+    while events.capacity() > 0 {
+        events.try_send(EngineEvent::status("queued")).unwrap();
+    }
+    let (release, ready) = tokio::sync::oneshot::channel::<()>();
+    let (done, mut completed) = tokio::sync::oneshot::channel();
+    let run = engine.observe_run_for_test(async move {
+        ready.await.unwrap();
+        events.send(EngineEvent::status("settled")).await.unwrap();
+        done.send(()).unwrap();
+    });
+    let handle = engine.handle.clone();
+    let task = tokio::spawn(async move {
+        assert!(matches!(engine.rx_op.recv().await, Some(Op::Shutdown)));
+        release.send(()).unwrap();
+        run.await;
+    });
+    shutdown_tui_engine(&mut app, &handle).await;
+    completed.try_recv().expect("engine finished before exit");
+    assert_eq!(
+        handle.wait_run_completion().await,
+        EngineRunCompletion::NormalReturn
+    );
+    task.await.unwrap();
 }
 
 #[cfg(test)]
