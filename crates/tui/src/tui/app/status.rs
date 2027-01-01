@@ -181,6 +181,18 @@ impl StatusToast {
 }
 
 impl App {
+    pub(crate) fn agent_baseline(&self) -> (bool, bool, ApprovalMode) {
+        if self.mode.uses_agent_baseline() {
+            (self.allow_shell, self.trust_mode, self.approval_mode)
+        } else {
+            (
+                self.mode_prefs.agent_allow_shell,
+                self.mode_prefs.agent_trust_mode,
+                self.mode_prefs.agent_approval_mode,
+            )
+        }
+    }
+
     pub(crate) fn show_owned_command_result(
         &mut self,
         kind: StatusToastKind,

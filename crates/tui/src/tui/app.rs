@@ -681,6 +681,7 @@ pub enum LaunchRowId {
     ShowRecent,
     /// Open the MCP manager from the status summary, including healthy servers.
     McpManager,
+    ChangeFolder,
     /// What Codewhale can do: opens Help.
     Capabilities,
     Example(crate::tui::discovery::Example),

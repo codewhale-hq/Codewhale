@@ -1049,6 +1049,7 @@ mod session_state;
 mod setup_backdrop;
 mod trust_step;
 mod window_reroot;
+mod workspace_switch;
 
 pub(crate) use frame::*;
 pub(crate) use overlays::*;

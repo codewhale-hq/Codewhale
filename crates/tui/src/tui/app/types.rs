@@ -589,6 +589,7 @@ pub enum AppAction {
     EditProjectHooks,
     /// Open the native git worktree manager.
     OpenWorktreeManager,
+    OpenFolderPicker,
     OpenAgentBoard,
     OpenAgentView,
     OpenPlanArtifact {

@@ -746,6 +746,9 @@ async fn apply_launch_action(
             app.launch.dissolve_card(app.ambient_clock_ms);
             open_mcp_extensions(app);
         }
+        crate::tui::underwater::LaunchAction::ChangeFolder => {
+            crate::tui::folder_picker::open_from_app(app);
+        }
         crate::tui::underwater::LaunchAction::Example(example) => {
             app.launch.dissolve_card(app.ambient_clock_ms);
             crate::tui::discovery::fill_composer(app, example.fill(app.ui_locale));

@@ -206,7 +206,7 @@ codewhale
 底部区域可配置。运行 `/statusline` 选择哪些内容可见，或在 `config.toml` 里设置 `[tui].status_items`。每个键只对应屏幕上的一样东西：`mode` 对应姿态栏（posture bar）的 plan/work 状态标签，而 `model`、`context_percent`、`cost`、`balance`（仅限预付费提供商：DeepSeek、DeepSeekCN、OpenRouter、SiliconFlow）、`cache`、`tokens`、`ttft`、`output_rate`、`workspace` 和 `git_branch` 对应下方指标行的状态标签。
 省略 `status_items` 以保持内置默认；把它设为 `[]` 只保留帮助提示。
 
-`workspace` 和 `git_branch` 默认关闭。工作区标签显示文件夹名称；链接工作树会包含父目录以区分同名文件夹。分支标签显示当前分支或游离 HEAD 的短 SHA，并用 `(wt)` 标记链接工作树。名称过长时，保留末尾并限制为 24 个显示列。Git 信息沿用每 15 秒的后台刷新机制，也可按需刷新；无法取得 Git 信息时省略分支标签。这些信息对应当前会话的工作区，完整路径仍可在 `/status` 查看。
+`workspace` 默认开启，`git_branch` 默认关闭。工作区标签显示文件夹名称，点击即可打开文件夹选择器；链接工作树会包含父目录以区分同名文件夹。分支标签显示当前分支或游离 HEAD 的短 SHA，并用 `(wt)` 标记链接工作树。名称过长时，保留末尾并限制为 24 个显示列。Git 信息沿用每 15 秒的后台刷新机制，也可按需刷新；无法取得 Git 信息时省略分支标签。这些信息对应当前会话的工作区，完整路径仍可在 `/status` 查看。
 
 `context_percent` 默认开启，并在任何占用率下都显示 `ctx NN%`——0.9.12 在 50% 以下保持沉默，使会话的大部分时间都没有上下文信号。该读数从 80% 起仍使用警示配色。
 

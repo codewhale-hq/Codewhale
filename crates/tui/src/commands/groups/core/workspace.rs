@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 pub const COMMAND_INFO: CommandInfo = CommandInfo {
     name: "workspace",
-    aliases: &["cwd"],
+    aliases: &["cwd", "cd", "folder"],
     usage: "/workspace [path|worktrees]",
     description_key: "cmd_workspace_description",
 };
@@ -62,9 +62,10 @@ fn workspace(contexts: CommandContexts<'_>, arg: Option<&str>) -> CommandResult 
         return CommandResult::error("Command capability unavailable: presentation");
     };
     match arg.map(str::trim).filter(|arg| !arg.is_empty()) {
+        None => CommandResult::action(Action::OpenFolderPicker),
         Some("worktrees" | "worktree" | "wt") => CommandResult::action(Action::OpenWorktreeManager),
-        other => {
-            workspace_switch(workspace, presentation, other).unwrap_or_else(CommandResult::error)
+        Some(path) => {
+            workspace_switch(workspace, presentation, path).unwrap_or_else(CommandResult::error)
         }
     }
 }
@@ -72,14 +73,8 @@ fn workspace(contexts: CommandContexts<'_>, arg: Option<&str>) -> CommandResult 
 fn workspace_switch(
     workspace: &dyn CommandWorkspaceContext,
     presentation: &dyn CommandPresentationContext,
-    arg: Option<&str>,
+    raw_path: &str,
 ) -> Result<CommandResult, String> {
-    let Some(raw_path) = arg.map(str::trim).filter(|path| !path.is_empty()) else {
-        return Ok(CommandResult::message(presentation.translate(
-            "workspace_current",
-            &[("path", &workspace.workspace().display().to_string())],
-        )?));
-    };
     let expanded = expand_workspace_path(workspace, presentation, raw_path)?;
     let candidate = if expanded.is_absolute() {
         expanded

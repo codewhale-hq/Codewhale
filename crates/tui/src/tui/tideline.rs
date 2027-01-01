@@ -153,6 +153,7 @@ impl InteractionTargetId {
     /// The model name and effort tier inside the info line's route segment.
     pub const HEADER_MODEL: Self = Self("header.model");
     pub const HEADER_UPDATE: Self = Self("header.update");
+    pub const FOOTER_FOLDER: Self = Self("footer.folder");
     /// A live count in the posture bar; opens the dock view it counts.
     pub const FOOTER_COUNT: Self = Self("footer.count");
     pub const LIVE_THINKING: Self = Self("shore.thinking");
@@ -181,6 +182,7 @@ pub enum InteractionAction {
     OpenPermissions,
     OpenThinking,
     OpenUpdate,
+    OpenFolderPicker,
     /// Open the existing automations manager.
     OpenAutomations,
     ShowDockPanel(crate::tui::work_surface::RailPanel),
@@ -238,6 +240,13 @@ impl InteractionAction {
                     codewhale_localization::MessageId::CmdUpdateDescription,
                 ),
             ),
+            Self::OpenFolderPicker => format!(
+                "/cd · {}",
+                codewhale_localization::tr(
+                    locale,
+                    codewhale_localization::MessageId::WorkspacePickerTitle,
+                ),
+            ),
             Self::ShowDockPanel(panel) => panel.title().to_string(),
             Self::OpenAutomations => "/automation".to_string(),
             Self::DismissDock => {
@@ -265,6 +274,7 @@ pub enum InspectDetail {
     /// `ProviderPickerView` remains the authoritative presentation owner.
     Route,
     Update,
+    Folder,
 }
 
 /// A selectable region painted in the current frame.

@@ -1492,47 +1492,6 @@ pub(crate) async fn sync_runtime_workspace_state(app: &App, workspace: PathBuf) 
     }
 }
 
-pub(crate) async fn switch_workspace(
-    app: &mut App,
-    engine_handle: &mut EngineHandle,
-    config: &Config,
-    workspace: PathBuf,
-) {
-    if app.is_loading {
-        let busy = app.tr(MessageId::WorkspaceSwitchBusy).into_owned();
-        app.show_command_result(busy.clone(), StatusToastLevel::Warning);
-        app.add_message(HistoryCell::System { content: busy });
-        return;
-    }
-
-    let shown = workspace.display().to_string();
-    if app.workspace == workspace {
-        app.show_command_result(
-            app.tr(MessageId::WorkspaceUnchanged)
-                .replace("{path}", &shown),
-            StatusToastLevel::Info,
-        );
-        return;
-    }
-
-    apply_workspace_runtime_state(app, config, workspace.clone());
-    sync_runtime_workspace_state(app, workspace.clone()).await;
-
-    replace_tui_engine(app, config, engine_handle).await;
-    if !app.api_messages.is_empty() {
-        let _ = engine_handle.send(app.session_sync_op()).await;
-    }
-
-    let switched = app
-        .tr(MessageId::WorkspaceSwitched)
-        .replace("{path}", &shown);
-    app.add_message(HistoryCell::System { content: switched });
-    app.show_command_result(
-        app.tr(MessageId::WorkspaceStatus).replace("{path}", &shown),
-        StatusToastLevel::Success,
-    );
-}
-
 pub(super) fn restore_with_connection_notice(
     app: &mut App,
     message: Option<QueuedMessage>,

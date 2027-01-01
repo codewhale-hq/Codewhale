@@ -97,7 +97,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
             && (!quiet
                 || match item {
                     StatusItem::Model | StatusItem::ContextPercent => true,
-                    StatusItem::Cost => width >= 72,
+                    StatusItem::Cost | StatusItem::Workspace => width >= 72,
                     StatusItem::Ttft | StatusItem::OutputRate | StatusItem::SessionMetrics => {
                         width >= 90 && app.turn_started_at.is_some()
                     }
@@ -120,7 +120,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     // lead the row: identity of place before identity of route. The branch
     // chip degrades to absent outside a repository rather than printing a
     // permanent dash.
-    if shows(StatusItem::Workspace) {
+    if shows(StatusItem::Workspace) && !app.launch.visible {
         let name = crate::tui::workspace_context::status_workspace_name(
             &app.workspace,
             app.workspace_is_linked_worktree,
@@ -398,6 +398,7 @@ struct InfoLineInteractionHitboxes {
     /// always adjacent and `/model` owns both.
     model: Option<Rect>,
     update: Option<Rect>,
+    folder: Option<Rect>,
 }
 
 /// Split the route segment's rect back into its fields.
@@ -483,7 +484,10 @@ fn render_info_row(
             .find(|hb| {
                 matches!(
                     hb.id,
-                    InfoSegmentId::Model | InfoSegmentId::Context | InfoSegmentId::Update
+                    InfoSegmentId::Model
+                        | InfoSegmentId::Context
+                        | InfoSegmentId::Update
+                        | InfoSegmentId::Workspace
                 ) && hb.area.x <= mx
                     && mx < hb.area.right()
                     && hb.area.y == my
@@ -540,6 +544,10 @@ fn render_info_row(
         update: hitboxes
             .iter()
             .find(|hitbox| hitbox.id == InfoSegmentId::Update)
+            .map(|hitbox| hitbox.area),
+        folder: hitboxes
+            .iter()
+            .find(|hitbox| hitbox.id == InfoSegmentId::Workspace)
             .map(|hitbox| hitbox.area),
     };
     // Keep the row's quiet background under the widget itself.
@@ -770,6 +778,19 @@ fn register_info_interaction_targets(app: &mut App, hitboxes: InfoLineInteractio
                 keyboard_action: None,
                 mouse_action: Some(crate::tui::tideline::InteractionAction::OpenUpdate),
                 inspect_detail: crate::tui::tideline::InspectDetail::Update,
+            });
+    }
+
+    if let Some(hitbox) = hitboxes.folder {
+        app.viewport
+            .interaction_targets
+            .register(crate::tui::tideline::InteractionTarget {
+                id: crate::tui::tideline::InteractionTargetId::FOOTER_FOLDER,
+                area: hitbox,
+                focus: crate::tui::tideline::InteractionFocus::Direct,
+                keyboard_action: None,
+                mouse_action: Some(crate::tui::tideline::InteractionAction::OpenFolderPicker),
+                inspect_detail: crate::tui::tideline::InspectDetail::Folder,
             });
     }
 
@@ -3673,7 +3694,7 @@ mod tests {
             .find(|segment| segment.id == InfoSegmentId::GitBranch)
             .unwrap();
         assert_eq!(linked.value, "detached:abc1234 (wt)");
-        assert!(!StatusItem::default_footer().contains(&StatusItem::Workspace));
+        assert!(StatusItem::default_footer().contains(&StatusItem::Workspace));
         assert!(!StatusItem::default_footer().contains(&StatusItem::GitBranch));
 
         // Off means off.
