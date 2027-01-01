@@ -4,6 +4,7 @@
   list LISTING_JSON         tests the archive selects (nextest list --message-format json)
   junit JUNIT_XML           tests one nextest invocation ran
   check DIRECTORY           per OS, the shard files must cover the expected total exactly
+  binary LISTING_JSON CRATE path of the crate's library test binary
 
 The sharded CI suite splits one archive across jobs. A shard that is skipped,
 runs a different filter, or double-counts a partition changes the sum, so the
@@ -29,6 +30,14 @@ def listed(path: str) -> int:
 
 def ran(path: str) -> int:
     return int(ET.parse(path).getroot().get("tests", "0"))
+
+
+def library_binary(path: str, package: str) -> str:
+    suites = json.loads(Path(path).read_text(encoding="utf-8"))["rust-suites"].values()
+    found = [s["binary-path"] for s in suites if s["package-name"] == package and s["kind"] == "lib"]
+    if len(found) != 1:
+        raise SystemExit(f"expected one library test binary for {package}, found {len(found)}")
+    return found[0]
 
 
 def check(directory: str) -> int:
@@ -72,6 +81,9 @@ def main(argv: list[str]) -> int:
         return 0
     if len(argv) == 3 and argv[1] == "junit":
         print(ran(argv[2]))
+        return 0
+    if len(argv) == 4 and argv[1] == "binary":
+        print(library_binary(argv[2], argv[3]))
         return 0
     if len(argv) == 3 and argv[1] == "check":
         return check(argv[2])

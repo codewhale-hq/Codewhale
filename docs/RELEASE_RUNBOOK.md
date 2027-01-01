@@ -298,7 +298,7 @@ gh workflow run ci.yml --ref ci/my-task \
 
 A scoped run proves a slice, never a release; release evidence is a full
 dispatch with the scoped inputs empty. A newer dispatch on the same non-main
-branch cancels the older run of the same workflow; runs on `main` are keyed by SHA and never cancel each other, and a
+branch cancels the older run of the same workflow (release candidates only on `ci/` branches); runs on `main` are keyed by SHA and never cancel each other, and a
 scoped run never cancels a full one.
 
 Verify beforehand that clean local `HEAD`, `main` and `origin/main` agree.
@@ -310,7 +310,8 @@ exhaustive gates locally as well.
 `release-candidate.yml` also fails unless the selected ref resolves to the
 exact requested SHA. It runs the same parity gate as the public release
 (`release-parity.yml`: fmt, check, clippy, workspace nextest, doctests,
-protocol and state parity), and `release.yml` refuses to start unless a green
+protocol and state parity; the parts a green full `ci.yml` run already proved
+for this SHA are reused, see [CI_AND_RELEASES.md](CI_AND_RELEASES.md#release-candidate-and-parity)), and `release.yml` refuses to start unless a green
 release-candidate run with a green Parity job exists for the exact tag SHA
 (`scripts/release/require-rc-receipt.sh`). Tag the SHA the final full CI and RC
 validated. A missing receipt stops publication; do not move the tag to conceal
