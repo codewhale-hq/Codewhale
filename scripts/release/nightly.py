@@ -5,7 +5,7 @@
   changelog    --plan plan.json --output DIR
   manifest     --plan plan.json --dir DIR [--qualification URL] [--run URL] [--dry-run]
   verify       --dir DIR [--binary-version "codewhale X (sha)"]
-  publish-plan --dir DIR
+  publish-plan --dir DIR [--accepted URL]
   prune        --releases releases.json [--keep 14]
 
 Nothing here publishes, tags, signs or deletes. `publish-plan` and `prune`
@@ -323,13 +323,15 @@ def verify(directory: Path, binary_version: str | None = None) -> dict:
     return manifest
 
 
-def publish_plan(directory: Path) -> tuple[list[str], list[str]]:
+def publish_plan(directory: Path, accepted: str) -> tuple[list[str], list[str]]:
     manifest = verify(directory)
     blocked = []
     if manifest["dry_run"]:
         blocked.append("this is a dry run")
     if not manifest["qualification"].startswith("https://"):
         blocked.append("the commit has no green full CI receipt")
+    if not accepted.startswith("https://"):
+        blocked.append("no run is named whose install acceptance passed (--accepted URL)")
     if not (directory / SIGNATURE).is_file():
         blocked.append(f"{SIGNATURE} is absent; signing needs approval")
     files = [str(directory / name) for name in [*published_names(), CHECKSUMS]]
@@ -375,6 +377,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--binary-version")
     p = sub.add_parser("publish-plan")
     p.add_argument("--dir", type=Path, required=True)
+    p.add_argument("--accepted", default="", help="URL of the run whose acceptance jobs passed for this set")
     p = sub.add_parser("prune")
     p.add_argument("--releases", type=Path, required=True)
     p.add_argument("--keep", type=int, default=14)
@@ -394,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "verify":
             print(f"verified {verify(args.dir, args.binary_version)['build']}")
         elif args.command == "publish-plan":
-            blocked, commands = publish_plan(args.dir)
+            blocked, commands = publish_plan(args.dir, args.accepted)
             print("Nothing was published. Hunter must approve publication; then a maintainer runs:")
             print("\n".join(commands))
             for reason in blocked:

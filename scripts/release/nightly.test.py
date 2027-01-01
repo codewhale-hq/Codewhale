@@ -189,11 +189,12 @@ class NightlyTests(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn(f"gh release create {plan['tag']} ", done.stdout)
         self.assertIn("--prerelease --latest=false", done.stdout)
-        for reason in ("dry run", "no green full CI receipt", "signing needs approval"):
+        for reason in ("dry run", "no green full CI receipt", "signing needs approval", "install acceptance"):
             self.assertIn(reason, done.stdout)
         output = self.repo.assemble(plan, "--qualification", "https://example.invalid/run")
         (output / "codewhale-artifacts-sha256.txt.sig").write_text("signature")
-        done = self.repo.nightly("publish-plan", "--dir", output)
+        self.assertIn("BLOCKED: no run is named", self.repo.nightly("publish-plan", "--dir", output).stdout)
+        done = self.repo.nightly("publish-plan", "--dir", output, "--accepted", "https://example.invalid/run")
         self.assertEqual((done.returncode, "BLOCKED" in done.stdout), (0, False), done.stdout)
 
     def test_prune_keeps_the_newest_and_never_names_a_stable_release(self) -> None:
@@ -284,11 +285,26 @@ class NightlyTests(unittest.TestCase):
         listing.write_text(json.dumps([{"tag_name": "v1.2.3"}]))
         self.assertIn("no nightly has been published yet", install().stderr)
         listing.write_text(json.dumps(
-            [{"tag_name": "v1.2.3"}, {"tag_name": "nightly-20261230-" + "a" * 12}, {"tag_name": plan["tag"]}]
+            [
+                {"tag_name": "v1.2.3", "created_at": "2027-01-02T00:00:00Z"},
+                {"tag_name": "nightly-20261230-" + "a" * 12, "created_at": "2027-01-03T00:00:00Z"},
+                {"tag_name": "nightly-20270101-" + "f" * 12, "created_at": "2027-01-01T01:00:00Z"},
+                {"tag_name": plan["tag"], "created_at": "2027-01-01T02:00:00Z", "assets": [{"created_at": "2027-01-09T00:00:00Z"}]},
+                {"tag_name": "nightly-20270101-" + "0" * 12, "created_at": "2027-01-01T00:30:00Z"},
+            ]
         ))
         done = install()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn(f"Installed {plan['build']}", done.stdout)
+        self.assertNotIn("older", done.stderr)
+        installed = home / ".codewhale-nightly/current/nightly.json"
+        newer = json.loads(installed.read_text())
+        newer["source_date_epoch"] += 60
+        installed.write_text(json.dumps(newer, indent=2))
+        (home / ".codewhale-nightly/current").unlink()
+        (home / ".codewhale-nightly/versions" / plan["build"]).rename(home / ".codewhale-nightly/versions/newer")
+        (home / ".codewhale-nightly/current").symlink_to("versions/newer")
+        self.assertIn("is older than the installed newer", install().stderr)
         self.repo.assemble(plan, "--dry-run")
         shutil.rmtree(home / ".codewhale-nightly")
         self.assertIn("is a dry run, not a published nightly", install().stderr)

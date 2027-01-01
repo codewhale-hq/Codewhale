@@ -101,7 +101,7 @@ case "${action}" in
       owned_launcher || die "${launcher} is not the nightly launcher; it was not removed"
       rm -f "${launcher}"
     fi
-    rm -rf "${root}/versions" "${root}/current" "${root}/previous" "${root}/manage.sh"
+    rm -rf "${root}/versions" "${root}/current" "${root}/previous" "${root}/manage.sh" "${root}/allow-unsigned"
     echo "Removed the nightly binaries. Settings and sessions remain in ${root}/home."
     exit 0
     ;;
@@ -137,7 +137,9 @@ if [[ -z "${source_from}" ]]; then
     releases="$(curl --proto '=https' --tlsv1.2 -fsSL --retry 3 "https://api.github.com/repos/${repo}/releases?per_page=100")" \
       || die "could not read the list of nightlies from GitHub"
     version="$(printf '%s' "${releases}" | tr ',' '\n' \
-      | sed -n 's/.*"tag_name": *"\(nightly-[0-9]\{8\}-[0-9a-f]\{12\}\)".*/\1/p' | sort -s -t- -k2,2r | head -n1)"
+      | sed -n -e 's/.*"tag_name": *"\([^"]*\)".*/tag \1/p' -e 's/.*"created_at": *"\([^"]*\)".*/at \1/p' \
+      | awk '$1 == "tag" {tag = $2} $1 == "at" && tag ~ /^nightly-[0-9]+-[0-9a-f]+$/ {print substr(tag, 9, 8), $2, tag} $1 == "at" {tag = ""}' \
+      | sort -r | awk 'length($3) == 29 {print $3; exit}')"
     [[ -n "${version}" ]] || die "no nightly has been published yet"
   fi
   source_from="https://github.com/${repo}/releases/download/${version}"
@@ -169,6 +171,12 @@ esac
 if [[ "$(current_build || true)" == "${build}" && -x "${root}/current/codewhale" ]]; then
   echo "Already on the newest nightly: ${build}"
   exit 0
+fi
+
+installed_epoch="$(field source_date_epoch "${root}/current/nightly.json" 2>/dev/null || true)"
+offered_epoch="$(field source_date_epoch "${work}/nightly.json")"
+if [[ "${installed_epoch}" =~ ^[0-9]+$ && "${offered_epoch}" =~ ^[0-9]+$ && "${offered_epoch}" -lt "${installed_epoch}" ]]; then
+  echo "Warning: ${build} is older than the installed $(current_build). Installing it anyway; \`codewhale-nightly rollback\` returns." >&2
 fi
 
 echo "Downloading ${asset} ${build}..."

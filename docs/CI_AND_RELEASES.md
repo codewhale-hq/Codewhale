@@ -31,7 +31,9 @@ you qualified and landing starts no second full run.
    before pushing: `python3 scripts/ci/fast-gates.py`.
 3. The long jobs start only when both pass. When either fails they are
    skipped, and `Lint` and `Test (windows-latest)` turn red. GitHub counts a
-   skipped required check as passed, so those two must fail, not skip.
+   skipped required check as passed, so in a full run those two fail instead
+   of skipping. A scoped run has no such checks: it reports those two jobs
+   under other names, so it can never satisfy the merge requirements.
 4. Each operating system builds its tests once. Shards run that archive, and
    `Suite check` fails unless together they ran every listed test once.
 5. The npm wrapper smoke, mobile smoke and macOS eval download the executable
@@ -116,6 +118,10 @@ codewhale-nightly uninstall                # keeps settings and sessions
 On Windows run `install-nightly.ps1 -AllowUnsigned`; the command is
 `%USERPROFILE%\.codewhale-nightly\bin\codewhale-nightly.cmd`.
 
+Updating to an older set prints a warning and goes ahead. Uninstalling also
+forgets that unsigned nightlies were accepted. Usage counts, when they are on,
+report the nightly version, so nightlies never count as stable.
+
 The installer checks every file against the checksum manifest and the binary's
 own version before it switches. A failed update leaves the current build in
 place. It keeps the current build, the previous one and one more. Signing in
@@ -125,7 +131,8 @@ saved data that the stable version cannot read.
 
 ### How a nightly is built
 
-`nightly.yml` runs `plan`, six `build` jobs, `assemble` and `acceptance`.
+`nightly.yml` runs `plan`, six `build` jobs, `assemble`, `acceptance` and
+`publish-plan`, which only prints.
 
 - **Plan** skips a commit with no green full CI run, and one whose set can
   still be downloaded. It writes the version and the changelog.
@@ -158,9 +165,10 @@ nightly release rather than replacing its files. Never move a nightly tag.
 
 Each line is a separate decision for Hunter.
 
-1. **Publish by hand.** `nightly.py publish-plan --dir <set>` prints the one
-   `gh release create --prerelease --latest=false` command and lists what
-   blocks it. Unsigned, dry-run and unqualified sets are blocked.
+1. **Publish by hand.** After install acceptance passes, the run's last job
+   prints the one `gh release create --prerelease --latest=false` command and
+   what blocks it. Unsigned, dry-run, unqualified and unaccepted sets are
+   blocked. Locally: `nightly.py publish-plan --dir <set> --accepted <run URL>`.
 2. **Sign.** Sign `codewhale-artifacts-sha256.txt` with the release key or a
    separate nightly key, set `signature_status` in `nightly.py`, and teach both
    installers to verify it. They refuse a signed set until then.

@@ -71,7 +71,9 @@ printf '%s\n' "${earlier}" > "${root}/previous"
 [[ "$("${command}" --version)" == "codewhale ${version} "* ]] || fail "rolling back twice did not return"
 
 step "uninstall keeps settings"
+touch "${root}/allow-unsigned"
 "${command}" uninstall
+[[ ! -e "${root}/allow-unsigned" ]] || fail "uninstall kept the consent for unsigned nightlies"
 [[ ! -e "${command}" && ! -e "${root}/versions" && -d "${root}/home" ]] || fail "uninstall removed the wrong files"
 [[ "$(stable_state)" == "${before}" ]] || fail "the stable install changed"
 echo "nightly acceptance passed for ${version}+${commit:0:12}"

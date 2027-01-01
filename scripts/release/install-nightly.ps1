@@ -69,7 +69,7 @@ if (-not $From) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $releases = Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/$repo/releases?per_page=100"
     $Version = @($releases | Where-Object { $_.tag_name -match '^nightly-[0-9]{8}-[0-9a-f]{12}$' } |
-        Sort-Object { $_.tag_name.Substring(8, 8) } -Descending | ForEach-Object { $_.tag_name })[0]
+        Sort-Object { $_.tag_name.Substring(8, 8) }, { ([DateTimeOffset]$_.created_at).UtcTicks } -Descending | ForEach-Object { $_.tag_name })[0]
     if (-not $Version) { throw 'no nightly has been published yet' }
   }
   $From = "https://github.com/$repo/releases/download/$Version"
@@ -115,6 +115,13 @@ try {
     "Already on the newest nightly: $build"
     return
   }
+  $installedManifest = Join-Path $root "versions\$current\nightly.json"
+  if ($current -and (Test-Path -LiteralPath $installedManifest)) {
+    $installedEpoch = ([IO.File]::ReadAllText($installedManifest) | ConvertFrom-Json).source_date_epoch
+    if ($manifest.source_date_epoch -lt $installedEpoch) {
+      Write-Warning "$build is older than the installed $current. Installing it anyway; codewhale-nightly rollback returns."
+    }
+  }
   $binary = Get-NightlyFile $asset
   Assert-Digest $asset $binary
   $manager = Get-NightlyFile 'install-nightly.ps1'
@@ -137,16 +144,17 @@ if /i "%~1"=="uninstall" goto manage
 if /i "%~1"=="channel" goto status
 set /p CW_BUILD=<"%CW_NIGHTLY%\current.txt"
 if defined CODEWHALE_NIGHTLY_HOME (set "CODEWHALE_HOME=%CODEWHALE_NIGHTLY_HOME%") else (set "CODEWHALE_HOME=%CW_NIGHTLY%\home")
-"%CW_NIGHTLY%\versions\%CW_BUILD%\codewhale.exe" %*
-exit /b %ERRORLEVEL%
+"%CW_NIGHTLY%\versions\%CW_BUILD%\codewhale.exe" %* & call exit /b %%ERRORLEVEL%%
 :manage
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0manage.ps1" %*
-exit /b %ERRORLEVEL%
+(goto) 2>nul & powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0manage.ps1" %*
 :status
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0manage.ps1" status
-exit /b %ERRORLEVEL%
+(goto) 2>nul & powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0manage.ps1" status
 '@
-  [IO.File]::WriteAllText((Join-Path $binDir 'codewhale-nightly.cmd'), ($launcher -replace "`r?`n", "`r`n"), $utf8)
+  $launcherPath = Join-Path $binDir 'codewhale-nightly.cmd'
+  $launcher = $launcher -replace "`r?`n", "`r`n"
+  if (-not (Test-Path -LiteralPath $launcherPath) -or [IO.File]::ReadAllText($launcherPath) -ne $launcher) {
+    [IO.File]::WriteAllText($launcherPath, $launcher, $utf8)
+  }
   if ($current -and $current -ne $build) { Write-Line $previousFile $current }
   Write-Line $currentFile $build
   $previous = Read-Line $previousFile

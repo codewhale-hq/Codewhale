@@ -298,7 +298,6 @@ jobs:
             --qualification "${QUALIFICATION}" --run "${RUN_URL}"
           chmod +x nightly/codewhale-linux-x64
           python3 scripts/release/nightly.py verify --dir nightly --binary-version "$(nightly/codewhale-linux-x64 --version)"
-          python3 scripts/release/nightly.py publish-plan --dir nightly >> "${GITHUB_STEP_SUMMARY}" || true
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ${{ needs.plan.outputs.set }}
@@ -336,12 +335,38 @@ jobs:
           $env:CODEWHALE_NIGHTLY_ROOT = Join-Path $env:RUNNER_TEMP '.codewhale-nightly'
           $version = (Get-Content -Raw nightly/nightly.json | ConvertFrom-Json).version
           & ./nightly/install-nightly.ps1 -From nightly -AllowUnsigned
+          $files = (Resolve-Path nightly).Path
           $command = Join-Path $env:CODEWHALE_NIGHTLY_ROOT 'bin\codewhale-nightly.cmd'
           $reported = & $command --version
           if ($LASTEXITCODE -ne 0 -or $reported -notlike "codewhale $version (*") { throw "unexpected version: $reported" }
           & $command eval
           if ($LASTEXITCODE -ne 0) { throw 'the offline eval failed' }
-          $again = & ./nightly/install-nightly.ps1 update -From nightly
-          if ($again -notlike 'Already on the newest nightly*') { throw "unexpected update result: $again" }
-          & ./nightly/install-nightly.ps1 uninstall
+          $again = & $command update -From $files
+          if ($LASTEXITCODE -ne 0 -or "$again" -notlike 'Already on the newest nightly*') { throw "unexpected update result: $again" }
+          & $command uninstall
+          if ($LASTEXITCODE -ne 0) { throw 'uninstall failed' }
           if (Test-Path -LiteralPath $command) { throw 'uninstall left the command behind' }
+
+  publish-plan:
+    name: Print the publish command
+    needs: [plan, assemble, acceptance]
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.plan.outputs.set }}
+          path: nightly
+      - name: Print what a maintainer would run after approval
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          status=0
+          python3 scripts/release/nightly.py publish-plan --dir nightly --accepted "${RUN_URL}" > plan.txt || status=$?
+          cat plan.txt >> "${GITHUB_STEP_SUMMARY}"
+          cat plan.txt
+          if [[ "${status}" -ne 0 ]] && ! grep -q '^BLOCKED: ' plan.txt; then exit "${status}"; fi
