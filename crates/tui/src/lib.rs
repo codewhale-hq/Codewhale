@@ -49,6 +49,9 @@ use exec::{exec_receipt_mode, run_exec_command};
 mod exec_export_args;
 #[path = "lib/exec_posture.rs"]
 mod exec_posture;
+#[path = "lib/fleet_report_args.rs"]
+mod fleet_report_args;
+use fleet_report_args::FleetReportArgs;
 mod fleet_results;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod launch_resume;
@@ -1022,26 +1025,6 @@ enum FleetCommand {
     },
     /// Render a redacted fleet alert payload without sending it
     AlertDryRun(FleetAlertDryRunArgs),
-}
-
-#[derive(Args, Debug, Clone)]
-struct FleetReportArgs {
-    #[arg(
-        long,
-        help = "Show a page of files, writable paths and tools (starts at 1)"
-    )]
-    page: Option<std::num::NonZeroUsize>,
-    #[arg(long, help = "Print a JSON report for one mission")]
-    json: bool,
-    #[arg(value_name = "RUN_ID")]
-    run_id: Option<String>,
-    #[arg(long, value_name = "TASK_ID", help = "Show a single assignment")]
-    task: Option<String>,
-    #[arg(
-        long,
-        help = "Include assignment settings, attempts and session references"
-    )]
-    details: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -3790,13 +3773,6 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
     if let Some(request) = history {
         return fleet_results::print_history(workspace.to_path_buf(), request).await;
     }
-    let report = |kind, args: &FleetReportArgs| FleetReview {
-        page: args.page,
-        kind,
-        run_id: args.run_id.clone(),
-        task: args.task.clone(),
-        details: args.details,
-    };
     let query = match &args.command {
         FleetCommand::Status(params)
             if params.run_id.is_some()
@@ -3805,9 +3781,9 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
                 || params.details
                 || params.json =>
         {
-            Some(report(FleetReviewKind::Status, params))
+            Some(params.review(FleetReviewKind::Status))
         }
-        FleetCommand::Changes(params) => Some(report(FleetReviewKind::Changes, params)),
+        FleetCommand::Changes(params) => Some(params.review(FleetReviewKind::Changes)),
         FleetCommand::Watch { run_id, .. } | FleetCommand::Resources { run_id, .. } => {
             Some(FleetReview {
                 page: None,
@@ -3821,7 +3797,7 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
                 details: false,
             })
         }
-        FleetCommand::Checks(params) => Some(report(FleetReviewKind::Checks, params)),
+        FleetCommand::Checks(params) => Some(params.review(FleetReviewKind::Checks)),
         FleetCommand::Select { run_id } => Some(FleetReview {
             page: None,
             run_id: Some(run_id.clone()),
