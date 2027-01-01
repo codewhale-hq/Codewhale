@@ -35,14 +35,29 @@ Changes made while combining them:
 ## Open work
 
 - [ ] Full CI on the exact candidate commit. Run 53170347093 on `b8ae458f2`
-      passed lint. Every test failure it had reported on Windows and Linux by
-      17:55 UTC was an outdated expectation, updated by `5583b8352`. The updated
-      tests still need a passing run. Linux part 1 and macOS were unfinished.
+      finished with eight distinct failing tests across Windows, Linux and
+      macOS, none specific to macOS. `e33222a48`, `bffe5d155`, `5d98d6445`,
+      `5583b8352`, `c21ce7d38` and `544f64bd8` address all eight. The updated
+      Engine tests (provider catalog, pricing coverage, session retention,
+      notices) have compiled but not run: building the Engine test binary ran
+      out of memory in a 15 GB container. Look at those first in the next run.
+- [x] "The draft was lost" in `active_composer_pointer_pty`. Delaying the
+      onboarding marker write by 600 ms reproduces it with the old test (2 of 2
+      runs) and passes with the updated one (2 of 2). That supports a slow
+      write as the cause; the CI machine itself was not observed.
 - [x] Prompt and event goldens re-recorded in `e33222a48` and compared field by
       field. #8100 removes the per-turn context estimate the model used to
       see, on purpose. Tool definitions shrink by 319 bytes (#8094, #8078).
       That commit's message mentions only the tool definitions.
-- [ ] Independent review of the combined changes.
+- [ ] Independent review of the combined changes. A first pass over #8092 and
+      #8089 interactions found two defects, now fixed with regression tests: a
+      stop request did not end the scan of compacted sessions, and compacted
+      sessions counted as unsaved. Not reviewed in depth: #8087, #8090, #8091,
+      #7743, #7996, the VS Code and SDK merges, Windows behavior, and parts of
+      #8092 and #8100.
+- [ ] Ask whether `thread_job_sandbox_policy` in
+      `crates/engine/src/runtime_threads/manager.rs` should honor
+      `workspace_file_access` (#8099). It applies only `trust_mode`, as on `main`.
 - [ ] Remaining milestone issues, version bump and release candidate run.
 
 ## Needs a person
