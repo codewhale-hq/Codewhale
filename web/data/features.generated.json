@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "65bdf46427e7612d20e6e6802a48a35148ac498bb81d4589beaf7a0e254539c9"
+    "sha256": "78321089acafff19fec591802aee47e82b1383a2a562ea003900a8e2247de344"
   },
   "features": [
     {
@@ -906,7 +906,7 @@
     {
       "id": "sessions-migrate",
       "name": "Workspace session migration",
-      "summary": "Move session history, checkpoints and thread references after a folder rename. Search sessions regardless of case.",
+      "summary": "After renaming a folder, preview or move session history, checkpoints and thread references. Search ignores case.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

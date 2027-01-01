@@ -697,7 +697,7 @@ owner = "crates/config/src/ephemeral_sessions.rs"
 [[feature]]
 id = "sessions-migrate"
 name = "Workspace session migration"
-summary = "Move session history, checkpoints and thread references after a folder rename. Search sessions regardless of case."
+summary = "After renaming a folder, preview or move session history, checkpoints and thread references. Search ignores case."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.3"
