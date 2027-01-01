@@ -1686,28 +1686,29 @@ fn persist_route_as_startup_default(
     identity: &codewhale_runtime::config::ProviderIdentity,
     model: &str,
 ) -> String {
-    let route = format!("{}/{model}", identity.key);
     let saved = crate::tui::account_sync::remember_pick(try_persist_route_as_startup_default(
-        selected, identity, model,
+        selected, locale, identity, model,
     ));
     match saved {
-        Ok(()) => tr(locale, MessageId::RouteSaveRememberedDefault).replace("{route}", &route),
+        Ok(words) => words,
         Err(err) => tr(locale, MessageId::RouteSaveFailed).replace("{error}", &err.to_string()),
     }
 }
 
 fn try_persist_route_as_startup_default(
     selected: Option<&std::path::Path>,
+    locale: Locale,
     identity: &codewhale_runtime::config::ProviderIdentity,
     model: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<String> {
     let path = codewhale_engine::model_preference::preference_path(selected)?;
-    codewhale_engine::route_preferences::persist_provider_selection(
-        Some(&path),
-        identity,
-        Some(model),
-    )
-    .map(|_| ())
+    let automatic = codewhale_engine::model_preference::persist_live_route(&path, identity, model)?;
+    Ok(if automatic {
+        tr(locale, MessageId::ModelPreferenceSaved).replace("{model}", model)
+    } else {
+        tr(locale, MessageId::RouteSaveRememberedDefault)
+            .replace("{route}", &format!("{}/{model}", identity.key))
+    })
 }
 
 /// Caller scope captured by a background catalog scan; results never install
@@ -3298,14 +3299,14 @@ impl App {
     /// Persist the live route with a typed failure for onboarding, whose next
     /// transition depends on knowing that the restart route actually landed.
     pub(crate) fn try_save_live_route_as_startup_default(&mut self) -> anyhow::Result<String> {
-        let provider_identity = self.provider_identity_for_persistence().to_string();
         let model = if self.auto_model {
             "auto".to_string()
         } else {
             self.model.clone()
         };
-        try_persist_route_as_startup_default(
+        let words = try_persist_route_as_startup_default(
             self.config_path.as_deref(),
+            self.ui_locale,
             self.admitted_provider_identity()
                 .map_err(anyhow::Error::msg)?,
             &model,
@@ -3313,9 +3314,7 @@ impl App {
         // Resolve the prompt only after the write lands. If persistence fails,
         // keep the retry available instead of discarding the operator's route.
         self.pending_route_save = None;
-        Ok(self
-            .tr(MessageId::RouteSaveRememberedDefault)
-            .replace("{route}", &format!("{provider_identity}/{model}")))
+        Ok(words)
     }
 
     /// Record that the live session route changed to `provider_identity` /

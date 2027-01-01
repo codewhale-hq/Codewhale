@@ -58,7 +58,25 @@ pub fn try_launch_model(config: &Config) -> Result<String, String> {
     {
         return resolve_preference(config, &identity, &preference(config, &identity));
     }
-    Ok(config.default_model())
+    Ok(unset_launch_model(config))
+}
+
+fn unset_launch_model(config: &Config) -> String {
+    let saved = config.default_model();
+    let explicit = config.environment_model_applied || config.project_model.is_some();
+    config
+        .active_provider_identity()
+        .ok()
+        .filter(|identity| {
+            !explicit
+                && !saved.eq_ignore_ascii_case("auto")
+                && identity.provider != ProviderKind::OpenaiCodex
+                && preference(config, identity) == ModelPreference::Recommended
+        })
+        .and_then(|identity| {
+            resolve_preference(config, &identity, &ModelPreference::Recommended).ok()
+        })
+        .unwrap_or(saved)
 }
 
 pub fn preference_path(selected: Option<&std::path::Path>) -> anyhow::Result<std::path::PathBuf> {
@@ -94,7 +112,7 @@ pub fn launch_model(config: &Config) -> String {
     {
         return crate::model_inventory::provider_default_model(config, &identity);
     }
-    config.default_model()
+    unset_launch_model(config)
 }
 
 pub fn uses_policy(config: &Config, identity: &ProviderIdentity) -> bool {
@@ -149,12 +167,73 @@ pub fn selection_family(model: &str, declared: Option<&str>) -> String {
         .map_or(inferred, str::to_owned)
 }
 
+fn newest_listed(
+    config: &Config,
+    identity: &ProviderIdentity,
+    base: &str,
+    wanted: impl Fn(&str, Option<&str>) -> bool,
+) -> Option<String> {
+    let (provider, key) = (identity.provider, identity.key.as_str());
+    let found: Vec<_> =
+        crate::provider_lake::configured_catalog_models_for_route(config, provider, key, base)
+            .into_iter()
+            .filter_map(|id| {
+                let offering = crate::provider_lake::configured_catalog_offering_for_route(
+                    config, provider, key, base, &id,
+                );
+                let declared = offering.as_ref().and_then(|o| o.family.as_deref());
+                wanted(&id, declared)
+                    .then(|| (offering.and_then(|o| o.release_date), version(&id), id))
+            })
+            .collect();
+    let all_dated = found.iter().all(|(date, ..)| date.is_some());
+    found
+        .into_iter()
+        .max_by(|a, b| {
+            let newer = if all_dated {
+                a.0.cmp(&b.0)
+            } else {
+                std::cmp::Ordering::Equal
+            };
+            newer.then_with(|| (&a.1, &a.2).cmp(&(&b.1, &b.2)))
+        })
+        .map(|(_, _, id)| id)
+}
+
+fn listed_replacement(config: &Config, identity: &ProviderIdentity, base: &str) -> Option<String> {
+    let (provider, key) = (identity.provider, identity.key.as_str());
+    let listed = crate::provider_catalog_live::cached_entry_for_route(provider, key, base)
+        .ok()
+        .flatten()
+        .is_some_and(|entry| {
+            entry.fetched_at > 0
+                && crate::provider_catalog_live::cached_roster_is_authoritative(
+                    provider, base, &entry,
+                )
+        });
+    if !listed {
+        return None;
+    }
+    let default = resolve_concrete_route(config, identity, None).ok()?.model;
+    let family = family_for(&default);
+    let models =
+        crate::provider_lake::configured_catalog_models_for_route(config, provider, key, base);
+    if models.contains(&default) {
+        return None;
+    }
+    let namespace = |id: &str| id.rsplit_once('/').map(|(owner, _)| owner.to_owned());
+    newest_listed(config, identity, base, |id, _| {
+        family_for(id) == family && namespace(id) == namespace(&default)
+    })
+}
+
 fn version(model: &str) -> Vec<u64> {
     model
         .rsplit('/')
         .next()
         .unwrap_or(model)
         .split(|c: char| !c.is_ascii_digit())
+        .filter(|digits| digits.len() < 6)
         .filter_map(|v| v.parse().ok())
         .collect()
 }
@@ -167,7 +246,6 @@ pub(crate) fn resolve_route(
     config.verify_provider_identity(identity)?;
     let mut scoped = config.clone();
     scoped.scope_to_provider_identity(identity)?;
-    let provider = identity.provider;
     let key = identity.key.as_str();
     let base = scoped.active_route_base_url();
     let model = match choice {
@@ -183,13 +261,13 @@ pub(crate) fn resolve_route(
             scoped
                 .set_provider_model_override(identity, None)
                 .map_err(|e| e.to_string())?;
-            if provider == ProviderKind::OpenaiCodex {
+            if identity.provider == ProviderKind::OpenaiCodex {
                 crate::codex_model_cache::model_roster_for(&scoped)
                     .model_ids()
                     .into_iter()
                     .next()
             } else {
-                None
+                listed_replacement(&scoped, identity, &base)
             }
         }
         ModelPreference::LatestFamily(family) => {
@@ -197,24 +275,11 @@ pub(crate) fn resolve_route(
             if family.is_empty() {
                 return Err("Choose a model family.".into());
             }
-            let models = crate::provider_lake::configured_catalog_models_for_route(
-                &scoped, provider, key, &base,
-            );
-            let best = models
-                .into_iter()
-                .filter_map(|id| {
-                    let offering = crate::provider_lake::configured_catalog_offering_for_route(
-                        &scoped, provider, key, &base, &id,
-                    );
-                    let declared = offering.as_ref().and_then(|o| o.family.as_deref());
-                    if !selection_family(&id, declared).eq_ignore_ascii_case(family) {
-                        return None;
-                    }
-                    Some((offering.and_then(|o| o.release_date), version(&id), id))
-                })
-                .max()
-                .ok_or_else(|| format!("No available {family} model for {key}."))?;
-            Some(best.2)
+            let best = newest_listed(&scoped, identity, &base, |id, declared| {
+                selection_family(id, declared).eq_ignore_ascii_case(family)
+            })
+            .ok_or_else(|| format!("No available {family} model for {key}."))?;
+            Some(best)
         }
     };
     resolve_concrete_route(&scoped, identity, model.as_deref())
@@ -283,6 +348,30 @@ pub fn persist_recommended_if_unset(
     identity: &ProviderIdentity,
 ) -> anyhow::Result<()> {
     persist_choice(path, identity, None).map(|_| ())
+}
+
+pub fn persist_live_route(
+    path: &std::path::Path,
+    identity: &ProviderIdentity,
+    model: &str,
+) -> anyhow::Result<bool> {
+    let follows = codewhale_config::ConfigStore::load(Some(path.to_path_buf()))
+        .and_then(|store| crate::route_preferences::saved_config(&store))
+        .is_ok_and(|saved| {
+            let automatic = saved
+                .provider_config_for(identity)
+                .and_then(|entry| entry.model_policy)
+                .is_some_and(|policy| policy != ModelPolicy::Pinned);
+            automatic
+                && resolve_preference(&saved, identity, &preference(&saved, identity))
+                    .is_ok_and(|now| now == model)
+        });
+    crate::route_preferences::persist_provider_selection(
+        Some(path),
+        identity,
+        (!follows).then_some(model),
+    )
+    .map(|_| follows)
 }
 
 fn persist_choice(
@@ -476,6 +565,115 @@ mod tests {
                 .model
                 .is_none()
         );
+    }
+
+    fn list_deepseek(base: &str, ids: &[&str]) {
+        use codewhale_config::catalog as cat;
+        crate::provider_catalog_live::record_success(cat::ProviderCatalogDelta {
+            provider: "deepseek".into(),
+            base_url_fingerprint: cat::base_url_fingerprint(base),
+            fetched_at: cat::now_unix(),
+            offerings: ids
+                .iter()
+                .map(|id| cat::CatalogOffering {
+                    provider: "deepseek".into(),
+                    wire_model_id: (*id).into(),
+                    endpoint_key: "chat".into(),
+                    ..Default::default()
+                })
+                .collect(),
+        });
+    }
+
+    #[test]
+    fn recommended_and_followed_models_stay_inside_the_provider_listing() {
+        let _home = SealedHome::new();
+        let _live = crate::provider_lake::lock_live_snapshot();
+        crate::provider_catalog_live::reset_cache_for_test();
+        let base = "http://127.0.0.1:9/ds";
+        let config = codewhale_runtime::config::parse_config_base(&format!(
+            "provider = 'deepseek'\n[providers.deepseek]\nbase_url = '{base}'\nmodel_policy = 'recommended'\n"
+        ))
+        .unwrap();
+        let identity = config.active_provider_identity().unwrap();
+        let now = |choice: &ModelPreference| resolve_preference(&config, &identity, choice);
+        let default = now(&ModelPreference::Recommended).unwrap();
+        let family = family_for(&default);
+        assert_eq!(family, "deepseek-flash");
+        let base = config.base_url_for_route(&identity);
+        list_deepseek(&base, &["deepseek-v9.1-pro", &default]);
+        assert_eq!(now(&ModelPreference::Recommended).unwrap(), default);
+        list_deepseek(
+            &base,
+            &[
+                "deepseek-v4-flash",
+                "deepseek-v9.1-flash",
+                "deepseek-v4-pro",
+                "deepseek-v9.1-pro",
+            ],
+        );
+        assert_eq!(
+            now(&ModelPreference::Recommended).unwrap(),
+            "deepseek-v9.1-flash"
+        );
+        assert_eq!(try_launch_model(&config).unwrap(), "deepseek-v9.1-flash");
+        assert_eq!(
+            now(&ModelPreference::LatestFamily("deepseek-pro".into())).unwrap(),
+            "deepseek-v9.1-pro"
+        );
+        let pin = ModelPreference::Pinned("deepseek-v4-pro".into());
+        assert_eq!(now(&pin).unwrap(), "deepseek-v4-pro");
+        let unset = |model: &str| {
+            codewhale_runtime::config::parse_config_base(&format!(
+                "provider = 'deepseek'\n[providers.deepseek]\nbase_url = 'http://127.0.0.1:9/ds'\n{model}"
+            ))
+            .unwrap()
+        };
+        assert_eq!(launch_model(&unset("")), "deepseek-v9.1-flash");
+        assert_eq!(try_launch_model(&unset("")).unwrap(), "deepseek-v9.1-flash");
+        assert_eq!(
+            launch_model(&unset("model = 'deepseek-v4-pro'")),
+            "deepseek-v4-pro"
+        );
+        list_deepseek(&base, &["vendor/deepseek-v9.9-flash", "deepseek-v9.1-pro"]);
+        assert_eq!(now(&ModelPreference::Recommended).unwrap(), default);
+        list_deepseek(&base, &["deepseek-v9.1-pro"]);
+        assert_eq!(now(&ModelPreference::Recommended).unwrap(), default);
+        crate::provider_catalog_live::reset_cache_for_test();
+    }
+
+    #[test]
+    fn remembering_a_route_keeps_a_recommendation_unless_another_model_was_chosen() {
+        let home = SealedHome::new();
+        let path = home.codewhale_home().join("config.toml");
+        std::fs::write(
+            &path,
+            "provider = 'openai'\n[providers.deepseek]\nmodel_policy = 'recommended'\n",
+        )
+        .unwrap();
+        let read = || {
+            codewhale_runtime::config::parse_config_base(&std::fs::read_to_string(&path).unwrap())
+                .unwrap()
+        };
+        let identity = read()
+            .builtin_provider_identity(ProviderKind::Deepseek)
+            .unwrap();
+        let live = resolve_preference(&read(), &identity, &ModelPreference::Recommended).unwrap();
+        assert!(persist_live_route(&path, &identity, &live).unwrap());
+        assert_eq!(read().active_provider_identity().unwrap(), identity);
+        assert_eq!(preference(&read(), &identity), ModelPreference::Recommended);
+        assert!(!persist_live_route(&path, &identity, "deepseek-v4-pro").unwrap());
+        let pin = ModelPreference::Pinned("deepseek-v4-pro".into());
+        assert_eq!(preference(&read(), &identity), pin);
+        assert!(!persist_live_route(&path, &identity, "deepseek-v4-pro").unwrap());
+        assert_eq!(preference(&read(), &identity), pin);
+    }
+
+    #[test]
+    fn a_release_date_in_an_id_does_not_outrank_a_newer_version() {
+        assert!(version("claude-sonnet-4-6") > version("claude-sonnet-4-20250514"));
+        assert!(version("claude-sonnet-4-6") > version("claude-sonnet-4-5-20250929"));
+        assert!(version("gpt-6.3-astra") > version("gpt-6.2-astra"));
     }
 
     #[test]
