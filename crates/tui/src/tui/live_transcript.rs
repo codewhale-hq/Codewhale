@@ -10,7 +10,7 @@
 //!   yanked back down.
 //! - Scroll back to bottom (End / G / paging past the tail outside search) — `sticky` flips
 //!   to `true` again; auto-tail resumes.
-//! - Esc / `q` outside search — close, returning to the normal view. The engine never
+//! - Esc outside search / `q` outside query entry — close, returning to the normal view. The engine never
 //!   pauses while the overlay is open; new chunks accumulate in the cells
 //!   exactly as they would on the normal screen.
 //!
@@ -52,6 +52,7 @@ struct Hit {
     last: usize,
     left: u16,
     right: u16,
+    end_byte: u32,
 }
 
 impl Hit {
@@ -61,7 +62,7 @@ impl Hit {
             let left = if row == self.first {
                 self.left
             } else {
-                flat.joins[row].0
+                flat.search_body(row).1
             };
             let right = if row == self.last {
                 self.right
@@ -115,9 +116,10 @@ impl TranscriptFind {
     fn edit(&mut self, key: KeyCode) {
         match key {
             KeyCode::Backspace => {
-                if let Some((pos, _)) = self.query.grapheme_indices(true).next_back() {
-                    self.query.truncate(pos);
-                }
+                let Some((pos, _)) = self.query.grapheme_indices(true).next_back() else {
+                    return;
+                };
+                self.query.truncate(pos);
             }
             KeyCode::Char(ch)
                 if !ch.is_control() && self.query.len() + ch.len_utf8() <= MAX_QUERY_BYTES =>
@@ -154,8 +156,8 @@ impl TranscriptFind {
     }
 
     fn scan(&mut self, flat: &FlattenedTranscript) {
-        let query = self.query.trim();
-        if self.scanned == flat.lines.len() || query.is_empty() {
+        let query = self.query.as_str();
+        if self.scanned == flat.lines.len() || query.trim().is_empty() {
             return;
         }
         if self.pattern.is_none() {
@@ -170,52 +172,65 @@ impl TranscriptFind {
         let mut text = String::new();
         let mut starts = Vec::new();
         let mut first = self.scanned;
+        let mut resume = 0;
+        let mut needed = query.chars().count().saturating_sub(1);
+        while first > 0 && needed > 0 && flat.joins[first - 1].1 != CopyLineSeparator::Newline {
+            first -= 1;
+            if let Some(hit) = self.hits.last().filter(|hit| hit.last == first) {
+                resume = hit.end_byte as usize;
+                break;
+            }
+            needed = needed.saturating_sub(flat.search_body(first).0.chars().count());
+        }
         #[cfg(test)]
         {
             self.rows_examined += flat.lines.len() - first;
         }
         for row in first..flat.lines.len() {
-            let (prefix, after) = flat.joins[row];
-            starts.push(text.len());
-            let source = codewhale_tui_kit::ui_text::line_to_plain(&flat.lines[row]);
-            let mut body = source.trim_end();
-            let mut skip = usize::from(prefix);
-            while skip > 0
-                && let Some(g) = body.graphemes(true).next()
-            {
-                let Some(rest) =
-                    skip.checked_sub(codewhale_tui_kit::ui_text::text_visible_width(g))
-                else {
-                    break;
-                };
-                body = &body[g.len()..];
-                skip = rest;
-            }
-            text.push_str(body);
+            let (body, prefix) = flat.search_body(row);
+            starts.push((text.len(), prefix));
+            text.push_str(&body);
+            let after = flat.joins[row].1;
             if after != CopyLineSeparator::Newline {
                 text.push_str(after.as_str());
                 continue;
             }
-            for found in pattern.find_iter(&text) {
+            let mut cursor = (usize::MAX, 0, 0);
+            let mut column = |i: usize, byte: usize| {
+                if cursor.0 != i {
+                    cursor = (i, starts[i].0, usize::from(starts[i].1));
+                }
+                let segment = &text[cursor.1..byte];
+                cursor.2 += if segment
+                    .as_bytes()
+                    .iter()
+                    .all(|c| *c == b' ' || c.is_ascii_graphic())
+                {
+                    segment.len()
+                } else {
+                    codewhale_tui_kit::ui_text::text_visible_width(segment)
+                };
+                cursor.1 = byte;
+                u16::try_from(cursor.2).unwrap_or(u16::MAX)
+            };
+            for found in pattern.find_iter(&text[resume..]) {
+                let start = resume + found.start();
+                let stop = resume + found.end();
                 let begin = starts
-                    .partition_point(|&start| start <= found.start())
+                    .partition_point(|&(byte, _)| byte <= start)
                     .saturating_sub(1);
                 let end = starts
-                    .partition_point(|&start| start < found.end())
+                    .partition_point(|&(byte, _)| byte < stop)
                     .saturating_sub(1);
-                let column = |i: usize, byte: usize| {
-                    let offset = UnicodeWidthStr::width(&text[starts[i]..byte]);
-                    flat.joins[first + i]
-                        .0
-                        .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX))
-                };
                 self.hits.push(Hit {
                     first: first + begin,
                     last: first + end,
-                    left: column(begin, found.start()),
-                    right: column(end, found.end()),
+                    left: column(begin, start),
+                    right: column(end, stop),
+                    end_byte: u32::try_from(stop - starts[end].0).unwrap_or_default(),
                 });
             }
+            resume = 0;
             first = row + 1;
             text.clear();
             starts.clear();
@@ -230,7 +245,9 @@ impl TranscriptFind {
         height: usize,
     ) -> Option<Hit> {
         self.scan(flat);
-        self.current = self.current.filter(|&i| i < self.hits.len());
+        self.current = self
+            .current
+            .and_then(|i| self.hits.len().checked_sub(1).map(|last| i.min(last)));
         if std::mem::take(&mut self.seek) {
             if self.hits.is_empty() {
                 scroll.set(self.origin);
@@ -302,6 +319,32 @@ struct FlattenedTranscript {
     line_links: Vec<Vec<codewhale_tui_kit::osc8::LineLink>>,
     highlighted_range: Option<(usize, usize)>,
     joins: Vec<(u16, CopyLineSeparator)>,
+}
+
+impl FlattenedTranscript {
+    fn search_body(&self, row: usize) -> (String, u16) {
+        let mut text = codewhale_tui_kit::ui_text::line_to_plain(&self.lines[row]);
+        text.truncate(text.trim_end().len());
+        let prefix = self.joins[row].0;
+        let mut remaining = usize::from(prefix);
+        let mut bytes = 0;
+        for g in text.graphemes(true) {
+            if remaining == 0 {
+                break;
+            }
+            let Some(rest) =
+                remaining.checked_sub(codewhale_tui_kit::ui_text::text_visible_width(g))
+            else {
+                break;
+            };
+            remaining = rest;
+            bytes += g.len();
+        }
+        if bytes > 0 {
+            text.drain(..bytes);
+        }
+        (text, prefix - u16::try_from(remaining).unwrap_or(prefix))
+    }
 }
 
 pub struct LiveTranscriptOverlay {
@@ -620,6 +663,7 @@ impl LiveTranscriptOverlay {
             .as_ref()
             .is_some_and(|prev| prev.key.width != width);
         let highlighted_cell_idx = self.resolve_highlighted_cell_idx();
+        let mut previous_tail = None;
 
         let (
             mut cell_keys,
@@ -667,6 +711,16 @@ impl LiveTranscriptOverlay {
                 } else {
                     prev.cell_line_offsets[prefix]
                 };
+                if self
+                    .find
+                    .as_ref()
+                    .is_some_and(|find| find.borrow().scanned > keep_lines)
+                {
+                    previous_tail = Some((
+                        prev.flat.lines.split_off(keep_lines),
+                        prev.flat.joins.split_off(keep_lines),
+                    ));
+                }
                 prev.flat.lines.truncate(keep_lines);
                 prev.flat.line_links.truncate(keep_lines);
                 prev.flat.joins.truncate(keep_lines);
@@ -698,11 +752,7 @@ impl LiveTranscriptOverlay {
             ),
         };
 
-        if let Some(find) = &self.find {
-            let mut state = find.borrow_mut();
-            state.invalidate_from(out.len());
-            state.seek |= reflow && state.current.is_some();
-        }
+        let stable_rows = out.len();
         let mut cache = self.cache.borrow_mut();
         cache.ensure_capacity(self.snapshots.len().saturating_mul(2));
         for (cell_idx, snap) in self.snapshots.iter().enumerate().skip(prefix_len) {
@@ -730,42 +780,14 @@ impl LiveTranscriptOverlay {
                 None => {
                     let rendered = snap
                         .cell
-                        .lines_with_copy_metadata(width, self.options)
+                        .live_transcript_lines(width, self.options)
                         .into_iter()
-                        .map(|rendered| {
-                            let mut prefix =
-                                u16::try_from(rendered.copy_prefix_width).unwrap_or(u16::MAX);
-                            let mut after = rendered.copy_separator_after;
-                            if matches!(
-                                snap.cell,
-                                HistoryCell::User { .. } | HistoryCell::Answer { .. }
-                            ) {
-                                let rail = codewhale_tui_kit::glyphs::USER.width() + 1;
-                                prefix = u16::try_from(rail).unwrap_or(u16::MAX);
-                                if let Some(body) = rendered
-                                    .line
-                                    .spans
-                                    .iter()
-                                    .rev()
-                                    .find(|span| !span.content.trim().is_empty())
-                                {
-                                    if body.content.ends_with(char::is_whitespace) {
-                                        after = CopyLineSeparator::Space;
-                                    } else if UnicodeWidthStr::width(body.content.as_ref())
-                                        + rail
-                                        + 1
-                                        >= usize::from(self.options.prose_width(width))
-                                    {
-                                        after = CopyLineSeparator::None;
-                                    }
-                                }
-                            }
-                            CachedTranscriptLine {
-                                line: rendered.line,
-                                links: rendered.links,
-                                copy_prefix_width: prefix,
-                                copy_separator_after: after,
-                            }
+                        .map(|rendered| CachedTranscriptLine {
+                            line: rendered.line,
+                            links: rendered.links,
+                            copy_prefix_width: u16::try_from(rendered.copy_prefix_width)
+                                .unwrap_or(u16::MAX),
+                            copy_separator_after: rendered.copy_separator_after,
                         })
                         .collect::<Vec<_>>();
                     let split_lines = split(&rendered);
@@ -790,6 +812,18 @@ impl LiveTranscriptOverlay {
                 out.extend(lines);
                 out_links.extend(line_links);
             }
+        }
+        if let Some(find) = &self.find {
+            let common = previous_tail.map_or(0, |(old_lines, old_joins)| {
+                let old = old_lines.iter().zip(&old_joins);
+                let updated = out[stable_rows..].iter().zip(&joins[stable_rows..]);
+                old.zip(updated)
+                    .take_while(|(before, after)| before == after)
+                    .count()
+            });
+            let mut state = find.borrow_mut();
+            state.invalidate_from(stable_rows + common);
+            state.seek |= reflow && state.current.is_some();
         }
         FlatCache {
             key,
@@ -818,7 +852,13 @@ impl LiveTranscriptOverlay {
             if key.code == KeyCode::Esc
                 || (key.code == KeyCode::Enter && state.query.trim().is_empty())
             {
-                self.scroll.set(state.origin);
+                self.scroll.set(if state.was_sticky {
+                    self.last_total_lines
+                        .get()
+                        .saturating_sub(self.last_visible_height.get())
+                } else {
+                    state.origin
+                });
                 self.sticky_to_bottom.set(state.was_sticky);
                 self.find = None;
                 return true;
@@ -1138,16 +1178,18 @@ impl ModalView for LiveTranscriptOverlay {
         if !state.editing {
             return false;
         }
-        let input: String = text.chars().take(MAX_QUERY_BYTES).collect();
-        let plain = input
-            .trim_end_matches(['\r', '\n'])
-            .replace("\r\n", "\n")
-            .replace(char::is_control, " ");
-        for ch in plain.chars() {
-            if state.query.len() + ch.len_utf8() > MAX_QUERY_BYTES {
+        for g in text.trim_end_matches(['\r', '\n']).graphemes(true) {
+            let plain = if g.chars().any(char::is_control) {
+                " "
+            } else {
+                g
+            };
+            if state.query.len() + plain.len() > MAX_QUERY_BYTES {
                 break;
             }
-            state.edit(KeyCode::Char(ch));
+            for ch in plain.chars() {
+                state.edit(KeyCode::Char(ch));
+            }
         }
         true
     }

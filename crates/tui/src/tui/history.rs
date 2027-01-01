@@ -697,6 +697,23 @@ impl HistoryCell {
         (lines, fold_action)
     }
 
+    pub(super) fn live_transcript_lines(
+        &self,
+        width: u16,
+        options: TranscriptRenderOptions,
+    ) -> Vec<RenderedTranscriptLine> {
+        match self {
+            Self::User { content } | Self::Answer { content } => {
+                message::prompt_for_live_transcript(
+                    content,
+                    options.prose_width(width),
+                    options.newest_user_turn,
+                )
+            }
+            _ => self.lines_with_copy_metadata(width, options),
+        }
+    }
+
     pub(crate) fn lines_with_copy_metadata(
         &self,
         width: u16,
@@ -824,6 +841,7 @@ impl HistoryCell {
                 user_body_style(),
                 content,
                 width,
+                None,
             ),
             HistoryCell::Answer { content } => render_plain_message(
                 USER_GLYPH,
@@ -831,6 +849,7 @@ impl HistoryCell {
                 user_body_style(),
                 content,
                 width,
+                None,
             ),
             HistoryCell::Assistant { content, .. } => render_message(
                 ANSWER_MARK,
