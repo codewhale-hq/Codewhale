@@ -3337,6 +3337,10 @@ mod owner_origin_tests {
             limited,
             std::collections::HashSet::from(["alpha".to_string()])
         );
+        assert_eq!(
+            pool.permitted_server_names_for_allowed_tools(Some(&["MCP_ALP*".into()])),
+            Some(limited)
+        );
         let none_mcp = pool
             .permitted_server_names_for_allowed_tools(Some(&["read".into()]))
             .unwrap();

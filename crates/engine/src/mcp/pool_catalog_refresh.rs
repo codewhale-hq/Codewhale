@@ -16,6 +16,7 @@ pub(super) struct PendingCatalogRefresh {
 
 pub(super) struct RefreshedCatalog {
     tools: Vec<McpTool>,
+    prepared_input_schemas: Vec<serde_json::Value>,
     resources: Vec<McpResource>,
     resource_templates: Vec<McpResourceTemplate>,
     prompts: Vec<McpPrompt>,
@@ -27,6 +28,9 @@ impl PendingCatalogRefresh {
     pub(super) async fn run(mut self) -> (PendingCatalogRefreshMeta, Result<RefreshedCatalog>) {
         let discovery = self.leased.connection.discover_all().await;
         let outcome = discovery.map(|()| RefreshedCatalog {
+            prepared_input_schemas: std::mem::take(
+                &mut self.leased.connection.prepared_input_schemas,
+            ),
             tools: std::mem::take(&mut self.leased.connection.tools),
             resources: std::mem::take(&mut self.leased.connection.resources),
             resource_templates: std::mem::take(&mut self.leased.connection.resource_templates),
@@ -153,6 +157,7 @@ impl McpPool {
             serde_json::to_value(&refreshed.skills)?,
         );
         conn.tools = refreshed.tools;
+        conn.prepared_input_schemas = refreshed.prepared_input_schemas;
         conn.resources = refreshed.resources;
         conn.resource_templates = refreshed.resource_templates;
         conn.prompts = refreshed.prompts;
