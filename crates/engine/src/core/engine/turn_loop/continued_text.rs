@@ -18,12 +18,16 @@ impl ContinuedText {
             .count();
         let mut prior = String::new();
         for message in &history[history.len() - interrupted..] {
+            let start = prior.len();
             for block in &message.content {
-                if let ContentBlock::Text { text, .. } = block {
-                    prior.push_str(text);
-                } else {
-                    return Self::default();
+                match block {
+                    ContentBlock::Thinking { .. } if prior.len() == start => {}
+                    ContentBlock::Text { text, .. } => prior.push_str(text),
+                    _ => return Self::default(),
                 }
+            }
+            if prior.len() == start {
+                return Self::default();
             }
         }
         Self {
@@ -121,6 +125,27 @@ mod tests {
         assert_eq!(content.finish_block(), Some((3, "fir".into())));
         assert_eq!(content.finish_block(), None);
         assert_eq!(content.visible(4, "first".into()).as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn continued_text_matches_only_visible_text_after_leading_reasoning() {
+        let mut first = Message::interrupted_assistant("deep");
+        first.content.insert(0, ContentBlock::thinking("first"));
+        let mut second = Message::interrupted_assistant(" sea");
+        second.content.insert(0, ContentBlock::thinking("second"));
+        let history = [first.into(), second.into()];
+        let mut content = ContinuedText::new(&history, 2);
+        assert_eq!(content.visible(1, "deep ".into()), None);
+        assert_eq!(
+            content.visible(1, "sea life".into()).as_deref(),
+            Some(" life")
+        );
+        assert_eq!(content.suffix("deep sea life"), " life");
+        let mut divergent = ContinuedText::new(&history, 2);
+        assert_eq!(
+            divergent.visible(1, "deep end".into()).as_deref(),
+            Some("deep end")
+        );
     }
 
     #[test]

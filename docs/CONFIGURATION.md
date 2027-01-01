@@ -3769,6 +3769,9 @@ hidden reasoning. This option is off by default. Output-limit retries carry the
 nudge immediately and share the same `max_reprompts` allowance. Set
 `max_reprompts = 0` to disable both reasoning-only and output-limit recovery;
 transport and empty-stop recovery have their own existing limits.
+An empty or reasoning-only reply does not restore spent partial-output,
+unknown-outcome or server-error retries. An accepted answer or tool call
+starts a fresh allowance for the next model step.
 
 This applies to ordinary interactive, exec and Runtime API engines and Fleet
 workers. Workers use the captured parent configuration. RLM keeps its separate
