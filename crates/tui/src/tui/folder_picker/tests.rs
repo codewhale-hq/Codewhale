@@ -157,7 +157,7 @@ fn small_terminals_keep_the_list() {
 
 fn with_history() -> (TempDir, FolderPickerView, PathBuf) {
     let (root, view) = fixture();
-    let notes = root.path().join("home/notes");
+    let notes = root.path().join("home").join("notes");
     let sessions = root.path().join("home/.codex/sessions/2026/12/31");
     std::fs::create_dir_all(&sessions).unwrap();
     let line = serde_json::json!({

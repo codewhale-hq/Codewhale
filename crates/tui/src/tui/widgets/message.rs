@@ -72,8 +72,11 @@ pub(super) fn submit(app: &App, area: Rect) -> Option<Rect> {
 
 pub(crate) fn permission_room(app: &App, area: Rect) -> Option<Rect> {
     let foot = chrome::foot(app, area)?;
-    let right = active_composer_submit_rect(app, area)
-        .map_or(foot.right(), |rect| rect.x.saturating_sub(1).max(foot.x));
+    let right = active_composer_submit_rect(app, area).map_or(foot.right(), |rect| {
+        // The icon-only button already includes a leading space.
+        let gap = u16::from(rect.width > SEND_KEY);
+        rect.x.saturating_sub(gap).max(foot.x)
+    });
     let room = right - foot.x;
     (room >= 8 || room == foot.width).then(|| Rect::new(foot.x, foot.y, room, 1))
 }
@@ -197,7 +200,7 @@ impl ComposerWidget<'_> {
         let muted = theme.fg(codewhale_ratatui::Role::Muted);
         let mode = chrome::permission_words(app);
         let after = permission_room(app, area).map_or(foot.x, |room| {
-            let words = codewhale_tui_kit::ui_text::semantic_truncate(&mode, room.width.into());
+            let words = chrome::fit_permission_words(&mode, room.width.into());
             buf.set_string(room.x, room.y, &words, muted);
             room.x + words.width() as u16
         });

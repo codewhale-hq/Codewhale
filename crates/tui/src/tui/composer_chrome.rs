@@ -107,12 +107,24 @@ pub(super) fn permission_words(app: &App) -> std::borrow::Cow<'static, str> {
     }
 }
 
+/// Keep the permission label intact at the exact boundary. Retain an
+/// ellipsis whenever the user needs to open the chip to see the scope.
+pub(super) fn fit_permission_words(mode: &str, max_width: usize) -> String {
+    if let Some((label, _)) = mode.split_once(" · ")
+        && label.width() + 1 == max_width
+    {
+        return format!("{label}…");
+    }
+    codewhale_tui_kit::ui_text::semantic_truncate(mode, max_width)
+}
+
 pub(super) fn permission_rect(app: &App, area: Rect) -> Option<Rect> {
     let mut rect = super::widgets::composer_permission_room(app, area)?;
     if app.cloud_thread.is_some() {
         return None;
     }
-    rect.width = rect.width.min(permission_words(app).width() as u16);
+    let words = fit_permission_words(&permission_words(app), rect.width.into());
+    rect.width = rect.width.min(words.width() as u16);
     Some(rect)
 }
 

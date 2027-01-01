@@ -277,9 +277,11 @@ pub(crate) fn comparison_checkout(
     let path = workspace.join(&relative);
     codewhale_util::files::reject_linked_path(workspace, &path)?;
     anyhow::ensure!(!path.try_exists()?, "A checkout already exists here");
+    // Git runs at the reviewed root. Keep its argument relative so the
+    // Windows verbatim prefix from canonicalize never becomes a Git path.
     let output = Git::review_command(workspace)?
         .args(["worktree", "add", "--detach", "--"])
-        .arg(&path)
+        .arg(&relative)
         .arg(base)
         .output()?;
     anyhow::ensure!(output.status.success(), "Could not create worktree {name}");
@@ -322,7 +324,7 @@ pub(crate) fn rollback_comparison_checkout(
     );
     let output = Git::review_command(workspace)?
         .args(["worktree", "remove", "--"])
-        .arg(&path)
+        .arg(relative)
         .output()?;
     anyhow::ensure!(output.status.success(), "Could not remove worktree");
     git_status::force_refresh(workspace);
