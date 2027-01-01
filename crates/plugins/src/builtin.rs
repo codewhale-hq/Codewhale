@@ -139,7 +139,7 @@ fn materialize() -> io::Result<Option<PathBuf>> {
     materialize_at_home(&home)
 }
 
-pub fn materialize_at_home(home: &Path) -> io::Result<Option<PathBuf>> {
+fn canonical_home(home: &Path) -> io::Result<Option<PathBuf>> {
     let home = match home.canonicalize() {
         Ok(home) => home,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -153,6 +153,13 @@ pub fn materialize_at_home(home: &Path) -> io::Result<Option<PathBuf>> {
         }
         Ok(_) => {}
     }
+    Ok(Some(home))
+}
+
+pub fn materialize_at_home(home: &Path) -> io::Result<Option<PathBuf>> {
+    let Some(home) = canonical_home(home)? else {
+        return Ok(None);
+    };
     let root = home.join(BUILTIN_DIR_NAME);
     reject_symlink(&root)?;
     match fs::create_dir(&root) {
@@ -210,7 +217,7 @@ fn mark_snapshot_used(snapshot: &Path) {
 pub(super) fn existing_dirs() -> Vec<PathBuf> {
     let Some(home) = codewhale_config::codewhale_home()
         .ok()
-        .and_then(|path| path.canonicalize().ok())
+        .and_then(|path| canonical_home(&path).ok().flatten())
     else {
         return Vec::new();
     };

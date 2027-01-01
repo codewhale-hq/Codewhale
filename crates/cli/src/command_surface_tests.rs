@@ -220,15 +220,31 @@ fn every_shell_completes_the_whole_command_tree() {
     }
 
     for path in tree.keys().filter(|path| path.len() > 1) {
-        let parent = path[..path.len() - 1].join("__subcmd__").replace('-', "__");
+        let parent = path[..path.len() - 1].join("__subcmd__");
         let name = path.last().expect("command name");
+        let children = block(&zsh, &format!("_{parent}_commands() {{"), "\n}");
         assert!(
-            zsh.contains(&format!("_{parent}_commands()")) && zsh.contains(&format!("'{name}:")),
+            children.contains(&format!("'{name}:")),
             "zsh lacks {path:?}"
         );
     }
 
-    for script in [&bash, &zsh, &fish, &powershell, &elvish] {
+    for (script, binding) in [
+        (
+            &bash,
+            "complete -F _codewhale -o bashdefault -o default codew",
+        ),
+        (&zsh, "compdef _codewhale codew"),
+        (&fish, "complete -c codew -w codewhale"),
+        (
+            &powershell,
+            "Register-ArgumentCompleter -Native -CommandName 'codewhale','codew' -ScriptBlock {",
+        ),
+        (
+            &elvish,
+            "set edit:completion:arg-completer[codew] = $edit:completion:arg-completer[codewhale]",
+        ),
+    ] {
         for hidden in [
             "workflow-tool",
             "lane-log-proxy",
@@ -237,7 +253,10 @@ fn every_shell_completes_the_whole_command_tree() {
         ] {
             assert!(!script.contains(hidden), "completions offer `{hidden}`");
         }
-        assert!(script.contains("codew "), "codew is not completed");
+        assert!(
+            script.lines().any(|line| line.trim() == binding),
+            "missing {binding}"
+        );
     }
 }
 
