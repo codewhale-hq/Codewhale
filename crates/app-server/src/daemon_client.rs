@@ -135,6 +135,26 @@ mod platform {
         endpoint: PathBuf,
         owner: Option<PathBuf>,
         selected: Option<PathBuf>,
+        generation: String,
+    }
+
+    impl OwnerConfigMismatch {
+        pub(crate) async fn still_current(&self) -> bool {
+            let Ok(Some(publication)) = read_publication(Some(self.endpoint.clone())).await else {
+                return false;
+            };
+            let receipt = &publication.receipt;
+            if receipt.lease_generation != self.generation || receipt.config_path != self.owner {
+                return false;
+            }
+            let Ok(start) = crate::daemon_socket::capture_process_start(receipt.pid).await else {
+                return false;
+            };
+            start == receipt.process_start
+                && owner_work(move || publication.is_current())
+                    .await
+                    .unwrap_or(false)
+        }
     }
 
     fn config_label(path: &Option<PathBuf>) -> String {
@@ -385,6 +405,7 @@ mod platform {
             endpoint: receipt.socket_path.clone(),
             owner: receipt.config_path.clone(),
             selected: selected.clone(),
+            generation: receipt.lease_generation.clone(),
         })
     }
 

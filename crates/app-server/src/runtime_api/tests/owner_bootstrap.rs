@@ -585,6 +585,38 @@ async fn owner_with_another_config_is_named_and_refused() -> Result<()> {
     let detail = format!("{error:#}");
     assert!(detail.contains(&rig.config_path.display().to_string()));
     assert!(detail.contains(&selected_config.display().to_string()));
+    let mismatch = error.downcast_ref::<OwnerConfigMismatch>().unwrap();
+    assert!(mismatch.still_current().await);
+    let mut replacement = owner;
+    replacement.lease_generation = uuid::Uuid::new_v4().to_string();
+    PrivateDirectory::admit(rig.socket.parent().unwrap())?.write_owned_file(
+        "daemon.sock.owner.json",
+        &serde_json::to_vec(&replacement)?,
+        true,
+    )?;
+    assert!(!mismatch.still_current().await);
+    manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn reused_pid_does_not_identify_a_foreign_config_as_the_current_owner() -> Result<()> {
+    let _env = lock_test_env();
+    let rig = Rig::new()?;
+    let manager = rig.manager(None, None)?;
+    let mut owner = rig.receipt(&manager).await?;
+    owner.process_start.push('0');
+    rig.publish(&owner)?;
+    let error = admit_runtime_host(
+        Some(rig.root.join("other.toml")),
+        Some(rig.other_endpoint()),
+        rig.store.clone(),
+        vec![rig.socket.clone()],
+    )
+    .await
+    .err()
+    .context("a stale publication does not identify the lock holder")?;
+    assert!(error.is::<NoReachableOwner>(), "{error:#}");
     manager.shutdown_and_wait().await?;
     Ok(())
 }

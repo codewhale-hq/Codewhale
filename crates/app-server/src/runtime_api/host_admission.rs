@@ -124,14 +124,17 @@ async fn admit(
     let mut mismatch: Option<OwnerConfigMismatch> = None;
     loop {
         if Instant::now() >= deadline {
-            return Err(match mismatch {
-                Some(mismatch) => mismatch.into(),
-                None => NoReachableOwner {
-                    store: selected_store,
-                }
-                .into(),
-            });
+            if let Some(mismatch) = mismatch
+                && mismatch.still_current().await
+            {
+                return Err(mismatch.into());
+            }
+            return Err(NoReachableOwner {
+                store: selected_store,
+            }
+            .into());
         }
+        mismatch = None;
         let probe = match crate::daemon_client::probe_owner_for_host_startup(
             config_path.clone(),
             selected_socket.clone(),
