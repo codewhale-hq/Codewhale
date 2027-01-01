@@ -234,7 +234,7 @@ owner = "crates/engine/src/tools/codemode.rs"
 [[feature]]
 id = "context-pruning"
 name = "Context pruning"
-summary = "prune_context can offload older root messages. Cache reuse stops at the first change. Disable it in [tools.overrides]."
+summary = "Context warnings omit live percentages in model requests. Use prune_context to offload older root messages."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.5"
