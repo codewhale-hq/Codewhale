@@ -404,6 +404,11 @@ The review commands accept an exact mission ID or a unique prefix such as
 provided, a selected mission takes precedence. Otherwise these reports
 require a single mission. Bare `status` keeps the workspace summary.
 `changes`, `checks` and mission `status` accept `--task <id>` and `--details`.
+Use `--page 2` to continue through the lists. Each page shows up to 100
+changed files and, with `--details`, 16 writable paths and 32 tools per task.
+Each list reports the total and the number outside this page. JSON includes
+the next page for each list. A null total means the record is unavailable,
+while zero means the recorded list was empty.
 The CLI accepts `--json` on those reports, `resources` and `watch`.
 Use `codewhale fleet watch --once --json` for one snapshot. A continuous
 watch prints one JSON object per changed snapshot. Reopening a preview

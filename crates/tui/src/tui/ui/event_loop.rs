@@ -7932,27 +7932,7 @@ pub(crate) async fn run_event_loop(
                 | KeyCode::Char('G')
                     if key.modifiers == KeyModifiers::CONTROL =>
                 {
-                    // #440: park the current draft to the persistent stash and
-                    // clear the composer. Ctrl+G is the terminal-safe alias for
-                    // hosts such as Cursor/VS Code that reserve Ctrl+S for Save.
-                    // Empty composers are a no-op so a stray shortcut cannot
-                    // pollute the file. Surface a toast so the user sees the
-                    // confirmation (no-op feels broken otherwise).
-                    if !app.input.is_empty() {
-                        crate::composer_stash::push_stash(&app.input);
-                        if app.queued_draft.is_some() {
-                            // Stash the edited text while preserving the
-                            // original queued follow-up in its queue slot.
-                            let _ = app.cancel_queued_draft_edit();
-                        } else {
-                            app.clear_input_recoverable();
-                        }
-                        app.push_status_toast(
-                            "Draft stashed — `/stash pop` to restore",
-                            StatusToastLevel::Info,
-                            Some(3_000),
-                        );
-                    }
+                    crate::composer_stash::stash_input(app).await;
                 }
                 KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     // #379: context-sensitive Ctrl+Y.

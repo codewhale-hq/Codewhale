@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Check provider and model support in Fleet. Follow each worker’s progress and see which ones still need attention."
+summary = "Check model support, verify up to 32 files per worker and see which workers still need attention."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -490,7 +490,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Compare replies from one-off agents in separate worktrees or track tasks and mentions for a saved Fleet."
+summary = "Compare replies from separate worktrees, page through task evidence and track mentions for a saved Fleet."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
@@ -545,7 +545,7 @@ owner = "crates/engine/src/tools/goal.rs"
 [[feature]]
 id = "thread-scheduled-turns"
 name = "Reminders into the same thread"
-summary = "Schedule a reminder in this thread with send_later or /v1/triggers. Use /automation settle to resolve stalled runs."
+summary = "Schedule with send_later. Page through /v1/triggers. Use /automation settle if a blocking run lost its runtime."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -839,7 +839,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "Paired clients can check Fleet assignments, verify plugins and read notification settings for the selected profile."
+summary = "Page through sessions and triggers, check Fleet assignments and routes, and read profile notification settings."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -974,7 +974,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 languages cover setup, goals, models, projects, Fleet role saves, session storage and recovery notices."
+summary = "All 15 languages cover setup, goals, models, Fleet, session storage, unsaved drafts and recovery notices."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"

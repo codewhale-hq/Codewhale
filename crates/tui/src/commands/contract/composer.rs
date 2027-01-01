@@ -69,21 +69,38 @@ impl CommandComposerContext for ComposerAdapter<'_> {
     }
 
     fn parked_drafts(&self) -> Vec<ParkedDraft> {
-        composer_stash::load_stash()
+        self.try_parked_drafts().unwrap_or_default()
+    }
+
+    fn restore_parked(&mut self) -> Option<(String, usize)> {
+        self.try_restore_parked().ok().flatten()
+    }
+
+    fn try_parked_drafts(&self) -> Result<Vec<ParkedDraft>, String> {
+        let entries = composer_stash::load_stash().map_err(|err| err.to_string())?;
+        Ok(entries
             .into_iter()
             .map(|entry| ParkedDraft {
                 timestamp: entry.ts,
                 text: entry.text,
             })
-            .collect()
+            .collect())
     }
 
-    fn restore_parked(&mut self) -> Option<(String, usize)> {
-        let entry = composer_stash::pop_stash()?;
+    fn try_restore_parked(&mut self) -> Result<Option<(String, usize)>, String> {
+        let aside = composer_stash::set_damaged_aside().map_err(|err| err.to_string())?;
+        if let Some(aside) = aside {
+            composer_stash::report_damaged(&mut self.host.app.borrow_mut(), &aside);
+        }
+        let Some((entry, remaining)) =
+            composer_stash::pop_stash().map_err(|err| err.to_string())?
+        else {
+            return Ok(None);
+        };
         let mut app = self.host.app.borrow_mut();
         app.input = entry.text.clone();
-        app.cursor_position = app.input.len();
-        Some((entry.text, composer_stash::load_stash().len()))
+        app.move_cursor_end();
+        Ok(Some((entry.text, remaining)))
     }
 
     fn clear_parked(&mut self) -> Result<usize, String> {

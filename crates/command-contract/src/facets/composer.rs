@@ -16,5 +16,11 @@ pub trait CommandComposerContext {
     fn clear_queued(&mut self) -> bool;
     fn parked_drafts(&self) -> Vec<ParkedDraft>;
     fn restore_parked(&mut self) -> Option<(String, usize)>;
+    fn try_parked_drafts(&self) -> Result<Vec<ParkedDraft>, String> {
+        Ok(self.parked_drafts())
+    }
+    fn try_restore_parked(&mut self) -> Result<Option<(String, usize)>, String> {
+        Ok(self.restore_parked())
+    }
     fn clear_parked(&mut self) -> Result<usize, String>;
 }

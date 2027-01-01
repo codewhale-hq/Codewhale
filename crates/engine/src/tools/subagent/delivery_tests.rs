@@ -176,6 +176,62 @@ fn declared_deliverables_exclude_git_metadata_by_the_shared_rule() {
 }
 
 #[test]
+fn declared_deliverables_bound_distinct_files_after_validation() {
+    let parse = |paths: Vec<String>| {
+        parse_spawn_request(&json!({"type":"implement","prompt":"report","deliverables":paths}))
+    };
+    let mut paths = vec!["x.md".to_owned(); 17];
+    paths.extend(["./x.md".to_owned(), "a/./b.md".into(), "a/b.md".into()]);
+    let request = parse(paths.clone()).unwrap();
+    assert_eq!(request.exact_files, ["x.md", "a/b.md"]);
+    paths.push("a/../x.md".into());
+    assert!(parse(paths).is_err());
+    for count in [16, 17, 32, 33] {
+        let paths: Vec<_> = (0..count).map(|i| format!("report-{i}.md")).collect();
+        let result = parse(paths.clone());
+        if count > 32 {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.unwrap().exact_files, paths);
+        }
+    }
+}
+
+#[test]
+fn declared_deliverables_verify_every_file_across_byte_bounded_pages() {
+    let tmp = tempdir().unwrap();
+    repository(tmp.path());
+    let names: Vec<_> = (0..17)
+        .map(|i| format!("{}-{i}.md", "a".repeat(160)))
+        .collect();
+    let refs: Vec<_> = names.iter().map(String::as_str).collect();
+    let (mut manager, id) = worker(tmp.path(), true, &refs, &["."]);
+    for name in &names[..16] {
+        fs::write(tmp.path().join(name), "ok").unwrap();
+    }
+    let verification = complete(&mut manager, &id, "Report ready.");
+    assert_eq!(verification.deliverables.len(), 17);
+    assert_eq!(verification.deliverables[16].status, "missing");
+    let mut offset = 0;
+    let mut rows = Vec::new();
+    loop {
+        let page =
+            lifecycle::bounded_detail(json!({"verification": verification}), json!({}), offset, 17);
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 8192);
+        let detail = &page["verification"];
+        assert_eq!(detail["deliverables_total"], 17);
+        rows.extend(detail["deliverables"].as_array().unwrap().iter().cloned());
+        let Some(next) = detail["deliverables_next_offset"].as_u64() else {
+            break;
+        };
+        assert!(next as usize > offset && (next as usize) < 17);
+        offset = next as usize;
+    }
+    assert_ne!(offset, 0);
+    assert_eq!(json!(rows), json!(verification.deliverables));
+}
+
+#[test]
 fn declared_deliverables_narrow_default_scope_and_reject_invalid_input() {
     let request = parse_spawn_request(&json!({
         "type": "implement", "prompt": "write outputs", "deliverables": ["tmp/a/report.md", "tmp/b/report.md"]
@@ -200,7 +256,7 @@ fn declared_deliverables_narrow_default_scope_and_reject_invalid_input() {
     }
     assert!(
         parse_spawn_request(
-            &json!({"type":"implement", "prompt":"report", "deliverables": vec!["x.md"; 17]})
+            &json!({"type":"implement", "prompt":"report", "deliverables": vec!["x.md"; 129]})
         )
         .is_err()
     );

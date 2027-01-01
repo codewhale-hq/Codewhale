@@ -13,7 +13,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(super) const MAX_DELIVERABLES: usize = 16;
+pub(super) const MAX_DELIVERABLE_ENTRIES: usize = 128;
+const MAX_DELIVERABLES: usize = 32;
 const MAX_BASELINE_PATHS: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -497,9 +498,9 @@ pub(super) fn declared_paths(
     paths: &[String],
     legacy: Option<&str>,
 ) -> Result<Vec<String>, String> {
-    if paths.len() > MAX_DELIVERABLES {
+    if paths.len() > MAX_DELIVERABLE_ENTRIES {
         return Err(format!(
-            "deliverables accepts at most {MAX_DELIVERABLES} paths"
+            "deliverables accepts at most {MAX_DELIVERABLE_ENTRIES} entries, remove duplicates or split the request"
         ));
     }
     let mut paths = paths.to_vec();
@@ -523,6 +524,11 @@ pub(super) fn declared_paths(
         if !normalized.contains(&path) {
             normalized.push(path);
         }
+    }
+    if normalized.len() > MAX_DELIVERABLES {
+        return Err(format!(
+            "deliverables accepts at most {MAX_DELIVERABLES} distinct files, split the work into smaller assignments"
+        ));
     }
     Ok(normalized)
 }

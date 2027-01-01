@@ -249,8 +249,9 @@ mod tests {
         };
         let parse = |value| handler(CommandContexts::empty(), Some(value));
         assert_eq!(
-            parse("changes fleet-0123 --task layout --details").action,
+            parse("changes fleet-0123 --task layout --details --page 2").action,
             Some(FleetAction::Review(FleetReview {
+                page: std::num::NonZeroUsize::new(2),
                 run_id: Some("fleet-0123".into()),
                 task: Some("layout".into()),
                 details: true,
@@ -260,6 +261,7 @@ mod tests {
         assert_eq!(
             parse("select --run calculator").action,
             Some(FleetAction::Review(FleetReview {
+                page: None,
                 run_id: Some("calculator".into()),
                 kind: FleetReviewKind::Select,
                 task: None,
@@ -274,6 +276,7 @@ mod tests {
             assert_eq!(
                 parse(verb).action,
                 Some(FleetAction::Review(FleetReview {
+                    page: None,
                     kind,
                     run_id: None,
                     task: None,
@@ -308,6 +311,9 @@ mod tests {
         );
         for invalid in [
             "status --task",
+            "status --page 0",
+            "checks --page 1 --page 2",
+            "watch --page 2",
             "select",
             "changes --run a --run b",
             "checks --task x --task y",
