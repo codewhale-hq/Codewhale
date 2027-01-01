@@ -499,6 +499,12 @@ pub enum CommandNotificationEvent {
     ModelNotify,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandQuietHours {
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+
 /// One validated notification edit, mirroring `NotificationConfigUpdate`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandNotificationUpdate {
@@ -506,6 +512,7 @@ pub enum CommandNotificationUpdate {
     ThresholdSecs(u64),
     IncludeSummary(bool),
     Quiet(bool),
+    QuietHours(Option<CommandQuietHours>),
     Sound(Option<CommandCompletionSound>),
     Condition(CommandNotificationCondition),
     CompletionSound(CommandCompletionSound),

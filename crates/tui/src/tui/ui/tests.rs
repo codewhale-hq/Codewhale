@@ -31134,6 +31134,47 @@ fn top_child_owner(app: &mut App) -> Option<String> {
 }
 
 #[tokio::test]
+async fn quiet_hours_keep_the_approval_card_and_waiting_notice() {
+    let _guard = crate::test_support::lock_test_env();
+    let mut app = ask_posture_app();
+    app.is_loading = true;
+    let mut config: Config = Config::default();
+    config.notifications = Some(codewhale_config::notifications::NotificationsConfig {
+        quiet_hours: codewhale_config::notifications::QuietHours::parse("00:00-23:59").unwrap(),
+        ..Default::default()
+    });
+    let mut mock = mock_engine_handle();
+    handle_approval_required_event(
+        &mut app,
+        &mock.handle,
+        &config,
+        ApprovalRequiredEvent {
+            id: "quiet-approval".into(),
+            tool_name: "exec_shell".into(),
+            description: "run the tests".into(),
+            input: serde_json::json!({"command": "cargo test"}),
+            approval_key: "key-quiet".into(),
+            approval_grouping_key: "shell:exec_shell:cargo test".into(),
+            intent_summary: None,
+            approval_force_prompt: false,
+        },
+    )
+    .await;
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::Approval));
+    let headline = notifications::approval_needed_payload(app.ui_locale, "exec_shell")
+        .headline()
+        .to_string();
+    assert!(app.status_toasts.iter().any(|toast| toast.text == headline));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), mock.recv_approval_event())
+            .await
+            .is_err(),
+        "quiet hours must not answer the approval"
+    );
+    app.refresh_notification_settings(&Config::default());
+}
+
+#[tokio::test]
 async fn idle_parent_receives_child_approval_card() {
     let mut app = ask_posture_app();
     app.is_loading = false;
@@ -32826,6 +32867,7 @@ fn notification_settings_tui_always_keeps_configured_method_no_threshold() {
                 codewhale_config::notifications::SubagentCompletionNotification::default(),
             event_sound: codewhale_config::notifications::EventSoundConfig::default(),
             quiet: false,
+            quiet_hours: None,
             events: codewhale_config::notifications::NotificationEventsConfig::default(),
             sound: None,
             condition: None,
@@ -32874,6 +32916,7 @@ fn notification_settings_no_tui_override_uses_notifications_block() {
                 codewhale_config::notifications::SubagentCompletionNotification::default(),
             event_sound: codewhale_config::notifications::EventSoundConfig::default(),
             quiet: false,
+            quiet_hours: None,
             events: codewhale_config::notifications::NotificationEventsConfig::default(),
             sound: None,
             condition: None,

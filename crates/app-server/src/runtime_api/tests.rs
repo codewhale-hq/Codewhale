@@ -22460,7 +22460,8 @@ keep = "untouched"
     let reload = || client.post(format!("http://{addr}/v1/config/reload"));
     assert_eq!(reload().send().await?.status(), StatusCode::OK);
     let before = get_config(&client, &addr).await;
-    assert_eq!(before["notifications"].as_object().unwrap().len(), 19);
+    assert_eq!(before["notifications"].as_object().unwrap().len(), 20);
+    assert_eq!(before["notifications"]["quiet_hours"], "off");
     assert_eq!(before["notifications"]["quiet"], "false");
     for persist in [false, true] {
         for (key, value) in [

@@ -10715,6 +10715,9 @@ base_url = "https://api.xiaomimimo.com/v1"
                     codewhale_config::notifications::NotificationSetting::SoundFile => {
                         vec!["call with spaces.wav".to_string()]
                     }
+                    codewhale_config::notifications::NotificationSetting::QuietHours => {
+                        vec!["22:00-07:00".to_string(), "off".to_string()]
+                    }
                     codewhale_config::notifications::NotificationSetting::EventSoundEvents => {
                         vec![r#"["input-needed", "model-notify"]"#.to_string()]
                     }

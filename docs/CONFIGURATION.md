@@ -3465,6 +3465,7 @@ deferred follow-up.
   once no agent, workflow or durable task is still running; a running shell
   (a dev server, a watcher) never holds it back. `always` sends one per item.
 - `notifications.quiet`: boolean, default `false`.
+- `notifications.quiet_hours`: `"HH:MM-HH:MM"` in local time, or `"off"` (default).
 - `notifications.events`: six boolean categories, all enabled by default; see below.
 - `notifications.completion_sound`: legacy completion cue, default `off`, with the
   same values as `sound`. Used only when `sound` is absent.
@@ -3804,6 +3805,8 @@ codewhale config unset notifications.quiet
 /config notifications sound whale --save
 /config notifications condition unfocused --save
 /config notifications quiet true
+/config notifications quiet_hours 22:00-07:00 --save
+/config notifications quiet_hours off --save
 /config notifications status
 ```
 
@@ -3822,6 +3825,7 @@ threshold_secs = 30
 include_summary = false
 sound = "whale"        # optional; sound is opt-in, not enabled by default
 quiet = false
+quiet_hours = "off"    # or a local-time window such as "22:00-07:00"
 
 [notifications.events]
 turn-complete = true
@@ -3846,6 +3850,16 @@ transport bell. With `sound = "off"`, that transport is silent. `osc9`, `kitty`
 and `ghostty` use their terminal notification protocols; tmux passthrough is
 preserved. Terminal/OS notification preferences still govern display, attribution
 and any sound the host itself adds.
+
+`quiet_hours` mutes the same notifications and sounds during a daily window in
+this computer's local time. The start minute is included and the end minute is
+not. A start later than the end, such as `"22:00-07:00"`, runs overnight. Equal
+or malformed times are rejected. Each notification checks the clock when it
+would be sent, so a window opens and closes without a restart. Notifications
+muted during the window are not replayed afterwards.
+`/config notifications status` says whether the window is active now. Approval
+and input prompts, waiting markers in the window title, and task results stay
+in the app, and approval decisions are unchanged.
 
 By default the terminal must stay unfocused for two seconds. `condition =
 "always"` allows foreground notifications and bypasses the duration threshold;

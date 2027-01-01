@@ -1094,6 +1094,17 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         ),
     ),
     def(
+        "notifications.quiet_hours",
+        SettingKind::String,
+        "off",
+        ui(
+            TAB_WORK,
+            "workflow",
+            "ConfigLabelNotificationQuietHours",
+            "ConfigHintNotificationQuietHours",
+        ),
+    ),
+    def(
         "notifications.sound",
         SettingKind::Enum(NOTIFICATION_SOUNDS),
         "legacy",

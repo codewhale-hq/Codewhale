@@ -11,7 +11,7 @@ use crate::tui::app::AppAction;
 use codewhale_command_contract::config::{
     CommandCapabilityState, CommandCompactionConfig, CommandCompletionSound,
     CommandNotificationCondition, CommandNotificationEvent, CommandNotificationMethod,
-    CommandNotificationUpdate, CommandSearchProvider, CommandSubagentCompletion,
+    CommandNotificationUpdate, CommandQuietHours, CommandSearchProvider, CommandSubagentCompletion,
     CommandSubagentRuntimeConfig,
 };
 use codewhale_command_contract::outcome::ConfigAction;
@@ -20,7 +20,7 @@ use codewhale_config::AppMode;
 use codewhale_config::ProviderId;
 use codewhale_config::notifications::{
     CompletionSound, NotificationCondition, NotificationConfigUpdate, NotificationEvent,
-    NotificationMethod, SubagentCompletionNotification,
+    NotificationMethod, QuietHours, SubagentCompletionNotification,
 };
 use codewhale_config::route::CapabilityState;
 use codewhale_engine::compaction::CompactionConfig;
@@ -410,6 +410,12 @@ fn to_notification_update(update: CommandNotificationUpdate) -> NotificationConf
             NotificationConfigUpdate::IncludeSummary(value)
         }
         CommandNotificationUpdate::Quiet(value) => NotificationConfigUpdate::Quiet(value),
+        CommandNotificationUpdate::QuietHours(hours) => {
+            NotificationConfigUpdate::QuietHours(hours.map(|hours| QuietHours {
+                start_minute: hours.start_minute,
+                end_minute: hours.end_minute,
+            }))
+        }
         CommandNotificationUpdate::Sound(sound) => {
             NotificationConfigUpdate::Sound(sound.map(to_completion_sound))
         }
@@ -453,6 +459,12 @@ fn from_notification_update(update: NotificationConfigUpdate) -> CommandNotifica
             CommandNotificationUpdate::IncludeSummary(value)
         }
         NotificationConfigUpdate::Quiet(value) => CommandNotificationUpdate::Quiet(value),
+        NotificationConfigUpdate::QuietHours(hours) => {
+            CommandNotificationUpdate::QuietHours(hours.map(|hours| CommandQuietHours {
+                start_minute: hours.start_minute,
+                end_minute: hours.end_minute,
+            }))
+        }
         NotificationConfigUpdate::Sound(sound) => {
             CommandNotificationUpdate::Sound(sound.map(from_completion_sound))
         }

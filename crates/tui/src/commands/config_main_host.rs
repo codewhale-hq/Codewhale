@@ -8,7 +8,7 @@ use codewhale_config::AppMode;
 use codewhale_config::ProviderKind;
 use codewhale_config::descriptors::defaults::DEFAULT_XIAOMI_MIMO_BASE_URL;
 use codewhale_config::notifications::{
-    NotificationConfigUpdate, NotificationSetting, NotificationsConfig,
+    NotificationConfigUpdate, NotificationSetting, NotificationsConfig, QuietHours,
 };
 use codewhale_engine::reasoning_preference::ReasoningEffort;
 use codewhale_execpolicy::ApprovalMode;
@@ -999,11 +999,12 @@ fn notifications_summary(config: &Config) -> String {
 
 fn notifications_summary_value(notifications: &NotificationsConfig) -> String {
     format!(
-        "method={} threshold={}s sound={} quiet={}",
+        "method={} threshold={}s sound={} quiet={} quiet_hours={}",
         notifications.method.as_str(),
         notifications.threshold_secs,
         notifications.display(NotificationSetting::Sound),
-        notifications.quiet
+        notifications.quiet,
+        notifications.display(NotificationSetting::QuietHours)
     )
 }
 
@@ -1111,6 +1112,24 @@ fn set_auto_review_reviewer_model(app: &mut App, value: &str, persist: bool) -> 
     )
 }
 
+fn quiet_hours_state(hours: QuietHours, local_time: chrono::NaiveTime) -> ConfigMessage {
+    let key = if hours.contains(local_time) {
+        "config_notification_quiet_hours_active"
+    } else {
+        "config_notification_quiet_hours_scheduled"
+    };
+    ConfigMessage::keyed_with(
+        key,
+        vec![
+            (
+                "start".to_string(),
+                ConfigMessage::literal(hours.start_label()),
+            ),
+            ("end".to_string(), ConfigMessage::literal(hours.end_label())),
+        ],
+    )
+}
+
 pub(crate) fn show_notifications_status(app: &App) -> ConfigReply {
     let mut lines = vec!["[notifications]".to_string()];
     lines.extend(NotificationSetting::ALL.into_iter().map(|setting| {
@@ -1120,10 +1139,13 @@ pub(crate) fn show_notifications_status(app: &App) -> ConfigReply {
             app.notification_settings.display(setting)
         )
     }));
-    ConfigReply::message(ConfigMessage::concat(vec![
-        ConfigMessage::literal(format!("{}\n", lines.join("\n"))),
-        ConfigMessage::keyed("config_notifications_set_hint"),
-    ]))
+    let mut message = vec![ConfigMessage::literal(format!("{}\n", lines.join("\n")))];
+    if let Some(hours) = app.notification_settings.quiet_hours {
+        message.push(quiet_hours_state(hours, chrono::Local::now().time()));
+        message.push(ConfigMessage::literal("\n"));
+    }
+    message.push(ConfigMessage::keyed("config_notifications_set_hint"));
+    ConfigReply::message(ConfigMessage::concat(message))
 }
 
 pub(crate) fn show_notifications_setting(app: &App, key: &str) -> ConfigReply {
@@ -4888,7 +4910,7 @@ completion_sound = "off"
         );
         assert!(
             msg.contains(
-                "notifications | method=osc9 threshold=45s sound=legacy quiet=true | runtime+persisted"
+                "notifications | method=osc9 threshold=45s sound=legacy quiet=true quiet_hours=off | runtime+persisted"
             ),
             "{msg}"
         );
@@ -5198,6 +5220,45 @@ api_key = "tvly-autodetected"
     }
 
     #[test]
+    fn quiet_hours_status_names_the_window_and_whether_it_is_active() {
+        let hours = QuietHours::parse("22:00-07:00").unwrap().unwrap();
+        let params = || {
+            vec![
+                ("start".to_string(), ConfigMessage::literal("22:00")),
+                ("end".to_string(), ConfigMessage::literal("07:00")),
+            ]
+        };
+        for (hour, key) in [
+            (23, "config_notification_quiet_hours_active"),
+            (6, "config_notification_quiet_hours_active"),
+            (7, "config_notification_quiet_hours_scheduled"),
+        ] {
+            assert_eq!(
+                quiet_hours_state(hours, chrono::NaiveTime::from_hms_opt(hour, 0, 0).unwrap()),
+                ConfigMessage::keyed_with(key, params())
+            );
+        }
+
+        let mut app = create_test_app();
+        app.ui_locale = codewhale_localization::Locale::En;
+        app.notification_settings.quiet_hours = Some(hours);
+        let status = config_command(&mut app, Some("notifications status"))
+            .message
+            .unwrap();
+        assert!(status.contains("quiet_hours = 22:00-07:00"), "{status}");
+        assert!(
+            status.contains("Quiet hours (22:00-07:00, local time)"),
+            "{status}"
+        );
+        app.notification_settings.quiet_hours = None;
+        let status = config_command(&mut app, Some("notifications status"))
+            .message
+            .unwrap();
+        assert!(status.contains("quiet_hours = off"), "{status}");
+        assert!(!status.contains("Quiet hours ("), "{status}");
+    }
+
+    #[test]
     fn session_only_notification_commands_emit_composable_field_deltas() {
         let temp_root = tempfile::tempdir().expect("isolated config dir");
         let _guard = EnvGuard::new(temp_root.path());
@@ -5215,7 +5276,11 @@ api_key = "tvly-autodetected"
             ..NotificationsConfig::default()
         };
 
-        for command in ["notifications method osc9", "notifications quiet true"] {
+        for command in [
+            "notifications method osc9",
+            "notifications quiet true",
+            "notifications quiet_hours 22:00-07:00",
+        ] {
             let result = config_command(&mut app, Some(command));
             assert!(!result.is_error, "{:?}", result.message);
             let Some(AppAction::UpdateNotification { update }) = result.action else {
@@ -5226,6 +5291,7 @@ api_key = "tvly-autodetected"
 
         assert_eq!(live.method, NotificationMethod::Osc9);
         assert!(live.quiet);
+        assert_eq!(live.quiet_hours, QuietHours::parse("22:00-07:00").unwrap());
         assert_eq!(live.threshold_secs, 12);
     }
 
