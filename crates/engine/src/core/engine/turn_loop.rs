@@ -129,6 +129,7 @@ mod mcp_catalog;
 mod model_step;
 mod preparation;
 mod tool_batch;
+mod tool_replay;
 
 type ExecutionRecord = Option<Box<codewhale_protocol::ToolExecutionRecord>>;
 
@@ -1982,7 +1983,13 @@ impl Engine {
                 }
             };
             let response = match self
-                .run_model_step(turn, &mut progress, &client, prepared)
+                .run_model_step(
+                    turn,
+                    &mut progress,
+                    &client,
+                    prepared,
+                    &tool_policy.registry,
+                )
                 .await
             {
                 PhaseResult::Ready(value) => value,
