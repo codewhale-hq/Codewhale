@@ -296,12 +296,20 @@ pub fn sanitize_field(text: &str) -> String {
             .replace('\r', "\n"),
     );
     let structured = redact_structured(&stripped);
+    let structured = if structured.contains(['{', '[']) {
+        structured
+            .lines()
+            .map(redact_structured_line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        structured
+    };
     let redacted = redact_credentials(&structured);
     codewhale_sanitize::sanitize::sanitize_text(&redacted)
         .lines()
         .map(|line| {
-            let line = redact_structured_line(line.trim());
-            let redacted = redact_absolute_paths(&line);
+            let redacted = redact_absolute_paths(line.trim());
             // Collapse whitespace runs so a bounded field cannot be
             // padded out with invisible filler.
             redacted.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -641,7 +649,8 @@ fn redact_structured_line(text: &str) -> String {
     for re in res {
         out = re.replace_all(&out, HIDDEN_DETAILS).into_owned();
     }
-    if out.starts_with('{') && out.ends_with('}') && out.contains('"') {
+    let trimmed = out.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') && trimmed.contains('"') {
         return HIDDEN_DETAILS.to_string();
     }
     out
