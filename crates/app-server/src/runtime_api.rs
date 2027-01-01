@@ -154,6 +154,7 @@ mod remote_control;
 mod remote_pairings;
 pub(crate) mod review;
 mod roles;
+mod search_discovery;
 mod secrets;
 mod snapshot_restore;
 mod state;
@@ -13628,15 +13629,8 @@ struct GuiConfigResponse {
     sandbox_mode: String,
     strict_tool_mode: bool,
     memory_enabled: bool,
-    saved_search_provider: Option<String>,
-    search_setup_catalog: Vec<codewhale_runtime::config::SearchSetupEntry>,
-    search_provider: String,
-    /// How `search_provider` was chosen: `default` / `config` /
-    /// `env override` / `tavily key`. Runtime-only — never persisted.
-    search_provider_source: String,
-    search_third_party: String,
-    search_third_party_source: String,
-    search_providers: Vec<codewhale_runtime::config::SearchProviderOption>,
+    #[serde(flatten)]
+    search: search_discovery::SearchDiscovery,
     prompt_suggestion: bool,
     /// Effective device settings, using the same leaf vocabulary as CLI/TUI.
     notifications: std::collections::BTreeMap<String, String>,
@@ -13747,8 +13741,15 @@ struct ReloadConfigResponse {
 async fn get_config(
     State(state): State<RuntimeApiState>,
 ) -> Result<Json<GuiConfigResponse>, ApiError> {
-    let config = state.config.read();
-    let settings = codewhale_runtime::settings::Settings::load_persisted().unwrap_or_default();
+    codewhale_runtime::runtime_control::owner_work(move || Ok(config_snapshot(&state)))
+        .await
+        .map_err(|_| ApiError::internal("Could not read the configuration snapshot"))?
+}
+
+fn config_snapshot(state: &RuntimeApiState) -> Result<Json<GuiConfigResponse>, ApiError> {
+    let config = state.config.read().clone();
+    let settings =
+        codewhale_runtime::settings::Settings::load_persisted_read_only().unwrap_or_default();
     let mcp_config_path = config.mcp_config_path().display().to_string();
 
     let resolved_model = runtime_request_model(&config, None);
@@ -13786,9 +13787,6 @@ async fn get_config(
         .map_err(ApiError::bad_request)?;
     let default_model = deepseek_config.default_model();
     let base_url = config.active_route_base_url().to_string();
-    let search_third_party =
-        config.live_search_third_party_resolution(state.config_path.as_deref());
-    let search_provider = config.live_search_provider_resolution(state.config_path.as_deref());
 
     Ok(Json(GuiConfigResponse {
         model,
@@ -13832,19 +13830,7 @@ async fn get_config(
             .unwrap_or_else(|| "workspace-write".to_string()),
         strict_tool_mode: config.strict_tool_mode.unwrap_or(false),
         memory_enabled: config.memory_enabled(),
-        saved_search_provider: codewhale_runtime::config_persistence::config_toml_path(
-            state.config_path.as_deref(),
-        )
-        .ok()
-        .and_then(|path| codewhale_runtime::config::read_persisted_search_choice(&path).ok())
-        .and_then(|choice| choice.provider)
-        .map(|provider| provider.as_str().to_string()),
-        search_setup_catalog: config.search_setup_catalog(),
-        search_provider: search_provider.provider.as_str().to_string(),
-        search_provider_source: search_provider.source.as_str().to_string(),
-        search_third_party: search_third_party.value.as_str().to_string(),
-        search_third_party_source: search_third_party.source.as_str().to_string(),
-        search_providers: config.search_provider_options(),
+        search: search_discovery::SearchDiscovery::read(&config, state.config_path.as_deref()),
         prompt_suggestion: config.prompt_suggestion_enabled(),
         notifications: codewhale_config::notifications::NotificationSetting::ALL
             .into_iter()

@@ -1,10 +1,11 @@
 use super::WebSearchPresentation;
+use codewhale_engine::tools::web::contract::MAX_SEARCH_RESULTS;
 use serde_json::Value;
 
-fn route(id: Option<&str>) -> &'static str {
+fn route(id: &str) -> &'static str {
     match id {
-        Some("duckduckgo_images") => "DuckDuckGo Images",
-        Some("deepseek_search") => "DeepSeek Search API",
+        "duckduckgo_images" => "DuckDuckGo Images",
+        "deepseek_search" => "DeepSeek Search API",
         _ => "Image search",
     }
 }
@@ -44,11 +45,10 @@ pub(super) fn project(
         return;
     }
     presentation.images = true;
-    let provider = route(
-        recovery
-            .and_then(|r| r["provider"].as_str())
-            .or_else(|| rows.first()?.get("source")?.as_str()),
-    );
+    let mut providers = Vec::new();
+    if let Some(id) = recovery.and_then(|r| r["provider"].as_str()) {
+        providers.push(route(id));
+    }
     let mut failed = 0;
     let mut unsent = 0;
     let mut completed = 0;
@@ -58,6 +58,12 @@ pub(super) fn project(
         .and_then(|r| r.get("failure"))
         .filter(|v| v.is_object());
     for row in rows {
+        if let Some(id) = row["source"].as_str() {
+            let label = route(id);
+            if !providers.contains(&label) {
+                providers.push(label);
+            }
+        }
         if let Some(reason) = row.get("failure").filter(|f| f.is_object()) {
             failure.get_or_insert(reason);
         }
@@ -66,9 +72,17 @@ pub(super) fn project(
             Some("unsent") => unsent += 1,
             _ => completed += 1,
         }
+        if row["status"] == "completed"
+            && row["failure"].is_null()
+            && row.get("results").is_none()
+            && let Some(count) = row["count"].as_u64().and_then(|n| usize::try_from(n).ok())
+            && count <= usize::from(MAX_SEARCH_RESULTS)
+        {
+            refs = refs.saturating_add(count);
+        }
         for item in row["results"].as_array().into_iter().flatten() {
             if item["ref_id"].as_str().is_some_and(|s| !s.is_empty()) {
-                refs += 1;
+                refs = refs.saturating_add(1);
             }
             if domains.len() < 3
                 && let Some(raw) = item["url"]
@@ -85,16 +99,23 @@ pub(super) fn project(
     }
     let incomplete = failed + unsent > 0 || recovery.is_some() || failure.is_some();
     presentation.image_failed = incomplete;
-    let mut source = provider.to_owned();
+    let mut source = if providers.is_empty() {
+        "Image search".to_owned()
+    } else {
+        providers.join(" + ")
+    };
     if !domains.is_empty() {
         source.push_str(" · ");
         source.push_str(&domains.join(", "));
     }
-    if let Some(text) = presentation.source.take() {
+    if let Some(text) = presentation.source.take()
+        && !text.contains("://")
+        && !text.contains(['?', '#', '@'])
+    {
         source.push_str(&format!(" · pages via {text}"));
     }
     presentation.source = Some(source);
-    presentation.ref_count += refs;
+    presentation.ref_count = presentation.ref_count.saturating_add(refs);
     let count = format!(
         "{completed} completed · {failed} failed · {unsent} unsent · {refs} image citations"
     );
@@ -137,6 +158,99 @@ mod tests {
     use crate::tui::history::{HistoryCell, ToolCell, ToolStatus, TurnWorkCell};
     use codewhale_localization::Locale;
     use serde_json::json;
+
+    #[test]
+    fn recovered_batch_shows_both_providers_and_saved_citations_in_both_views() {
+        let content = json!({
+            "image_query":[
+                {"source":"duckduckgo_images","status":"completed","count":1,
+                 "results":[{"ref_id":"img_1","url":"https://shop.example/a?key=private"}]},
+                {"source":"deepseek_search","status":"completed","count":8,"failure":null},
+                {"source":"deepseek_search","status":"completed","count":2,"failure":null}
+            ],
+            "image_recovery_attempt":{"full_result_artifact":"private/path.json"}
+        })
+        .to_string();
+        let cell = restored_tool_cell(
+            "web.run",
+            &json!({"image_query":[{"q":"blue shirt"},{"q":"red shirt"},{"q":"white shirt"}]}),
+            Some(RestoredToolResult {
+                execution: None,
+                content: &content,
+                is_error: Some(false),
+            }),
+            std::path::Path::new("."),
+            Locale::En,
+        );
+        let HistoryCell::Tool(ToolCell::WebSearch(search)) = &cell else {
+            panic!("missing search");
+        };
+        assert_eq!(search.status, ToolStatus::Success);
+        assert_eq!(search.ref_count, 11);
+        let expanded = search
+            .lines_with_motion(120, true)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let collapsed = TurnWorkCell::alone(0, &cell, Default::default()).words();
+        for text in [expanded, collapsed] {
+            for label in [
+                "DuckDuckGo Images",
+                "DeepSeek Search API",
+                "shop.example",
+                "11 image citations",
+            ] {
+                assert_eq!(text.matches(label).count(), 1, "{text}");
+            }
+            assert!(!text.contains("private") && !text.contains("https://"));
+        }
+    }
+
+    #[test]
+    fn partial_compact_batch_keeps_provider_of_refusal_and_saved_citations() {
+        let p = web_search_presentation(
+            &json!({
+                "image_query":[
+                    {"source":"duckduckgo_images","status":"completed","count":8},
+                    {"source":"deepseek_search","status":"failed","count":0},
+                    {"source":"deepseek_search","status":"unsent","count":0}
+                ],
+                "image_recovery":{"provider":"deepseek_search","failure":{"http_status":402}},
+                "full_result_artifact":"private/path.json"
+            })
+            .to_string(),
+        );
+        assert!(p.image_failed);
+        assert_eq!(p.ref_count, 8);
+        assert_eq!(
+            p.source.as_deref(),
+            Some("DeepSeek Search API + DuckDuckGo Images")
+        );
+        let warning = p.degraded.unwrap();
+        assert!(warning.contains("HTTP 402") && warning.contains("8 image citations"));
+    }
+
+    #[test]
+    fn image_counts_ignore_invalid_rows_and_never_override_inline_evidence() {
+        let p = web_search_presentation(&json!({
+            "search_query":[{"source":"https://private.example/a","results":[{"ref_id":"web_1"}]}],
+            "image_query":[
+                {"source":"https://private.example/b","status":"completed","count":u64::MAX},
+                {"status":"completed","count":-1},
+                {"status":"completed","count":super::MAX_SEARCH_RESULTS + 1},
+                {"status":"completed","count":5,"results":[{"ref_id":"a"},{"ref_id":"b"},{"ref_id":""}]},
+                {"status":"completed","count":3,"results":[]},
+                {"status":"completed","count":3,"results":null},
+                {"status":"failed","count":9},
+                {"status":"unsent","count":9}
+            ],
+            "full_result_artifact":"private/path.json"
+        }).to_string());
+        assert_eq!(p.source.as_deref(), Some("Image search"));
+        assert_eq!(p.ref_count, 3);
+        assert!(p.degraded.unwrap().contains("2 image citations"));
+    }
 
     #[test]
     fn mixed_batch_retains_refusal_even_without_an_error_flag() {

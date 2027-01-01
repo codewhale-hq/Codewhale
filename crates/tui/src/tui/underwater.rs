@@ -3313,6 +3313,17 @@ mod launch_card_tests {
             }
             let summaries = format!("{latest}\n{previous}");
             assert!(notice.plain_text().contains(&summaries));
+            let segment = match locale {
+                Locale::ZhHans | Locale::ZhHant => "zh",
+                Locale::Es419 => "es",
+                _ => locale.tag(),
+            };
+            let link = format!("https://codewhale.net/{segment}/changelog");
+            assert!(notice.plain_text().contains(&link), "{locale:?}");
+            assert_eq!(
+                crate::whats_new::release_notes_url(locale, Some("0.10.6")),
+                format!("{link}/0.10.6"),
+            );
             let expected = compact(&notice.headline());
             app.launch.whats_new = Some(WhatsNewNotice::for_change(
                 Locale::En,

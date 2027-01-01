@@ -88,6 +88,23 @@ pub fn enter_agents(app: &mut App) -> bool {
     true
 }
 
+impl RailPanel {
+    pub(crate) fn from_alt_shortcut(key: &KeyEvent) -> Option<Self> {
+        if !key.modifiers.contains(KeyModifiers::ALT)
+            || key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            return None;
+        }
+        match key.code {
+            KeyCode::Char('!') => Some(Self::Tasks),
+            KeyCode::Char('@') => Some(Self::Agents),
+            KeyCode::Char('#') => Some(Self::Context),
+            KeyCode::Char('$' | '%') => Some(Self::Files),
+            _ => None,
+        }
+    }
+}
+
 /// Handle the work surface's focused keyboard contract. `Alt+W` enters the
 /// surface from the composer; Esc returns ownership to the composer (or clears
 /// a local stop arm / open detail first). Plain printable input always returns
@@ -121,6 +138,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Option<Option<SidebarRowActio
         return Some(None);
     }
     if app.focus() == crate::tui::shell_key_routing::Focus::TerminalPanel {
+        if crate::tui::ui::hotbar_slot_from_key(app, &key).is_some()
+            || RailPanel::from_alt_shortcut(&key).is_some()
+        {
+            return None;
+        }
         return super::terminal::handle_key(app, key).then_some(None);
     }
     if app.work_surface.focused {

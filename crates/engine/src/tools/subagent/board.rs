@@ -76,6 +76,15 @@ pub struct FleetBoardPost {
 }
 
 impl FleetBoardPost {
+    pub(super) fn mentions_member(&self, name_key: &str, agent_key: Option<&str>) -> bool {
+        let author = normalize_member_key(&self.author);
+        author != name_key
+            && Some(author.as_str()) != agent_key
+            && self.mentions.iter().any(|mention| {
+                mention == "all" || mention == name_key || Some(mention.as_str()) == agent_key
+            })
+    }
+
     pub(crate) fn is_coordinator_stall(&self) -> bool {
         self.kind == FleetBoardPostKind::Stall
             && self.author == "monitor"
@@ -164,6 +173,7 @@ pub struct FleetBoardState {
     pub last_stall_nudge: Option<(u64, String, u64)>,
     pub(crate) fleet_live: Option<Arc<AtomicBool>>,
     pub(crate) mission: u64,
+    unread_before_cursor: HashMap<String, HashSet<u64>>,
     open_runs: HashMap<String, u64>,
     settled_at: HashMap<String, u64>,
 }
@@ -180,6 +190,7 @@ impl Default for FleetBoardState {
             last_stall_nudge: None,
             fleet_live: None,
             mission: 0,
+            unread_before_cursor: HashMap::new(),
             open_runs: HashMap::new(),
             settled_at: HashMap::new(),
         }
@@ -451,8 +462,13 @@ impl FleetBoardState {
             kind,
             created_at_ms: now,
         };
-        if self.posts.len() >= MAX_BOARD_POSTS {
-            self.posts.pop_front();
+        if self.posts.len() >= MAX_BOARD_POSTS
+            && let Some(oldest) = self.posts.pop_front()
+        {
+            self.unread_before_cursor.retain(|_, missing| {
+                missing.remove(&oldest.seq);
+                !missing.is_empty()
+            });
         }
         self.posts.push_back(post.clone());
 
@@ -473,12 +489,11 @@ impl FleetBoardState {
                     workspace: String::new(),
                     state: FleetBoardMemberState::Working,
                     parked_on: None,
-                    last_read_seq: seq,
+                    last_read_seq: 0,
                     last_post_seq: seq,
                     updated_at_ms: now,
                 });
             entry.last_post_seq = seq;
-            entry.last_read_seq = entry.last_read_seq.max(seq);
             entry.updated_at_ms = now;
         }
         self.notify.notify_waiters();
@@ -490,19 +505,13 @@ impl FleetBoardState {
         author: String,
         body: String,
     ) -> FleetBoardPost {
-        let key = normalize_member_key(&author);
-        let last_read_seq = self.members.get(&key).map(|member| member.last_read_seq);
-        let post = self.push_post(
+        self.push_post(
             author,
             None,
             vec!["coordinator".to_string()],
             truncate_utf8_bytes(body.trim(), MAX_BOARD_POST_BYTES),
             FleetBoardPostKind::System,
-        );
-        if let (Some(member), Some(seq)) = (self.members.get_mut(&key), last_read_seq) {
-            member.last_read_seq = seq;
-        }
-        post
+        )
     }
 
     pub(crate) fn member_for_agent(&self, agent_id: &str) -> Option<&FleetBoardMemberCursor> {
@@ -629,6 +638,11 @@ impl FleetBoardState {
     ) -> Vec<FleetBoardPost> {
         let norm_channel = normalize_channel(channel);
         let norm_target = mentions_for.map(normalize_member_key);
+        let agent_key = norm_target
+            .as_ref()
+            .and_then(|key| self.members.get(key))
+            .and_then(|member| member.agent_id.as_deref())
+            .map(normalize_member_key);
         self.posts
             .iter()
             .filter(|post| post.seq > since)
@@ -637,19 +651,53 @@ impl FleetBoardState {
                     .as_ref()
                     .is_none_or(|ch| post.channel.as_deref() == Some(ch.as_str()))
             })
-            .filter(|post| match norm_target.as_deref() {
-                None => true,
-                Some(target) => {
-                    let author_norm = normalize_member_key(&post.author);
-                    if author_norm == target {
-                        return false;
-                    }
-                    post.mentions.iter().any(|m| m == target || m == "all")
-                }
+            .filter(|post| {
+                norm_target
+                    .as_deref()
+                    .is_none_or(|target| post.mentions_member(target, agent_key.as_deref()))
             })
             .take(limit)
             .cloned()
             .collect()
+    }
+
+    fn is_unread(&self, key: &str, seq: u64) -> bool {
+        self.members
+            .get(key)
+            .is_none_or(|member| seq > member.last_read_seq)
+            || self
+                .unread_before_cursor
+                .get(key)
+                .is_some_and(|missing| missing.contains(&seq))
+    }
+
+    pub(super) fn read_matching(
+        &mut self,
+        reader: &str,
+        since: u64,
+        channel: Option<&str>,
+        mentions_only: bool,
+        limit: usize,
+    ) -> Vec<FleetBoardPost> {
+        let posts = self.matching_posts(since, channel, mentions_only.then_some(reader), limit);
+        let key = normalize_member_key(reader);
+        if let (Some(last), Some(member)) = (posts.last(), self.members.get_mut(&key)) {
+            let missing = self.unread_before_cursor.entry(key.clone()).or_default();
+            for post in &self.posts {
+                if post.seq > member.last_read_seq && post.seq < last.seq {
+                    missing.insert(post.seq);
+                }
+            }
+            for post in &posts {
+                missing.remove(&post.seq);
+            }
+            if missing.is_empty() {
+                self.unread_before_cursor.remove(&key);
+            }
+            member.last_read_seq = member.last_read_seq.max(last.seq);
+            member.updated_at_ms = now_millis();
+        }
+        posts
     }
 
     pub fn read_for(
@@ -661,16 +709,8 @@ impl FleetBoardState {
         include_status: bool,
     ) -> Value {
         let capped_limit = limit.clamp(1, MAX_BOARD_READ_LIMIT);
-        let posts = self.matching_posts(since, channel, None, capped_limit);
+        let posts = self.read_matching(reader, since, channel, false, capped_limit);
         let head_seq = self.head_seq();
-        let reader_key = normalize_member_key(reader);
-        if !reader_key.is_empty() {
-            let read_to = posts.last().map_or(head_seq, |p| p.seq).max(since);
-            if let Some(member) = self.members.get_mut(&reader_key) {
-                member.last_read_seq = member.last_read_seq.max(read_to);
-                member.updated_at_ms = now_millis();
-            }
-        }
         let mut payload = json!({
             "action": "read_board",
             "head_seq": head_seq,
@@ -753,17 +793,15 @@ pub fn evaluate_fleet_stall(
     if now_ms.saturating_sub(latest_activity_post.created_at_ms) < STALL_GRACE_MS {
         return None;
     }
-    let latest_worker_post_seq = board
-        .posts
-        .iter()
-        .rev()
-        .find(|p| {
+    let worker_updates = || {
+        board.posts.iter().rev().filter(|p| {
             let author = normalize_member_key(&p.author);
             is_worker_member_key(&author)
                 && p.kind != FleetBoardPostKind::Stall
                 && !p.is_automatic_result()
         })
-        .map_or(0, |p| p.seq);
+    };
+    let latest_worker_post_seq = worker_updates().next().map_or(0, |p| p.seq);
     let latest_coordinator_done_seq = board
         .posts
         .iter()
@@ -789,40 +827,32 @@ pub fn evaluate_fleet_stall(
         if !is_worker_member_key(key) || member.state != FleetBoardMemberState::Waiting {
             continue;
         }
-        let has_unread_mention = board.posts.iter().any(|p| {
-            p.seq > member.last_read_seq
+        let agent_key = member.agent_id.as_deref().map(normalize_member_key);
+        if let Some(post) = board.posts.iter().find(|p| {
+            board.is_unread(key, p.seq)
                 && p.kind != FleetBoardPostKind::Stall
-                && normalize_member_key(&p.author) != *key
-                && p.mentions.iter().any(|m| m == key || m == "all")
-        });
-        if has_unread_mention {
+                && p.mentions_member(key, agent_key.as_deref())
+        }) {
             if cooldown_active(&member.name) {
                 return None;
             }
             return Some(FleetStallNudge {
                 target: member.name.clone(),
                 head_seq,
-                reason: "unread @mention while waiting".to_string(),
+                reason: format!("unread #{} — mention while waiting", post.seq),
             });
         }
     }
 
-    let coord_read_seq = board
-        .members
-        .get("coordinator")
-        .map_or(0, |m| m.last_read_seq);
-    let coord_post_seq = board
-        .members
-        .get("coordinator")
-        .map_or(0, |m| m.last_post_seq);
-    if latest_worker_post_seq > coord_read_seq && latest_worker_post_seq > coord_post_seq {
+    // Posting does not acknowledge messages skipped by a filtered read.
+    if let Some(post) = worker_updates().find(|post| board.is_unread("coordinator", post.seq)) {
         if cooldown_active("coordinator") {
             return None;
         }
         return Some(FleetStallNudge {
             target: "coordinator".to_string(),
             head_seq,
-            reason: "unread worker updates while idle".to_string(),
+            reason: format!("unread #{} — worker update while idle", post.seq),
         });
     }
     None
@@ -869,6 +899,123 @@ mod tests {
         let for_coord = board.matching_posts(0, None, Some("coordinator"), 10);
         assert_eq!(for_coord.len(), 1);
         assert_eq!(for_coord[0].seq, 2);
+    }
+
+    #[test]
+    fn filtered_reads_keep_older_id_mentions_unread_until_returned() {
+        let mut board = FleetBoardState::default();
+        board.upsert_member_state(
+            "Scout",
+            Some("Agent_42".into()),
+            None,
+            None,
+            None,
+            FleetBoardMemberState::Waiting,
+            None,
+        );
+        let first = board.append_post(
+            "coordinator".into(),
+            Some("build".into()),
+            vec![],
+            "@agent_42 check build".into(),
+            FleetBoardPostKind::Message,
+        );
+        let second = board.append_post(
+            "coordinator".into(),
+            Some("docs".into()),
+            vec![],
+            "@all read this".into(),
+            FleetBoardPostKind::Message,
+        );
+        let own = board.append_post(
+            "Scout".into(),
+            None,
+            vec![],
+            "@all update".into(),
+            FleetBoardPostKind::Message,
+        );
+        let _ = board.read_for("Scout", 0, Some("empty"), 10, false);
+        let _ = board.read_for("Scout", u64::MAX, None, 10, false);
+        assert_eq!(board.members["scout"].last_read_seq, 0);
+        assert_eq!(
+            board.read_matching("Scout", 0, Some("#docs"), true, 10),
+            [second]
+        );
+        assert_eq!(board.members["scout"].last_read_seq, 2);
+        let later = own.created_at_ms + STALL_GRACE_MS + 1;
+        let nudge = evaluate_fleet_stall(&board, false, later).unwrap();
+        assert_eq!(nudge.target, "Scout");
+        assert_eq!(nudge.head_seq, own.seq);
+        assert_eq!(nudge.reason, "unread #1 — mention while waiting");
+        assert_eq!(board.read_matching("Scout", 0, None, true, 1), [first]);
+        assert_eq!(board.members["scout"].last_read_seq, 2);
+        assert!(board.unread_before_cursor.is_empty());
+        assert!(board.matching_posts(2, None, Some("Scout"), 10).is_empty());
+        assert_eq!(
+            evaluate_fleet_stall(&board, false, later).unwrap().target,
+            "coordinator"
+        );
+    }
+
+    #[test]
+    fn partial_coordinator_reads_leave_skipped_worker_updates_until_read_or_evicted() {
+        let mut board = FleetBoardState::default();
+        board.upsert_member_state(
+            "coordinator",
+            None,
+            None,
+            None,
+            None,
+            FleetBoardMemberState::Working,
+            None,
+        );
+        for body in ["first finding", "@coordinator second finding"] {
+            board.append_post(
+                "scout".into(),
+                None,
+                vec![],
+                body.into(),
+                FleetBoardPostKind::Message,
+            );
+        }
+        board.upsert_member_state(
+            "scout",
+            None,
+            None,
+            None,
+            None,
+            FleetBoardMemberState::Done,
+            None,
+        );
+        let posts = board.read_matching("coordinator", 0, None, true, 10);
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].seq, 2);
+        let nudge = evaluate_fleet_stall(&board, false, u64::MAX).unwrap();
+        assert_eq!(nudge.target, "coordinator");
+        assert_eq!(nudge.head_seq, 2);
+        assert_eq!(nudge.reason, "unread #1 — worker update while idle");
+
+        board.append_post(
+            "coordinator".into(),
+            None,
+            vec![],
+            "unrelated scheduling note".into(),
+            FleetBoardPostKind::Message,
+        );
+        let after_post = evaluate_fleet_stall(&board, false, u64::MAX).unwrap();
+        assert_eq!(after_post.head_seq, 3);
+        assert_eq!(after_post.reason, nudge.reason);
+        for _ in 0..MAX_BOARD_POSTS {
+            board.append_post(
+                "user".into(),
+                None,
+                vec![],
+                "update".into(),
+                FleetBoardPostKind::Message,
+            );
+        }
+        assert!(board.unread_before_cursor.is_empty());
+        assert!(evaluate_fleet_stall(&board, false, u64::MAX).is_none());
     }
 
     #[test]

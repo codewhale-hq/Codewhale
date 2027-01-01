@@ -73,8 +73,11 @@ visible credit in commits, the changelog or release notes, and this contributor 
 **Issue reports and designs**
 
 - **[k00ki](https://github.com/k00ki)** — identified the MCP registry page limit and proposed applying the local server filter as each page arrives ([#8037](https://github.com/codewhale-hq/Codewhale/issues/8037)).
+- **[7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX)** — measured startup with 732 sessions and traced the slow path to repeated scans and history processing ([#8032](https://github.com/codewhale-hq/Codewhale/issues/8032)).
 - **[mariuszwsh-alt](https://github.com/mariuszwsh-alt)** — showed how a background task could time out after its thread had already finished ([#8031](https://github.com/codewhale-hq/Codewhale/issues/8031)).
 - **[IvanWng97](https://github.com/IvanWng97)** — traced mismatched hook IDs to the executor shared by Runtime API threads ([#8016](https://github.com/codewhale-hq/Codewhale/issues/8016)).
+- **[Zack-evo](https://github.com/Zack-evo)** — proposed showing session titles first and loading details for the highlighted row ([#8015](https://github.com/codewhale-hq/Codewhale/issues/8015)).
+- **[ShikiSuen](https://github.com/ShikiSuen)** — proposed keeping earlier summaries stable when folding older work into context ([#7206](https://github.com/codewhale-hq/Codewhale/issues/7206)).
 - **[7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX)** — reported the missing Command Code session header and supplied a fix in [#8023](https://github.com/codewhale-hq/Codewhale/pull/8023) ([#8019](https://github.com/codewhale-hq/Codewhale/issues/8019)).
 - **[tony-aikit](https://github.com/tony-aikit)** — reported the one-minute rounding error and supplied the fix in [#8012](https://github.com/codewhale-hq/Codewhale/pull/8012) ([#8011](https://github.com/codewhale-hq/Codewhale/issues/8011)).
 

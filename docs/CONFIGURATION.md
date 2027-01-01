@@ -1271,8 +1271,12 @@ Added and New entries count as features. Fixed, Security and Latest fixes
 count as fixes. Credits and known issues are excluded. Other sections
 count as other changes.
 
-The full changelog in `/change` is in English. The website link uses your
-interface language where available (`zh` for Chinese) and English otherwise.
+The launch summary uses bundled translations and never sends a model request.
+When you run `/change`, Codewhale shows the bundled English notes. If you use
+another interface language and have a model set up, it also asks the model
+to translate the notes unless you are offline. The website link uses the
+corresponding language route (`zh` for Chinese and `es` for Latin American
+Spanish). Some website content is available only in English.
 
 The TUI shows the notice on the startup card and moves it into the transcript
 when the card leaves (at once when the session opens from `--resume`,
@@ -2541,7 +2545,8 @@ Common settings keys:
   transcript and in anything that copies it. Save the choice with
   `/config inline_diff_external_paths true --save`.
 - `locale` (`auto`, `en`, `ja`, `zh-Hans`, `zh-Hant`, `pt-BR`, `es-419`, `vi`,
-  `ko`; default `auto`): UI chrome locale. `auto` checks `LC_ALL`,
+  `ko`, `ru`, `uk`, `ca`, `de`, `fr`, `hi`, `id`) sets the interface language.
+  The default is `auto`. `auto` checks `LC_ALL`,
   `LC_MESSAGES`, then `LANG`; unsupported locale selections resolve to English.
   Every shipped pack holds full `en.json` parity, so no string falls back
   to English. The runtime also exposes the resolved locale in the system
@@ -4273,9 +4278,11 @@ with `[search] provider = "baidu_html"` (or select keyed Baidu, Metaso,
 Volcengine, or a trusted SearXNG endpoint). Codewhale does not guess geography
 from locale or model provider.
 
-Configured API providers are attempted first. Runtime failure or an empty
-result visibly degrades through DuckDuckGo and then Bing; the structured search
-receipt records every hop. When a Han-only query falls back from DuckDuckGo
+With a provider pin, Codewhale tries that provider first unless you explicitly
+enable native search. If consent and network policy allow, many providers can
+fall back to DuckDuckGo and then Bing on failure or when no results match.
+Both Exa options, Bing, Baidu HTML and private DuckDuckGo endpoints keep the
+query on the selected service. The search receipt records each attempt. When a Han-only query falls back from DuckDuckGo
 without `provider = "baidu_html"`, the note or error suggests opting in to
 `[search] provider = "baidu_html"` or configuring a keyed search provider.
 Missing configuration and network-policy denials fail closed without sending

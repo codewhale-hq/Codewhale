@@ -435,23 +435,22 @@ modules, at base `edd913cb9bc` versus the four commits:
 | routing validation via `model_routing` or `model_inventory::probability_bp` | 7 | 0 |
 | `cost_status.rs` -> `session_manager` (production / test) | 3 / 9 | 0 / 9 |
 
-The `cost_status.rs` test module still opens `SessionManager` directly to check
-persistence; that is a test-only link.
+The `cost_status.rs` tests still open `SessionManager` directly to check
+persistence. The two references to `model_routing::decision_usage_batch` in
+`client/system_one.rs` and the 24 references to `compaction`, `runtime_handoff`
+and `session_manager` in `client/chat.rs` are also test-only.
 
 Remaining production links from these modules, still to cut before a separate
 provider crate exists:
 
 - `client.rs` -> `compaction::progress::mark` (2 sites).
-- `client/system_one.rs` -> `model_routing::decision_usage_batch` (2 sites), so
-  decision receipts keep sharing the routed-usage ledger.
 - `model_routing.rs` -> `client::CodewhaleClient` and `client::system_one`.
 - `compaction.rs` -> `runtime_handoff` (topology relocation on restore, 1 site),
   `session_manager` (2 sites) and `engine::core`.
 - `runtime_handoff.rs` -> `tools::subagent`, `tools::shell`, `compaction`, `mcp`
-  and `client` (14 production references).
-- `image_attach.rs` -> `tools::read_media` and `tools::codemode` (7 sites).
-- `client/chat.rs` tests -> `compaction`, `runtime_handoff` and `session_manager`
-  (24 test-only references).
+  and `client` (16 production references).
+- `image_attach.rs` -> `tools::read_media`, `tools::spec` and `tools::codemode`
+  (7 sites), plus `mcp::McpPool` (1 site).
 
 No build-time saving was measured for these cuts; the engine still rebuilds as
 one crate. Creating and naming the provider crate remains a later maintainer

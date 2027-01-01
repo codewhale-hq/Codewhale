@@ -1325,10 +1325,10 @@ pub async fn run_tui(
         let _ = open_setup_checkpoint_if_due(&mut app, config, options.skip_onboarding);
     }
 
-    // Load existing session if resuming.
     if let Some(ref session_id) = options.resume_session_id
         && let Ok(manager) = SessionManager::default_location()
     {
+        let manager = manager.for_resume();
         let load_result = manager.attach_session(session_id);
         codewhale_runtime::startup_trace::mark("resume_attached");
         match load_result {
@@ -2535,7 +2535,7 @@ pub(crate) async fn run_event_loop(
                 Some(VERSION_HINT_TOAST_TTL_MS),
             );
             app.add_message(HistoryCell::System {
-                content: notice.notice_block(install),
+                content: notice.notice_block(install, app.ui_locale),
             });
         }
 
@@ -7320,6 +7320,11 @@ pub(crate) async fn run_event_loop(
                 continue;
             }
 
+            if let Some(panel) = crate::tui::work_surface::RailPanel::from_alt_shortcut(&key) {
+                rail_panel_shortcut(app, panel);
+                continue;
+            }
+
             match key.code {
                 KeyCode::Enter
                     if key.modifiers == KeyModifiers::NONE
@@ -7407,40 +7412,6 @@ pub(crate) async fn run_event_loop(
                         && key_shortcuts::has_control_like_modifier(key.modifiers) =>
                 {
                     apply_alt_4_shortcut(app, key.modifiers);
-                    continue;
-                }
-                // Rail panel selection via Alt+! / Alt+@ / Alt+# / Alt+$ / Alt+%
-                // AltGr on European keyboards emits Ctrl+Alt on Windows, so
-                // exclude Ctrl to avoid swallowing AltGr-typed characters
-                // like @ (AltGr+0 on French AZERTY) and # (AltGr+3). This
-                // matches the has_ctrl_or_alt / is_altgr philosophy in
-                // key_hint.rs: treat Ctrl+Alt as AltGr, not a shortcut.
-                KeyCode::Char('!')
-                    if key.modifiers.contains(KeyModifiers::ALT)
-                        && !key.modifiers.contains(KeyModifiers::CONTROL) =>
-                {
-                    rail_panel_shortcut(app, crate::tui::work_surface::RailPanel::Tasks);
-                    continue;
-                }
-                KeyCode::Char('@')
-                    if key.modifiers.contains(KeyModifiers::ALT)
-                        && !key.modifiers.contains(KeyModifiers::CONTROL) =>
-                {
-                    rail_panel_shortcut(app, crate::tui::work_surface::RailPanel::Agents);
-                    continue;
-                }
-                KeyCode::Char('#')
-                    if key.modifiers.contains(KeyModifiers::ALT)
-                        && !key.modifiers.contains(KeyModifiers::CONTROL) =>
-                {
-                    rail_panel_shortcut(app, crate::tui::work_surface::RailPanel::Context);
-                    continue;
-                }
-                KeyCode::Char('$') | KeyCode::Char('%')
-                    if key.modifiers.contains(KeyModifiers::ALT)
-                        && !key.modifiers.contains(KeyModifiers::CONTROL) =>
-                {
-                    rail_panel_shortcut(app, crate::tui::work_surface::RailPanel::Files);
                     continue;
                 }
                 KeyCode::Char('0')

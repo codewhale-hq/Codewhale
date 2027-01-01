@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 mod list_headers;
 mod offline_queue;
+mod snapshot;
 pub use offline_queue::{OfflineQueueState, QueuedSessionMessage};
 
 /// Maximum active transcripts to retain separately for exec and interactive modes.
@@ -2795,6 +2796,7 @@ pub struct SessionManager {
     /// retention. Without this, a backlog past the cap would nest one
     /// cleanup per archived transcript instead of draining in one pass.
     retention_in_progress: AtomicBool,
+    defer_automatic_retention: bool,
 }
 
 /// One interactive editor owns a session's unsent text until its last queued
@@ -3048,7 +3050,14 @@ impl SessionManager {
         Ok(Self {
             sessions_dir,
             retention_in_progress: AtomicBool::new(false),
+            defer_automatic_retention: false,
         })
+    }
+
+    #[must_use]
+    pub fn for_resume(mut self) -> Self {
+        self.defer_automatic_retention = true;
+        self
     }
 
     pub fn open_read_only(sessions_dir: PathBuf) -> io::Result<Option<Self>> {
@@ -3057,6 +3066,7 @@ impl SessionManager {
             Ok(metadata) if metadata.is_dir() => Ok(Some(Self {
                 sessions_dir,
                 retention_in_progress: AtomicBool::new(false),
+                defer_automatic_retention: false,
             })),
             Ok(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -4491,7 +4501,7 @@ impl SessionManager {
                 )
             })?;
         let id = session.metadata.id.clone();
-        let exec_mode = session.metadata.mode.as_deref() == Some("exec");
+        let mut retention_mode = None;
         let result = self
             .with_session_write_admission(&id, || {
                 let base = self.validate_publication_admitted(&session, &receipt)?;
@@ -4500,6 +4510,16 @@ impl SessionManager {
                 let checkpoint_receipt = Self::publication_receipt(&session)?;
                 let metadata =
                     self.write_session_admitted(session, prune, preserve_lifecycle, &persisted)?;
+                let exec = metadata.mode.as_deref() == Some("exec");
+                let same_window = persisted.saved.as_ref().is_some_and(|prior| {
+                    !prior.archived
+                        && (prior.mode.as_deref() == Some("exec")) == exec
+                        && is_empty_auto_created_session(prior)
+                            == is_empty_auto_created_session(&metadata)
+                });
+                if !metadata.archived && !same_window {
+                    retention_mode = Some(exec);
+                }
                 Ok(SessionPublication {
                     path: self.validated_session_path(&id)?,
                     metadata,
@@ -4511,6 +4531,7 @@ impl SessionManager {
             .and_then(|result| result.ok_or_else(Self::retired_session_write_error));
         receipt.finish(&result);
         if result.is_ok()
+            && let Some(exec_mode) = retention_mode
             && let Err(error) = self.cleanup_old_sessions_for_mode(None, Some(exec_mode))
         {
             tracing::warn!(session_id = %id, %error, "session published but retention could not be inspected");
@@ -6941,39 +6962,7 @@ impl SessionManager {
                 "Saved session exceeds the inspection limit",
             ));
         }
-        let mut session = Self::decode_inspected_session(id, &path, &content)?;
-        session.ensure_journal();
-        Ok(session)
-    }
-
-    fn decode_inspected_session(id: &str, path: &Path, content: &[u8]) -> io::Result<SavedSession> {
-        let mut session: SavedSession = serde_json::from_slice(content)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        if session.schema_version > CURRENT_SESSION_SCHEMA_VERSION {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Session schema v{} is newer than supported v{}",
-                    session.schema_version, CURRENT_SESSION_SCHEMA_VERSION
-                ),
-            ));
-        }
-
-        if session.metadata.id != id.trim() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Session file {} records a different session id",
-                    path.display()
-                ),
-            ));
-        }
-
-        session.system_prompt = strip_legacy_truncation_note(session.system_prompt);
-        if let Some(journal) = session.journal.as_ref() {
-            validate_saved_journal(journal)?;
-        }
-        Ok(session)
+        Self::decode_inspected_session(id, &path, &content)
     }
 
     fn load_session_snapshot_with_limit(
@@ -7049,7 +7038,6 @@ impl SessionManager {
             }
         };
         let mut session = Self::decode_inspected_session(id, &path, content.as_bytes())?;
-        session.ensure_journal();
         self.hydrate_approval_receipts(&mut session)?;
         if admission_held {
             let (late_path, _) = self.late_usage_paths(id)?;
@@ -7984,6 +7972,9 @@ impl SessionManager {
         keep: Option<&str>,
         exec_mode: Option<bool>,
     ) -> std::io::Result<()> {
+        if self.defer_automatic_retention && exec_mode.is_some() {
+            return Ok(());
+        }
         // Archiving saves the record, and every save runs retention again.
         // Drain a backlog in one pass here instead of nesting one cleanup per
         // archived transcript.

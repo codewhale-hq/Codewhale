@@ -81,6 +81,7 @@ export const UNRELEASED_CONTRIBUTORS: string[] = [
   "@MASHHOOD2019",
   "@NieZhuZhu",
   "@problemsolver-web",
+  "@ShikiSuen",
   "@SparkofSpike",
   "@tony-aikit",
   "@tumbledseea",
@@ -90,6 +91,7 @@ export const UNRELEASED_CONTRIBUTORS: string[] = [
   "@wufei-png",
   "@yhdhaidong",
   "@yunshu0909",
+  "@Zack-evo",
 ];
 
 /**

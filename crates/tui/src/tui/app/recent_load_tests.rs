@@ -105,6 +105,29 @@ fn a_late_recent_list_never_replaces_a_newer_one() {
 }
 
 #[test]
+fn empty_session_list_waits_until_new_session_is_no_longer_selected() {
+    let mut state = LaunchState::new(false, std::path::Path::new("."));
+    state.visible = true;
+    state.row_hitboxes = vec![(LaunchRowId::NewSession, Rect::new(0, 0, 80, 1))];
+    state.menu_selected = Some(0);
+    state.recent_loading = true;
+    let (tx, rx) = std::sync::mpsc::channel();
+    state.recent_receiver = Some(rx);
+    tx.send(RecentLoadMessage {
+        generation: state.recent_generation,
+        load: recent_load(0),
+    })
+    .unwrap();
+    assert!(!state.poll_recent_load());
+    assert!(state.recent_loading);
+    assert_eq!(state.menu_selected, Some(0));
+    state.menu_selected = None;
+    assert!(state.poll_recent_load());
+    assert!(!state.recent_loading);
+    assert!(state.deferred_recent_load.is_none());
+}
+
+#[test]
 fn a_late_recent_list_never_moves_the_selection() {
     let area = Rect::new(0, 0, 80, 1);
     let mut state = LaunchState::new(false, std::path::Path::new("."));

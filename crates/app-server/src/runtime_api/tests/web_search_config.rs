@@ -82,7 +82,7 @@ async fn set_config_search_provider_persist_skips_firecrawl_default_round_trip()
         .json()
         .await?;
     assert_eq!(explicit["persisted"], true);
-    let saved = get_config_json(&client, &addr).await;
+    let saved = get_config(&client, &addr).await;
     assert_eq!(saved["saved_search_provider"], "firecrawl");
     assert_eq!(saved["search_third_party"], "ask");
 

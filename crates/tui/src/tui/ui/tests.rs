@@ -19757,7 +19757,9 @@ fn update_notice_names_the_command_for_the_actual_install_method() {
 
     // A package-managed install must not be told to self-replace: the manager
     // would silently revert it on the next upgrade.
-    let npm_block = notice.notice_block(codewhale_release::InstallMethod::Npm);
+    use codewhale_localization::Locale;
+    let npm_block = notice.notice_block(codewhale_release::InstallMethod::Npm, Locale::Fr);
+    assert!(npm_block.contains("https://codewhale.net/fr/changelog/0.8.47"));
     assert!(
         npm_block.contains("npm install -g codewhale@latest"),
         "names the npm command: {npm_block:?}"
@@ -19856,20 +19858,15 @@ fn update_notice_block_is_persistent_and_actionable() {
 
     // Durable notice carries current + latest versions, release-notes link,
     // the exact update command, and restart guidance (#3961 acceptance).
-    let block = notice.notice_block(codewhale_release::InstallMethod::Binary);
-    assert!(
-        block.contains("v0.8.46"),
-        "shows current version: {block:?}"
-    );
+    use codewhale_localization::Locale;
+    let block = notice.notice_block(codewhale_release::InstallMethod::Binary, Locale::En);
+    assert!(block.contains("v0.8.46"), "{block:?}");
     assert!(block.contains("v0.8.47"), "shows latest version: {block:?}");
     assert!(
         block.contains(&codewhale_release::autoupdate::changelog_url("0.8.47")),
         "includes release-notes link: {block:?}"
     );
-    assert!(
-        block.contains("codewhale update"),
-        "includes the update command: {block:?}"
-    );
+    assert!(block.contains("codewhale update"), "{block:?}");
     assert!(
         block.contains("`/update install`") && block.contains("bare `/update`"),
         "names the in-app install command and its check-first preview: {block:?}"

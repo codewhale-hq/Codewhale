@@ -15273,145 +15273,18 @@ impl ToolSpec for AgentTool {
                     .and_then(Value::as_u64)
                     .unwrap_or(board::DEFAULT_BOARD_WAIT_TIMEOUT_SECS)
                     .clamp(1, board::MAX_BOARD_WAIT_TIMEOUT_SECS);
-                let (caller_name, notify) = {
-                    let mut manager = self.manager.write().await;
-                    let caller = manager
-                        .fleet_board_resolve_caller_name(self.runtime.parent_agent_id.as_deref());
-                    let board = self.caller_board(&manager, &context.state_namespace);
-                    let notify = manager.fleet_board_notify(&board);
-                    (caller, notify)
-                };
-                let mentions_filter = mentions_only.then_some(caller_name.as_str());
-                let (initial_posts, initial_head) = {
-                    let manager = self.manager.read().await;
-                    manager.fleet_board_matching_posts(
-                        &self.caller_board(&manager, &context.state_namespace),
+                let (matched_posts, head_seq) = self
+                    .wait_for_board(
+                        &context.state_namespace,
                         since,
                         channel.as_deref(),
-                        mentions_filter,
-                        board::DEFAULT_BOARD_READ_LIMIT,
+                        mentions_only,
+                        Duration::from_secs(timeout_secs),
                     )
-                };
-                if !initial_posts.is_empty() {
-                    let mut manager = self.manager.write().await;
-                    let board = self.caller_board(&manager, &context.state_namespace);
-                    let _ = manager.fleet_board_read(
-                        &board,
-                        &caller_name,
-                        since,
-                        channel.as_deref(),
-                        board::DEFAULT_BOARD_READ_LIMIT,
-                        false,
-                    );
-                    let payload = json!({
-                        "action": "wait_board",
-                        "timed_out": false,
-                        "posts": initial_posts,
-                        "head_seq": initial_head,
-                    });
-                    return ToolResult::json(&payload)
-                        .map_err(|error| ToolError::execution_failed(error.to_string()));
-                }
-                let parked_on = if mentions_only {
-                    "@mentions".to_string()
-                } else {
-                    "board".to_string()
-                };
-                {
-                    let mut manager = self.manager.write().await;
-                    let board = self.caller_board(&manager, &context.state_namespace);
-                    let member = manager.fleet_board_set_member_state(
-                        &board,
-                        &caller_name,
-                        self.runtime.parent_agent_id.clone(),
-                        None,
-                        None,
-                        None,
-                        board::FleetBoardMemberState::Waiting,
-                        Some(parked_on),
-                    );
-                    self.emit_board(
-                        &context.state_namespace,
-                        &board,
-                        MailboxMessage::FleetMemberState {
-                            agent_id: self.fleet_caller(),
-                            member,
-                        },
-                    );
-                }
-                let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-                let mut timed_out = false;
-                let mut matched_posts = Vec::new();
-                let mut head_seq;
-                loop {
-                    let notified = notify.notified();
-                    tokio::pin!(notified);
-                    {
-                        let manager = self.manager.read().await;
-                        let (posts, head) = manager.fleet_board_matching_posts(
-                            &self.caller_board(&manager, &context.state_namespace),
-                            since,
-                            channel.as_deref(),
-                            mentions_filter,
-                            board::DEFAULT_BOARD_READ_LIMIT,
-                        );
-                        head_seq = head;
-                        if !posts.is_empty() {
-                            matched_posts = posts;
-                            break;
-                        }
-                        notified.as_mut().enable();
-                    }
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        timed_out = true;
-                        break;
-                    }
-                    tokio::select! {
-                        () = &mut notified => {}
-                        () = tokio::time::sleep(remaining) => {
-                            timed_out = true;
-                            break;
-                        }
-                        () = self.runtime.cancel_token.cancelled() => {
-                            timed_out = true;
-                            break;
-                        }
-                    }
-                }
-                {
-                    let mut manager = self.manager.write().await;
-                    let board = self.caller_board(&manager, &context.state_namespace);
-                    let _ = manager.fleet_board_read(
-                        &board,
-                        &caller_name,
-                        since,
-                        channel.as_deref(),
-                        board::DEFAULT_BOARD_READ_LIMIT,
-                        false,
-                    );
-                    let member = manager.fleet_board_set_member_state(
-                        &board,
-                        &caller_name,
-                        self.runtime.parent_agent_id.clone(),
-                        None,
-                        None,
-                        None,
-                        board::FleetBoardMemberState::Working,
-                        None,
-                    );
-                    self.emit_board(
-                        &context.state_namespace,
-                        &board,
-                        MailboxMessage::FleetMemberState {
-                            agent_id: self.fleet_caller(),
-                            member,
-                        },
-                    );
-                }
+                    .await;
                 let payload = json!({
                     "action": "wait_board",
-                    "timed_out": timed_out,
+                    "timed_out": matched_posts.is_empty(),
                     "posts": matched_posts,
                     "head_seq": head_seq,
                 });
