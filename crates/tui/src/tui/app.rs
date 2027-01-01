@@ -89,10 +89,10 @@ pub(crate) enum RedactionGateNotice {
 }
 pub use types::{
     AppAction, AppModeUi, AutomationAction, ComposerDensity, ComposerSubmitAction,
-    ComposerSubmitChord, ComputerUseAction, ComputerUseRequest, DialStep, InflightSteer,
-    InitialInput, McpUiAction, QueuedMessage, SettingSelection, ShellJobAction, SubmitDisposition,
-    TaskPanelEntry, TaskPanelEntryKind, ToolCollapseMode, ToolDetailRecord, TranscriptSpacing,
-    TuiOptions, VimMode,
+    ComposerSubmitChord, ComputerUseAction, ComputerUseRequest, DialStep, HostGoalState,
+    InflightSteer, InitialInput, McpUiAction, QueuedMessage, SettingSelection, ShellJobAction,
+    SubmitDisposition, TaskPanelEntry, TaskPanelEntryKind, ToolCollapseMode, ToolDetailRecord,
+    TranscriptSpacing, TuiOptions, VimMode,
 };
 pub(crate) use types::{
     CacheReplayTarget, GoalControlIntent, PendingGoalControl, UnansweredSubmission,
@@ -1265,30 +1265,6 @@ impl Default for ViewportState {
             last_slash_menu_hitboxes: RefCell::new(Vec::new()),
         }
     }
-}
-
-/// Host-side tracking state for the active thread goal. Mirrors the
-/// engine's authoritative `SharedGoalState` snapshot (`GoalUpdated`) so the
-/// sidebar, top bar, and system prompt all read one truth.
-#[derive(Debug, Clone, Default)]
-pub struct HostGoalState {
-    pub objective: Option<String>,
-    pub token_budget: Option<u32>,
-    pub tokens_used: u64,
-    pub time_used_seconds: u64,
-    pub continuation_count: u32,
-    /// Why an unfinished goal is paused. Kept separate from the four-state
-    /// status so usage, budget, and run-limit stops stay distinguishable.
-    pub pause_reason: Option<codewhale_engine::tools::goal::GoalPauseReason>,
-    pub started_at: Option<Instant>,
-    /// When the goal reached a terminal status (Complete/Blocked).
-    /// While `None`, elapsed time keeps growing; once set, the sidebar freezes
-    /// the timer at `finished_at - started_at` so completed goals stop ticking.
-    pub finished_at: Option<Instant>,
-    /// Latest progress the model reported for the active goal. Runtime-only
-    /// display state; never persisted and never treated as verified.
-    pub progress: Option<codewhale_engine::tools::goal::GoalProgressReport>,
-    pub status: codewhale_engine::tools::goal::GoalStatus,
 }
 
 /// Session cost and token telemetry state.
