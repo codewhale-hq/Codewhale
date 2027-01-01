@@ -1471,12 +1471,14 @@ mod tests {
                 set_workspace_trust(&workspace, false)?;
             }
             let saved = threads
-                .update_thread(
+                .update_thread_with_shell_policy(
                     &thread.id,
                     UpdateThreadRequest {
                         mode: Some(mode.into()),
                         ..Default::default()
                     },
+                    None,
+                    None,
                 )
                 .await?;
             assert!(saved.trust_mode);
