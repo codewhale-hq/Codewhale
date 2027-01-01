@@ -2121,13 +2121,23 @@ mod tests {
     }
 
     #[test]
-    fn sixty_column_help_marks_the_cut_automation_row() {
-        let view = view_with_catalog_open();
-        let rows = rows_at(&view, 60, 60);
-        let row = rows
-            .iter()
-            .find(|row| row.contains("/automation"))
-            .expect("/automation is a registered command");
+    fn sixty_column_help_keeps_a_complete_clause_and_marks_a_cut_word_group() {
+        let mut view = view_with_catalog_open();
+        let automation_row = |view: &HelpView| {
+            rows_at(view, 60, 60)
+                .into_iter()
+                .find(|row| row.contains("/automation"))
+                .expect("/automation is a registered command")
+        };
+        let row = automation_row(&view);
+        assert!(row.contains("Manage scheduled automations"), "{row:?}");
+        let entry = view
+            .entries
+            .iter_mut()
+            .find(|entry| entry.label == "/automation")
+            .unwrap();
+        entry.description = "Manage durable scheduled automations from this project".to_owned();
+        let row = automation_row(&view);
         assert!(row.contains("Manage durable scheduled…"), "{row:?}");
     }
 

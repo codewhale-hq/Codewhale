@@ -76,6 +76,9 @@ fn cut(text: &str, max: usize, ascii: bool, at_word: bool) -> Cow<'_, str> {
     for (at, g) in text.grapheme_indices(true) {
         let w = width(g);
         if used + w > budget {
+            if in_word && g.chars().all(char::is_whitespace) {
+                word_end = Some(at);
+            }
             break;
         }
         used += w;
@@ -155,6 +158,7 @@ mod tests {
 
     #[test]
     fn prose_is_cut_between_words() {
+        assert_eq!(truncate_words("one two three", 8, false), "one two…");
         let hint = "Works in this session; asks before edits and shell commands";
         assert_eq!(
             truncate_words(hint, 40, false),
