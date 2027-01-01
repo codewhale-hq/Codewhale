@@ -171,7 +171,7 @@ impl ToolSpec for RunTool {
             && input.get("background").and_then(Value::as_bool) == Some(true)
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(RunTool, self, input, context, {
         crate::tools::execution_envelope::enforce_tool_denial(context, self.name(), &input)?;
         let action = self.required_action(&input)?;
         let input = self.strip_action(input)?;
@@ -190,7 +190,7 @@ impl ToolSpec for RunTool {
                 Self::ACTIONS.join(", ")
             ))),
         }
-    }
+    });
 }
 
 #[cfg(test)]

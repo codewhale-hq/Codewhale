@@ -165,7 +165,7 @@ impl ToolSpec for FetchUrlTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(FetchUrlTool, self, input, context, {
         let url = input
             .get("url")
             .and_then(Value::as_str)
@@ -335,7 +335,7 @@ impl ToolSpec for FetchUrlTool {
             success: true,
             metadata,
         })
-    }
+    });
 }
 
 fn render_deepseek_page(

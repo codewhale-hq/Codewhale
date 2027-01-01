@@ -441,7 +441,7 @@ impl ToolSpec for RunVerifiersTool {
         input.get("background").and_then(Value::as_bool) == Some(true)
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(RunVerifiersTool, self, input, context, {
         crate::tools::execution_envelope::enforce_tool_denial(context, self.name(), &input)?;
         let input: RunVerifiersInput = serde_json::from_value(input)
             .map_err(|err| ToolError::invalid_input(err.to_string()))?;
@@ -537,7 +537,7 @@ impl ToolSpec for RunVerifiersTool {
                 finish_foreground_gates(context, profile, level, results)
             }
         }
-    }
+    });
 }
 
 fn finish_foreground_gates(

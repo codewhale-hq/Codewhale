@@ -209,7 +209,7 @@ impl ToolSpec for RlmTool {
         matches!(self.resolve_action(input), Ok("session_objects"))
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(RlmTool, self, input, context, {
         match self.resolve_action(&input)? {
             "session_objects" => self.execute_session_objects(context).await,
             "open" => self.execute_open(&input, context).await,
@@ -220,7 +220,7 @@ impl ToolSpec for RlmTool {
                 "rlm: invalid action `{action}`"
             ))),
         }
-    }
+    });
 }
 
 impl RlmTool {
@@ -1275,7 +1275,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn persistent_open_obeys_original_cancel_and_deadline_without_installing_a_kernel() {
         let temp = tempfile::tempdir().unwrap();
         let tool = RlmTool::new("rlm");

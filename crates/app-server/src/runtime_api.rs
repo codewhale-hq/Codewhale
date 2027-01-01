@@ -288,7 +288,24 @@ fn runtime_token_alias_warning(
 }
 
 #[derive(Clone)]
-pub struct RuntimeApiState {
+pub struct RuntimeApiState(Arc<RuntimeApiContext>);
+
+impl std::ops::Deref for RuntimeApiState {
+    type Target = RuntimeApiContext;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for RuntimeApiState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+#[derive(Clone)]
+pub struct RuntimeApiContext {
     config: Arc<parking_lot::RwLock<Config>>,
     workspace: PathBuf,
     plugin_discovery: Arc<codewhale_plugins::PluginDiscoveryContext>,
@@ -2559,7 +2576,7 @@ pub async fn run_http_server(
         }
     });
 
-    let state = RuntimeApiState {
+    let state = RuntimeApiState(Arc::new(crate::runtime_api::RuntimeApiContext {
         config: Arc::new(parking_lot::RwLock::new(config.clone())),
         workspace,
         plugin_discovery,
@@ -2596,7 +2613,7 @@ pub async fn run_http_server(
         compat_stream_test_hook: None,
         #[cfg(test)]
         automation_admission_test_hook: Default::default(),
-    };
+    }));
     tokio::spawn(catalog_refresh::keep_current(Arc::downgrade(&state.config)));
     #[cfg(any(unix, windows))]
     let (owner_endpoint, control_state) = bind_captured_runtime_frontends(
@@ -15186,7 +15203,8 @@ async fn list_memory(
     Query(query): Query<ListMemoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let store = native_store_for_state(&state);
-    tokio::task::spawn_blocking(move || list_memory_sync(store, state.workspace, query))
+    let workspace = state.workspace.clone();
+    tokio::task::spawn_blocking(move || list_memory_sync(store, workspace, query))
         .await
         .map_err(|error| ApiError::internal(format!("memory list worker stopped: {error}")))?
 }
@@ -15823,7 +15841,7 @@ base_url = "http://127.0.0.1:9/v1"
         let workspace_scopes =
             RuntimeWorkspaceScopes::new(runtime_threads.clone(), sub_agent_manager.clone());
         let workspace_scope = workspace_scopes.admit(workspace.clone()).await?;
-        let state = RuntimeApiState {
+        let state = RuntimeApiState(Arc::new(crate::runtime_api::RuntimeApiContext {
             config: Arc::new(parking_lot::RwLock::new(config)),
             workspace: workspace.clone(),
             plugin_discovery: codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv(),
@@ -15863,7 +15881,7 @@ base_url = "http://127.0.0.1:9/v1"
             compat_stream_test_hook: None,
             #[cfg(test)]
             automation_admission_test_hook: Default::default(),
-        };
+        }));
         let router = build_router(state.clone());
         let server = tokio::spawn(async move {
             axum::serve(

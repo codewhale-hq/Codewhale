@@ -148,6 +148,22 @@ where
 }
 
 #[test]
+fn listener_rebind_keeps_config_shared_and_old_requests_on_their_port() -> Result<()> {
+    run_on_product_stack(async move {
+        let rig = Rig::new().await?;
+        let original = rig.state.bind_port;
+        let mut listener = rig.state.clone();
+        assert!(Arc::ptr_eq(&listener.0, &rig.state.0));
+        listener.bind_port = original.wrapping_add(1);
+        assert_eq!(rig.state.bind_port, original);
+        assert_ne!(listener.bind_port, original);
+        assert!(!Arc::ptr_eq(&listener.0, &rig.state.0));
+        assert!(Arc::ptr_eq(&listener.config, &rig.state.config));
+        Ok(())
+    })
+}
+
+#[test]
 fn native_real_owner_rejects_bypass_aliases_and_scopes_lists_before_limit() -> Result<()> {
     run_on_product_stack(async move {
         let rig = Rig::new().await?;
