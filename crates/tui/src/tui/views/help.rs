@@ -1151,16 +1151,23 @@ impl ModalView for HelpView {
             !self.query.is_empty(),
         );
 
-        let content = render_rounded_footer(
-            inner,
-            buf,
-            &[
-                ActionHint::new("", self.tr(MessageId::HelpFooterMove)),
-                ActionHint::new("", self.tr(MessageId::HelpFooterUse)),
-                ActionHint::new("", self.tr(MessageId::HelpFooterClose)),
-                ActionHint::new("", self.tr(MessageId::HelpFooterJump)),
-            ],
-        );
+        if inner.is_empty() {
+            return;
+        }
+        let content = if inner.height < 7 {
+            inner
+        } else {
+            render_rounded_footer(
+                inner,
+                buf,
+                &[
+                    ActionHint::new("", self.tr(MessageId::HelpFooterMove)),
+                    ActionHint::new("", self.tr(MessageId::HelpFooterUse)),
+                    ActionHint::new("", self.tr(MessageId::HelpFooterClose)),
+                    ActionHint::new("", self.tr(MessageId::HelpFooterJump)),
+                ],
+            )
+        };
 
         let mut lines: Vec<Line<'static>> = Vec::new();
 
@@ -1178,16 +1185,13 @@ impl ModalView for HelpView {
                 .replace("{total}", &self.entries.len().to_string())
         };
         let rows = self.render_rows();
-        let visible_rows = content.height.saturating_sub(2) as usize;
-        let visible = Self::visible_row_range(&rows, self.focus.as_ref(), visible_rows.max(1));
-        let content = render_panel_scroll_rail(
-            content,
-            buf,
-            rows.len(),
-            visible.start,
-            visible_rows.max(1),
-            true,
-        );
+        let show_filter = content.height > 1;
+        let show_detail = content.height > 3;
+        let visible_rows =
+            usize::from(content.height) - usize::from(show_filter) - usize::from(show_detail);
+        let visible = Self::visible_row_range(&rows, self.focus.as_ref(), visible_rows);
+        let content =
+            render_panel_scroll_rail(content, buf, rows.len(), visible.start, visible_rows, true);
 
         let inner_width = content.width as usize;
         let label_cap = 28.min(inner_width.saturating_sub(8));
@@ -1196,25 +1200,28 @@ impl ModalView for HelpView {
         let gap = (content.width as usize)
             .saturating_sub(query_label.width() + match_count.width())
             .max(2);
-        lines.push(Line::from(vec![
-            Span::styled(
-                query_label,
-                Style::default()
-                    .fg(palette::WHALE_ACTION)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" ".repeat(gap)),
-            Span::styled(match_count, Style::default().fg(palette::TEXT_MUTED)),
-        ]));
-
+        if show_filter {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    query_label,
+                    Style::default()
+                        .fg(palette::WHALE_ACTION)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(match_count, Style::default().fg(palette::TEXT_MUTED)),
+            ]));
+        }
         let detail = self
             .focused_entry_detail(inner_width, label_cap, &label_widths)
             .unwrap_or_default();
         let detail_used = detail.width();
-        lines.push(Line::from(Span::styled(
-            detail,
-            Style::default().fg(palette::TEXT_SOFT),
-        )));
+        if show_detail {
+            lines.push(Line::from(Span::styled(
+                detail,
+                Style::default().fg(palette::TEXT_SOFT),
+            )));
+        }
 
         if self.filtered.is_empty() {
             lines.push(Line::from(Span::styled(
@@ -1355,7 +1362,7 @@ impl ModalView for HelpView {
 
         Paragraph::new(lines).render(content, buf);
         if let Some(entry) = self.selected_shortcut()
-            && content.height >= 3
+            && show_detail
         {
             let offset = if detail_used == 0 {
                 0
@@ -1807,6 +1814,29 @@ mod tests {
         assert_eq!(view.focus.as_ref(), Some(&focusable[1]));
         view.handle_key(key(KeyCode::End));
         assert_eq!(view.focus.as_ref(), focusable.last());
+    }
+
+    #[test]
+    fn tiny_help_windows_keep_the_selected_row_and_its_hitbox() {
+        let mut view = HelpView::new_for_locale(Locale::En);
+        for (width, height) in [(24, 7), (30, 8), (10, 4)] {
+            view.handle_key(key(KeyCode::Home));
+            for _ in 0..3 {
+                let rows = rows_at(&view, width, height);
+                let hits = view.row_hitboxes.borrow();
+                let (rect, _) = hits
+                    .iter()
+                    .find(|(_, hit)| Some(hit) == view.focus.as_ref())
+                    .unwrap_or_else(|| panic!("{width}x{height} {rows:?}"));
+                assert!(rect.y > 0 && rect.y + 1 < height, "{rows:?}");
+                assert!(
+                    rows[usize::from(rect.y)].chars().any(char::is_alphanumeric),
+                    "{rows:?}"
+                );
+                drop(hits);
+                view.handle_key(key(KeyCode::Down));
+            }
+        }
     }
 
     #[test]

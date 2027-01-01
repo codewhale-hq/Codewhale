@@ -744,7 +744,7 @@ impl SetupWindow {
             (Cut::Next, 1),
             (Cut::Next, 0),
             (Cut::Last, 1),
-            (Cut::First, 0),
+            (Cut::First, u16::from(self.shortens())),
             (Cut::Last, 0),
         ] {
             for (part, height) in self.parts.iter().zip(heights.iter_mut()).rev() {
@@ -782,7 +782,9 @@ impl SetupWindow {
         };
         let table = self.parts.iter().find_map(|part| match part {
             Part::Table(table) => Some(table.least_height(tight)),
-            Part::Shelf(height) => Some((*height).min([17, 13, 9, 5, 3][usize::from(tight)])),
+            Part::Shelf(height) => {
+                Some((*height).min([17, 13, 9, 5, 3][usize::from(tight.min(TIGHTEST))]))
+            }
             _ => None,
         });
         let long_list = self.has_long_list();
@@ -872,13 +874,67 @@ impl SetupWindow {
         )
     }
 
+    pub(crate) fn render_with_details(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        page: &mut usize,
+    ) -> SetupHits {
+        let area = area.intersection(buf.area);
+        let room = usize::from(area.height.saturating_sub(self.choice_count()));
+        if *page > 0 && room > 0 && area.width >= 8 {
+            let width = usize::from(area.width);
+            let mut lines = wrap_words(&self.aside, width);
+            for part in &self.parts {
+                if let Part::Text(text) = part {
+                    let words: String =
+                        text.spans.iter().map(|(_, words)| words.as_str()).collect();
+                    lines.extend(wrap_words(&words, width));
+                }
+            }
+            let hint = usize::from(room > 1 && width >= 12);
+            let per_page = room - hint;
+            let start = (*page - 1).saturating_mul(per_page);
+            if start < lines.len() {
+                let look = Look::current();
+                let mut hits = SetupHits::default();
+                self.render_strip(area, buf, &look, &mut hits);
+                let text = Rect {
+                    height: room as u16,
+                    ..area
+                };
+                Clear.render(text, buf);
+                buf.set_style(text, Style::default().bg(look.ground).fg(look.ink));
+                let style = Style::default().fg(look.ink);
+                for (y, line) in (text.y..text.bottom() - hint as u16).zip(&lines[start..]) {
+                    buf.set_stringn(text.x, y, line, width, style);
+                }
+                if hint > 0 {
+                    buf.set_string(
+                        text.x,
+                        text.bottom() - 1,
+                        "PgUp  PgDn",
+                        style.fg(look.accent),
+                    );
+                }
+                return hits;
+            }
+        }
+        *page = 0;
+        self.render(area, buf)
+    }
+
     pub(crate) fn render(&self, area: Rect, buf: &mut Buffer) -> SetupHits {
         let area = area.intersection(buf.area);
         let mut hits = SetupHits::default();
-        if area.width < 8 || area.height < 3 {
+        if area.height < 3 || area.width < 4 || area.width < 8 && !self.shortens() {
             return hits;
         }
         let look = Look::current();
+        if self.shortens() && area.width < 8 {
+            self.render_strip(area, buf, &look, &mut hits);
+            return hits;
+        }
         let window = self.region(area);
         let plan = self.plan_in(area);
         if self.shortens() && self.outgrows(area, &plan) {
@@ -886,6 +942,14 @@ impl SetupWindow {
             return hits;
         }
         Self::paint_panel(area, window, buf, &look);
+        if self.shortens() && plan.tight >= TIGHTEST && window.width >= STRIP_BELOW {
+            buf.set_string(
+                window.right() - 8,
+                window.bottom() - 1,
+                " PgDn ",
+                Style::default().fg(look.accent),
+            );
+        }
 
         let side = Self::side(window.width);
         let content = Rect::new(
@@ -1000,7 +1064,10 @@ impl SetupWindow {
         let content = Self::content_width(self.width_in(area));
         plan.tight >= SHORTEST
             && (area.width < STRIP_BELOW
-                || self.chrome_height(area.width, SHORTEST) + self.choice_count() > area.height
+                || self.chrome_height(area.width, SHORTEST)
+                    + self.choice_count()
+                    + u16::from(self.has_notice())
+                    > area.height
                 || content < 8)
     }
 
@@ -1113,7 +1180,11 @@ impl SetupWindow {
             y += 1;
         }
         let aside = rows(self.aside.width());
-        if aside_shares_row && aside > 0 && aside <= content.width && content.y < bottom {
+        if aside_shares_row
+            && aside > 0
+            && self.title.width() + 2 + self.aside.width() <= usize::from(content.width)
+            && content.y < bottom
+        {
             buf.set_string(
                 content.right() - aside,
                 content.y,

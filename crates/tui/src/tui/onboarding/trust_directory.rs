@@ -26,6 +26,8 @@ pub(crate) struct TrustQuestion {
     pub(crate) highlight: Option<TrustChoice>,
     pub(crate) shown_since: Option<Instant>,
     pub(crate) last_text_at: Option<Instant>,
+    pub(crate) details_page: usize,
+    pub(crate) controls_visible: bool,
 }
 
 const CHOICES: [(TrustChoice, &str, MessageId, MessageId); 3] = [
@@ -50,7 +52,18 @@ const CHOICES: [(TrustChoice, &str, MessageId, MessageId); 3] = [
 ];
 
 pub(crate) fn answer(app: &mut App, key: &KeyEvent) -> Option<TrustChoice> {
+    if key.modifiers.is_empty() && matches!(key.code, KeyCode::PageDown | KeyCode::PageUp) {
+        let page = &mut app.trust_question.details_page;
+        *page = if key.code == KeyCode::PageDown {
+            page.saturating_add(1)
+        } else {
+            page.saturating_sub(1)
+        };
+        app.needs_redraw = true;
+        return None;
+    }
     if let Some(choice) = choice_for_key(key.code, key.modifiers) {
+        app.trust_question.details_page = 0;
         return Some(choice);
     }
     let plain = key.modifiers.is_empty();
@@ -64,6 +77,7 @@ pub(crate) fn answer(app: &mut App, key: &KeyEvent) -> Option<TrustChoice> {
             None
         }
         KeyCode::Enter => {
+            app.trust_question.details_page = 0;
             let choice = app.trust_question.highlight.filter(|_| plain);
             if choice.is_none() {
                 app.show_onboarding_notice(
@@ -299,7 +313,7 @@ mod narrow_terminal_tests {
 
     fn compact(text: &str) -> String {
         text.chars()
-            .filter(|ch| !ch.is_whitespace() && !matches!(ch, '│' | '|'))
+            .filter(|ch| !ch.is_whitespace() && !matches!(ch, '│' | '|' | '▌' | '>'))
             .collect()
     }
 
@@ -496,6 +510,57 @@ mod narrow_terminal_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn page_keys_read_the_explanation_without_choosing_trust() {
+        let press = |app: &mut App, code| answer(app, &KeyEvent::new(code, KeyModifiers::NONE));
+        let mut app = app_at("/srv/probe/ws");
+        app.ui_locale = Locale::En;
+        app.clear_setup_notice();
+        let first = lines_at(&mut app, 24, 7);
+        assert!(first.concat().contains("PgDn"), "{first:?}");
+        let mut details = String::new();
+        for _ in 0..32 {
+            assert_eq!(press(&mut app, KeyCode::PageDown), None);
+            let page = lines_at(&mut app, 24, 7);
+            if app.trust_question.details_page == 0 {
+                assert_eq!(page, first);
+                break;
+            }
+            assert!(page[4].contains("1 Trust"), "{page:?}");
+            assert!(page[5].contains("2 Don't trust"), "{page:?}");
+            assert!(page[6].contains("3 Quit"), "{page:?}");
+            details.push_str(&compact(&page[..3].concat()));
+        }
+        assert_eq!(app.trust_question.details_page, 0);
+        assert_eq!(app.trust_question.highlight, None);
+        for id in [
+            MessageId::OnboardTrustEffectHint,
+            MessageId::OnboardTrustRiskHint,
+        ] {
+            assert!(details.contains(&compact(&tr(Locale::En, id))), "{details}");
+        }
+        assert_eq!(press(&mut app, KeyCode::PageDown), None);
+        assert_eq!(press(&mut app, KeyCode::PageUp), None);
+        assert_eq!(lines_at(&mut app, 24, 7), first);
+    }
+
+    #[test]
+    fn the_smallest_window_prioritizes_a_failed_write_and_keeps_the_choices() {
+        let mut app = app_at("/srv/probe/ws");
+        app.ui_locale = Locale::En;
+        app.show_onboarding_notice("failed", StatusToastLevel::Error);
+        let shown = lines_at(&mut app, 10, 4);
+        assert!(shown[0].contains("failed"), "{shown:?}");
+        assert!(shown[1].contains("1 Trust"), "{shown:?}");
+        assert!(shown[2].contains("2 Don't"), "{shown:?}");
+        assert!(shown[3].contains("3 Quit"), "{shown:?}");
+        let narrow = lines_at(&mut app, 7, 3);
+        for (index, choice) in ["1", "2", "3"].into_iter().enumerate() {
+            assert!(narrow[index].contains(choice), "{narrow:?}");
+        }
+        assert!(!app.trust_question.controls_visible);
     }
 
     #[test]

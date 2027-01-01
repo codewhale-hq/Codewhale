@@ -33,7 +33,10 @@ fn render_trust(f: &mut Frame, app: &mut App, config: &Config, notice: Option<Se
     let ocean =
         crate::tui::ocean::OceanColumn::still_room(area, &app.ui_theme, app.viewport.ocean_caps);
     let _theme = ModalThemeScope::with_ocean(Some(app.ui_theme), ocean, app.viewport.ocean_caps);
-    trust_directory::window(app, notice.as_ref()).render(area, f.buffer_mut());
+    let question = trust_directory::window(app, notice.as_ref());
+    let hits =
+        question.render_with_details(area, f.buffer_mut(), &mut app.trust_question.details_page);
+    app.trust_question.controls_visible = area.width >= 8 && hits.rows.len() == 3;
     if !app.view_stack.is_empty() {
         app.view_stack
             .set_focus_texture(app.focus_texture, app.ui_theme);
