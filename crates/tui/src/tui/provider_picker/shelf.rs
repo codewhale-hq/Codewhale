@@ -137,15 +137,10 @@ impl ProviderPickerView {
     pub(super) fn add_shelf(&self, window: &mut SetupWindow, cards: &ProviderShelf, hold: u16) {
         window.shelf(cards.height().max(hold));
         let (label, name) = match self.last_row() {
-            Some(list_view::LastRow::ShowEvery(count)) => {
-                let more = self
-                    .tr(MessageId::ProviderShowEveryCount)
-                    .replace("{more}", &count.to_string());
-                (
-                    "Tab".to_owned(),
-                    format!("{} · {more}", self.tr(MessageId::ProviderShowEvery)),
-                )
-            }
+            Some(list_view::LastRow::ShowEvery) => (
+                "Tab".to_owned(),
+                self.tr(MessageId::ProviderShowEvery).into_owned(),
+            ),
             Some(list_view::LastRow::ConnectAnother) => (
                 crate::tui::shell_key_routing::display_chord("Alt+A").into_owned(),
                 self.tr(MessageId::ProviderConnectAnother).into_owned(),

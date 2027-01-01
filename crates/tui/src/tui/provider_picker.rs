@@ -9152,13 +9152,13 @@ api_key = "fixture-moonshot-key"
         );
 
         let collapsed_render = render_text(&picker, 80, 24);
-        for words in ["Show all providers".to_string(), format!("{hidden} more")] {
-            assert!(
-                collapsed_render.contains(&words),
-                "collapsed catalog must show its toggle:\n{collapsed_render}"
-            );
-        }
-
+        assert_eq!(
+            collapsed_render.matches("Show more providers").count(),
+            1,
+            "{collapsed_render}"
+        );
+        assert!(!collapsed_render.contains(&format!("{hidden} more")));
+        assert!(collapsed_render.contains("Search providers"));
         picker.handle_key(key(KeyCode::End));
         assert!(picker.toggle_row_selected);
         picker.handle_key(key(KeyCode::Enter));
