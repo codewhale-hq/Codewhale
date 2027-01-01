@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "da8fa56650df6d8dc67da18f8737a8492dbebcd36ca19dd9d5b122af8797a0e4"
+    "sha256": "d898d53718fcf3fc2394b25b04c44f19ff073da5367c04e0852fca9306474095"
   },
   "features": [
     {
@@ -459,7 +459,7 @@
     {
       "id": "permission-postures",
       "name": "Permission postures",
-      "summary": "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. File access outside the project is a separate, confirmed choice.",
+      "summary": "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. Confirm access outside the project separately.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
