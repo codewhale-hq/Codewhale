@@ -391,7 +391,7 @@ fn cache_path() -> Result<PathBuf, ToolError> {
 }
 
 const MAX_REGISTRY_CACHE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_REGISTRY_PAGES: usize = 500;
+const MAX_REGISTRY_PAGES: usize = 5_000;
 const MAX_REGISTRY_ENTRIES: usize = 50_000;
 const MAX_REGISTRY_CURSOR_BYTES: usize = 1024;
 const MAX_REGISTRY_PAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -444,22 +444,42 @@ fn cache_is_fresh(cache: &McpRegistryIndex, now: DateTime<Utc>) -> bool {
     })
 }
 
-/// Convert one fetched listing into launchable cache entries. Servers the
-/// upstream marks `deleted`/`deprecated` are dropped (the aggregator guide
+/// Apply one fetched Registry page into the kept server map. Servers the
+/// upstream marks `deleted`/`deprecated` are removed (the aggregator guide
 /// recommends removing `deleted` entries — moderation takedowns — from
 /// downstream indexes), as is anything the structured launcher cannot run.
-/// The cache is a full snapshot every sync, so this filtering is the whole
-/// story: retired servers simply never enter the fresh index.
 /// Status lives in registry-managed `_meta`
 /// (`ServerResponse._meta["io.modelcontextprotocol.registry/official"]
 /// .status`, enum `active | deprecated | deleted`).
 /// <https://github.com/modelcontextprotocol/registry/blob/main/docs/reference/api/openapi.yaml>
+fn apply_registry_page(
+    entries: &mut HashMap<String, McpRegistryServerEntry>,
+    page: Vec<RegistryServerEntry>,
+) {
+    for entry in page {
+        let name = entry.server.name.clone();
+        if is_retired(&entry) {
+            entries.remove(&name);
+            continue;
+        }
+        match server_to_entry(entry.server) {
+            Some(updated) => {
+                entries.insert(name, updated);
+            }
+            None => {
+                entries.remove(&name);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 fn viable_entries(entries: Vec<RegistryServerEntry>) -> Vec<McpRegistryServerEntry> {
-    entries
-        .into_iter()
-        .filter(|entry| !is_retired(entry))
-        .filter_map(|entry| server_to_entry(entry.server))
-        .collect()
+    let mut kept = HashMap::new();
+    apply_registry_page(&mut kept, entries);
+    let mut result: Vec<McpRegistryServerEntry> = kept.into_values().collect();
+    result.sort_by(|a, b| a.name.cmp(&b.name));
+    result
 }
 
 /// Render the run command template. Positional `packageArguments` with a
@@ -639,8 +659,32 @@ fn catalog_from_cache(cache: &McpRegistryIndex, query: &str) -> RegistryCatalogR
     }
 }
 
+fn contains_whole_word(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let check_start = needle.chars().next().is_some_and(char::is_alphanumeric);
+    let check_end = needle
+        .chars()
+        .next_back()
+        .is_some_and(char::is_alphanumeric);
+    haystack.match_indices(needle).any(|(idx, _)| {
+        let start_ok = !check_start
+            || haystack[..idx]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric());
+        let end_ok = !check_end
+            || haystack[idx + needle.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric());
+        start_ok && end_ok
+    })
+}
+
 /// Deterministic host-side scoring: name hits outrank description hits,
-/// exact name match outranks substring, ties break alphabetically. The model
+/// exact name match outranks word match, ties break alphabetically. The model
 /// never sees the un-matched remainder of the catalog.
 fn search_registry_entries(
     entries: &[McpRegistryServerEntry],
@@ -649,7 +693,15 @@ fn search_registry_entries(
 ) -> Vec<DigestEntry> {
     let terms = query
         .split_whitespace()
-        .map(str::to_ascii_lowercase)
+        .map(|term| {
+            term.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    ',' | '.' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']' | '"' | '\''
+                )
+            })
+            .to_ascii_lowercase()
+        })
         .filter(|term| !term.is_empty())
         .collect::<Vec<_>>();
     let mut scored = entries
@@ -661,10 +713,10 @@ fn search_registry_entries(
             for term in &terms {
                 if name == *term {
                     score = score.saturating_add(100);
-                } else if name.contains(term) {
+                } else if contains_whole_word(&name, term) {
                     score = score.saturating_add(50);
                 }
-                if description.contains(term) {
+                if contains_whole_word(&description, term) {
                     score = score.saturating_add(10);
                 }
             }
@@ -786,11 +838,13 @@ async fn read_bounded_response_bytes(
 async fn fetch_registry_entries(
     client: &reqwest::Client,
     updated_since: Option<DateTime<Utc>>,
-) -> Result<Vec<RegistryServerEntry>, ToolError> {
+    base_entries: &[McpRegistryServerEntry],
+) -> Result<Vec<McpRegistryServerEntry>, ToolError> {
     fetch_registry_entries_from(
         client,
         REGISTRY_API,
         updated_since,
+        base_entries,
         RegistryFetchLimits {
             max_pages: MAX_REGISTRY_PAGES,
             max_entries: MAX_REGISTRY_ENTRIES,
@@ -805,9 +859,13 @@ async fn fetch_registry_entries_from(
     client: &reqwest::Client,
     base_url: &str,
     updated_since: Option<DateTime<Utc>>,
+    base_entries: &[McpRegistryServerEntry],
     limits: RegistryFetchLimits,
-) -> Result<Vec<RegistryServerEntry>, ToolError> {
-    let mut all_entries: Vec<RegistryServerEntry> = Vec::new();
+) -> Result<Vec<McpRegistryServerEntry>, ToolError> {
+    let mut entries: HashMap<String, McpRegistryServerEntry> = base_entries
+        .iter()
+        .map(|entry| (entry.name.clone(), entry.clone()))
+        .collect();
     let mut cursor: Option<String> = None;
     let mut seen_cursors = HashSet::new();
     for _page in 0..limits.max_pages {
@@ -830,8 +888,8 @@ async fn fetch_registry_entries_from(
         let bytes = read_bounded_response_bytes(resp, limits.max_page_bytes).await?;
         let body: RegistryResponse = serde_json::from_slice(&bytes)
             .map_err(|e| ToolError::execution_failed(format!("Registry JSON parse: {e}")))?;
-        all_entries.extend(body.servers);
-        if all_entries.len() > limits.max_entries {
+        apply_registry_page(&mut entries, body.servers);
+        if entries.len() > limits.max_entries {
             return Err(ToolError::execution_failed(format!(
                 "Registry listing exceeds {} entries",
                 limits.max_entries
@@ -839,7 +897,9 @@ async fn fetch_registry_entries_from(
         }
         cursor = body.metadata.and_then(|m| m.next_cursor);
         let Some(next) = &cursor else {
-            return Ok(all_entries);
+            let mut result: Vec<McpRegistryServerEntry> = entries.into_values().collect();
+            result.sort_by(|a, b| a.name.cmp(&b.name));
+            return Ok(result);
         };
         if next.len() > MAX_REGISTRY_CURSOR_BYTES || !seen_cursors.insert(next.clone()) {
             return Err(ToolError::execution_failed(
@@ -884,6 +944,7 @@ fn sync_strategy(cache: Option<&McpRegistryIndex>, now: DateTime<Utc>) -> SyncSt
 /// Merge an incremental listing into the snapshot (in memory). Delta
 /// entries replace by name; retired or no-longer-launchable servers are
 /// dropped; everything else keeps its cached copy.
+#[cfg(test)]
 fn merge_incremental_entries(
     base: &[McpRegistryServerEntry],
     entries: Vec<RegistryServerEntry>,
@@ -892,21 +953,7 @@ fn merge_incremental_entries(
         .iter()
         .map(|entry| (entry.name.clone(), entry.clone()))
         .collect();
-    for entry in entries {
-        let name = entry.server.name.clone();
-        if is_retired(&entry) {
-            merged.remove(&name);
-            continue;
-        }
-        match server_to_entry(entry.server) {
-            Some(updated) => {
-                merged.insert(name, updated);
-            }
-            None => {
-                merged.remove(&name);
-            }
-        }
-    }
+    apply_registry_page(&mut merged, entries);
     merged.into_values().collect()
 }
 
@@ -923,23 +970,19 @@ async fn sync_once(path: &Path) -> Result<(), ToolError> {
     let now = Utc::now();
     let cached = read_cache_or_rebuild(path).await;
     let strategy = sync_strategy(cached.as_ref(), now);
-    let updated_since = match strategy {
-        SyncStrategy::Full => None,
-        SyncStrategy::Incremental { since } => Some(since),
-    };
+    let (updated_since, base_entries): (Option<DateTime<Utc>>, &[McpRegistryServerEntry]) =
+        match (&strategy, cached.as_ref()) {
+            (SyncStrategy::Full, _) => (None, &[]),
+            (SyncStrategy::Incremental { since }, Some(cache)) => (Some(*since), &cache.servers),
+            (SyncStrategy::Incremental { .. }, None) => unreachable!("incremental needs a cache"),
+        };
 
     let mut last_error: Option<ToolError> = None;
     let mut servers: Option<Vec<McpRegistryServerEntry>> = None;
     for _attempt in 0..MAX_SYNC_ATTEMPTS {
-        match fetch_registry_entries(&client, updated_since).await {
+        match fetch_registry_entries(&client, updated_since, base_entries).await {
             Ok(entries) => {
-                servers = Some(match strategy {
-                    SyncStrategy::Full => viable_entries(entries),
-                    SyncStrategy::Incremental { .. } => merge_incremental_entries(
-                        &cached.expect("incremental needs a cache").servers,
-                        entries,
-                    ),
-                });
+                servers = Some(entries);
                 break;
             }
             Err(error) => last_error = Some(error),
@@ -1888,6 +1931,39 @@ mod tests {
         assert!(search_registry_entries(&entries, "   ", MAX_REGISTRY_MATCHES).is_empty());
     }
 
+    #[test]
+    fn search_matches_whole_words_without_mid_word_false_positives() {
+        let entries = [
+            entry(
+                "io.example/vector-storage-tool",
+                "Automatic vector storage and prototype tools",
+            ),
+            entry(
+                "io.example/pdf-to-markdown",
+                "Convert PDF documents to Markdown",
+            ),
+            entry("io.example/mcp-server-postgres", "Postgres database access"),
+            entry("io.example/github", "GitHub repository management"),
+        ];
+
+        let to_matches = search_registry_entries(&entries, "to", MAX_REGISTRY_MATCHES);
+        let to_names: Vec<&str> = to_matches.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(to_names, vec!["io.example/pdf-to-markdown"]);
+
+        let pdf_matches =
+            search_registry_entries(&entries, "convert PDF to markdown", MAX_REGISTRY_MATCHES);
+        let pdf_names: Vec<&str> = pdf_matches.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(pdf_names, vec!["io.example/pdf-to-markdown"]);
+
+        let pg_matches = search_registry_entries(&entries, "postgres", MAX_REGISTRY_MATCHES);
+        assert_eq!(pg_matches.len(), 1);
+        assert_eq!(pg_matches[0].name, "io.example/mcp-server-postgres");
+
+        let gh_matches = search_registry_entries(&entries, "github", MAX_REGISTRY_MATCHES);
+        assert_eq!(gh_matches.len(), 1);
+        assert_eq!(gh_matches[0].name, "io.example/github");
+    }
+
     fn entry(name: &str, description: &str) -> McpRegistryServerEntry {
         McpRegistryServerEntry {
             name: name.into(),
@@ -2144,6 +2220,7 @@ mod tests {
             &test_registry_client(),
             &url,
             None,
+            &[],
             RegistryFetchLimits {
                 max_pages: 10,
                 max_entries: 100,
@@ -2167,6 +2244,7 @@ mod tests {
             &test_registry_client(),
             &url,
             None,
+            &[],
             RegistryFetchLimits {
                 max_pages: 10,
                 max_entries: 100,
@@ -2191,6 +2269,7 @@ mod tests {
             &test_registry_client(),
             &url,
             None,
+            &[],
             RegistryFetchLimits {
                 max_pages: 2,
                 max_entries: 100,
@@ -2215,6 +2294,7 @@ mod tests {
             &test_registry_client(),
             &url,
             None,
+            &[],
             RegistryFetchLimits {
                 max_pages: 5,
                 max_entries: 100,
@@ -2237,6 +2317,7 @@ mod tests {
             &test_registry_client(),
             &url,
             None,
+            &[],
             RegistryFetchLimits {
                 max_pages: 5,
                 max_entries: 100,
@@ -2249,5 +2330,290 @@ mod tests {
         .expect("streaming oversized body must be refused");
         assert!(err.to_string().contains("exceeds 128 bytes"), "{err}");
         assert_eq!(server.await.unwrap(), 1);
+    }
+
+    async fn spawn_keepalive_mock_registry<F>(
+        total_pages: usize,
+        make_body: F,
+    ) -> (String, tokio::task::JoinHandle<usize>)
+    where
+        F: Fn(usize, &str) -> String + Send + 'static,
+    {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock registry");
+        let addr = listener.local_addr().expect("mock registry addr");
+        let handle = tokio::spawn(async move {
+            let mut served = 0usize;
+            while served < total_pages {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut reader = BufReader::new(stream);
+                while served < total_pages {
+                    let mut request_line = String::new();
+                    match reader.read_line(&mut request_line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    loop {
+                        let mut header = String::new();
+                        match reader.read_line(&mut header).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) if header == "\r\n" || header == "\n" => break,
+                            Ok(_) => {}
+                        }
+                    }
+                    let body = make_body(served, request_line.trim());
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if reader.get_mut().write_all(reply.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    served += 1;
+                }
+            }
+            served
+        });
+        (format!("http://{addr}/v0.1/servers"), handle)
+    }
+
+    fn raw_stdio_server_json(name: &str, version: &str) -> Value {
+        json!({
+            "server": {
+                "name": name,
+                "description": "local stdio server",
+                "packages": [{
+                    "registryType": "npm",
+                    "identifier": "@test/pkg",
+                    "version": version,
+                    "runtimeHint": "npx",
+                    "transport": "stdio",
+                    "packageArguments": [],
+                    "runtimeArguments": [],
+                    "environmentVariables": null
+                }]
+            }
+        })
+    }
+
+    fn raw_remote_server_json(name: &str) -> Value {
+        json!({
+            "server": {
+                "name": name,
+                "description": "remote server",
+                "packages": [{
+                    "registryType": "npm",
+                    "identifier": "@test/remote",
+                    "version": "1.0.0",
+                    "runtimeHint": "npx",
+                    "transport": "streamable-http",
+                    "packageArguments": [],
+                    "runtimeArguments": [],
+                    "environmentVariables": null
+                }]
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn fetch_registry_entries_succeeds_past_old_page_and_raw_entry_limits() {
+        let total_pages = 505usize;
+        let (url, server) = spawn_keepalive_mock_registry(total_pages, move |page, _| {
+            let mut servers = Vec::with_capacity(PER_PAGE);
+            for idx in 0..PER_PAGE {
+                if idx == 0 && page % 10 == 0 {
+                    servers.push(raw_stdio_server_json(
+                        &format!("io.example/local-{page}"),
+                        "1.0.0",
+                    ));
+                } else {
+                    servers.push(raw_remote_server_json(&format!(
+                        "io.example/remote-{page}-{idx}"
+                    )));
+                }
+            }
+            let metadata = if page + 1 < total_pages {
+                json!({ "nextCursor": format!("cursor-{}", page + 1) })
+            } else {
+                json!({})
+            };
+            json!({ "servers": servers, "metadata": metadata }).to_string()
+        })
+        .await;
+
+        let entries = fetch_registry_entries_from(
+            &test_registry_client(),
+            &url,
+            None,
+            &[],
+            RegistryFetchLimits {
+                max_pages: MAX_REGISTRY_PAGES,
+                max_entries: MAX_REGISTRY_ENTRIES,
+                max_page_bytes: MAX_REGISTRY_PAGE_BYTES,
+                page_pacing: std::time::Duration::ZERO,
+            },
+        )
+        .await
+        .expect("registry exceeding 500 pages and 50,000 raw entries must succeed after filtering");
+
+        assert_eq!(server.await.unwrap(), total_pages);
+        assert_eq!(entries.len(), 51);
+    }
+
+    #[tokio::test]
+    async fn fetch_registry_entries_counts_only_kept_entries_against_limit() {
+        let total_pages = 4usize;
+        let (url, server) = spawn_keepalive_mock_registry(total_pages, move |page, _| {
+            let mut servers = vec![
+                raw_remote_server_json(&format!("io.example/r1-{page}")),
+                raw_remote_server_json(&format!("io.example/r2-{page}")),
+                raw_remote_server_json(&format!("io.example/r3-{page}")),
+            ];
+            if page < 3 {
+                servers.push(raw_stdio_server_json(
+                    &format!("io.example/kept-{page}"),
+                    "1.0.0",
+                ));
+            }
+            let metadata = if page + 1 < total_pages {
+                json!({ "nextCursor": format!("c-{}", page + 1) })
+            } else {
+                json!({})
+            };
+            json!({ "servers": servers, "metadata": metadata }).to_string()
+        })
+        .await;
+
+        let entries = fetch_registry_entries_from(
+            &test_registry_client(),
+            &url,
+            None,
+            &[],
+            RegistryFetchLimits {
+                max_pages: 10,
+                max_entries: 3,
+                max_page_bytes: 64 * 1024,
+                page_pacing: std::time::Duration::ZERO,
+            },
+        )
+        .await
+        .expect("15 raw entries with only 3 kept entries must succeed under max_entries = 3");
+
+        assert_eq!(server.await.unwrap(), total_pages);
+        assert_eq!(entries.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn fetch_registry_entries_enforces_kept_entry_limit() {
+        let total_pages = 2usize;
+        let (url, server) = spawn_keepalive_mock_registry(total_pages, move |page, _| {
+            let servers = vec![
+                raw_stdio_server_json(&format!("io.example/kept-{page}-a"), "1.0.0"),
+                raw_stdio_server_json(&format!("io.example/kept-{page}-b"), "1.0.0"),
+            ];
+            let metadata = if page + 1 < total_pages {
+                json!({ "nextCursor": "c-next" })
+            } else {
+                json!({})
+            };
+            json!({ "servers": servers, "metadata": metadata }).to_string()
+        })
+        .await;
+
+        let err = fetch_registry_entries_from(
+            &test_registry_client(),
+            &url,
+            None,
+            &[],
+            RegistryFetchLimits {
+                max_pages: 10,
+                max_entries: 3,
+                max_page_bytes: 64 * 1024,
+                page_pacing: std::time::Duration::ZERO,
+            },
+        )
+        .await
+        .err()
+        .expect("kept entries above max_entries must fail");
+
+        assert!(err.to_string().contains("exceeds 3 entries"), "{err}");
+        assert_eq!(server.await.unwrap(), total_pages);
+    }
+
+    #[tokio::test]
+    async fn fetch_registry_entries_incremental_merges_and_retires_per_page() {
+        let base = vec![
+            cache_entry("io.example/keep", "unchanged"),
+            cache_entry("io.example/update", "old description"),
+            cache_entry("io.example/retire", "to be retired"),
+        ];
+        let p1 = json!({
+            "servers": [
+                raw_remote_server_json("io.example/noise-1"),
+                raw_remote_server_json("io.example/noise-2"),
+                {
+                    "server": {
+                        "name": "io.example/retire",
+                        "description": "retired",
+                        "packages": [{
+                            "registryType": "npm",
+                            "identifier": "@test/pkg",
+                            "version": "1.0.0",
+                            "runtimeHint": "npx",
+                            "transport": "stdio",
+                            "packageArguments": [],
+                            "runtimeArguments": [],
+                            "environmentVariables": null
+                        }]
+                    },
+                    "_meta": { "io.modelcontextprotocol.registry/official": { "status": "deleted" } }
+                }
+            ],
+            "metadata": { "nextCursor": "inc-1" }
+        })
+        .to_string();
+        let p2 = json!({
+            "servers": [
+                raw_remote_server_json("io.example/noise-3"),
+                raw_stdio_server_json("io.example/update", "2.0.0"),
+                raw_stdio_server_json("io.example/added", "1.0.0")
+            ],
+            "metadata": {}
+        })
+        .to_string();
+        let (url, server) =
+            spawn_mock_registry(vec![http_json_reply(&p1), http_json_reply(&p2)]).await;
+
+        let merged = fetch_registry_entries_from(
+            &test_registry_client(),
+            &url,
+            Some(Utc::now()),
+            &base,
+            RegistryFetchLimits {
+                max_pages: 10,
+                max_entries: 3,
+                max_page_bytes: 64 * 1024,
+                page_pacing: std::time::Duration::ZERO,
+            },
+        )
+        .await
+        .expect("incremental sync must retire, update, and ignore remote noise under max_entries");
+
+        assert_eq!(server.await.unwrap(), 2);
+        let names: Vec<&str> = merged.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["io.example/added", "io.example/keep", "io.example/update"]
+        );
+        let updated = merged
+            .iter()
+            .find(|s| s.name == "io.example/update")
+            .expect("updated entry present");
+        assert!(updated.launch.run_command.contains("@test/pkg@2.0.0"));
     }
 }
