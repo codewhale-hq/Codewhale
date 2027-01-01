@@ -175,6 +175,7 @@ enum RowKind {
 #[derive(Debug, Clone)]
 pub(crate) struct SetupRow {
     kind: RowKind,
+    logo: Option<Logo<'static>>,
     lead: String,
     name: String,
     name_tone: Tone,
@@ -189,6 +190,7 @@ impl SetupRow {
     fn empty(kind: RowKind, name: String) -> Self {
         Self {
             kind,
+            logo: None,
             lead: String::new(),
             name,
             name_tone: Tone::Normal,
@@ -241,8 +243,15 @@ impl SetupRow {
         self
     }
 
-    fn lead_width(&self) -> usize {
-        if self.lead.is_empty() {
+    pub(crate) fn logo(mut self, logo: Logo<'static>) -> Self {
+        self.logo = Some(logo);
+        self
+    }
+
+    fn lead_width(&self, width: usize) -> usize {
+        if self.logo.is_some() && width >= 32 {
+            3
+        } else if self.lead.is_empty() {
             0
         } else {
             self.lead.width() + 2
@@ -251,13 +260,13 @@ impl SetupRow {
 
     fn status_text(&self, width: u16) -> String {
         let width = usize::from(width);
-        let name = (self.lead_width() + self.name.width() + 2).min(width / 2);
+        let name = (self.lead_width(width) + self.name.width() + 2).min(width / 2);
         semantic_truncate(&self.status, width - name)
     }
 
     fn name_lines(&self, width: u16) -> Vec<String> {
         let status = self.status_text(width).width();
-        let taken = self.lead_width() + if status == 0 { 0 } else { status + 2 };
+        let taken = self.lead_width(usize::from(width)) + if status == 0 { 0 } else { status + 2 };
         wrap_words(&self.name, usize::from(width).saturating_sub(taken))
     }
 
@@ -267,7 +276,7 @@ impl SetupRow {
         } else {
             wrap_words(
                 &self.detail,
-                usize::from(width).saturating_sub(self.lead_width()),
+                usize::from(width).saturating_sub(self.lead_width(usize::from(width))),
             )
         }
     }
@@ -1163,8 +1172,16 @@ impl SetupWindow {
             );
             return;
         }
-        let lead = rows(row.lead_width());
-        if lead > 0 {
+        let lead = rows(row.lead_width(usize::from(width)));
+        if let Some(logo) = &row.logo
+            && lead == 3
+        {
+            logo.paint(
+                Rect::new(x, band.y, 2, 1),
+                buf,
+                &crate::tui::ocean::modal_theme(),
+            );
+        } else if lead > 0 {
             buf.set_string(
                 x,
                 band.y,

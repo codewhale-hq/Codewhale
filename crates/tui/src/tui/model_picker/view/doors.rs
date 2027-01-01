@@ -77,7 +77,7 @@ impl ModelPickerView {
             provider_logo(id, &provider_filter_label(id), 8, 4)
         } else {
             let maker = self.page_maker()?;
-            maker_logo(maker.id, maker.name)
+            maker_logo(maker.id, maker.name, 8, 4)
         };
         Some(logo.show(logo_show()))
     }
@@ -195,7 +195,7 @@ impl ModelPickerView {
             if maker.is_some() {
                 cells.push(match row.and_then(row_maker) {
                     Some(m) => TableCell::new(m.name)
-                        .logo(maker_logo(m.id, m.name))
+                        .logo(maker_logo(m.id, m.name, 2, 1))
                         .leads(m.name),
                     None if self.provider_filter.is_some() => {
                         TableCell::new(words(MessageId::OneSeaOthers))
