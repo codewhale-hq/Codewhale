@@ -2000,17 +2000,14 @@ impl CodewhaleClient {
         if let Some(session) = &automatic_opencode_session {
             http_headers.insert("x-opencode-session".to_owned(), session.clone());
         }
-        let needs_command_code_session =
-            is_command_code_route(admitted_identity.key.as_str(), &base_url)
-                && !http_headers.iter().any(|(name, value)| {
-                    name.trim().eq_ignore_ascii_case("commandcode-session-id")
-                        && !value.trim().is_empty()
-                });
-        let automatic_command_code_session =
-            needs_command_code_session.then(|| uuid::Uuid::new_v4().to_string());
-        if let Some(session) = &automatic_command_code_session {
-            http_headers.insert("CommandCode-Session-Id".to_owned(), session.clone());
-        }
+        let is_command_code_route =
+            is_command_code_route(admitted_identity.key.as_str(), &base_url);
+        let automatic_command_code_session = (is_command_code_route
+            && !http_headers.iter().any(|(name, value)| {
+                name.trim().eq_ignore_ascii_case("commandcode-session-id")
+                    && !value.trim().is_empty()
+            }))
+        .then(|| uuid::Uuid::new_v4().to_string());
         let auth_mode = config.auth_mode_for_provider(&admitted_identity);
         let claude_org = if api_provider == ProviderKind::Anthropic
             && api_key_source == codewhale_config::credentials::CLAUDE_ORG_KEY_SOURCE
@@ -5024,7 +5021,7 @@ impl CodewhaleClient {
     #[allow(clippy::result_large_err)]
     async fn dispatch_attempt(
         &self,
-        request: reqwest::RequestBuilder,
+        mut request: reqwest::RequestBuilder,
         operation: crate::llm_client::RetryOperation,
     ) -> std::result::Result<reqwest::Response, LlmError> {
         if self.api_provider == ProviderKind::OpencodeGo
@@ -5053,28 +5050,22 @@ impl CodewhaleClient {
                 "Go model inventory changed. Refresh and reselect the route.".into(),
             ));
         }
-        let request = if let Some(fallback) = &self.automatic_opencode_session
+        if let Some(fallback) = &self.automatic_opencode_session
             && matches!(operation, crate::llm_client::RetryOperation::Inference)
         {
             let session = OPENCODE_CONVERSATION
                 .try_with(Clone::clone)
                 .unwrap_or_else(|_| fallback.clone());
-            request.header("x-opencode-session", session)
-        } else {
-            request
-        };
-        let request = if let Some(fallback) = &self.automatic_command_code_session
+            request = request.header("x-opencode-session", session);
+        }
+        if let Some(fallback) = &self.automatic_command_code_session
             && matches!(operation, crate::llm_client::RetryOperation::Inference)
         {
-            // One stable value per conversation: the conversation-scoped key
-            // when the caller set one, otherwise this client's fallback.
             let session = OPENCODE_CONVERSATION
                 .try_with(Clone::clone)
                 .unwrap_or_else(|_| fallback.clone());
-            request.header("CommandCode-Session-Id", session)
-        } else {
-            request
-        };
+            request = request.header("CommandCode-Session-Id", session);
+        }
         let replay = self.claude_org.as_ref().and_then(|_| request.try_clone());
         let (response, sent_token) = self.dispatch_authorized(request, operation).await?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
