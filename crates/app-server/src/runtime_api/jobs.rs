@@ -14,6 +14,7 @@ use axum::http::StatusCode;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+use codewhale_engine::file_scope::FileScope;
 use codewhale_engine::runtime_threads::RuntimeThreadStore;
 use codewhale_engine::runtime_threads::job_operations::{
     JobOperation, JobOperationRecord, JobOperationTransaction, JobOperationsBusy,
@@ -504,7 +505,7 @@ pub(super) async fn get_job_operation(
 fn resolve_job_cwd(
     workspace: &std::path::Path,
     raw: &str,
-    trust_mode: bool,
+    machine_cwd: bool,
 ) -> Result<String, ApiError> {
     let requested = std::path::Path::new(raw);
     let candidate = if requested.is_absolute() {
@@ -517,7 +518,7 @@ fn resolve_job_cwd(
     if !std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_dir()) {
         return Err(not_a_directory());
     }
-    if !trust_mode {
+    if !machine_cwd {
         let root = std::fs::canonicalize(workspace)
             .map_err(|_| ApiError::internal("thread workspace is unavailable"))?;
         if !resolved.starts_with(&root) {
@@ -749,7 +750,6 @@ pub(super) async fn create_thread_job(
             ));
         }
     }
-    let trusted = state.runtime_threads.thread_trusts_workspace(&thread);
     if !state.runtime_threads.thread_allows_shell(&thread) {
         return Err(ApiError::forbidden(
             "this thread does not allow shell commands",
@@ -799,6 +799,16 @@ pub(super) async fn create_thread_job(
         .thread_job_sandbox_policy(&policy_thread)
         .await
         .map_err(map_thread_err)?;
+    let machine_cwd = thread.trust_mode
+        && request.cwd.is_some()
+        && state
+            .runtime_threads
+            .file_scope(&thread_id)
+            .await
+            .is_ok_and(|scope| {
+                scope.state.effective() == FileScope::Machine
+                    && scope.active_turn != Some(FileScope::Project)
+            });
     let manager = thread_manager(&state, &thread_id, true).await?;
     let managers = state.runtime_threads.shell_managers_snapshot().await;
     let store_id = state.runtime_threads.job_operation_store_id().to_string();
@@ -847,7 +857,7 @@ pub(super) async fn create_thread_job(
                         .with_code("job_operation_workspace_changed"));
                 }
                 let raw_cwd = request.cwd.as_deref().unwrap_or(".");
-                let cwd = resolve_job_cwd(&workspace, raw_cwd, trusted)?;
+                let cwd = resolve_job_cwd(&workspace, raw_cwd, machine_cwd)?;
                 let cwd_path = std::path::PathBuf::from(&cwd);
                 for mut record in transaction.list().map_err(operation_error)? {
                     let (operation, _) =
@@ -1407,6 +1417,102 @@ mod tests {
         } else {
             canonical
         }
+    }
+
+    #[tokio::test]
+    async fn job_cwd_requires_effective_machine_file_scope() -> anyhow::Result<()> {
+        use super::super::tests::spawn_test_server_with_root_token_mobile_workspace;
+        use anyhow::Context;
+        use codewhale_engine::runtime_threads::manager::{
+            CreateThreadRequest, StartTurnRequest, UpdateThreadRequest, install_mock_engine,
+        };
+        use codewhale_runtime::config::set_workspace_trust;
+
+        let _home = codewhale_engine::test_support::SealedHome::new();
+        let tmp = tempfile::tempdir()?;
+        let workspace = tmp.path().join("workspace");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&workspace)?;
+        std::fs::create_dir_all(&outside)?;
+        set_workspace_trust(&workspace, true)?;
+        let (addr, threads, server) = spawn_test_server_with_root_token_mobile_workspace(
+            tmp.path().join("runtime"),
+            tmp.path().join("sessions"),
+            Some("jobs-token".to_string()),
+            false,
+            workspace.clone(),
+        )
+        .await?
+        .context("job scope test requires a loopback listener")?;
+        let thread = threads
+            .create_thread(CreateThreadRequest {
+                workspace: Some(workspace.clone()),
+                allow_shell: Some(true),
+                permission_posture: Some("full_access".into()),
+                ..Default::default()
+            })
+            .await?;
+        let client = codewhale_release::tls::reqwest_client();
+        let start = |cwd: &std::path::Path| {
+            client
+                .post(format!("http://{addr}/v1/threads/{}/jobs", thread.id))
+                .bearer_auth("jobs-token")
+                .json(&serde_json::json!({"command": "echo ready", "cwd": cwd}))
+                .send()
+        };
+        let report = threads
+            .select_file_scope(&thread.id, FileScope::Machine, None, None)
+            .await?;
+        assert_eq!(report.state.effective(), FileScope::Machine);
+        assert_eq!(start(&outside).await?.status(), StatusCode::CREATED);
+
+        for mode in ["plan", "agent"] {
+            if mode == "agent" {
+                set_workspace_trust(&workspace, false)?;
+            }
+            let saved = threads
+                .update_thread(
+                    &thread.id,
+                    UpdateThreadRequest {
+                        mode: Some(mode.into()),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            assert!(saved.trust_mode);
+            let report = threads.file_scope(&thread.id).await?;
+            assert_eq!(report.state.effective(), FileScope::Project, "{mode}");
+            let response = start(&outside).await?;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{mode}");
+            let body: serde_json::Value = response.json().await?;
+            assert_eq!(
+                body["error"]["message"], "cwd must stay inside the thread workspace",
+                "{mode}"
+            );
+            assert_eq!(
+                start(&workspace).await?.status(),
+                StatusCode::CREATED,
+                "{mode}"
+            );
+        }
+        set_workspace_trust(&workspace, true)?;
+        let _harness = install_mock_engine(&threads, &thread.id).await;
+        threads
+            .start_turn(
+                &thread.id,
+                StartTurnRequest {
+                    prompt: "work in the project".into(),
+                    trust_mode: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let report = threads.file_scope(&thread.id).await?;
+        assert_eq!(report.state.effective(), FileScope::Machine);
+        assert_eq!(report.active_turn, Some(FileScope::Project));
+        assert_eq!(start(&outside).await?.status(), StatusCode::FORBIDDEN);
+        server.abort();
+        Ok(())
     }
 
     #[test]

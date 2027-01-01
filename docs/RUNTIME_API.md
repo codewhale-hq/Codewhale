@@ -3134,12 +3134,12 @@ wrapper yet — the raw routes are the contract for now.
   thread's projected sandbox policy. `tty: true` merges stderr into stdout
   and gives the command a terminal (required for interactive programs);
   background jobs are never killed at `timeout_ms`. A relative `cwd`
-  resolves against the thread workspace. Outside trust mode `cwd` must stay
-  inside it after symlinks resolve (`403` otherwise): unlike the shell tool,
-  this route does not follow `workspace_follow_symlinks` or `/trust add`
-  roots, so a symlink leading out of the workspace is refused. The job runs
-  in the resolved directory that was checked (a later symlink retarget does
-  not move it); a `cwd` that resolves to a non-UTF-8 path is a `400`
+  resolves against the thread workspace. A directory outside it requires
+  effective `machine` file scope on the thread and on any active turn.
+  Otherwise `cwd` must stay inside the workspace after symlinks resolve
+  (`403` if it leaves). Neither `workspace_follow_symlinks` nor `/trust add`
+  extends this boundary. The job runs in the checked directory even if the
+  symlink changes later. A `cwd` that resolves to a non-UTF-8 path is a `400`
 - `GET /v1/threads/{id}/jobs/{job_id}` — one job's status + metadata
 - `GET /v1/threads/{id}/jobs/{job_id}/output?stream=<stdout|stderr>&cursor=
   <bytes>&max_bytes=<1-512KiB>&wait_ms=<0-30s>&format=<base64|text>` — the

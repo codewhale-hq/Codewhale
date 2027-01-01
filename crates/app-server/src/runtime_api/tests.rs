@@ -1209,7 +1209,7 @@ async fn spawn_test_server_with_root_token_and_mobile(
     .await
 }
 
-async fn spawn_test_server_with_root_token_mobile_workspace(
+pub(super) async fn spawn_test_server_with_root_token_mobile_workspace(
     root: PathBuf,
     sessions_dir: PathBuf,
     runtime_token: Option<String>,
