@@ -1822,3 +1822,79 @@ pub(super) fn write_json_atomic(
     let payload = serialize_durable_store(value)?;
     write_serialized_store_atomic(state_root, path, &payload)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codewhale_config::ephemeral_sessions::{
+        begin_ephemeral_sessions, discard_ephemeral_sessions, discard_ephemeral_sessions_on_exit,
+        ephemeral_sessions_root, redirected,
+    };
+
+    #[test]
+    fn ephemeral_publish_cannot_recreate_a_store_after_teardown() -> Result<()> {
+        const CHILD: &str = "CODEWHALE_TEST_EPHEMERAL_PUBLISHER";
+        if std::env::var_os(CHILD).is_none() {
+            let temp = tempfile::tempdir()?;
+            let output = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", "tools::subagent::store::tests::ephemeral_publish_cannot_recreate_a_store_after_teardown"])
+                .env(CHILD, "1")
+                .env("TMPDIR", temp.path())
+                .env("TEMP", temp.path())
+                .env("TMP", temp.path())
+                .output()?;
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+
+        begin_ephemeral_sessions()?;
+        let root = ephemeral_sessions_root().expect("temporary root");
+        let path = default_state_path(&root)?;
+        let authority = SubAgentStoreAuthority::open(&root, &path, "boot_temporary")?;
+        let lease = authority.begin()?;
+        let payload = PersistedSubAgentState {
+            snapshot_sequence: 1,
+            ..Default::default()
+        };
+        let publisher = authority.clone();
+        let writer = std::thread::spawn(move || publisher.publish(&payload, None, None));
+        let started = Instant::now();
+        discard_ephemeral_sessions_on_exit();
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(redirected("sessions").is_err());
+        assert!(root.join(".owner.lock").is_file());
+        assert!(
+            authority
+                .publish(&PersistedSubAgentState::default(), None, None)
+                .is_err()
+        );
+        drop(lease);
+        if let Err(error) = writer.join().expect("publisher thread") {
+            assert!(
+                error.to_string().contains("temporary store is closed"),
+                "{error}"
+            );
+        }
+        discard_ephemeral_sessions();
+        assert!(!root.exists());
+        assert!(authority.begin().is_err());
+        assert!(
+            authority
+                .publish(&PersistedSubAgentState::default(), None, None)
+                .is_err()
+        );
+        assert!(SubAgentStoreAuthority::open(&root, &path, "boot_late").is_err());
+        assert!(
+            create_private_subagent_transcript(&root, &root.join("transcripts/late"), b"late")
+                .is_err()
+        );
+        assert!(!root.exists());
+        Ok(())
+    }
+}

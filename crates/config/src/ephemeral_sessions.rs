@@ -526,6 +526,104 @@ mod tests {
     }
 
     #[test]
+    fn temporary_store_closes_before_a_detached_writer_finishes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = store();
+        assert!(store.write_permit(temp.path())?.is_none());
+        store.begin_in(temp.path())?;
+        let root = store.root().context("root")?;
+        let permit = store.write_permit(&root)?.context("permit")?;
+        std::thread::scope(|threads| -> Result<()> {
+            let cleanup = threads.spawn(|| store.discard());
+            let limit = std::time::Instant::now() + Duration::from_secs(3);
+            while store.redirected("sessions").is_ok() {
+                assert!(std::time::Instant::now() < limit);
+                std::thread::yield_now();
+            }
+            assert!(store.write_permit(&root.join("child")).is_err());
+            assert!(store.write_permit(temp.path())?.is_none());
+            assert!(root.join(OWNER_LOCK).is_file());
+            sweep_abandoned(temp.path());
+            assert!(root.join("sessions").is_dir());
+            fs::write(root.join("sessions/last.json"), b"{}")?;
+            drop(permit);
+            cleanup.join().expect("cleanup thread");
+            Ok(())
+        })?;
+        assert!(store.write_permit(&root).is_err());
+        assert!(!root.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn partial_deletion_keeps_the_owner_for_retry_or_the_next_sweep() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        if PrivateDirectory::current_user_id() == 0 {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        for abandon in [false, true] {
+            let store = store();
+            store.begin_in(temp.path())?;
+            let root = store.root().context("root")?;
+            let blocked = root.join("sessions");
+            fs::write(blocked.join("keep.json"), b"{}")?;
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o500))?;
+            store.discard();
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700))?;
+            assert!(root.join(OWNER_LOCK).is_file());
+            assert!(blocked.join("keep.json").is_file());
+            assert!(store.write_permit(&root).is_err());
+            if abandon {
+                drop(store);
+                sweep_abandoned(temp.path());
+            } else {
+                store.discard();
+            }
+            assert!(!root.exists());
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_refuses_replaced_roots_and_markers_and_unlinks_only_child_links() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir()?;
+        let store = store();
+        store.begin_in(temp.path())?;
+        let root = store.root().context("root")?;
+        let saved = temp.path().join("saved");
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside)?;
+        let keep = outside.join("keep");
+        fs::write(&keep, b"unrelated")?;
+        let marker = root.join(OWNER_LOCK);
+        fs::rename(&root, &saved)?;
+        symlink(&outside, &root)?;
+        store.discard();
+        assert!(fs::symlink_metadata(&root)?.is_symlink());
+        fs::remove_file(&root)?;
+        fs::rename(&saved, &root)?;
+        let held = outside.join("original");
+        fs::rename(&marker, &held)?;
+        fs::copy(&held, &marker)?;
+        store.discard();
+        assert!(marker.is_file());
+        assert!(root.join("sessions").is_dir());
+        fs::remove_file(&marker)?;
+        fs::rename(&held, &marker)?;
+        symlink(&outside, root.join("directory-link"))?;
+        symlink(&keep, root.join("file-link"))?;
+        symlink(&outside, root.join("sessions/nested-link"))?;
+        store.discard();
+        assert!(!root.exists());
+        assert_eq!(fs::read(keep)?, b"unrelated");
+        Ok(())
+    }
+
+    #[test]
     fn only_an_exec_option_suppresses_legacy_home_migration() {
         assert!(exec_is_ephemeral(&[
             "--json".into(),
