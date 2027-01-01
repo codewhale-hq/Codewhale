@@ -1170,7 +1170,12 @@ impl Engine {
 
         if recovering
             && !tool_uses.is_empty()
-            && progress.completed_actions.overlaps(&tool_uses, registry)
+            && progress.completed_actions.overlaps(
+                &tool_uses,
+                registry,
+                &progress.tool_catalog,
+                moonshot_wire,
+            )
         {
             let error = "Stopped recovery because the model repeated a completed tool action or reused its call ID. No tools from this response ran. Check the earlier result before retrying.";
             self.settle_unadmitted_tool_calls(&tool_uses, &ToolResult {
