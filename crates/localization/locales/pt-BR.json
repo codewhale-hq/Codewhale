@@ -3682,5 +3682,9 @@
   "ChatgptSignOutKeep": "Manter login",
   "ChatgptSignOutAction": "Sair",
   "ProviderActionSwitchAccount": "trocar de conta",
-  "ChatgptAuthChoiceUseOption": "Usar este login do ChatGPT — escolher um modelo nesta rota"
+  "ChatgptAuthChoiceUseOption": "Usar este login do ChatGPT — escolher um modelo nesta rota",
+  "RuntimeHostNoReachableOwner": "Outro processo do Codewhale está usando {store}, mas não é possível contatá-lo. Se ele ainda estiver iniciando, tente novamente. Caso contrário, feche essa sessão do Codewhale ou defina CODEWHALE_RUNTIME_DIR com outro diretório.",
+  "RuntimeHostConfigMismatch": "O runtime do Codewhale daqui foi iniciado com outro --config. Inicie com o mesmo --config, ou feche essa sessão do Codewhale e tente novamente.",
+  "RuntimeHostVersionMismatch": "O Codewhale {running} já está em execução, e esta versão é a {version}. Feche essa sessão do Codewhale e tente novamente, ou use a mesma versão.",
+  "RuntimeHostUnanswered": "O processo do Codewhale que usa {store} não respondeu a tempo. A solicitação pode ter chegado a ele e não foi reenviada. Verifique essa sessão do Codewhale e tente novamente."
 }

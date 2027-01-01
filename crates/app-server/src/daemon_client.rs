@@ -124,6 +124,60 @@ mod platform {
     #[error("selected owner publication changed before attach; re-observe")]
     pub struct PublicationChangedBeforeAttach;
 
+    #[derive(Debug, thiserror::Error)]
+    #[error(
+        "selected owner config does not match; refusing another store (the owner at {} uses {}, this launch selected {})",
+        .endpoint.display(),
+        config_label(.owner),
+        config_label(.selected)
+    )]
+    pub struct OwnerConfigMismatch {
+        endpoint: PathBuf,
+        owner: Option<PathBuf>,
+        selected: Option<PathBuf>,
+    }
+
+    fn config_label(path: &Option<PathBuf>) -> String {
+        path.as_ref().map_or_else(
+            || "the default config".to_string(),
+            |path| path.display().to_string(),
+        )
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error(
+        "selected owner refused guest attachment: it runs Codewhale {running}, and this is {}",
+        env!("CARGO_PKG_VERSION")
+    )]
+    pub struct OwnerVersionMismatch {
+        pub running: String,
+    }
+
+    fn attach_refusal(error: &Value) -> anyhow::Error {
+        if error["code"] == crate::DAEMON_VERSION_SKEW_CODE
+            && let Some(running) = error["data"]["actual"].as_str()
+        {
+            return OwnerVersionMismatch {
+                running: printable(running, 64),
+            }
+            .into();
+        }
+        match error["message"].as_str() {
+            Some(reason) => anyhow::anyhow!(
+                "selected owner refused guest attachment: {}",
+                printable(reason, 512)
+            ),
+            None => anyhow::anyhow!("selected owner refused guest attachment"),
+        }
+    }
+
+    fn printable(text: &str, limit: usize) -> String {
+        text.chars()
+            .filter(|character| !character.is_control())
+            .take(limit)
+            .collect()
+    }
+
     fn owner_receipt_error(error: anyhow::Error) -> anyhow::Error {
         #[cfg(unix)]
         if error.is::<codewhale_config::private_directory::UnlinkedPrivateFile>() {
@@ -313,6 +367,83 @@ mod platform {
         config_path: Option<PathBuf>,
         selected: Option<PathBuf>,
     ) -> Result<Option<Arc<OwnerPublication>>> {
+        let publication = read_publication(selected).await?;
+        if let Some(publication) = publication.as_ref() {
+            require_selected_config(&publication.receipt, &config_path)?;
+        }
+        Ok(publication)
+    }
+
+    fn require_selected_config(
+        receipt: &RuntimeOwnerReceipt,
+        selected: &Option<PathBuf>,
+    ) -> std::result::Result<(), OwnerConfigMismatch> {
+        if receipt.config_path == *selected {
+            return Ok(());
+        }
+        Err(OwnerConfigMismatch {
+            endpoint: receipt.socket_path.clone(),
+            owner: receipt.config_path.clone(),
+            selected: selected.clone(),
+        })
+    }
+
+    #[derive(Default)]
+    pub struct LocatedOwners {
+        pub owners: Vec<RuntimeOwnerReceipt>,
+        pub mismatch: Option<OwnerConfigMismatch>,
+    }
+
+    pub async fn locate_store_owners(
+        config_path: Option<PathBuf>,
+        store: PathBuf,
+        endpoints: Vec<PathBuf>,
+    ) -> Result<LocatedOwners> {
+        let mut located = LocatedOwners::default();
+        for endpoint in endpoints {
+            let receipt = match read_publication(Some(endpoint.clone())).await {
+                Ok(Some(publication)) => publication.receipt.clone(),
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::debug!(endpoint = %endpoint.display(), %error, "skipped owner endpoint");
+                    continue;
+                }
+            };
+            let selected = store.clone();
+            let named = receipt.data_dir.clone();
+            let same = owner_work(move || {
+                Ok(same_store_path(
+                    &resolved_store_form_of(&selected),
+                    &resolved_store_form_of(&named),
+                ))
+            })
+            .await?;
+            if !same {
+                continue;
+            }
+            match require_selected_config(&receipt, &config_path) {
+                Ok(()) => located.owners.push(receipt),
+                Err(mismatch) => located.mismatch = Some(mismatch),
+            }
+        }
+        Ok(located)
+    }
+
+    pub async fn probe_located_owner(owner: RuntimeOwnerReceipt) -> Result<HostOwnerProbe> {
+        probe_frontend(
+            owner.config_path.clone(),
+            Some(owner.socket_path.clone()),
+            crate::daemon_socket::AttachFrontend::Control,
+            None,
+            Some(owner),
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    async fn read_publication(selected: Option<PathBuf>) -> Result<Option<Arc<OwnerPublication>>> {
         let socket_path = owner_work(move || match selected {
             Some(path) => Ok(path),
             None => default_socket_path().map_err(Into::into),
@@ -368,10 +499,6 @@ mod platform {
                     && same_socket_selection(&receipt.socket_path, &socket_path)
                     && !receipt.lease_generation.is_empty(),
                 "selected owner receipt is invalid"
-            );
-            anyhow::ensure!(
-                receipt.config_path == config_path,
-                "selected owner config does not match; refusing another store"
             );
             #[cfg(unix)]
             let socket_identity = parent.socket_identity(
@@ -735,6 +862,9 @@ mod platform {
             .context("owner closed before attach")?;
         anyhow::ensure!(line.len() <= 16384, "oversized owner attach response");
         let response: Value = serde_json::from_str(&line)?;
+        if response["id"] == attach_id && !response["error"].is_null() {
+            return Err(attach_refusal(&response["error"]));
+        }
         anyhow::ensure!(
             response["id"] == attach_id
                 && response["error"].is_null()
@@ -1075,8 +1205,9 @@ mod platform {
 
 #[cfg(any(unix, windows))]
 pub use platform::{
-    HostOwnerProbe, OwnerClient, PublicationChangedBeforeAttach, UnavailablePublication, connect,
-    connect_acp_if_published, connect_if_published, connect_listener_if_published, connect_native,
-    connect_scoped_control_if_published, connect_selected_acp_if_published,
-    probe_owner_for_host_startup, publication_is_absent,
+    HostOwnerProbe, LocatedOwners, OwnerClient, OwnerConfigMismatch, OwnerVersionMismatch,
+    PublicationChangedBeforeAttach, UnavailablePublication, connect, connect_acp_if_published,
+    connect_if_published, connect_listener_if_published, connect_native,
+    connect_scoped_control_if_published, connect_selected_acp_if_published, locate_store_owners,
+    probe_located_owner, probe_owner_for_host_startup, publication_is_absent,
 };

@@ -3682,5 +3682,9 @@
   "ChatgptSignOutKeep": "Pertahankan login",
   "ChatgptSignOutAction": "Keluar",
   "ProviderActionSwitchAccount": "ganti akun",
-  "ChatgptAuthChoiceUseOption": "Gunakan login ChatGPT ini — pilih model di rute ini"
+  "ChatgptAuthChoiceUseOption": "Gunakan login ChatGPT ini — pilih model di rute ini",
+  "RuntimeHostNoReachableOwner": "Proses Codewhale lain sedang memakai {store}, tetapi tidak dapat dihubungi. Jika masih dalam proses mulai, coba lagi. Jika tidak, tutup sesi Codewhale tersebut, atau atur CODEWHALE_RUNTIME_DIR ke direktori lain.",
+  "RuntimeHostConfigMismatch": "Runtime Codewhale di sini dimulai dengan --config yang berbeda. Mulai dengan --config yang sama, atau tutup sesi Codewhale tersebut lalu coba lagi.",
+  "RuntimeHostVersionMismatch": "Codewhale {running} sudah berjalan, sedangkan ini versi {version}. Tutup sesi Codewhale tersebut lalu coba lagi, atau gunakan versi yang sama.",
+  "RuntimeHostUnanswered": "Proses Codewhale yang memakai {store} tidak menjawab tepat waktu. Permintaan mungkin sudah sampai dan tidak dikirim ulang. Periksa sesi Codewhale tersebut, lalu coba lagi."
 }

@@ -3682,5 +3682,9 @@
   "ChatgptSignOutKeep": "保留登入",
   "ChatgptSignOutAction": "登出",
   "ProviderActionSwitchAccount": "切換帳戶",
-  "ChatgptAuthChoiceUseOption": "使用此 ChatGPT 登入 — 在此路由上選擇模型"
+  "ChatgptAuthChoiceUseOption": "使用此 ChatGPT 登入 — 在此路由上選擇模型",
+  "RuntimeHostNoReachableOwner": "另一個 Codewhale 行程正在使用 {store}，但無法連線到它。如果它仍在啟動，請重試；否則請關閉那個 Codewhale 工作階段，或將 CODEWHALE_RUNTIME_DIR 設為其他目錄。",
+  "RuntimeHostConfigMismatch": "此處的 Codewhale 執行階段是以不同的 --config 啟動的。請使用相同的 --config 啟動，或關閉那個 Codewhale 工作階段後重試。",
+  "RuntimeHostVersionMismatch": "Codewhale {running} 已在執行，而目前版本是 {version}。請關閉那個 Codewhale 工作階段後重試，或使用相同版本。",
+  "RuntimeHostUnanswered": "正在使用 {store} 的 Codewhale 行程未及時回應。請求可能已送達，且沒有重新傳送。請檢查那個 Codewhale 工作階段，然後重試。"
 }

@@ -1,10 +1,14 @@
 //! Actual manager/store/lease bootstrap, without any provider turn. Transport
 //! fixtures do not substitute for the separate rebuilt two-process proof.
+use super::host_admission::{NoReachableOwner, alternate_owner_endpoints_with};
 use super::*;
+use crate::daemon_client::{OwnerConfigMismatch, OwnerVersionMismatch};
 use codewhale_config::private_directory::PrivateDirectory;
 use codewhale_engine::runtime_threads::{
     RuntimeProcessOwnerLock, RuntimeStoreBinding, manager::ThreadListFilter,
 };
+use codewhale_localization::{Locale, MessageId, tr};
+use codewhale_paths::daemon_socket::{SocketPathInputs, store_selected_socket_path};
 use codewhale_protocol::RuntimeOwnerReceipt;
 
 struct OwnedChild(std::process::Child);
@@ -127,8 +131,73 @@ impl Rig {
             Some(self.config_path.clone()),
             Some(self.socket.clone()),
             self.store.clone(),
+            Vec::new(),
         )
         .await
+    }
+    async fn admit_from(&self, selected: &Path) -> Result<RuntimeHostAdmission> {
+        admit_runtime_host(
+            Some(self.config_path.clone()),
+            Some(selected.to_path_buf()),
+            self.store.clone(),
+            vec![self.socket.clone()],
+        )
+        .await
+    }
+    fn other_endpoint(&self) -> PathBuf {
+        self.socket.with_file_name("store-other.sock")
+    }
+    fn display_env(&self, language: &str) -> [EnvVarGuard; 2] {
+        [
+            EnvVarGuard::set("CODEWHALE_HOME", self.root.join("home")),
+            EnvVarGuard::set("LC_ALL", language),
+        ]
+    }
+    async fn serve(&self, owner: &RuntimeOwnerReceipt) -> Result<LiveOwner> {
+        let (daemon, _) = crate::bind_runtime_frontends(
+            owner.config_path.clone(),
+            None,
+            owner.clone(),
+            crate::RuntimeOwnerRouting {
+                endpoint: "127.0.0.1:1".parse()?,
+                workspace: None,
+                workers: None,
+                mobile: false,
+                web: false,
+                acp: false,
+                acp_only: false,
+            },
+            None,
+            None,
+        )
+        .await?;
+        let daemon = daemon.context("live owner endpoint")?;
+        let stop = daemon.shutdown_handle();
+        Ok(LiveOwner {
+            serving: tokio::spawn(daemon.serve()),
+            stop,
+        })
+    }
+    fn listen(&self, owner: &RuntimeOwnerReceipt) -> Result<tokio::net::UnixListener> {
+        let parent = PrivateDirectory::admit(self.socket.parent().unwrap())?;
+        let listener = tokio::net::UnixListener::bind(&self.socket)?;
+        let identity = parent.socket_identity("daemon.sock")?.context("socket")?;
+        parent.protect_socket("daemon.sock", identity)?;
+        parent.write_owned_file("daemon.sock.owner.json", &serde_json::to_vec(owner)?, false)?;
+        Ok(listener)
+    }
+}
+
+struct LiveOwner {
+    serving:
+        tokio::task::JoinHandle<std::result::Result<(), crate::daemon_socket::DaemonSocketError>>,
+    stop: crate::daemon_socket::DaemonShutdownHandle,
+}
+impl LiveOwner {
+    async fn stop(self) -> Result<()> {
+        self.stop.trigger();
+        self.serving.await??;
+        Ok(())
     }
 }
 
@@ -174,7 +243,7 @@ async fn two_crash_reentries_converge_on_one_owner_and_preserve_saved_draft() ->
         let store = rig.store.clone();
         tokio::spawn(async move {
             gate.wait().await;
-            admit_runtime_host(Some(config), Some(socket), store).await
+            admit_runtime_host(Some(config), Some(socket), store, Vec::new()).await
         })
     };
     let mut first = start();
@@ -368,6 +437,7 @@ async fn moved_preheld_lease_refuses_before_store_recovery() -> Result<()> {
 async fn busy_unpublished_owner_has_bounded_refusal_without_store_recovery() -> Result<()> {
     let _env = lock_test_env();
     let rig = Rig::new()?;
+    let _display = rig.display_env("en_US.UTF-8");
     let held = RuntimeProcessOwnerLock::try_acquire_for_host(&rig.store, true)?
         .context("first owner lease")?;
     let started = tokio::time::Instant::now();
@@ -376,10 +446,248 @@ async fn busy_unpublished_owner_has_bounded_refusal_without_store_recovery() -> 
         .await
         .err()
         .context("busy host must remain bounded")?;
-    assert!(error.to_string().contains("deadline expired"));
+    assert!(error.is::<NoReachableOwner>());
+    assert!(format!("{error:#}").contains("deadline expired"));
     assert!(started.elapsed() < Duration::from_secs(8));
     assert!(!rig.store.join("owner.json").exists());
     assert!(!rig.socket.with_file_name("daemon.sock.owner.json").exists());
     drop(held);
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_owner_at_another_endpoint_of_the_same_store_is_attached() -> Result<()> {
+    let _env = lock_test_env();
+    let rig = Rig::new()?;
+    let manager = rig.manager(None, None)?;
+    let owner = rig.receipt(&manager).await?;
+    let live = rig.serve(&owner).await?;
+    let selected = rig.other_endpoint();
+
+    let RuntimeHostAdmission::Attached(client) = rig.admit_from(&selected).await? else {
+        bail!("a live owner of this store must be attached, never duplicated")
+    };
+    assert_eq!(client.receipt(), &owner);
+    validate_selected_owner(&client, rig.store.clone()).await?;
+    assert!(!selected.exists());
+    assert!(
+        !selected
+            .with_file_name("store-other.sock.owner.json")
+            .exists()
+    );
+    assert!(RuntimeProcessOwnerLock::try_acquire_for_host(&rig.store, false)?.is_none());
+
+    drop(client);
+    live.stop().await?;
+    manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_that_publishes_elsewhere_while_a_start_waits_is_attached() -> Result<()> {
+    let _env = lock_test_env();
+    let rig = Rig::new()?;
+    let manager = rig.manager(None, None)?;
+    let owner = rig.receipt(&manager).await?;
+    let selected = rig.other_endpoint();
+    let (admission, live) = tokio::join!(rig.admit_from(&selected), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        rig.serve(&owner).await
+    });
+    let live = live?;
+    let RuntimeHostAdmission::Attached(client) = admission? else {
+        bail!("the waiting start must attach once the owner publishes")
+    };
+    assert_eq!(client.receipt(), &owner);
+    drop(client);
+    live.stop().await?;
+    manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_owner_of_another_store_is_never_selected() -> Result<()> {
+    let _env = lock_test_env();
+    let other = Rig::new()?;
+    let other_manager = other.manager(None, None)?;
+    let other_owner = other.receipt(&other_manager).await?;
+    let live = other.serve(&other_owner).await?;
+    let rig = Rig::new()?;
+    let _display = rig.display_env("en_US.UTF-8");
+    let held = RuntimeProcessOwnerLock::try_acquire_for_host(&rig.store, true)?
+        .context("unpublished owner lease")?;
+
+    let error = admit_runtime_host(
+        other_owner.config_path.clone(),
+        Some(rig.socket.clone()),
+        rig.store.clone(),
+        vec![other.socket.clone()],
+    )
+    .await
+    .err()
+    .context("another store's owner must not be attached")?;
+    assert!(error.is::<NoReachableOwner>(), "{error:#}");
+    assert!(error.to_string().contains("CODEWHALE_RUNTIME_DIR"));
+    assert!(error.to_string().contains(&rig.store.display().to_string()));
+    held.validate_at_root(&rig.store)?;
+
+    live.stop().await?;
+    other_manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_with_another_config_is_named_and_refused() -> Result<()> {
+    let _env = lock_test_env();
+    let rig = Rig::new()?;
+    let _display = rig.display_env("en_US.UTF-8");
+    let manager = rig.manager(None, None)?;
+    let owner = rig.receipt(&manager).await?;
+    rig.publish(&owner)?;
+    let selected_config = rig.root.join("other.toml");
+
+    let error = admit_runtime_host(
+        Some(selected_config.clone()),
+        Some(rig.other_endpoint()),
+        rig.store.clone(),
+        vec![rig.socket.clone()],
+    )
+    .await
+    .err()
+    .context("another config must be refused")?;
+    assert!(error.is::<OwnerConfigMismatch>(), "{error:#}");
+    assert!(error.to_string().contains("--config"));
+    let detail = format!("{error:#}");
+    assert!(detail.contains(&rig.config_path.display().to_string()));
+    assert!(detail.contains(&selected_config.display().to_string()));
+    manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_of_another_version_is_a_localized_refusal() -> Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+    let _env = lock_test_env();
+    let rig = Rig::new()?;
+    let _display = rig.display_env("ja_JP.UTF-8");
+    let manager = rig.manager(None, None)?;
+    let owner = rig.receipt(&manager).await?;
+    let listener = rig.listen(&owner)?;
+    let peer = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        let (read, write) = tokio::io::split(stream);
+        let transport = crate::websocket::accept(read, write).await?;
+        let (read, mut write) = tokio::io::split(transport);
+        let mut lines = crate::stdio::BoundedLines::new(tokio::io::BufReader::new(read));
+        let line = lines.next_line().await?.context("attach frame")?;
+        let request: Value = serde_json::from_str(&line)?;
+        crate::stdio::write_stdio_line(
+            &mut write,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "error": {
+                    "code": -32013,
+                    "message": "daemon version 0.0.1 does not match",
+                    "data": {"error": "daemon_version_skew", "actual": "0.0.1"},
+                },
+            }),
+        )
+        .await?;
+        write.flush().await?;
+        while lines.next_line().await?.is_some() {}
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let error = rig
+        .admit_from(&rig.other_endpoint())
+        .await
+        .err()
+        .context("version skew must be refused")?;
+    let skew = error
+        .downcast_ref::<OwnerVersionMismatch>()
+        .context("typed version refusal")?;
+    assert_eq!(skew.running, "0.0.1");
+    assert_eq!(
+        error.to_string(),
+        tr(Locale::Ja, MessageId::RuntimeHostVersionMismatch)
+            .replace("{running}", "0.0.1")
+            .replace("{version}", env!("CARGO_PKG_VERSION"))
+    );
+    peer.abort();
+    manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unanswered_attach_to_a_located_owner_is_sent_once() -> Result<()> {
+    let _env = lock_test_env();
+    let rig = Rig::new()?;
+    let _display = rig.display_env("en_US.UTF-8");
+    let manager = rig.manager(None, None)?;
+    let owner = rig.receipt(&manager).await?;
+    let listener = rig.listen(&owner)?;
+    let peer = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        let (read, write) = tokio::io::split(stream);
+        let transport = crate::websocket::accept(read, write).await?;
+        let mut lines = crate::stdio::BoundedLines::new(tokio::io::BufReader::new(transport));
+        let line = lines.next_line().await?.context("attach frame")?;
+        let request: Value = serde_json::from_str(&line)?;
+        anyhow::ensure!(request["method"] == "daemon/attach");
+        let repeated = tokio::time::timeout(Duration::from_secs(7), listener.accept()).await;
+        anyhow::ensure!(
+            repeated.is_err(),
+            "an uncertain attach must not be sent again"
+        );
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let error = rig
+        .admit_from(&rig.other_endpoint())
+        .await
+        .err()
+        .context("a silent owner must be refused")?;
+    assert!(format!("{error:#}").contains("owner attach response deadline expired"));
+    assert!(error.to_string().contains("was not sent again"));
+    assert!(RuntimeProcessOwnerLock::try_acquire_for_host(&rig.store, false)?.is_none());
+    peer.await??;
+    manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[test]
+fn alternate_endpoints_cover_one_store_and_stay_inside_an_isolated_home() -> Result<()> {
+    let rig = Rig::new()?;
+    fs::create_dir_all(&rig.store)?;
+    let inputs = SocketPathInputs {
+        user_home: Some(rig.root.clone()),
+        ..SocketPathInputs::default()
+    };
+    let default = store_selected_socket_path(None, &inputs)?;
+    let derived = store_selected_socket_path(Some(&rig.store), &inputs)?;
+    assert!(alternate_owner_endpoints_with(&default, &rig.store, &inputs)?.contains(&derived));
+    assert!(alternate_owner_endpoints_with(&derived, &rig.store, &inputs)?.contains(&default));
+
+    let session = SocketPathInputs {
+        xdg_runtime_dir: Some(rig.root.join("xdg")),
+        ..inputs.clone()
+    };
+    let selected = store_selected_socket_path(None, &session)?;
+    let alternates = alternate_owner_endpoints_with(&selected, &rig.store, &session)?;
+    assert!(alternates.contains(&default));
+    assert!(!alternates.contains(&selected));
+
+    let isolated_home = rig.root.join("isolated");
+    let isolated = SocketPathInputs {
+        codewhale_home_override: Some(isolated_home.clone()),
+        ..session
+    };
+    let selected = store_selected_socket_path(None, &isolated)?;
+    let alternates = alternate_owner_endpoints_with(&selected, &rig.store, &isolated)?;
+    assert_eq!(
+        alternates,
+        vec![store_selected_socket_path(Some(&rig.store), &isolated)?]
+    );
     Ok(())
 }

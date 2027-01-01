@@ -3682,5 +3682,9 @@
   "ChatgptSignOutKeep": "Giữ đăng nhập",
   "ChatgptSignOutAction": "Đăng xuất",
   "ProviderActionSwitchAccount": "đổi tài khoản",
-  "ChatgptAuthChoiceUseOption": "Dùng đăng nhập ChatGPT này — chọn mô hình trên tuyến này"
+  "ChatgptAuthChoiceUseOption": "Dùng đăng nhập ChatGPT này — chọn mô hình trên tuyến này",
+  "RuntimeHostNoReachableOwner": "Một tiến trình Codewhale khác đang dùng {store} nhưng không thể liên lạc được. Nếu tiến trình đó vẫn đang khởi động, hãy thử lại. Nếu không, hãy đóng phiên Codewhale đó hoặc đặt CODEWHALE_RUNTIME_DIR thành thư mục khác.",
+  "RuntimeHostConfigMismatch": "Runtime Codewhale ở đây đã được khởi động với --config khác. Hãy khởi động với cùng --config, hoặc đóng phiên Codewhale đó rồi thử lại.",
+  "RuntimeHostVersionMismatch": "Codewhale {running} đang chạy, còn đây là phiên bản {version}. Hãy đóng phiên Codewhale đó rồi thử lại, hoặc dùng cùng phiên bản.",
+  "RuntimeHostUnanswered": "Tiến trình Codewhale đang dùng {store} không trả lời kịp thời. Yêu cầu có thể đã đến nơi và không được gửi lại. Hãy kiểm tra phiên Codewhale đó rồi thử lại."
 }
