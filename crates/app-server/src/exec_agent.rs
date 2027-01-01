@@ -1498,6 +1498,12 @@ pub async fn run_exec_agent(
                 }
             }
             Event::ProviderRequestReceipt { receipt } => {
+                if last_error_category.is_some()
+                    && let Some(category) = stream_error_frame_category(&receipt)
+                {
+                    last_error_category = Some(category);
+                    summary.error_category = Some(category.to_string());
+                }
                 let image_projection = receipt
                     .get("wire_observations")
                     .and_then(serde_json::Value::as_array)
@@ -2142,6 +2148,33 @@ mod tests {
     use codewhale_models::Usage;
     use codewhale_tools::names::REQUEST_USER_INPUT_NAME;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn stream_error_frame_category_only_refines_terminal_primary_frames() {
+        use codewhale_error_taxonomy::ErrorCategory;
+        use serde_json::json;
+        let mut receipt = json!({
+            "primary": true, "outcome": "incomplete",
+            "cause": { "phase": "stream", "code": "llm_auth_error", "category": "authentication" }
+        });
+        let category = super::stream_error_frame_category;
+        assert_eq!(category(&receipt), Some(ErrorCategory::Authentication));
+        receipt["cause"]["category"] = json!("rate_limit");
+        for code in ["llm_quota_exhausted", "llm_rate_limited"] {
+            receipt["cause"]["code"] = json!(code);
+            assert_eq!(category(&receipt), Some(ErrorCategory::RateLimit));
+        }
+        for (field, value) in [
+            ("/primary", json!(false)),
+            ("/outcome", json!("completed")),
+            ("/cause/phase", json!("open")),
+            ("/cause/code", json!("unrecognized")),
+        ] {
+            let mut unrelated = receipt.clone();
+            *unrelated.pointer_mut(field).unwrap() = value;
+            assert_eq!(category(&unrelated), None);
+        }
+    }
 
     #[tokio::test]
     async fn run_completion_exec_shutdown_waits_after_mailbox_delivery() {
@@ -3540,6 +3573,24 @@ fn exec_stream_value(event: &ExecStreamEvent) -> Result<serde_json::Value> {
         );
     }
     Ok(value)
+}
+
+fn stream_error_frame_category(
+    receipt: &serde_json::Value,
+) -> Option<codewhale_error_taxonomy::ErrorCategory> {
+    if !receipt.get("primary")?.as_bool()? || receipt.get("outcome")? != "incomplete" {
+        return None;
+    }
+    let cause = receipt.get("cause")?;
+    if cause.get("phase")? != "stream" {
+        return None;
+    }
+    match cause.get("code")?.as_str()? {
+        "llm_auth_error" | "llm_rate_limited" | "llm_quota_exhausted" => {
+            serde_json::from_value(cause.get("category")?.clone()).ok()
+        }
+        _ => None,
+    }
 }
 
 fn tool_error_receipt_category(error: &codewhale_engine::tools::spec::ToolError) -> &'static str {

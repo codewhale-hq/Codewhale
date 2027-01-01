@@ -931,6 +931,86 @@ async fn error_frame_turn_events(turns: Vec<Vec<StreamEvent>>) -> (Vec<Event>, u
     (events, model.call_count())
 }
 
+#[tokio::test]
+async fn stream_error_frame_receipts_keep_typed_causes_without_replay_or_credential_actions() {
+    use crate::llm_client::mock::canned;
+    use serde_json::json;
+
+    let guidance = "You exceeded your current quota. Check plan and billing";
+    for (error, code, category) in [
+        (
+            json!({"code": "invalid_api_key", "message": "synthetic SSE error"}),
+            "llm_auth_error",
+            "authentication",
+        ),
+        (
+            json!({"type": "authentication_error", "message": "synthetic SSE error"}),
+            "llm_auth_error",
+            "authentication",
+        ),
+        (
+            json!({"code": "insufficient_quota", "message": "Credit balance exhausted"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "insufficient_quota", "message": "TPM exceeded"}),
+            "llm_rate_limited",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "insufficient_quota", "message": guidance, "retry_after": 30}),
+            "llm_rate_limited",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "insufficient_quota", "message": guidance}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "unknown_relay_error", "message": "synthetic SSE error"}),
+            "internal",
+            "internal",
+        ),
+    ] {
+        let message = error["message"].as_str().unwrap().to_string();
+        let original = codewhale_error_taxonomy::ErrorEnvelope::classify(&message, false);
+        let (events, requests) = error_frame_turn_events(vec![
+            vec![StreamEvent::Error { error }],
+            canned::simple_text_turn("must never be requested"),
+        ])
+        .await;
+        assert_eq!(requests, 1, "{code}");
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Error { envelope, .. }
+                if envelope.message == message && envelope.category == original.category
+                    && envelope.code == original.code && !envelope.recoverable
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::TurnComplete {
+                status: TurnOutcomeStatus::Failed,
+                ..
+            }
+        )));
+        let receipt = events
+            .iter()
+            .find_map(|event| match event {
+                Event::ProviderRequestReceipt { receipt } => Some(receipt),
+                _ => None,
+            })
+            .expect("incomplete request receipt");
+        assert_eq!(receipt["outcome"], "incomplete");
+        let cause = &receipt["cause"];
+        assert_eq!(cause["code"], code);
+        assert_eq!(cause["category"], category);
+        assert_eq!(cause["phase"], "stream");
+        assert!(cause["http_status"].is_null());
+        assert!(cause["transmission"].is_null());
+    }
+}
+
 /// #6795: a transient upstream failure delivered as an error frame inside a
 /// successful response, before anything streamed, is retried like every other
 /// no-content stream death. A terminal-class frame still fails on the first

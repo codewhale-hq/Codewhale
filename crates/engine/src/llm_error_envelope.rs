@@ -156,6 +156,27 @@ impl ProviderFailureCause {
             phase: phase.map(str::to_string),
         }
     }
+
+    pub(crate) fn from_stream_error(error: &serde_json::Value, display: &ErrorEnvelope) -> Self {
+        let has_label = |labels: &[&str]| {
+            ["code", "type", "error_code"]
+                .into_iter()
+                .filter_map(|key| error.get(key)?.as_str())
+                .any(|label| labels.contains(&label))
+        };
+        let typed = if has_label(&["invalid_api_key", "authentication_error"]) {
+            LlmError::authentication_error(&display.message)
+        } else if has_label(&[
+            "insufficient_quota",
+            "rate_limit_error",
+            "rate_limit_exceeded",
+        ]) {
+            crate::llm_client::rate_limit::stream_limit(error, &display.message)
+        } else {
+            return Self::from_envelope(display, Some("stream"));
+        };
+        Self::from_envelope(&ErrorEnvelope::from(typed), Some("stream"))
+    }
 }
 
 /// Classify a boundary error from the typed [`LlmError`] when one is

@@ -7466,9 +7466,8 @@ impl Engine {
                     stream_errors = stream_errors.saturating_add(1);
                     let envelope = ErrorEnvelope::classify(message.to_string(), false);
                     stream_cause.get_or_insert_with(|| {
-                        crate::llm_error_envelope::ProviderFailureCause::from_envelope(
-                            &envelope,
-                            Some("stream"),
+                        crate::llm_error_envelope::ProviderFailureCause::from_stream_error(
+                            &error, &envelope,
                         )
                     });
                     let _ = self.send_stream_event(Event::error(envelope)).await;

@@ -271,7 +271,10 @@ where
 
 pub fn body_delay(body: &str) -> Option<Duration> {
     let parsed: serde_json::Value = serde_json::from_str(body).ok()?;
-    let body = super::unwrap_single_element_json_array(&parsed);
+    parsed_body_delay(super::unwrap_single_element_json_array(&parsed))
+}
+
+fn parsed_body_delay(body: &serde_json::Value) -> Option<Duration> {
     let mut objects = vec![
         body,
         body.get("error").unwrap_or(body),
@@ -383,6 +386,21 @@ fn independent_billing_evidence(body: &serde_json::Value, raw: &str, bounded_hin
                     .iter()
                     .any(|phrase| message.contains(phrase))
             })
+}
+
+pub(crate) fn stream_limit(error: &serde_json::Value, message: &str) -> LlmError {
+    let bounded =
+        parsed_body_delay(error).is_some() || super::retry_delay_from_error_body(message).is_some();
+    if independent_billing_evidence(error, message, bounded) {
+        LlmError::QuotaExhausted(super::QuotaExhaustionError::from_http_message(
+            message.to_owned(),
+        ))
+    } else {
+        LlmError::RateLimited {
+            message: message.to_owned(),
+            retry_after: None,
+        }
+    }
 }
 
 /// Interpret native codes before sanitization; unknown 429s remain bounded.
