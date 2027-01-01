@@ -89,8 +89,11 @@ pub(crate) fn install_offline_queue_transition(
 pub(crate) fn install_queue_transition_parking_draft(
     app: &mut App,
     transition: Option<OfflineQueueTransition>,
-) -> bool {
-    install_queue_transition(app, transition, true)
+) -> Option<(String, Option<codewhale_skills::SkillProvenance>)> {
+    if !install_queue_transition(app, transition, true) {
+        return None;
+    }
+    Some((app.active_skill.take()?, app.active_skill_provenance.take()))
 }
 
 fn install_queue_transition(
@@ -112,7 +115,7 @@ fn install_queue_transition(
         .as_ref()
         .map(|lease| lease.session_id().to_string());
     crate::tui::open_sessions::note_switch(left.as_deref(), transition.lease.session_id());
-    if parked {
+    if park_draft {
         app.active_skill = None;
         app.active_skill_provenance = None;
     }

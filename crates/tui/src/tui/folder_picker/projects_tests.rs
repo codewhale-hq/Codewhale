@@ -47,8 +47,20 @@ fn claude(home: &Path, name: &str, cwd: &Path, age: u64) {
     );
 }
 
+fn scan(sources: HistorySources, current: &Path, cancelled: bool) -> FoundProjects {
+    sources
+        .spawn(
+            current.to_path_buf(),
+            Arc::new(AtomicBool::new(cancelled)),
+            std::convert::identity,
+        )
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
 fn find(home: &Path, current: &Path) -> FoundProjects {
-    HistorySources::in_home(Some(home)).find(current, &AtomicBool::new(false))
+    scan(HistorySources::in_home(Some(home)), current, false)
 }
 
 #[test]
@@ -134,7 +146,7 @@ fn a_cancelled_search_reads_no_folders() {
     let root = TempDir::new().unwrap();
     let home = root.path();
     codex(home, "api", &folder(home, "api"), 1);
-    let found = HistorySources::in_home(Some(home)).find(home, &AtomicBool::new(true));
+    let found = scan(HistorySources::in_home(Some(home)), home, true);
     assert_eq!(found, FoundProjects::default());
 }
 
@@ -161,5 +173,5 @@ fn history_folders_follow_their_environment_settings() {
     let _codex = crate::test_support::EnvVarGuard::set("CODEX_HOME", "relative");
     let sources = HistorySources::from_env(Some(&home));
     assert_eq!(sources.codex, None);
-    assert!(sources.find(&home, &AtomicBool::new(false)).unreadable);
+    assert!(scan(sources, &home, false).unreadable);
 }
