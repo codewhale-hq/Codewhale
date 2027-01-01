@@ -7334,6 +7334,7 @@ impl App {
                     .as_millis()
                     .min(Self::AMBIENT_MAX_STEP_MS)
             })
+            .filter(|_| !self.shore.away || self.launch.dissolve_started_ms.is_some())
             .unwrap_or(0);
         self.ambient_clock_sampled_at = Some(now);
         self.ambient_clock_ms = self.ambient_clock_ms.saturating_add(step);

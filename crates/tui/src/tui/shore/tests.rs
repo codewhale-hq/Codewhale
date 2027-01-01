@@ -547,6 +547,71 @@ fn an_idle_conversation_stops_asking_for_frames() {
 }
 
 #[test]
+fn an_unfocused_turn_counts_seconds_and_holds_the_sea_still() {
+    use crate::tui::ui::motion::{
+        activity_sweep_allowed, shore_moves, should_tick_status_animation,
+        status_animation_interval_ms,
+    };
+    let mut app = app();
+    app.low_motion = false;
+    app.fancy_animations = true;
+    works(&mut app);
+    let size = Size::new(100, 30);
+    tick(&mut app, size, false);
+    app.shore.view = Some(PierView::new(Rect::new(0, 0, 100, 30), 4));
+    app.shore.water.settle();
+    assert!(shore_moves(&app) && activity_sweep_allowed(&app));
+    assert!(status_animation_interval_ms(&app) < 100);
+
+    app.shore.away = true;
+    assert!(!shore_moves(&app) && !activity_sweep_allowed(&app));
+    assert!(should_tick_status_animation(
+        &app, false, false, false, false
+    ));
+    assert_eq!(status_animation_interval_ms(&app), 1_000);
+    tick(&mut app, size, false);
+    let held = app.shore.clock;
+    std::thread::sleep(Duration::from_millis(20));
+    tick(&mut app, size, false);
+    assert_eq!(
+        app.shore.clock, held,
+        "a streamed frame does not jerk the sea"
+    );
+    let sampled = app.sample_ambient_clock_ms();
+    std::thread::sleep(Duration::from_millis(5));
+    assert_eq!(app.sample_ambient_clock_ms(), sampled);
+
+    app.shore.away = false;
+    assert!(shore_moves(&app), "motion is back with the focus");
+    assert!(status_animation_interval_ms(&app) < 100);
+    std::thread::sleep(Duration::from_millis(5));
+    tick(&mut app, size, false);
+    assert!(app.shore.clock > held && app.shore.clock < held + Duration::from_secs(1));
+}
+
+#[test]
+fn a_dive_under_way_finishes_before_an_unfocused_sea_rests() {
+    use crate::tui::ui::motion::shore_moves;
+    let mut app = app();
+    app.low_motion = false;
+    app.fancy_animations = true;
+    let size = Size::new(100, 30);
+    app.shore.view = Some(PierView::new(Rect::new(0, 0, 100, 30), 4));
+    tick(&mut app, size, false);
+    works(&mut app);
+    tick(&mut app, size, false);
+    assert!(app.shore.water.diving());
+    app.shore.away = true;
+    assert!(shore_moves(&app));
+    for _ in 0..4 {
+        app.shore.born = app.shore.born.map(|born| born - Duration::from_secs(4));
+        tick(&mut app, size, false);
+    }
+    assert!(!app.shore.water.diving());
+    assert!(!shore_moves(&app));
+}
+
+#[test]
 fn the_first_screen_settles_when_nobody_types() {
     use crate::tui::underwater::launch_light_drifts;
     let mut app = app();

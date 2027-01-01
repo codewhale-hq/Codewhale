@@ -273,7 +273,7 @@ pub(crate) fn prepare_bar(
         }
     }
     let show = crate::tui::graphics::decorate_bar(&mut facts, &theme, open);
-    let animates = app.motion_policy().should_request_animation_frames();
+    let animates = !app.shore.away && app.motion_policy().should_request_animation_frames();
     app.work_surface.bar.read(&facts, animates);
     let drawn = Drawn {
         frame,

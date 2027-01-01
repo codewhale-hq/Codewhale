@@ -558,6 +558,7 @@ fn render_info_row(
             route_area.is_some_and(|route| route.x <= x && x < route.right() && route.y == y)
         })
         && app.motion_policy().should_request_animation_frames()
+        && !app.shore.away
         && matches!(
             crate::tui::underwater::ShellPhase::from_app(app),
             crate::tui::underwater::ShellPhase::Working
@@ -2219,7 +2220,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
                         started.elapsed(),
                         codewhale_ratatui::MotionMode::from_settings(
                             app.low_motion,
-                            app.fancy_animations,
+                            app.fancy_animations && !app.shore.away,
                         ),
                     )
                 })
@@ -2423,6 +2424,7 @@ pub(crate) fn draw_app_frame_inner(
     config: &Config,
     repaint: FrameRepaint,
 ) -> Result<()> {
+    let _whole_frame = io::stdout().lock();
     terminal.backend_mut().set_palette_mode(app.ui_theme.mode);
     terminal.backend_mut().set_theme(app.theme_id, app.ui_theme);
     app.viewport.ocean_caps = Some(terminal.backend().native_ocean_caps());
