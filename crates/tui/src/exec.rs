@@ -2,13 +2,14 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use codewhale_app_server::exec_agent::{
     ExecOutputFormat, ExecStreamEvent, ExecSummary, ONE_SHOT_DEFAULT_MAX_STEPS,
-    emit_exec_stream_event, exec_max_steps, parse_exec_json_schema, run_exec_agent,
+    emit_exec_stream_event, exec_max_steps, input_error, parse_exec_json_schema, run_exec_agent,
     validate_exec_tool_authority_resume, write_exec_failure_receipt, write_exec_json_receipt,
 };
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
+use codewhale_error_taxonomy::ErrorCategory;
 use codewhale_runtime::config::{Config, MAX_SUBAGENTS, initialize_cloud_facts};
 use codewhale_runtime::logging;
 
@@ -158,7 +159,7 @@ pub(crate) async fn run_exec_command(
             let prompt_args = args.clone();
             move || crate::resolve_exec_prompt(&prompt_args)
         },
-        || prepare_exec_launch(cli, &args),
+        || prepare_exec_launch(cli, &args).map_err(input_error),
     )
     .await?;
     let ExecLaunchPrep {
@@ -201,7 +202,8 @@ pub(crate) async fn run_exec_command(
         args.agent_transport
             .as_deref()
             .or(cli.agent_transport.as_deref()),
-    )?;
+    )
+    .map_err(input_error)?;
     let agent_id = args
         .agent
         .as_deref()
@@ -209,22 +211,26 @@ pub(crate) async fn run_exec_command(
         .map(str::trim)
         .filter(|id| !id.is_empty());
     if agent_id.is_some() && args.json_schema.is_some() {
-        bail!("--json-schema cannot be used with --agent.");
+        return Err(input_error(anyhow!(
+            "--json-schema cannot be used with --agent."
+        )));
     }
-    args.export.validate_agent(agent_id)?;
+    args.export.validate_agent(agent_id).map_err(input_error)?;
     let exec_json_schema = match args.json_schema.as_deref() {
-        Some(raw) => Some(parse_exec_json_schema(raw).await?),
+        Some(raw) => Some(parse_exec_json_schema(raw).await.map_err(input_error)?),
         None => None,
     };
     if let Some(agent_id) = agent_id {
         if args.resume.is_some() || args.session_id.is_some() || args.continue_session {
-            bail!("--agent cannot be combined with --resume, --session-id, or --continue.");
+            return Err(input_error(anyhow!(
+                "--agent cannot be combined with --resume, --session-id, or --continue."
+            )));
         }
         if args.role.is_some() || cli.role.is_some() {
-            bail!(
+            return Err(input_error(anyhow!(
                 "{}",
                 codewhale_engine::session_roles::RoleRefusal::WithExecutor
-            );
+            )));
         }
         if args.parent_death_watch {
             spawn_parent_death_watch();
@@ -268,13 +274,15 @@ pub(crate) async fn run_exec_command(
         ))
         .await;
     } else if requested_transport.is_some() {
-        bail!("--agent-transport requires --agent.");
+        return Err(input_error(anyhow!("--agent-transport requires --agent.")));
     }
-    let resume_session_id = resolve_exec_resume_session_id(&args, &workspace)?;
+    let resume_session_id =
+        resolve_exec_resume_session_id(&args, &workspace).map_err(input_error)?;
     validate_exec_tool_authority_resume(
         args.tool_authority_json.as_deref(),
         resume_session_id.is_some(),
-    )?;
+    )
+    .map_err(input_error)?;
     let resume_session = resume_session_id
         .as_deref()
         .map(load_exec_resume_session)
@@ -296,6 +304,7 @@ pub(crate) async fn run_exec_command(
                 exec_receipt_mode(&args),
                 "",
                 &message,
+                Some(ErrorCategory::InvalidInput),
             ) {
                 tracing::warn!(%error, "exec failure receipt could not be written");
             }
@@ -322,7 +331,7 @@ pub(crate) async fn run_exec_command(
             && !fleet_route_applied
             && !codewhale_engine::route_choice::route_is_chosen(&config)
         {
-            bail!(NO_MODEL_CONNECTED);
+            return Err(input_error(anyhow!(NO_MODEL_CONNECTED)));
         }
     }
     // The `codewhale` dispatcher refuses `--provider`/`--model`
@@ -343,7 +352,8 @@ pub(crate) async fn run_exec_command(
             saved,
             resume_explicit_provider,
             resume_explicit_model.as_deref(),
-        )?
+        )
+        .map_err(input_error)?
     } else {
         let selected = resolve_exec_model(&config, explicit_model);
         if selected.is_empty() {
@@ -418,7 +428,20 @@ pub(crate) async fn run_exec_command(
             &workspace,
         )
         .await
-        .unwrap_or_else(|message| exit_refused("codewhale exec", &message));
+        .unwrap_or_else(|message| {
+            if let Err(error) = write_exec_failure_receipt(
+                receipt_written,
+                args.json,
+                args.output_format,
+                exec_receipt_mode(&args),
+                "",
+                &message,
+                Some(ErrorCategory::InvalidInput),
+            ) {
+                tracing::warn!(%error, "exec failure receipt could not be written");
+            }
+            exit_refused("codewhale exec", &message)
+        });
         run_exec_agent(
             &config,
             &model,
@@ -477,6 +500,7 @@ async fn run_exec_external_agent(
             "agent",
             &provider,
             &format!("{error:#}"),
+            codewhale_app_server::exec_agent::exec_failure_category(&error),
         ) {
             tracing::warn!(error = %write_error, "exec failure receipt could not be written");
         }

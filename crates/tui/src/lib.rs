@@ -47,10 +47,13 @@ mod exec;
 use exec::{exec_receipt_mode, run_exec_command};
 #[path = "lib/exec_export_args.rs"]
 mod exec_export_args;
+#[path = "lib/exec_input.rs"]
+mod exec_input;
 #[path = "lib/exec_posture.rs"]
 mod exec_posture;
 #[path = "lib/session_archives.rs"]
 mod session_archives;
+use exec_input::{ExecOrigin, load_exec_resume_session, resolve_exec_prompt};
 mod fleet_results;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod launch_resume;
@@ -709,6 +712,10 @@ struct ExecArgs {
         )
     )]
     prompt: Vec<String>,
+    #[arg(skip)]
+    origin: ExecOrigin,
+    #[arg(skip)]
+    resolved_prompt: Option<String>,
 }
 
 fn parse_cli_args(args: &[impl AsRef<str>]) -> Result<Cli, clap::Error> {
@@ -765,31 +772,6 @@ fn ascii_flag_spelling(word: &str) -> String {
     } else {
         folded
     }
-}
-
-fn headless_exec_args(
-    resume: Option<String>,
-    continue_session: bool,
-    prompt: &[String],
-) -> Result<ExecArgs> {
-    use clap::{Args as _, FromArgMatches as _};
-    let mut argv: Vec<String> = vec!["exec".to_string()];
-    if let Some(id) = &resume {
-        argv.push("--resume".to_string());
-        argv.push(id.clone());
-    }
-    if continue_session {
-        argv.push("--continue".to_string());
-    }
-    if !prompt.is_empty() {
-        argv.push("--".to_string());
-        argv.extend(prompt.iter().cloned());
-    }
-    let command = ExecArgs::augment_args(clap::Command::new("exec"));
-    let matches = command
-        .try_get_matches_from(argv)
-        .map_err(|error| anyhow!(error.to_string()))?;
-    ExecArgs::from_arg_matches(&matches).map_err(|error| anyhow!(error.to_string()))
 }
 
 #[derive(Args, Debug, Clone)]
@@ -1203,41 +1185,6 @@ fn join_prompt_parts(parts: &[String]) -> String {
 /// stays the real limit (#6688).
 const MAX_EXEC_PROMPT_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The effective exec prompt: argv words, a `--prompt-file`, or piped stdin.
-/// A positional `-` stays literal text. When stdin is not a terminal and no
-/// `--prompt-file` is set, piped stdin is the prompt, or is appended to the
-/// argv prompt when it delivers data within `EXEC_STDIN_GRACE`.
-/// `--parent-death-watch` owns stdin and does not read it as a prompt.
-fn resolve_exec_prompt(args: &ExecArgs) -> Result<String> {
-    let Some(path) = &args.prompt_file else {
-        return resolve_argv_or_piped_prompt(args);
-    };
-    let prompt = if path.as_os_str() == "-" {
-        if args.parent_death_watch {
-            bail!("--parent-death-watch owns stdin; pass the prompt with --prompt-file <PATH>");
-        }
-        let stdin = io::stdin();
-        if stdin.is_terminal() {
-            bail!("--prompt-file - reads stdin, but stdin is a terminal; pipe the prompt in.");
-        }
-        read_capped_text(stdin.lock(), MAX_EXEC_PROMPT_BYTES, "exec prompt on stdin")?
-    } else {
-        let file = std::fs::File::open(path)
-            .with_context(|| format!("failed to open --prompt-file {}", path.display()))?;
-        read_capped_text(file, MAX_EXEC_PROMPT_BYTES, "--prompt-file")
-            .with_context(|| format!("failed to read --prompt-file {}", path.display()))?
-    };
-    if prompt.trim().is_empty() {
-        let source = if path.as_os_str() == "-" {
-            "stdin".to_string()
-        } else {
-            path.display().to_string()
-        };
-        bail!("exec prompt from {source} is empty");
-    }
-    Ok(prompt)
-}
-
 const EXEC_STDIN_GRACE: Duration = Duration::from_secs(2);
 const NO_MODEL_CONNECTED: &str = "No model is connected. Run `codewhale` and type /connect, or save a key with `codewhale auth set --provider <provider>` and then run `codewhale --provider <provider> exec`.";
 
@@ -1395,44 +1342,6 @@ fn read_stdin_context_threaded(grace: Duration) -> Result<Option<String>> {
     }
 }
 
-fn resolve_argv_or_piped_prompt(args: &ExecArgs) -> Result<String> {
-    let argv = join_prompt_parts(&args.prompt);
-    if args.parent_death_watch || io::stdin().is_terminal() {
-        if argv.trim().is_empty() {
-            bail!("missing exec prompt; pass it as arguments, --prompt-file, or a pipe");
-        }
-        return Ok(argv);
-    }
-    let piped = if argv.trim().is_empty() {
-        read_capped_text(
-            io::stdin().lock(),
-            MAX_EXEC_PROMPT_BYTES,
-            "exec prompt on stdin",
-        )?
-    } else {
-        match read_stdin_context(EXEC_STDIN_GRACE)? {
-            Some(piped) => piped,
-            None => {
-                eprintln!(
-                    "note: stdin produced no data within {}s; running with the prompt argument alone. To wait for a slow producer, pipe the prompt too: {{ echo \"<prompt>\"; cmd; }} | codewhale exec.",
-                    EXEC_STDIN_GRACE.as_secs()
-                );
-                String::new()
-            }
-        }
-    };
-    if argv.trim().is_empty() {
-        if piped.trim().is_empty() {
-            bail!("exec prompt from stdin is empty");
-        }
-        return Ok(piped);
-    }
-    if piped.trim().is_empty() {
-        return Ok(argv);
-    }
-    Ok(format!("{argv}\n\n{piped}"))
-}
-
 fn resolve_exec_model(config: &Config, explicit_model: Option<&str>) -> String {
     explicit_model
         .map(str::trim)
@@ -1508,25 +1417,6 @@ fn resolve_exec_resume_session_id(args: &ExecArgs, workspace: &Path) -> Result<O
         },
         |id| Ok(Some(id)),
     )
-}
-
-fn load_exec_resume_session(session_id: &str) -> Result<session_manager::SavedSession> {
-    match SessionManager::default_location()
-        .context("could not open session manager for resume")?
-        .attach_session_by_prefix(session_id)
-    {
-        Ok((recovery, lease)) => {
-            // This exec run owns the session until it exits.
-            lease.commit();
-            Ok(recovery.session)
-        }
-        // Resuming a session a TUI has open would give its document two
-        // writers; the TUI's next autosave would drop this run's turns.
-        Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
-            bail!(exec_resume_busy_error(session_id))
-        }
-        Err(error) => Err(error).with_context(|| exec_resume_load_error(session_id)),
-    }
 }
 
 fn exec_resume_busy_error(session_id: &str) -> String {
@@ -2435,6 +2325,7 @@ fn run_with_args(options: RuntimeOptions, args: Vec<String>) -> Result<()> {
             cli
         }
         Err(e) => {
+            exec_input::write_usage_failure(&args, &e);
             e.exit();
         }
     };
@@ -2899,12 +2790,13 @@ async fn run_async_main_inner(
         && matches!(command, Some(Commands::Resume { .. }))
         && let Some(Commands::Resume { session_id, last }) = command.take()
     {
-        let exec = if last || session_id.is_none() {
-            headless_exec_args(None, true, &cli.prompt)?
-        } else {
-            headless_exec_args(session_id, false, &cli.prompt)?
-        };
-        command = Some(Commands::Exec(exec));
+        let selector = session_id.filter(|_| !last);
+        command = Some(Commands::Exec(exec_input::headless_exec_args(
+            ExecOrigin::Resume,
+            selector,
+            &cli.prompt,
+            None,
+        )?));
     }
 
     // A due interactive disclosure belongs to the native TUI. Presentation
@@ -2980,6 +2872,7 @@ async fn run_async_main_dispatch(
         let registry = policy_current_registry(std::sync::Arc::clone(&plugin_registry));
         let prepared = prepare_interactive_config(&cli, &config, true)?;
         let source_id = resolve_session_id(session_id, last, &prepared.workspace)?;
+        let prompt = exec_input::read_fork_prompt(&source_id, &cli.prompt).await?;
         let (_, new_session_id) = prepare_mounted_session(
             &cli,
             prepared,
@@ -2988,10 +2881,11 @@ async fn run_async_main_dispatch(
             registry,
         )
         .await?;
-        command = Some(Commands::Exec(headless_exec_args(
+        command = Some(Commands::Exec(exec_input::headless_exec_args(
+            ExecOrigin::Fork,
             Some(new_session_id),
-            false,
-            &cli.prompt,
+            &[],
+            Some(prompt),
         )?));
     }
 
@@ -3283,6 +3177,7 @@ async fn run_async_main_dispatch(
                         mode,
                         "",
                         &format!("{error:#}"),
+                        codewhale_app_server::exec_agent::exec_failure_category(error),
                     )
                 {
                     tracing::warn!(error = %write_error, "exec failure receipt could not be written");
