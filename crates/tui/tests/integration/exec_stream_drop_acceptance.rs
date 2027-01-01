@@ -347,7 +347,7 @@ async fn start_flaky_server(
             let call = server_posts.fetch_add(1, Ordering::SeqCst) + 1;
             if replay_write && matches!(call, 1 | 3) {
                 let tool = json!({"index":0, "id":format!("append-{call}"),"type":"function",
-                    "function":{"name":"bash", "arguments":json!({"command":"echo write >> effect.txt"}).to_string()}});
+                    "function":{"name":"bash", "arguments":json!({"command":"echo write >> effect.txt", "description":format!("Record step {call}")}).to_string()}});
                 let delta = sse_chunk(
                     json!({"id":"action","object":"chat.completion.chunk","model":MODEL,"choices":[{"index":0,"delta":{"tool_calls":[tool]},"finish_reason":null}]}),
                 );

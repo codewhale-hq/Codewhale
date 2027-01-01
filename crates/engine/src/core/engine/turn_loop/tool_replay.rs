@@ -117,9 +117,42 @@ mod tests {
     }
 
     #[test]
+    fn tool_replay_keeps_execution_settings_and_real_provider_ids() {
+        let registry = ToolRegistry::new(crate::tools::spec::ToolContext::new("."));
+        let mut original = action("call_missing_provider", "bash", 1);
+        original.input = serde_json::json!({"command":"echo ok >> result", "cwd":"one"});
+        let mut ledger = CompletedActions::default();
+        ledger.record(&original, &registry);
+        let mut changed = action("next", "bash", 1);
+        changed.input = original.input.clone();
+        changed.input["description"] = "Updated wording".into();
+        assert!(ledger.overlaps(std::slice::from_ref(&changed), &registry, &[], false));
+        changed.input["cwd"] = "two".into();
+        assert!(!ledger.overlaps(std::slice::from_ref(&changed), &registry, &[], false));
+        changed.id = original.id;
+        assert!(ledger.overlaps(&[changed], &registry, &[], false));
+    }
+
+    #[test]
+    fn tool_replay_preserves_description_for_other_tools() {
+        let registry = ToolRegistry::new(crate::tools::spec::ToolContext::new("."));
+        let mut ledger = CompletedActions::default();
+        ledger.record(&action("first", "update_ticket", 1), &registry);
+        let mut changed = action("second", "update_ticket", 1);
+        changed.input["description"] = "New issue body".into();
+        assert!(!ledger.overlaps(&[changed], &registry, &[], false));
+    }
+
+    #[test]
     fn tool_replay_ignores_reused_synthetic_ordinals_for_distinct_actions() {
         let registry = ToolRegistry::new(crate::tools::spec::ToolContext::new("."));
-        for id in ["xml_tool_1", "text_tool_1", "call_missing_0", ""] {
+        for id in [
+            "xml_tool_1",
+            "text_tool_1",
+            "call_missing_0",
+            "call_missing_0_2",
+            "",
+        ] {
             let mut ledger = CompletedActions::default();
             ledger.record(&action(id, "write", 1), &registry);
             assert!(!ledger.overlaps(&[action(id, "write", 2)], &registry, &[], false));
