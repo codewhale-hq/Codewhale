@@ -635,11 +635,21 @@ fn collect_document_references(
             inspect(&path, artifacts.is_some(), references);
         }
     };
-    scan(sessions_dir, &mut references);
-    scan(&checkpoints_dir, &mut references);
-    match crate::session_manager::stored_documents(sessions_dir) {
-        Ok(documents) => {
+    for dir in [sessions_dir, checkpoints_dir.as_path()] {
+        scan(dir, &mut references);
+        if references.stopped {
+            return references;
+        }
+    }
+    let stop = || housekeeping.stopped();
+    match crate::session_manager::stored_documents_until(sessions_dir, &stop) {
+        Ok(None) => references.stopped = true,
+        Ok(Some(documents)) => {
             for document in documents {
+                if housekeeping.stopped() {
+                    references.stopped = true;
+                    break;
+                }
                 if references.documents.insert(document.id) {
                     inspect(
                         &document.path,

@@ -87,3 +87,37 @@ fn an_invalid_store_reads_as_empty() {
     std::fs::write(home.path().join("open_sessions.json"), "not json").expect("write");
     assert_eq!(store(home.path()).stored, StoredSessions::default());
 }
+
+#[test]
+fn a_compacted_session_still_counts_as_saved() {
+    let _lock = crate::test_support::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path().as_os_str());
+    let manager = SessionManager::default_location().unwrap();
+    let mut session = codewhale_engine::session_manager::create_saved_session_with_id_and_mode(
+        "compacted".to_string(),
+        &[],
+        "model-a",
+        home.path(),
+        0,
+        None,
+        None,
+    );
+    session.metadata.archived = true;
+    manager.save_session(&session).unwrap();
+    let report = manager
+        .compact_sessions(
+            &codewhale_engine::session_manager::CompactOptions {
+                apply: true,
+                min_idle: std::time::Duration::ZERO,
+                budget: std::time::Duration::from_secs(120),
+            },
+            || false,
+        )
+        .unwrap();
+    assert_eq!(report.changed, 1, "{report:?}");
+    assert!(!manager.sessions_dir().join("compacted.json").exists());
+
+    assert!(is_saved("compacted"));
+    assert!(!is_saved("missing"));
+}

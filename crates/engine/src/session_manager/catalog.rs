@@ -37,10 +37,20 @@ struct Resolved {
 }
 
 pub fn stored_documents(sessions_dir: &Path) -> io::Result<Vec<StoredDocument>> {
-    let mut enumeration = enumerate(sessions_dir, &|_| true, &|| false)?;
+    Ok(stored_documents_until(sessions_dir, &|| false)?.unwrap_or_default())
+}
+
+pub(crate) fn stored_documents_until(
+    sessions_dir: &Path,
+    stop: &impl Fn() -> bool,
+) -> io::Result<Option<Vec<StoredDocument>>> {
+    let mut enumeration = match enumerate(sessions_dir, &|_| true, stop) {
+        Err(error) if was_stopped(&error) => return Ok(None),
+        enumeration => enumeration?,
+    };
     match enumeration.failures.pop() {
         Some((_, error)) => Err(error),
-        None => Ok(enumeration.documents),
+        None => Ok(Some(enumeration.documents)),
     }
 }
 

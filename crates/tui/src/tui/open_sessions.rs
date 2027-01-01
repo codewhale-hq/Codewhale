@@ -248,8 +248,7 @@ impl OpenSessions {
 }
 
 pub(crate) fn is_saved(id: &str) -> bool {
-    SessionManager::default_location()
-        .is_ok_and(|manager| manager.sessions_dir().join(format!("{id}.json")).is_file())
+    SessionManager::default_location().is_ok_and(|manager| manager.session_document_exists(id))
 }
 
 pub(crate) fn note_switch(left: Option<&str>, entered: &str) {

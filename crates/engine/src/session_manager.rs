@@ -50,6 +50,7 @@ mod revision;
 mod snapshot;
 #[cfg(test)]
 mod store_tests;
+pub(crate) use catalog::stored_documents_until;
 pub use catalog::{IndexBackfillReport, stored_documents};
 pub(crate) use cold_store::is_cold_guard;
 pub use cold_store::{

@@ -698,3 +698,49 @@ fn a_stopped_repair_changes_nothing_and_resumes_next_launch() {
     assert!(retire_unbound_store(&sessions, &kept, "exit").is_none());
     assert!(kept.exists());
 }
+
+#[test]
+fn a_stop_ends_the_reference_scan_before_compacted_sessions() {
+    let _env = lock_test_env();
+    let fx = Fixture::new();
+    for index in 0..4 {
+        let mut session = fx.document(&format!("archived-{index}"), None);
+        session.metadata.archived = true;
+        fx.sessions.save_session(&session).expect("archive");
+    }
+    let report = fx
+        .sessions
+        .compact_sessions(
+            &crate::session_manager::CompactOptions {
+                apply: true,
+                min_idle: Duration::ZERO,
+                budget: Duration::from_secs(120),
+            },
+            || false,
+        )
+        .expect("compact");
+    assert_eq!(report.changed, 4, "{report:?}");
+    fx.document("open", None);
+
+    let collect = |housekeeping| collect_document_references(&fx.dir(), None, &housekeeping);
+    let whole = collect(Housekeeping::default());
+    assert!(!whole.stopped);
+    assert_eq!(whole.documents.len(), 5);
+
+    let at_once = collect(Housekeeping::stopping_after(0));
+    assert!(at_once.stopped);
+    assert!(at_once.documents.is_empty());
+
+    let mut partial = false;
+    for checks in 1.. {
+        let references = collect(Housekeeping::stopping_after(checks));
+        assert!(references.incomplete.is_empty(), "{checks}");
+        if !references.stopped {
+            assert_eq!(references.documents.len(), 5);
+            break;
+        }
+        assert!(references.documents.len() < 5, "{checks}");
+        partial |= references.documents.len() > 1;
+    }
+    assert!(partial);
+}
