@@ -13202,6 +13202,7 @@ pub mod turn_heartbeat;
 pub mod turn_loop;
 mod turn_telemetry;
 pub use approval::HumanDecision;
+pub(crate) use approval_publication::GoalPreferenceDecision;
 pub use approval_publication::NativeApprovalPublication;
 pub use dispatch::content_without_approval_note;
 pub use token_estimate_cache::TokenEstimateCache;

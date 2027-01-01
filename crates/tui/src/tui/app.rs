@@ -2399,6 +2399,7 @@ pub struct App {
     /// dangerous command after being told no, but the user shouldn't
     /// have to keep dismissing the same dialog.
     pub approval_session_denied: HashSet<String>,
+    pub(crate) automatic_goal_directory: Option<PathBuf>,
     pub approval_mode: ApprovalMode,
     // Modal view stack (approval/help/etc.)
     pub view_stack: ViewStack,

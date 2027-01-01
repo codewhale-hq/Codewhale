@@ -332,6 +332,7 @@ pub(super) struct ToolExecutionPlan {
     pub(super) grants_outside_workspace_read: bool,
     pub(super) creator_gate: Option<crate::extension_host::creator_policy::CreatorGatePlan>,
     pub(super) search_consent: bool,
+    pub(super) goal_preference_eligible: bool,
 }
 
 pub(super) enum ToolExecutionBatch {
@@ -343,26 +344,33 @@ pub(super) enum ToolExecutionBatch {
 pub(super) enum ToolApprovalStamp {
     ApprovedByUser,
     ApprovedWithPolicy,
+    ApprovedByGoalPreference,
 }
 
 impl ToolApprovalStamp {
-    const ALL: [Self; 2] = [Self::ApprovedByUser, Self::ApprovedWithPolicy];
+    const ALL: [Self; 3] = [
+        Self::ApprovedByUser,
+        Self::ApprovedWithPolicy,
+        Self::ApprovedByGoalPreference,
+    ];
 
     fn decision(self) -> &'static str {
         match self {
             Self::ApprovedByUser => "approved_by_user",
             Self::ApprovedWithPolicy => "approved_with_policy",
+            Self::ApprovedByGoalPreference => "approved_by_goal_preference",
         }
     }
 
-    fn legacy_model_visible_note(self) -> &'static str {
+    fn legacy_model_visible_note(self) -> Option<&'static str> {
         match self {
-            Self::ApprovedByUser => {
-                "[approval] This tool call required approval and was approved by the user before execution."
-            }
-            Self::ApprovedWithPolicy => {
-                "[approval] This tool call required approval and was approved by the user with an adjusted execution policy before execution."
-            }
+            Self::ApprovedByUser => Some(
+                "[approval] This tool call required approval and was approved by the user before execution.",
+            ),
+            Self::ApprovedByGoalPreference => None,
+            Self::ApprovedWithPolicy => Some(
+                "[approval] This tool call required approval and was approved by the user with an adjusted execution policy before execution.",
+            ),
         }
     }
 }
@@ -415,7 +423,10 @@ pub fn content_without_approval_note(result: &ToolResult) -> &str {
     else {
         return content;
     };
-    match content.strip_prefix(stamp.legacy_model_visible_note()) {
+    match stamp
+        .legacy_model_visible_note()
+        .and_then(|note| content.strip_prefix(note))
+    {
         Some("") => "",
         Some(rest) => rest.strip_prefix("\n\n").unwrap_or(content),
         None => content,
