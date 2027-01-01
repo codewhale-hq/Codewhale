@@ -269,7 +269,7 @@ fn the_water_holds_still_while_the_page_is_scrolled_away_or_motion_is_off() {
 fn the_rows_over_the_water_give_way_to_a_short_window() {
     let mut app = app();
     works(&mut app);
-    for (height, rows) in [(9, 0), (12, 1), (27, 1), (28, 4), (60, 4)] {
+    for (height, rows) in [(9, 0), (12, 1), (14, 2), (18, 3), (27, 3), (28, 4), (60, 4)] {
         tick(&mut app, Size::new(100, height), false);
         assert_eq!(app.shore.rows(), rows, "{height}");
         assert_eq!(app.shore.says_work(), rows > 0, "{height}");
@@ -727,4 +727,29 @@ fn journal_depths_survive_saving_and_resuming_a_conversation() {
     tick(&mut resumed, Size::new(40, 12), false);
     assert_eq!(resumed.shore.readings.len(), 1);
     assert!((resumed.shore.readings[0].depth - 0.5).abs() < 0.01);
+}
+
+#[test]
+fn compact_activity_has_its_own_row_above_the_reply_field() {
+    for (width, height) in [(80, 23), (64, 20), (46, 34), (35, 18)] {
+        let mut app = app();
+        let size = Size::new(width, height);
+        tick(&mut app, size, false);
+        assert_eq!(app.shore.rows(), 1);
+        works(&mut app);
+        tick(&mut app, size, false);
+        app.shore.view = Some(PierView::new(Rect::new(0, 0, width, height), 6));
+        let rows = app.shore.rows();
+        assert_eq!(rows, 3);
+        let shore = Rect::new(0, height - 6 - rows, width, rows + 1);
+        let live = live_rect(&app, shore);
+        assert_eq!(live, Rect::new(2, shore.y + 1, width - 4, 1));
+        let lines = drawn(&app, width, rows);
+        assert!(lines[0].trim().is_empty(), "{lines:?}");
+        assert!(
+            lines[1].starts_with("  ") && !lines[1].trim().is_empty(),
+            "{lines:?}"
+        );
+        assert!(lines[2].trim().is_empty(), "{lines:?}");
+    }
 }

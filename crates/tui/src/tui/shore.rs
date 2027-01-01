@@ -74,6 +74,8 @@ impl ShoreView {
             _ if self.hidden => 0,
             0..=9 => 0,
             _ if self.roomy() => 4,
+            18.. if self.words.is_some() => 3,
+            14.. if self.words.is_some() => 2,
             _ => 1,
         }
     }
@@ -582,7 +584,11 @@ pub(super) fn register(app: &mut App, shore: Rect) {
 }
 
 fn live_rect(app: &App, shore: Rect) -> Rect {
-    if let Some(mut line) = app.shore.view.map(|view| view.live())
+    if let Some(mut line) = app
+        .shore
+        .view
+        .filter(|view| view.seat().is_some())
+        .map(|view| view.live())
         && !shore.is_empty()
     {
         // A short chat may lend unused rows to the whale, never to a label.
@@ -591,7 +597,7 @@ fn live_rect(app: &App, shore: Rect) -> Rect {
             return line.intersection(shore);
         }
     }
-    let gap = 2.min(shore.width / 2);
+    let gap = if shore.width > 16 { 2 } else { 0 };
     Rect::new(
         shore.x + gap,
         shore.y + shore.height.saturating_sub(1) / 2,
