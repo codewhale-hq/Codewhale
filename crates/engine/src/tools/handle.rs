@@ -90,12 +90,21 @@ pub enum HandleValue {
 }
 
 impl HandleValue {
-    fn length(&self) -> usize {
+    fn stable_bytes(&self) -> std::borrow::Cow<'_, [u8]> {
+        match self {
+            Self::Text(text) => std::borrow::Cow::Borrowed(text.as_bytes()),
+            Self::Json(value) => {
+                std::borrow::Cow::Owned(serde_json::to_vec(value).unwrap_or_default())
+            }
+        }
+    }
+
+    fn length_from(&self, stable: &[u8]) -> usize {
         match self {
             Self::Text(text) => text.chars().count(),
             Self::Json(Value::Array(items)) => items.len(),
             Self::Json(Value::Object(map)) => map.len(),
-            Self::Json(value) => value.to_string().chars().count(),
+            Self::Json(_) => String::from_utf8_lossy(stable).chars().count(),
         }
     }
 
@@ -111,17 +120,10 @@ impl HandleValue {
         }
     }
 
-    fn stable_bytes(&self) -> Vec<u8> {
-        match self {
-            Self::Text(text) => text.as_bytes().to_vec(),
-            Self::Json(value) => serde_json::to_vec(value).unwrap_or_default(),
-        }
-    }
-
-    fn repr_preview(&self) -> String {
+    fn repr_preview_from(&self, stable: &[u8]) -> String {
         match self {
             Self::Text(text) => truncate_chars(text, REPR_PREVIEW_CHARS),
-            Self::Json(value) => truncate_chars(&value.to_string(), REPR_PREVIEW_CHARS),
+            Self::Json(_) => truncate_chars(&String::from_utf8_lossy(stable), REPR_PREVIEW_CHARS),
         }
     }
 }
@@ -183,17 +185,18 @@ impl HandleStore {
     ) -> VarHandle {
         let session_id = session_id.into();
         let name = name.into();
+        let stable = value.stable_bytes();
         let handle = VarHandle {
             kind: "var_handle".to_string(),
             session_id: session_id.clone(),
             name: name.clone(),
             type_name: value.type_name(),
-            length: value.length(),
-            repr_preview: value.repr_preview(),
-            sha256: sha256_hex(&value.stable_bytes()),
+            length: value.length_from(&stable),
+            repr_preview: value.repr_preview_from(&stable),
+            sha256: sha256_hex(&stable),
         };
         let key = HandleKey { session_id, name };
-        let bytes = value.stable_bytes().len();
+        let bytes = stable.len();
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
         if let Some(replaced) = self.records.insert(
@@ -337,7 +340,7 @@ impl ToolSpec for HandleReadTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(HandleReadTool, self, input, context, {
         let handle = parse_handle(
             input
                 .get("handle")
@@ -378,7 +381,7 @@ impl ToolSpec for HandleReadTool {
         };
 
         ToolResult::json(&output).map_err(|e| ToolError::execution_failed(e.to_string()))
-    }
+    });
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1142,6 +1145,59 @@ mod tests {
             store.get(&newest).is_some(),
             "the most recent handle must survive — it is the one still referenced"
         );
+    }
+
+    #[test]
+    fn insert_json_handle_matches_serialized_bytes() {
+        let values = [
+            json!({"items": [{"name": "a"}, {"name": "b"}]}),
+            json!([1, "two", true, null]),
+            json!("héllo \"world\"\n"),
+            json!(42.5),
+            json!(true),
+            json!(null),
+        ];
+        for value in values {
+            let mut store = HandleStore::default();
+            let handle = store.insert_json("s", "v", value.clone());
+            let stable = serde_json::to_vec(&value).expect("serialize");
+            assert_eq!(handle.sha256, sha256_hex(&stable));
+            assert_eq!(
+                handle.repr_preview,
+                truncate_chars(&value.to_string(), REPR_PREVIEW_CHARS)
+            );
+            let expected_length = match &value {
+                Value::Array(items) => items.len(),
+                Value::Object(map) => map.len(),
+                _ => value.to_string().chars().count(),
+            };
+            assert_eq!(handle.length, expected_length);
+            assert_eq!(store.retained_bytes(), stable.len());
+        }
+    }
+
+    #[test]
+    fn insert_long_json_preview_truncates_on_char_boundary() {
+        let value = json!({"body": "é".repeat(300), "quote": "\"\\\n"});
+        let mut store = HandleStore::default();
+        let handle = store.insert_json("s", "v", value.clone());
+        assert_eq!(handle.repr_preview.chars().count(), REPR_PREVIEW_CHARS);
+        assert_eq!(
+            handle.repr_preview,
+            truncate_chars(&value.to_string(), REPR_PREVIEW_CHARS)
+        );
+    }
+
+    #[test]
+    fn insert_text_handle_matches_text_bytes_and_replacement() {
+        let mut store = HandleStore::default();
+        let text = "héllo 🌍";
+        let handle = store.insert_text("s", "v", text);
+        assert_eq!(handle.length, text.chars().count());
+        assert_eq!(handle.sha256, sha256_hex(text.as_bytes()));
+        assert_eq!(store.retained_bytes(), text.len());
+        let _ = store.insert_text("s", "v", "abc");
+        assert_eq!(store.retained_bytes(), 3);
     }
 
     #[test]

@@ -28,8 +28,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-candidate-${{ github.sha }}
-  cancel-in-progress: false
+  group: release-candidate-${{ startsWith(github.ref, 'refs/heads/ci/') && github.ref || github.sha }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/ci/') }}
 
 jobs:
   resolve:
@@ -184,6 +184,9 @@ jobs:
     # unless an RC run for that exact SHA has this job green
     # (scripts/release/require-rc-receipt.sh matches the "Parity" name).
     name: Parity
+    permissions:
+      contents: read
+      actions: read
     needs: resolve
     if: ${{ !cancelled() && needs.resolve.result == 'success' }}
     uses: ./.github/workflows/release-parity.yml

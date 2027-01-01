@@ -6,7 +6,7 @@
 
 use crate::tui::app::{App, SidebarRowAction};
 use codewhale_engine::agent_roster::format_tokens;
-use codewhale_localization::{MessageId, tr};
+use codewhale_localization::{Locale, MessageId, tr};
 
 use super::model::{RailPanel, WorkRow, WorkRowId, WorkTone};
 
@@ -351,6 +351,7 @@ fn message_split(app: &App) -> (u64, u64, usize) {
 /// probe found none, and a git failure is named (#6565).
 pub(super) fn git_rows(app: &mut App) -> Vec<WorkRow> {
     let out = git_rows_for(
+        app.ui_locale,
         &codewhale_engine::git_status::cached_status(),
         &app.workspace,
     );
@@ -359,6 +360,7 @@ pub(super) fn git_rows(app: &mut App) -> Vec<WorkRow> {
 }
 
 fn git_rows_for(
+    locale: Locale,
     snap: &codewhale_engine::git_status::GitStatusSnapshot,
     workspace: &std::path::Path,
 ) -> Vec<WorkRow> {
@@ -368,7 +370,7 @@ fn git_rows_for(
     } else if let Some(error) = snap.error.as_deref() {
         vec![note_row("git:state", error)]
     } else {
-        git_state_rows(snap)
+        git_state_rows(locale, snap)
     }
 }
 
@@ -385,7 +387,10 @@ fn note_row(id: &str, text: &str) -> WorkRow {
     }
 }
 
-fn git_state_rows(snap: &codewhale_engine::git_status::GitStatusSnapshot) -> Vec<WorkRow> {
+fn git_state_rows(
+    locale: Locale,
+    snap: &codewhale_engine::git_status::GitStatusSnapshot,
+) -> Vec<WorkRow> {
     let mut out = Vec::new();
     let branch = match (snap.branch.as_deref(), snap.detached) {
         (Some(id), true) => format!("detached at {id}"),
@@ -486,6 +491,12 @@ fn git_state_rows(snap: &codewhale_engine::git_status::GitStatusSnapshot) -> Vec
                 agent: None,
             });
         }
+    }
+    if let Some(error) = snap.worktrees_error.as_deref() {
+        out.push(note_row(
+            "git:worktrees:error",
+            &crate::tui::worktree_manager::stale_worktrees(locale, error),
+        ));
     }
     if !snap.recent_commits.is_empty() {
         out.push(heading("git:commits", "Recent commits".to_string()));
@@ -614,7 +625,7 @@ mod tests {
     fn the_git_view_names_its_state_honestly() {
         let workspace = Path::new("/repo");
         // Before the first probe for this workspace.
-        let rows = git_rows_for(&GitStatusSnapshot::default(), workspace);
+        let rows = git_rows_for(Locale::En, &GitStatusSnapshot::default(), workspace);
         assert_eq!(rows[0].label, "reading git status…");
         let other = GitStatusSnapshot {
             probed_workspace: Some(PathBuf::from("/elsewhere")),
@@ -622,7 +633,7 @@ mod tests {
             ..GitStatusSnapshot::default()
         };
         assert_eq!(
-            git_rows_for(&other, workspace)[0].label,
+            git_rows_for(Locale::En, &other, workspace)[0].label,
             "reading git status…"
         );
         // Only a probe that found no repository says so.
@@ -633,7 +644,7 @@ mod tests {
             ..GitStatusSnapshot::default()
         };
         assert_eq!(
-            git_rows_for(&outside, workspace)[0].label,
+            git_rows_for(Locale::En, &outside, workspace)[0].label,
             "not a git repository"
         );
         let broken = GitStatusSnapshot {
@@ -641,7 +652,7 @@ mod tests {
             ..outside
         };
         assert_eq!(
-            git_rows_for(&broken, workspace)[0].label,
+            git_rows_for(Locale::En, &broken, workspace)[0].label,
             "git unavailable: No such file"
         );
     }
@@ -698,7 +709,7 @@ mod tests {
             }],
             ..GitStatusSnapshot::default()
         };
-        let rows = git_rows_for(&snap, workspace);
+        let rows = git_rows_for(Locale::En, &snap, workspace);
         let labels = rows
             .iter()
             .map(|row| row.label.as_str())
@@ -726,12 +737,20 @@ mod tests {
             rows[3].detail
         );
 
+        let unread = GitStatusSnapshot {
+            worktrees_error: Some("timed out".to_string()),
+            ..snap.clone()
+        };
+        let rows = git_rows_for(Locale::En, &unread, workspace);
+        assert_eq!(rows[3].label, "agent-a");
+        assert_eq!(rows[4].label, "/worktree · may be out of date — timed out");
+
         let no_upstream = GitStatusSnapshot {
             has_upstream: false,
             ..snap.clone()
         };
         assert_eq!(
-            git_rows_for(&no_upstream, workspace)[0].label,
+            git_rows_for(Locale::En, &no_upstream, workspace)[0].label,
             "main · no upstream"
         );
         let detached = GitStatusSnapshot {
@@ -740,7 +759,7 @@ mod tests {
             ..snap
         };
         assert_eq!(
-            git_rows_for(&detached, workspace)[0].label,
+            git_rows_for(Locale::En, &detached, workspace)[0].label,
             "detached at abc1234"
         );
     }
@@ -756,12 +775,15 @@ mod tests {
                 ));
             }
             let status = parse_porcelain_v2(&raw).unwrap();
-            let rows = git_state_rows(&GitStatusSnapshot {
-                changes: status.changes,
-                changed_paths: status.changed_paths,
-                changed_path_count: status.changed_path_count,
-                ..GitStatusSnapshot::default()
-            });
+            let rows = git_state_rows(
+                Locale::En,
+                &GitStatusSnapshot {
+                    changes: status.changes,
+                    changed_paths: status.changed_paths,
+                    changed_path_count: status.changed_path_count,
+                    ..GitStatusSnapshot::default()
+                },
+            );
             let Some(SidebarRowAction::InspectWork { body, .. }) = &rows[1].primary_action else {
                 panic!("changes opens path details");
             };
@@ -851,7 +873,7 @@ mod tests {
         assert!(error.contains("git status failed"), "{error}");
         assert!(error.contains("index"), "{error}");
         assert_eq!(context_line(&failed).as_deref(), Some(error));
-        let rows = git_rows_for(&failed, workspace);
+        let rows = git_rows_for(Locale::En, &failed, workspace);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].label, error);
         assert!(!rows[0].label.contains("clean"));

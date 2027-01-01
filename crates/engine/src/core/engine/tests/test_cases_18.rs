@@ -1369,6 +1369,22 @@ async fn mcp_boot_reports_ready_server_before_stalled_server_finishes() {
     assert_incremental_mcp_boot(false).await;
 }
 
+fn install_mcp_fixture_host(
+    root: &Path,
+) -> (
+    Arc<crate::extension_host::ExtensionHostManager>,
+    crate::extension_host::TestManagerGuard,
+) {
+    let fixture_manager = Arc::new(crate::extension_host::ExtensionHostManager::new(
+        crate::extension_host::ExtensionHostOptions {
+            root: Some(root.join("host-home")),
+            ..Default::default()
+        },
+    ));
+    let guard = crate::extension_host::TestManagerGuard::install(Arc::clone(&fixture_manager));
+    (fixture_manager, guard)
+}
+
 fn mcp_7909_fixture_servers(
     servers: &[(&str, &str)],
 ) -> Option<(
@@ -1379,13 +1395,7 @@ fn mcp_7909_fixture_servers(
 )> {
     let node = test_node_binary()?;
     let tmp = tempdir().expect("tempdir");
-    let fixture_manager = Arc::new(crate::extension_host::ExtensionHostManager::new(
-        crate::extension_host::ExtensionHostOptions {
-            root: Some(tmp.path().join("host-home")),
-            ..Default::default()
-        },
-    ));
-    let guard = crate::extension_host::TestManagerGuard::install(Arc::clone(&fixture_manager));
+    let (fixture_manager, guard) = install_mcp_fixture_host(tmp.path());
     let server = tmp.path().join("server.mjs");
     fs::write(
         &server,
@@ -3080,6 +3090,7 @@ async fn lazy_boot_leaves_unselected_servers_unspawned() {
         return;
     };
     let tmp = tempdir().expect("tempdir");
+    let (fixture_manager, _guard) = install_mcp_fixture_host(tmp.path());
     let server = tmp.path().join("server.mjs");
     fs::write(
         &server,
@@ -3182,6 +3193,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     engine.wait_for_explicit_mcp_boot(None, &dependencies).await;
     assert!(tmp.path().join("started-lazy").exists());
     assert!(!tmp.path().join("started-unknown").exists());
+    engine.drop_mcp_pool();
+    fixture_manager.shutdown().await;
 }
 
 #[tokio::test]

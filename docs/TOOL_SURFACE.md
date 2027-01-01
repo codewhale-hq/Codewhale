@@ -35,6 +35,15 @@ The `speech` tool can synthesize audio on the standard MiniMax route. Set
 `[features].speech_host = true` to run its option and format preparation in
 the bundled host. The engine sends the request and writes the audio file.
 
+Two other tools have independent, opt-in host settings under `[features]`.
+
+- With `data_host = true`, `validate_data` accepts up to 1 MiB of input.
+  Rust parses the data and reports errors. The host selects the format and
+  prepares the summary.
+- With `ocr_host = true`, `image_ocr` asks the host to interpret the OCR
+  process status. Rust keeps the file checks, image bytes and recognized
+  text outside the host.
+
 ## Default-active contract
 
 Current `main` starts new turns with fourteen eager native names plus one

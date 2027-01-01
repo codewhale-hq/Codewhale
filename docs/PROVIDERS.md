@@ -244,8 +244,9 @@ The built-in Go descriptor keeps `https://opencode.ai/zen/go/v1` for existing co
 
 OpenCode Zen and OpenCode Go are first-class provider routes, configured like
 any other provider below; they are not part of this table. In `/provider`,
-press `/` to search the list and `?` to see every key (letters not bound to a
-key also start a search); `Ctrl+T` probes the selected row's `/models` and
+press `/` to search the list and `?` to see every key. Letter actions use
+`Alt` so they still work while search text is present. Lowercase letters
+start a search. `Ctrl+T` probes the selected row's `/models` and
 records reachability only (a 2xx is not model-ready). The check runs in the
 background while the list stays open, and `Esc` stops it. `Alt+V` shows the
 provider's address, where its key is stored, its default model and its prices.
@@ -1004,7 +1005,7 @@ replaces the previous Codewhale sign-in after the new grant passes validation.
   Successful login reports the account when known and whether it replaced
   an earlier sign-in, in the TUI's selected language. No token is printed.
 - **Open the ChatGPT account menu.** Run `/connect openai-codex` or highlight
-  ChatGPT in the provider list and press `R`. If you are signed out, press
+  ChatGPT in the provider list and press `Alt+R`. If you are signed out, press
   Enter to sign in. Otherwise, use the arrow keys or `1`–`4` and press Enter.
   The first option opens the model picker for the current account.
 - **Switch accounts or workspaces.** Select option `2` or run `/auth chatgpt`

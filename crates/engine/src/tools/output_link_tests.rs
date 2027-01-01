@@ -13,7 +13,7 @@ use super::spec::{ToolContext, ToolError, ToolSpec};
 use super::speech::SpeechTool;
 use super::speech::test_support::{config, provider};
 use crate::client::CodewhaleClient;
-use crate::test_support::{EnvVarGuard, SealedHome, lock_test_env};
+use crate::test_support::{SealedHome, lock_test_env};
 
 fn stub_pandoc_path(dir: &Path) -> OsString {
     let stub = dir.join("pandoc");
@@ -29,6 +29,35 @@ fn stub_pandoc_path(dir: &Path) -> OsString {
         )),
     )
     .expect("path")
+}
+
+pub(super) async fn in_pandoc_fixture(test: &str) -> bool {
+    const STUB: &str = "CODEWHALE_TEST_PANDOC_STUB";
+    if let Some(expected) = std::env::var_os(STUB) {
+        let actual = codewhale_dependencies::resolve_pandoc().expect("fixture pandoc");
+        assert_eq!(Path::new(&actual), Path::new(&expected));
+        return true;
+    }
+    let bin = tempdir().expect("pandoc fixture directory");
+    let path = {
+        let _env = lock_test_env();
+        stub_pandoc_path(bin.path())
+    };
+    let output = tokio::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", test, "--format=pretty", "--test-threads=1"])
+        .env(STUB, bin.path().join("pandoc"))
+        .env("PATH", path)
+        .kill_on_drop(true)
+        .output()
+        .await
+        .expect("run isolated pandoc fixture");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(test) && stdout.contains("1 passed; 0 failed"),
+        "{test}: {stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
 }
 
 fn is_link(path: &Path) -> bool {
@@ -101,9 +130,13 @@ fn a_dangling_link_inside_the_workspace_still_resolves() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn pandoc_output_is_published_without_writing_through_a_link() {
-    let _env = lock_test_env();
-    let bin = tempdir().unwrap();
-    let _path = EnvVarGuard::set("PATH", stub_pandoc_path(bin.path()));
+    if !in_pandoc_fixture(
+        "tools::output_link_tests::pandoc_output_is_published_without_writing_through_a_link",
+    )
+    .await
+    {
+        return;
+    }
     let ws = tempdir().unwrap();
     let outside = tempdir().unwrap();
     fs::write(ws.path().join("in.md"), "PAYLOAD\n").unwrap();

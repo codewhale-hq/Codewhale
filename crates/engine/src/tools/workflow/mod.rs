@@ -1206,7 +1206,7 @@ impl ToolSpec for WorkflowTool {
         matches!(parse_workflow_action(input), Ok(WorkflowAction::Status))
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(WorkflowTool, self, input, context, {
         let state = shared_workflow_state(&context.workspace);
         attach_bound_workflow_lifecycles(context, &state)?;
         // Keyed off the parsed `WorkflowAction` discriminant, never off
@@ -1244,7 +1244,7 @@ impl ToolSpec for WorkflowTool {
             WorkflowAction::Status => status_workflow(input, state, &context.state_namespace),
             WorkflowAction::Cancel => cancel_workflow(input, state, &context.state_namespace).await,
         }
-    }
+    });
 }
 
 fn attach_bound_workflow_lifecycles(

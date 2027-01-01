@@ -1,7 +1,10 @@
 const fs = require("fs");
 const { execFileSync } = require("child_process");
 
-const GLIBC_VERSION_RE = /GLIBC_(\d+)\.(\d+)(?:\.(\d+))?/g;
+const GLIBC_MARKER = Buffer.from("GLIBC_");
+const GLIBC_VERSION_RE = /^GLIBC_(\d+)\.(\d+)(?:\.(\d+))?/;
+const VERSION_WINDOW = 64;
+const READ_SIZE = 1024 * 1024;
 
 function isLinux() {
   return process.platform === "linux";
@@ -50,16 +53,29 @@ function detectHostGlibc() {
 }
 
 function detectBinaryRequiredGlibc(filePath) {
-  const buf = fs.readFileSync(filePath);
-  const text = buf.toString("latin1");
+  const buf = Buffer.allocUnsafe(READ_SIZE + VERSION_WINDOW);
+  const fd = fs.openSync(filePath, "r");
   let highest = null;
-  GLIBC_VERSION_RE.lastIndex = 0;
-  let match;
-  while ((match = GLIBC_VERSION_RE.exec(text)) !== null) {
-    const version = [Number(match[1]), Number(match[2]), Number(match[3] || 0)];
-    if (!highest || compareVersion(version, highest) > 0) {
-      highest = version;
+  let carry = 0;
+  try {
+    for (;;) {
+      const read = fs.readSync(fd, buf, carry, READ_SIZE, null);
+      const end = carry + read;
+      const limit = read === 0 ? end : Math.max(0, end - VERSION_WINDOW);
+      const chunk = buf.subarray(0, end);
+      for (let i = chunk.indexOf(GLIBC_MARKER); i >= 0 && i < limit; i = chunk.indexOf(GLIBC_MARKER, i + GLIBC_MARKER.length)) {
+        const match = GLIBC_VERSION_RE.exec(chunk.toString("latin1", i, i + VERSION_WINDOW));
+        if (!match) continue;
+        const version = [Number(match[1]), Number(match[2]), Number(match[3] || 0)];
+        if (!highest || compareVersion(version, highest) > 0) {
+          highest = version;
+        }
+      }
+      if (read === 0) break;
+      carry = buf.copy(buf, 0, limit, end);
     }
+  } finally {
+    fs.closeSync(fd);
   }
   return highest;
 }

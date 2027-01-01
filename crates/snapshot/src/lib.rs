@@ -22,7 +22,7 @@
 //!       start via [`prune::prune_older_than`]).
 //!     - `gc.auto = 0` on the side repo (we don't want background gcs
 //!       firing mid-turn) plus an explicit `git gc --prune=now` after
-//!       prune.
+//!       prune; the count prune leaves it for the end of the turn.
 //!     - Startup cleanup for stale `tmp_pack_*` files left by interrupted
 //!       git pack operations.
 //!

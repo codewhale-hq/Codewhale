@@ -961,6 +961,47 @@ pub(crate) fn short_report_lines(verdict: &str, checks: &[DoctorShortCheck]) -> 
     lines
 }
 
+mod endpoint;
+mod legacy_state;
+mod report;
+mod setup_state;
+
+#[cfg(test)]
+pub(crate) use endpoint::{
+    doctor_api_key_source_label, doctor_api_target, doctor_auth_scheme, doctor_route_report,
+    provider_capability_report,
+};
+#[cfg(test)]
+pub(crate) use report::{doctor_api_key_providers, doctor_should_probe_api};
+pub(crate) use report::{
+    doctor_config_error_text, run_doctor, run_doctor_context_json, run_doctor_json,
+    run_doctor_json_config_error, run_doctor_repair_sessions,
+};
+#[cfg(test)]
+pub(crate) use setup_state::{
+    doctor_has_credentials_or_local_runtime, doctor_operate_fleet_report_json,
+    doctor_provider_model_report_json, doctor_setup_report_json,
+};
+pub(crate) use setup_state::{doctor_runtime_default_mode, doctor_runtime_telemetry};
+
+#[cfg(test)]
+#[path = "doctor/detail_tests.rs"]
+mod doctor_detail_tests;
+#[cfg(test)]
+#[path = "doctor/endpoint_tests.rs"]
+mod doctor_endpoint_tests;
+#[cfg(test)]
+#[path = "doctor/legacy_state_tests.rs"]
+mod doctor_legacy_state_tests;
+#[cfg(test)]
+#[path = "doctor/live_probe_tests.rs"]
+mod doctor_live_probe_tests;
+#[cfg(test)]
+#[path = "doctor/setup_state_tests.rs"]
+mod doctor_setup_state_tests;
+#[cfg(test)]
+#[path = "doctor/verdict_tests.rs"]
+mod doctor_verdict_tests;
 #[cfg(test)]
 #[path = "doctor/tests.rs"]
 mod tests;
@@ -1300,7 +1341,7 @@ pub(crate) fn doctor_live_probe_failure(
             format!(
                 "The account model listing refused the key ({}). Check `codewhale auth status`, {}, or config.toml",
                 listing.label(),
-                crate::doctor_provider_key_place(provider)
+                report::doctor_provider_key_place(provider)
             )
         } else {
             format!(
@@ -1328,7 +1369,7 @@ pub(crate) fn doctor_live_probe_failure(
     let reasons = if names_status("401") || error_msg.contains("Unauthorized") {
         vec![format!(
             "Invalid API key. Check `codewhale auth status`, {}, or config.toml",
-            crate::doctor_provider_key_place(provider)
+            report::doctor_provider_key_place(provider)
         )]
     } else if names_status("403") || error_msg.contains("Forbidden") {
         vec![format!(
@@ -1336,7 +1377,7 @@ pub(crate) fn doctor_live_probe_failure(
             provider.provider().display_name()
         )]
     } else if timed_out || error_msg.contains("timeout") || error_msg.contains("Timeout") {
-        crate::doctor_timeout_recovery_lines(config)
+        endpoint::doctor_timeout_recovery_lines(config)
     } else if error_msg.contains("dns") || error_msg.contains("resolve") {
         vec!["DNS resolution failed. Check your network connection".to_string()]
     } else if error_msg.contains("connect") {

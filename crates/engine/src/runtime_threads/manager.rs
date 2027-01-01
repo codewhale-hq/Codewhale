@@ -16,6 +16,7 @@ mod session_cost;
 #[cfg(test)]
 mod session_key_admission;
 mod session_role;
+mod streaming;
 mod thread_create;
 mod thread_list;
 mod thread_update;
@@ -331,7 +332,6 @@ impl RuntimeThreadManager {
 /// not fatal to the turn.
 pub(super) fn fire_runtime_tool_completion_hooks(
     hooks: &crate::hooks::HookExecutor,
-    thread_id: &str,
     turn_id: &str,
     id: &str,
     name: &str,
@@ -345,21 +345,22 @@ pub(super) fn fire_runtime_tool_completion_hooks(
     if !wants_after && !wants_error {
         return;
     }
+    let session_id = hooks.session_id();
     let context = HookContext::new()
         .with_caller(crate::hooks::HookCaller {
             workspace: hooks.default_working_dir().to_path_buf(),
             plugins: crate::extension_host::caller_view(
                 hooks.default_working_dir(),
-                Some(thread_id),
+                Some(session_id),
                 None,
             ),
-            session_id: Some(thread_id.into()),
+            session_id: Some(session_id.into()),
             agent_id: None,
             origin_turn_id: Some(turn_id.into()),
             origin_call_id: Some(id.into()),
         })
         .with_workspace(hooks.default_working_dir().to_path_buf())
-        .with_session_id(thread_id)
+        .with_session_id(session_id)
         .with_tool_name(name)
         .with_tool_call_id(id)
         .with_tool_outcome(result);
@@ -374,12 +375,12 @@ pub(super) fn fire_runtime_tool_completion_hooks(
         context.clone().with_error(&message)
     });
     if wants_after && let Err(error) = hooks.submit_observer(HookEvent::ToolCallAfter, context) {
-        tracing::warn!(target: "hooks", %error, thread_id, "tool_call_after hook was not submitted");
+        tracing::warn!(target: "hooks", %error, thread_id = session_id, "tool_call_after hook was not submitted");
     }
     if let Some(error_context) = error_context
         && let Err(error) = hooks.submit_observer(HookEvent::OnError, error_context)
     {
-        tracing::warn!(target: "hooks", %error, thread_id, "on_error hook was not submitted");
+        tracing::warn!(target: "hooks", %error, thread_id = session_id, "on_error hook was not submitted");
     }
 }
 
@@ -4254,7 +4255,6 @@ pub(super) struct DynamicToolSettlementAck {
 }
 
 impl RuntimeThreadManager {
-    /// Helper to read the current config under RwLock.
     /// The hook executor for one workspace: global hooks from `config`,
     /// reviewed plugin hooks, then trusted and approved project hooks — the
     /// set the TUI and `exec --hooks` build. It shares this process's observer
@@ -4278,6 +4278,17 @@ impl RuntimeThreadManager {
                 )
             })
             .rebind(hooks, workspace.to_path_buf())
+    }
+
+    pub fn hook_executor_for_thread(
+        &self,
+        config: &Config,
+        workspace: &Path,
+        plugins: Option<&codewhale_plugins::PluginRegistry>,
+        thread_id: &str,
+    ) -> crate::hooks::HookExecutor {
+        self.hook_executor_for_workspace(config, workspace, plugins)
+            .with_session_id(thread_id)
     }
 
     pub fn read_config(&self) -> parking_lot::RwLockReadGuard<'_, Config> {
@@ -7737,13 +7748,13 @@ impl RuntimeThreadManager {
         let _emit_order = self.event_emit.lock().await;
         let store = self.store.clone();
         let thread_id = turn.thread_id.clone();
-        let expected = RuntimeEventMatch::TurnCompleted {
-            turn_id: turn.id.clone(),
-        };
-        let already_emitted =
-            tokio::task::spawn_blocking(move || store.contains_event(&thread_id, &expected))
-                .await
-                .context("Runtime turn-completion dedupe scan failed")??;
+        let turn_id = turn.id.clone();
+        let turn_created_at = (!recovered).then_some(turn.created_at);
+        let already_emitted = tokio::task::spawn_blocking(move || {
+            store.contains_turn_completed(&thread_id, &turn_id, turn_created_at)
+        })
+        .await
+        .context("Runtime turn-completion dedupe scan failed")??;
         if already_emitted {
             return Ok(false);
         }
@@ -9031,8 +9042,7 @@ impl RuntimeThreadManager {
     /// one forced `get_thread_detail` (itself a full turns+items directory
     /// walk) on every thread, including non-matches.
     pub fn thread_matches_summary_search(&self, thread: &ThreadRecord, search: &str) -> bool {
-        if thread.id.to_ascii_lowercase().contains(search)
-            || thread.model.to_ascii_lowercase().contains(search)
+        if thread.id.to_lowercase().contains(search) || thread.model.to_lowercase().contains(search)
         {
             return true;
         }
@@ -9042,13 +9052,13 @@ impl RuntimeThreadManager {
             .map(str::trim)
             .filter(|title| !title.is_empty())
         {
-            return title.to_ascii_lowercase().contains(search);
+            return title.to_lowercase().contains(search);
         }
         thread
             .latest_turn_id
             .as_deref()
             .and_then(|turn_id| self.store.load_turn(turn_id).ok())
-            .is_some_and(|turn| turn.input_summary.to_ascii_lowercase().contains(search))
+            .is_some_and(|turn| turn.input_summary.to_lowercase().contains(search))
     }
 
     /// Aggregate token + cost usage across all threads/turns inside the time
@@ -16341,10 +16351,11 @@ source_usage_records: Default::default(),
             // Hooks fire on Runtime API threads as they do in the TUI and
             // `exec --hooks` (B4): the same global, reviewed-plugin and
             // trusted-project set, for this thread's workspace.
-            let thread_hooks = Arc::new(self.hook_executor_for_workspace(
+            let thread_hooks = Arc::new(self.hook_executor_for_thread(
                 &cfg,
                 &thread.workspace,
                 thread_plugin_registry.as_deref(),
+                &thread.id,
             ));
             // Rehydrate the persisted thread goal into the engine so the
             // goal loop, prompt surface, and `update_goal` tool operate on
@@ -18259,32 +18270,9 @@ source_usage_records: Default::default(),
                         TurnItemLifecycleStatus::Completed,
                     )
                     .await?;
-                    let item_id = runtime_record_id("item");
-                    let item = TurnItemRecord {
-                        schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
-                        id: item_id.clone(),
-                        turn_id: turn_id.clone(),
-                        kind: TurnItemKind::AgentMessage,
-                        status: TurnItemLifecycleStatus::InProgress,
-                        summary: String::new(),
-                        detail: Some(String::new()),
-                        metadata: None,
-                        artifact_refs: Vec::new(),
-                        artifacts: Vec::new(),
-                        started_at: Some(Utc::now()),
-                        ended_at: None,
-                    };
-                    self.store.save_item(&item)?;
-                    self.attach_item_to_turn(&turn_id, &item.id)?;
-                    self.emit_event(
-                        &thread_id,
-                        Some(&turn_id),
-                        Some(&item_id),
-                        "item.started",
-                        json!({ "item": item.clone() }),
-                    )
-                    .await?;
-                    current_message_item = Some(item);
+                    current_message_item = self
+                        .start_streaming_item(&thread_id, &turn_id, TurnItemKind::AgentMessage)
+                        .await?;
                 }
                 EngineEvent::MessageDelta { content, .. } => {
                     let content = if pending_events.is_empty() {
@@ -18352,32 +18340,9 @@ source_usage_records: Default::default(),
                         TurnItemLifecycleStatus::Completed,
                     )
                     .await?;
-                    let item_id = runtime_record_id("item");
-                    let item = TurnItemRecord {
-                        schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
-                        id: item_id.clone(),
-                        turn_id: turn_id.clone(),
-                        kind: TurnItemKind::AgentReasoning,
-                        status: TurnItemLifecycleStatus::InProgress,
-                        summary: String::new(),
-                        detail: Some(String::new()),
-                        metadata: None,
-                        artifact_refs: Vec::new(),
-                        artifacts: Vec::new(),
-                        started_at: Some(Utc::now()),
-                        ended_at: None,
-                    };
-                    self.store.save_item(&item)?;
-                    self.attach_item_to_turn(&turn_id, &item.id)?;
-                    self.emit_event(
-                        &thread_id,
-                        Some(&turn_id),
-                        Some(&item_id),
-                        "item.started",
-                        json!({ "item": item.clone() }),
-                    )
-                    .await?;
-                    current_reasoning_item = Some(item);
+                    current_reasoning_item = self
+                        .start_streaming_item(&thread_id, &turn_id, TurnItemKind::AgentReasoning)
+                        .await?;
                 }
                 EngineEvent::ThinkingDelta { content, .. } => {
                     let content = if pending_events.is_empty() {
@@ -18634,7 +18599,6 @@ source_usage_records: Default::default(),
                             });
                         fire_runtime_tool_completion_hooks(
                             hooks,
-                            &thread_id,
                             &turn_id,
                             &id,
                             &name,

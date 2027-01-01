@@ -17,6 +17,7 @@ SOURCE_SHA_ENV = "CODEWHALE_TEST_PERSISTENCE_BACKLOG_SOURCE_SHA"
 SOURCE_DIRTY_ENV = "CODEWHALE_TEST_PERSISTENCE_BACKLOG_SOURCE_DIRTY"
 RUSTC_VERSION_ENV = "CODEWHALE_TEST_PERSISTENCE_BACKLOG_RUSTC_VERSION"
 CARGO_VERSION_ENV = "CODEWHALE_TEST_PERSISTENCE_BACKLOG_CARGO_VERSION"
+TEST_BINARY_ENV = "CODEWHALE_PERSISTENCE_TEST_BINARY"
 ROOT = Path(__file__).resolve().parent.parent
 TEST_NAME = (
     "backlog_measurement_tests::"
@@ -29,6 +30,8 @@ class PersistenceBacklogMeasurementError(RuntimeError):
 
 
 def measurement_command() -> list[str]:
+    if built := os.environ.get(TEST_BINARY_ENV):
+        return [built, TEST_NAME, "--exact", "--ignored", "--test-threads=1"]
     return [
         "cargo",
         "test",

@@ -259,7 +259,7 @@ impl ToolSpec for ApplyPatchTool {
         ApprovalRequirement::Suggest
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(ApplyPatchTool, self, input, context, {
         let mut input = input;
         apply_param_aliases(&mut input, PATH_ALIASES, "File patch")?;
         PATCH_PARAMS.reject_unknown(&input)?;
@@ -371,7 +371,7 @@ impl ToolSpec for ApplyPatchTool {
                 &stats,
             ));
         Ok(tool_result)
-    }
+    });
 }
 
 /// Enforce the optional `expected_hash` precondition for a patch (#3979).

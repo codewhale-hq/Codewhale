@@ -88,6 +88,7 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 - [Live smoke runs](LIVE_SMOKE.md)
 - [Localization matrix](LOCALIZATION.md)
 - [Dependency maintenance](dependency-maintenance.md)
+- [From pull request to stable release](CI_AND_RELEASES.md): CI, receipts, reruns and the nightly channel
 - [Release checklist](RELEASE_CHECKLIST.md) and [release runbook](RELEASE_RUNBOOK.md)
 - [Operations runbook](OPERATIONS_RUNBOOK.md)
 - [Catalog refresh](CATALOG_REFRESH.md) and [CNB mirror](CNB_MIRROR.md)

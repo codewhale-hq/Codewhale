@@ -12,4 +12,4 @@ plays the real character instead of a second motion implementation.
   port in `codewhale-ratatui` (MIT; `assets/whale-motion/`, `src/whale_motion/`).
 - Do not edit these files here. Re-copy from the source when the character
   changes, and update the commit above.
-- Loaded by `web/lib/whale-motion.ts`; drawn by `web/components/whale-live.tsx`.
+- Kept for reference: no website page currently loads these files.

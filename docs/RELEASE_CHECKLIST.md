@@ -187,9 +187,10 @@ known limitations and publication approval. These proofs are separate.
       together; the full-suite run below is the gate.
 
 - [ ] Confirm successful full CI and release-candidate runs for the frozen
-      `main` commit. A green nightly `release-candidate.yml` run for that
-      commit counts as the candidate. Dispatch only the missing workflows
-      with the same SHA guard.
+      `main` commit. A green nightly run of `release-candidate.yml` for that
+      commit counts as the candidate. Dispatch only missing workflows with
+      the same SHA guard. Run full CI first when possible so the parity
+      check can reuse its receipt.
       ```bash
       candidate_sha="$(git rev-parse HEAD)"
       gh workflow run ci.yml --ref main -f expected_sha="${candidate_sha}"
@@ -235,9 +236,10 @@ known limitations and publication approval. These proofs are separate.
       requires authorization. Required unproven acceptance blocks release;
       disclose an explicitly accepted limitation as such.
 - [ ] A `ci/*` release-candidate run counts only when its SHA equals the tag SHA.
-- [ ] The `ci.yml` npm wrapper smoke on Windows runs with sccache off.
-- [ ] The first-run suite (`first_run_pty`) passed in the Parity job for this exact
-      commit: no model, Ollama running, a wrong key, no network and a small
+- [ ] The `ci.yml` npm wrapper smoke on Windows ran against the executable the
+      same run's Windows suite built.
+- [ ] The first-run suite (`first_run_pty`) passed for this exact commit, in the
+      Parity job or in the full CI run that Parity reused: no model, Ollama running, a wrong key, no network and a small
       window.
 - [ ] A real Windows Terminal check on the candidate build is recorded with who
       ran it: Ctrl+V pastes text once each into the composer and the `/provider`

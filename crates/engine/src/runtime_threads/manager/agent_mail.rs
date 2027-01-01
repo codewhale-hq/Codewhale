@@ -310,6 +310,11 @@ impl RuntimeThreadManager {
             }
         }
         request.validate().map_err(|error| anyhow!(error))?;
+        if mission.is_none()
+            && (request.reply_expires_at.is_some() || request.in_reply_to.is_some())
+        {
+            bail!("Agent Mail review replies require a Fleet mission");
+        }
         if request.source_thread_id == request.destination_thread_id {
             bail!("Agent Mail source and destination threads must differ");
         }
@@ -383,6 +388,8 @@ impl RuntimeThreadManager {
                     evidence: request.evidence,
                     delivery_mode: request.delivery_mode,
                     trigger_turn: request.trigger_turn,
+                    reply_expires_at: request.reply_expires_at,
+                    in_reply_to: request.in_reply_to,
                     hop_count: request.hop_count,
                     status: AgentMailStatus::Queued,
                     created_at: Utc::now(),

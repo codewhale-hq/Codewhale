@@ -2022,11 +2022,11 @@ impl ToolSpec for McpToolAdapter {
         !is_mcp_read_helper(&self.name)
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(McpToolAdapter, self, input, context, {
         self.execute_rich(input, context)
             .await
             .map(RichToolResult::into_result)
-    }
+    });
 
     async fn execute_rich(
         &self,

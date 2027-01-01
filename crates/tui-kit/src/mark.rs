@@ -197,13 +197,13 @@ pub fn kitty_graphics_supported() -> bool {
 /// Primary device-attributes request. A sixel terminal answers with its
 /// capability parameters, e.g. `ESC [ ? 62 ; 4 c` (foot) or
 /// `ESC [ ? 63 ; 1 ; 2 ; 4 ; 6 ; 7 ; 15 ; 18 c` (xterm-sixel); parameter 4 is
-/// sixel graphics. Read with `query_terminal_csi`: a DA reply ends at its
+/// sixel graphics. Read with `try_query_terminal_csi`: a DA reply ends at its
 /// `c` final byte, not at BEL/ST, so the shared OSC-11 reader would swallow
 /// following input waiting for a terminator that never comes.
 const SIXEL_QUERY: &[u8] = b"\x1b[c";
 /// Same budget as the kitty query: answering terminals reply at once.
 const SIXEL_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(120);
-static SIXEL_GRAPHICS: OnceLock<bool> = OnceLock::new();
+static SIXEL_GRAPHICS: OnceLock<Result<bool, std::io::ErrorKind>> = OnceLock::new();
 
 /// Environments worth asking. Same contract as the kitty gate: only
 /// terminals that answer a DA query promptly, never tmux (image data needs
@@ -247,13 +247,17 @@ fn da_reports_sixel(reply: Option<&[u8]>) -> bool {
 /// window (raw mode on, event loop not yet reading stdin). A positive kitty
 /// result skips this fallback diagnostic probe; neither probe paints an image.
 pub fn probe_sixel_graphics() -> bool {
+    try_probe_sixel_graphics().unwrap_or(false)
+}
+
+pub fn try_probe_sixel_graphics() -> Result<bool, std::io::ErrorKind> {
     *SIXEL_GRAPHICS.get_or_init(|| {
-        !kitty_graphics_supported()
-            && sixel_candidate_env(|key| std::env::var(key).ok())
-            && da_reports_sixel(
-                codewhale_palette::osc11::query_terminal_csi(SIXEL_QUERY, SIXEL_QUERY_TIMEOUT)
-                    .as_deref(),
-            )
+        if kitty_graphics_supported() || !sixel_candidate_env(|key| std::env::var(key).ok()) {
+            return Ok(false);
+        }
+        codewhale_palette::osc11::try_query_terminal_csi(SIXEL_QUERY, SIXEL_QUERY_TIMEOUT)
+            .map(|reply| da_reports_sixel(Some(&reply)))
+            .map_err(|err| err.kind())
     })
 }
 
