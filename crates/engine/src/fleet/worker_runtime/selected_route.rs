@@ -9,6 +9,7 @@ use super::{
 use crate::fleet::{members::fleet_models, store::provider_ids_match};
 use crate::provider_readiness::ProviderReadinessSnapshot;
 
+pub(crate) const ONE_OFF_KEY: &str = "_codewhale.one_off_comparison.v1";
 pub(crate) const BINDING_KEY: &str = "_codewhale.frozen_fleet_binding.v1";
 
 pub(super) fn freeze(task: &mut FleetTaskSpec, config: Option<&Config>) -> Result<()> {
@@ -85,6 +86,18 @@ pub(crate) fn check(
     config: Option<&Config>,
     health: &ProviderReadinessSnapshot,
 ) -> Result<Option<FleetResolvedRoute>> {
+    if task.metadata.get(ONE_OFF_KEY).and_then(|v| v.as_bool()) == Some(true) {
+        crate::fleet::manager::FleetManager::require_workspace_trust(workspace)?;
+        ensure!(
+            task.worker
+                .as_ref()
+                .is_some_and(|worker| worker.role.as_deref() == Some("read-only")
+                    && worker.agent_profile.is_none())
+                && !crate::fleet::store::resolve_selected_fleet(workspace)?
+                    .is_some_and(|fleet| fleet.scope == crate::fleet::store::FleetScope::Workspace),
+            "Review the current Fleet policy before a one-off comparison"
+        );
+    }
     let Some(worker) = task
         .worker
         .as_ref()
@@ -107,13 +120,15 @@ pub(crate) fn check(
     if let Some(profile) = resolve_task_agent_profile(task, profiles)? {
         validate_selected_member_model(task, &profile)?;
     }
-    ensure!(
-        fleet_models(workspace)?
-            .iter()
-            .any(|row| row.matches(provider, model)),
-        "Fleet task {}: {provider}/{model} is not in the selected Fleet. Select a current route or add it to this Fleet.",
-        task.id
-    );
+    if task.metadata.get(ONE_OFF_KEY).and_then(|v| v.as_bool()) != Some(true) {
+        ensure!(
+            fleet_models(workspace)?
+                .iter()
+                .any(|row| row.matches(provider, model)),
+            "Fleet task {}: {provider}/{model} is not in the selected Fleet. Select a current route or add it to this Fleet.",
+            task.id
+        );
+    }
     let identity = config
         .resolve_provider_pin_identity(provider)
         .map_err(anyhow::Error::msg)?;

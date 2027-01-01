@@ -203,6 +203,12 @@ impl ModelPickerView {
                 plain_key(KeyCode::Enter),
             ));
         }
+        if self.can_compare() {
+            actions.push((
+                ActionHint::new("Ctrl+G", words(MessageId::AskSeveral)),
+                KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL),
+            ));
+        }
         if self.focus == Pane::Effort {
             actions.push((
                 ActionHint::new("←→", words(MessageId::ModelPickerActionLevel)),

@@ -1125,6 +1125,59 @@ impl ModelPickerView {
             .unwrap_or_else(|| self.initial_model.clone())
     }
 
+    fn can_compare(&self) -> bool {
+        self.purpose == ModelPickerPurpose::Session
+            && !self.agents_only
+            && !self.editing_default
+            && !self.nothing_chosen
+    }
+
+    pub(crate) fn comparison_routes(&self) -> Vec<crate::tui::ui::ask_several::Route> {
+        use crate::tui::ui::ask_several::Route;
+        let mut routes = Vec::new();
+        if !self.can_compare() {
+            return routes;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for row in &self.model_rows {
+            if !row.selectable || row.not_listed.is_some() || row.blocked_reason.is_some() {
+                continue;
+            }
+            let route = if let Some(agent) = &row.external_agent {
+                if !agent.runnable {
+                    continue;
+                }
+                Route::External {
+                    id: agent.agent_id.clone(),
+                    transport: agent.transport.clone(),
+                }
+            } else {
+                let Some(identity) = &row.admitted_identity else {
+                    continue;
+                };
+                if row.id.is_empty()
+                    || row.id.eq_ignore_ascii_case("auto")
+                    || self
+                        .route_config
+                        .verify_provider_identity(identity)
+                        .is_err()
+                {
+                    continue;
+                }
+                Route::Native {
+                    provider: identity.key.as_str().to_owned(),
+                    model: row.id.clone(),
+                    endpoint: self.route_config.base_url_for_route(identity),
+                }
+            };
+            if seen.insert(route.label()) {
+                routes.push(route);
+            }
+        }
+        routes.sort_by_key(|route| !matches!(route, Route::External { .. }));
+        routes
+    }
+
     fn selected_model_is_selectable(&self) -> bool {
         if matches!(
             self.purpose,
@@ -4117,6 +4170,12 @@ impl ModalView for ModelPickerView {
         if self.focus == Pane::Context {
             return self.context_key(key);
         }
+        if self.can_compare()
+            && key.modifiers == KeyModifiers::CONTROL
+            && matches!(key.code, KeyCode::Char('g' | 'G'))
+        {
+            return ViewAction::Emit(ViewEvent::AskSeveral);
+        }
         if self.focus == Pane::Effort && key.modifiers.is_empty() {
             match key.code {
                 KeyCode::Left => {
@@ -4955,6 +5014,27 @@ mod tests {
         assert_ne!(buf[(hit.right() - 1, hit.y)].bg, buf[(hit.x - 1, hit.y)].bg);
         picker.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
         assert_eq!(picker.hovered_row, None);
+    }
+
+    #[test]
+    fn ask_several_is_a_session_action_and_never_assigns_a_fleet_member() {
+        let mut picker = test_picker();
+        let key = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        assert!(matches!(
+            picker.handle_key(key),
+            ViewAction::Emit(ViewEvent::AskSeveral)
+        ));
+        picker.agents_only = true;
+        assert!(!matches!(
+            picker.handle_key(key),
+            ViewAction::Emit(ViewEvent::AskSeveral)
+        ));
+        picker.agents_only = false;
+        picker.editing_default = true;
+        assert!(!matches!(
+            picker.handle_key(key),
+            ViewAction::Emit(ViewEvent::AskSeveral)
+        ));
     }
 
     fn test_picker() -> ModelPickerView {

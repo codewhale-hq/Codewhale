@@ -33,6 +33,7 @@ use super::worker_runtime;
 use crate::tools::subagent::{AgentWorkerSpec, SharedSubAgentManager, SubAgentManager};
 use codewhale_runtime::config::Config;
 
+mod one_off;
 mod worker_control;
 pub use worker_control::FleetWorkerExpectation;
 
@@ -3736,6 +3737,44 @@ mod tests {
             timeout_seconds: None,
             metadata: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn one_off_comparison_confines_each_attempt_and_refuses_authored_receipts() -> Result<()> {
+        let base = TempDir::new()?;
+        let workspace = base.path().canonicalize()?;
+        let mut tasks = Vec::new();
+        for id in ["codex", "claude"] {
+            let root = PathBuf::from(".cw-worktrees").join(id);
+            std::fs::create_dir_all(workspace.join(&root))?;
+            std::fs::write(workspace.join(&root).join(".git"), "gitdir: synthetic")?;
+            tasks.push(json!({
+                "id": id, "name": id, "instructions": "Review the draft",
+                "worker": {"external_agent": id},
+                "workspace": {"root": root}, "retry_policy": {"max_attempts": 1}
+            }));
+        }
+        let mut document: FleetTaskSpecDocument = serde_json::from_value(json!({"tasks": tasks}))?;
+        let config = test_route_config();
+        let prepare = |document| FleetManager::prepare_one_off_run(&workspace, &config, document);
+        assert!(prepare(document.clone()).is_err());
+        crate::test_support::trust_workspace(&workspace);
+        let prepared = prepare(document.clone())?;
+        assert!(
+            prepared
+                .document
+                .tasks
+                .iter()
+                .all(|t| t.worker.as_ref().unwrap().role.as_deref() == Some("read-only"))
+        );
+        assert!(validate_task_spec_document(&prepared.document).is_err());
+        FleetManager::check_prepared_cli_run(prepared, &config)?;
+        document.tasks[0].retry_policy = None;
+        assert!(prepare(document.clone()).is_err());
+        document.tasks[0].retry_policy = document.tasks[1].retry_policy.clone();
+        document.tasks[0].workspace = document.tasks[1].workspace.clone();
+        assert!(prepare(document).is_err());
+        Ok(())
     }
 
     #[test]

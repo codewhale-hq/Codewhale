@@ -490,7 +490,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Follow mentions, page through mail, match review replies and edit selected Fleet routes across paired clients."
+summary = "Compare replies from one-off agents in separate worktrees or track tasks and mentions for a saved Fleet."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
@@ -894,7 +894,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales describe model choices, show Fleet mail status and warn that restoring a turn removes edits."
+summary = "All 15 locales cover first connections, model choices, multi-agent comparisons and Fleet status."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
