@@ -165,7 +165,8 @@ test("managed Fleet helpers send explicit launch metadata and reconnect cursors"
   const client = new CodeWhaleRuntimeClient({ fetch });
   const spec = {
     target: "this_computer",
-    roles: [{ name: "reviewer" }],
+    coordinator_thread_id: "thread-1",
+    roles: [{ name: "reviewer", agent_profile: "reviewer", expected_revision: "rev-1" }],
     workflow: {
       id: "review",
       kind: "parallel",
@@ -174,7 +175,7 @@ test("managed Fleet helpers send explicit launch metadata and reconnect cursors"
           id: "review",
           name: "Review",
           instructions: "Review.",
-          worker: { role: "reviewer" },
+          worker: { role: "reviewer", agent_profile: "reviewer", expected_revision: "rev-1", provider: "openai", model: "example" },
           budget: { max_steps: 0 },
         },
       ],
@@ -182,11 +183,14 @@ test("managed Fleet helpers send explicit launch metadata and reconnect cursors"
   };
 
   await client.createFleetRun(spec);
+  const legacySpec = { target: "this_computer", roles: [{ name: "reviewer" }], workflow: { id: "review", kind: "parallel", tasks: [] } };
+  await client.createFleetRun(legacySpec);
   await client.replayFleetEvents("run-1", { after: "fev1_cursor_worker", limit: 25 });
 
   assert.deepEqual(JSON.parse(fetch.calls[0].init.body), spec);
   assert.equal(JSON.parse(fetch.calls[0].init.body).workflow.tasks[0].budget.max_steps, 0);
-  const replayUrl = new URL(fetch.calls[1].url);
+  assert.deepEqual(JSON.parse(fetch.calls[1].init.body), legacySpec);
+  const replayUrl = new URL(fetch.calls[2].url);
   assert.equal(replayUrl.pathname, "/v1/fleet/runs/run-1/events/replay");
   assert.equal(replayUrl.searchParams.get("after"), "fev1_cursor_worker");
   assert.equal(replayUrl.searchParams.get("limit"), "25");
