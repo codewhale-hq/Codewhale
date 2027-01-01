@@ -5664,13 +5664,10 @@ fn list_outside_dir_entries(
             || fs::symlink_metadata(entry.path()).ok().is_some_and(|meta| {
                 codewhale_util::path_identity::metadata_is_link_or_reparse(&meta)
             });
-        visit(codewhale_util::files::ConfinedDirEntry {
-            name: entry
-                .file_name()
-                .into_string()
-                .map_err(|_| ToolError::execution_failed("Directory entry is not valid UTF-8"))?,
-            is_dir: file_type.is_dir() && !is_reparse,
-        })
+        visit(codewhale_util::files::ConfinedDirEntry::new(
+            &entry.file_name(),
+            file_type.is_dir() && !is_reparse,
+        ))
         .map_err(|e| map_list_dir_open_error(e, &plan.display_path))?;
     }
     let _keep_fence = fence;
@@ -5712,11 +5709,11 @@ fn list_page(
             return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
         }
         total += 1;
-        if page.accept(0, &entry.name, entry.is_dir) {
-            if !entries.insert((entry.name, entry.is_dir)) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "Directory contains names indistinguishable as UTF-8",
+        let key = paging::name_key(entry.name, entry.undecodable_name.as_deref());
+        if page.accept(0, &key, entry.is_dir) {
+            if !entries.insert((key, entry.is_dir)) {
+                return Err(std::io::Error::other(
+                    "the directory changed while it was being listed. Try again",
                 ));
             }
             if entries.len() > LIST_DIR_MAX_ENTRIES {
@@ -5750,7 +5747,14 @@ fn list_page(
     )?;
     let entries: Vec<_> = entries
         .into_iter()
-        .map(|(name, is_dir)| json!({"name":name,"is_dir":is_dir}))
+        .map(|(key, is_dir)| {
+            let (name, undecodable) = paging::shown_name(key);
+            let mut row = json!({"name":name,"is_dir":is_dir});
+            if undecodable {
+                row["name_not_utf8"] = json!(true);
+            }
+            row
+        })
         .collect();
     if next.is_none() && !page.resumed() {
         return Ok(Value::Array(entries));

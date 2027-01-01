@@ -11,7 +11,21 @@ thread_local! {
 
 pub struct ConfinedDirEntry {
     pub name: String,
+    pub undecodable_name: Option<Vec<u8>>,
     pub is_dir: bool,
+}
+
+impl ConfinedDirEntry {
+    pub fn new(name: &std::ffi::OsStr, is_dir: bool) -> Self {
+        Self {
+            name: name.to_string_lossy().into_owned(),
+            undecodable_name: name
+                .to_str()
+                .is_none()
+                .then(|| name.as_encoded_bytes().to_vec()),
+            is_dir,
+        }
+    }
 }
 
 pub struct ConfinedDirListing {
@@ -373,12 +387,10 @@ pub fn visit_dir_from_fd(
         } else {
             false
         };
-        visit(ConfinedDirEntry {
-            name: std::str::from_utf8(name_bytes)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?
-                .to_owned(),
+        visit(ConfinedDirEntry::new(
+            std::os::unix::ffi::OsStrExt::from_bytes(name_bytes),
             is_dir,
-        })?;
+        ))?;
     }
     Ok(())
 }
@@ -1019,15 +1031,10 @@ pub fn visit_confined_dir(
             || std::fs::symlink_metadata(entry.path())
                 .ok()
                 .is_some_and(|meta| crate::path_identity::metadata_is_link_or_reparse(&meta));
-        visit(ConfinedDirEntry {
-            name: entry.file_name().into_string().map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Directory entry is not valid UTF-8",
-                )
-            })?,
-            is_dir: file_type.is_dir() && !is_reparse,
-        })?;
+        visit(ConfinedDirEntry::new(
+            &entry.file_name(),
+            file_type.is_dir() && !is_reparse,
+        ))?;
     }
     let _keep_root_pinned = root;
     Ok(())

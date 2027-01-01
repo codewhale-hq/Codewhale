@@ -3413,7 +3413,7 @@ async fn write_file_refuses_symlinks_to_git_hooks_and_strict_trust_escape() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn list_dir_rejects_ambiguous_invalid_names_before_pagination() {
+async fn list_dir_shows_undecodable_names_beside_their_lookalikes() {
     use std::os::unix::ffi::OsStrExt;
     let tmp = tempdir().unwrap();
     let ctx = ToolContext::new(tmp.path());
@@ -3423,5 +3423,13 @@ async fn list_dir_rejects_ambiguous_invalid_names_before_pagination() {
         "",
     )
     .unwrap();
-    assert!(ListDirTool.execute(json!({}), &ctx).await.is_err());
+    let result = ListDirTool.execute(json!({}), &ctx).await.unwrap();
+    let rows: Value = serde_json::from_str(&result.content).unwrap();
+    assert_eq!(
+        rows,
+        json!([
+            {"name":"bad-\u{fffd}","is_dir":true},
+            {"name":"bad-\u{fffd}","is_dir":false,"name_not_utf8":true}
+        ])
+    );
 }

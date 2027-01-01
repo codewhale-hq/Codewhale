@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::credential_paths::CredentialPaths;
-use super::file::paging::Page;
+use super::file::paging::{Page, name_key, shown_name};
 use super::file::{SEARCH_NAME_ALIASES, SEARCH_NAME_PARAMS};
 use super::spec::{
     ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,
@@ -162,7 +162,21 @@ impl ToolSpec for FileSearchTool {
 }
 
 fn file_search_result(outcome: FileSearchOutcome) -> Result<ToolResult, serde_json::Error> {
-    let files: Vec<String> = outcome.matches.into_iter().map(|m| m.path).collect();
+    let mut undecodable = 0usize;
+    let files: Vec<String> = outcome
+        .matches
+        .into_iter()
+        .map(|m| {
+            let (path, lossy) = shown_name(m.path);
+            undecodable += usize::from(lossy);
+            path
+        })
+        .collect();
+    let add_name_note = |body: &mut Value| {
+        if undecodable > 0 {
+            body["names_not_utf8"] = json!(undecodable);
+        }
+    };
 
     let Some(stopped_after) = outcome.stopped_after else {
         let mut body = json!({
@@ -173,20 +187,23 @@ fn file_search_result(outcome: FileSearchOutcome) -> Result<ToolResult, serde_js
         if let Some(cursor) = outcome.next_cursor {
             body["next_cursor"] = json!(cursor);
         }
+        add_name_note(&mut body);
         return ToolResult::json(&body);
     };
     let seconds = stopped_after.as_secs().max(1);
     let note = format!(
         "partial: stopped after {seconds}s before the whole tree was searched; these are the best matches found so far. Narrow `path` or the query for complete results."
     );
-    Ok(ToolResult::json(&json!({
+    let mut body = json!({
         "files": files,
         "total_matches": outcome.total_matches,
         "truncated": true,
         "partial": true,
         "note": note,
-    }))?
-    .with_metadata(json!({ "partial": true, "stopped_after_secs": seconds })))
+    });
+    add_name_note(&mut body);
+    Ok(ToolResult::json(&body)?
+        .with_metadata(json!({ "partial": true, "stopped_after_secs": seconds })))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -457,7 +474,6 @@ fn search_files(
             }
             read_allowed(&walk_credential_paths, entry.path())
         });
-    let invalid_path = AtomicBool::new(false);
     let match_path = |path: &Path| -> Option<FileSearchMatch> {
         let rel_path = path
             .strip_prefix(base_path)
@@ -488,8 +504,13 @@ fn search_files(
             .into_owned();
         #[cfg(windows)]
         let shown_path = shown_path.replace('\\', "/");
+        let undecodable = path
+            .to_str()
+            .is_none()
+            .then(|| path.as_os_str().as_encoded_bytes())
+            .filter(|_| shown_path.contains('\u{fffd}'));
         Some(FileSearchMatch {
-            path: shown_path,
+            path: name_key(shown_path, undecodable),
             score,
         })
     };
@@ -503,7 +524,6 @@ fn search_files(
             let ranked = &ranked;
             let total_matches = &total_matches;
             let deadline_hit = &deadline_hit;
-            let invalid_path = &invalid_path;
             let deeper = &deeper;
             Box::new(move |entry| {
                 if cancel_token.is_some_and(CancellationToken::is_cancelled) {
@@ -528,10 +548,6 @@ fn search_files(
                 if let Some(found) = match_path(entry.path())
                     && read_allowed(credential_paths, entry.path())
                 {
-                    if entry.path().to_str().is_none() {
-                        invalid_path.store(true, AtomicOrdering::Relaxed);
-                        return WalkState::Quit;
-                    }
                     total_matches.fetch_add(1, AtomicOrdering::Relaxed);
                     let mut results = ranked.lock().unwrap_or_else(PoisonError::into_inner);
                     if results.1.accept(!found.score.to_bits(), &found.path, false) {
@@ -553,11 +569,6 @@ fn search_files(
                    stopped: bool,
                    page: Page|
      -> Result<FileSearchOutcome, ToolError> {
-        if invalid_path.load(AtomicOrdering::Relaxed) {
-            return Err(ToolError::execution_failed(
-                "A matching path is not valid UTF-8 and cannot be paged safely.",
-            ));
-        }
         if stopped && page.resumed() {
             return Err(ToolError::execution_failed(
                 "Search timed out before the cursor could be verified. Retry this page or start a narrower search.",
@@ -1223,18 +1234,26 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn file_search_pages_refuse_invalid_names() {
+    async fn file_search_pages_keep_undecodable_names() {
         use std::os::unix::ffi::OsStrExt;
         let tmp = tempdir().unwrap();
         let ctx = ToolContext::new(tmp.path());
-        let name = std::ffi::OsStr::from_bytes(b"bad-\xff.rs");
-        std::fs::write(tmp.path().join(name), "").unwrap();
-        assert!(
-            FileSearchTool
-                .execute(json!({"query":"bad-"}), &ctx)
+        for name in [b"bad-\xfe.rs", b"bad-\xff.rs"] {
+            std::fs::write(tmp.path().join(std::ffi::OsStr::from_bytes(name)), "").unwrap();
+        }
+        let mut cursor = Value::Null;
+        for last in [false, true] {
+            let result = FileSearchTool
+                .execute(json!({"query":"bad-","limit":1,"cursor":cursor}), &ctx)
                 .await
-                .is_err()
-        );
+                .unwrap();
+            let body: Value = serde_json::from_str(&result.content).unwrap();
+            assert_eq!(body["files"], json!(["bad-\u{fffd}.rs"]));
+            assert_eq!(body["total_matches"], 2);
+            assert_eq!(body["names_not_utf8"], 1);
+            assert_eq!(body["truncated"], !last);
+            cursor = body["next_cursor"].clone();
+        }
     }
 
     #[tokio::test]

@@ -20,7 +20,7 @@ impl Page {
             scope,
             ..Self::default()
         };
-        if let Some(cursor) = cursor {
+        if let Some(cursor) = cursor.filter(|c| !c.is_null() && c != "") {
             let raw = cursor
                 .as_str()
                 .filter(|s| s.len() <= 65536)
@@ -78,8 +78,70 @@ impl Page {
     }
 }
 
+const RAW_NAME_MARK: &str = "///";
+
+pub(in crate::tools) fn name_key(shown: String, undecodable: Option<&[u8]>) -> String {
+    match undecodable {
+        Some(raw) => format!("{shown}{RAW_NAME_MARK}{}", content_hash(raw)),
+        None => shown,
+    }
+}
+
+pub(in crate::tools) fn shown_name(mut key: String) -> (String, bool) {
+    match key.rfind(RAW_NAME_MARK) {
+        Some(end) => {
+            key.truncate(end);
+            (key, true)
+        }
+        None => (key, false),
+    }
+}
+
 fn stale() -> ToolError {
     ToolError::invalid_input(
         "Invalid or stale cursor. Restart without cursor and keep the same path, query and options between pages.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undecodable_names_that_look_alike_page_once_each() {
+        let mut names: Vec<_> = [
+            None,
+            Some(b"bad-\xfe".as_slice()),
+            Some(b"bad-\xff".as_slice()),
+        ]
+        .map(|raw| name_key("bad-\u{fffd}".into(), raw))
+        .into();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 3);
+        let mut cursor = Value::Null;
+        for (index, name) in names.iter().enumerate() {
+            let mut page = Page::new(&json!({"cursor": cursor}), Path::new("/w")).unwrap();
+            let rest: Vec<_> = names
+                .iter()
+                .filter(|name| page.accept(0, name, false))
+                .collect();
+            assert_eq!(rest, names[index..].iter().collect::<Vec<_>>());
+            let next = page.finish(1, Some((0, name))).unwrap();
+            assert_eq!(next.is_some(), index + 1 < names.len());
+            cursor = json!(next);
+        }
+        let shown: Vec<_> = names.into_iter().map(shown_name).collect();
+        assert!(shown.iter().all(|(name, _)| name == "bad-\u{fffd}"));
+        assert_eq!(shown.iter().filter(|(_, lossy)| *lossy).count(), 2);
+    }
+
+    #[test]
+    fn a_null_or_empty_cursor_starts_at_the_first_page() {
+        for cursor in [Value::Null, json!("")] {
+            let page = Page::new(&json!({"path":".","cursor":cursor}), Path::new("/w")).unwrap();
+            assert!(!page.resumed());
+        }
+        assert!(Page::new(&json!({"cursor": 1}), Path::new("/w")).is_err());
+    }
 }
