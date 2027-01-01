@@ -228,7 +228,9 @@ impl EphemeralStore {
         let mut state = self.state();
         match &mut *state {
             State::Persistent => Ok(None),
-            State::Active { path, .. } | State::Discarded { path } if !root.starts_with(path) => {
+            State::Active { path, .. } | State::Discarded { path }
+                if !root.starts_with(path.as_path()) =>
+            {
                 Ok(None)
             }
             State::Active {
