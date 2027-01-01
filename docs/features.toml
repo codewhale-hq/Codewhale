@@ -39,7 +39,7 @@
 [[feature]]
 id = "undo-range"
 name = "Request range undo"
-summary = "/undo select checks for intervening edits before rewinding a chosen request and all later requests."
+summary = "/undo select checks for edits before rewinding a request and everything after it, including in a restored session."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.3"
@@ -59,7 +59,7 @@ owner = "crates/cli/src/update/uninstall.rs"
 [[feature]]
 id = "install-cleanup"
 name = "Installation cleanup"
-summary = "doctor --installs lists copies and owners. Cleanup and restore check that backups stay in the recovery folder."
+summary = "Use doctor --installs to identify extra copies and their owners. Preview repairs before changing an installation."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.3"
@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Page through Fleet routes and check provider, model, tool support, image input and readiness before delegation."
+summary = "Check provider and model support in Fleet. Follow each worker’s progress and see which ones still need attention."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -545,7 +545,7 @@ owner = "crates/engine/src/tools/goal.rs"
 [[feature]]
 id = "thread-scheduled-turns"
 name = "Reminders into the same thread"
-summary = "Schedule a message with send_later or /v1/triggers. Use /automation settle if a blocking run lost its runtime."
+summary = "Schedule a reminder in this thread with send_later or /v1/triggers. Use /automation settle to resolve stalled runs."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -697,7 +697,7 @@ owner = "crates/engine/src/session_import.rs"
 [[feature]]
 id = "sessions-migrate"
 name = "Workspace session migration"
-summary = "Move sessions, checkpoints and thread references after a workspace rename. Session search ignores case."
+summary = "Move session history, checkpoints and thread references after a folder rename. Search sessions regardless of case."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.3"
@@ -809,7 +809,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "Paired clients can check Fleet assignments, edit model shortlists by revision and verify plugin installations."
+summary = "Paired clients can check Fleet assignments, verify plugins and read notification settings for the selected profile."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -818,7 +818,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Verify the origin of replayed watch events. Only the dedicated endpoint with a master token starts a watch turn."
+summary = "Check where replayed events came from. Starting a watch turn requires the dedicated endpoint and a master token."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -848,7 +848,7 @@ owner = "crates/app-server/src/runtime_api/secrets.rs"
 [[feature]]
 id = "headless-exec"
 name = "Headless exec"
-summary = "Run codewhale exec unattended. One-shot runs omit tools such as create_goal that need a person to respond."
+summary = "Run codewhale exec unattended. JSON and stream-json report invalid input even when an option fails before startup."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -979,7 +979,7 @@ docs = "docs/PET_MODE.md"
 [[feature]]
 id = "agent-view"
 name = "Agent View"
-summary = "Press F6 or run /view to find waiting conversations and Fleet workers. Answer decisions directly from the list."
+summary = "Use F6 or /view to answer waiting questions and follow Fleet workers. Press F7 to switch among open conversations."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
@@ -1007,7 +1007,7 @@ owner = "crates/tui/src/commands/groups/core/home.rs"
 [[feature]]
 id = "home-question-resume"
 name = "Answer-required row on Home"
-summary = "When a question is waiting, choose it on Home to reopen the original question and answer it."
+summary = "Choose a waiting question on Home to reopen its conversation and answer the original question."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
@@ -1027,7 +1027,7 @@ owner = "crates/tui/src/tui/ui/human_requests.rs"
 [[feature]]
 id = "account-login"
 name = "Account login"
-summary = "Use codewhale login or /login for your account and /connect to choose a model provider. Device approval is optional."
+summary = "Use codewhale login or /login for your account. Open /connect to browse providers or connect another agent."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/commands/groups/config/config.rs"
