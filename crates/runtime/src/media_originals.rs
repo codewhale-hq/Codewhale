@@ -37,9 +37,7 @@ pub const MEDIA_ORIGINALS_SUBDIR: &str = "media-originals";
 /// the path never has a filesystem side effect.
 #[must_use]
 pub fn default_store_dir() -> Option<PathBuf> {
-    codewhale_config::codewhale_home()
-        .ok()
-        .map(|home| home.join(MEDIA_ORIGINALS_SUBDIR))
+    codewhale_config::resolve_state_dir(MEDIA_ORIGINALS_SUBDIR).ok()
 }
 
 fn extension_for_mime(mime_type: &str) -> &'static str {

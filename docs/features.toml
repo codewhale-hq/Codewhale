@@ -39,7 +39,7 @@
 [[feature]]
 id = "undo-range"
 name = "Request range undo"
-summary = "/undo select checks for intervening edits before rewinding a chosen request and all later requests."
+summary = "/undo select checks for edits before rewinding a request and everything after it, including in a restored session."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.3"
@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Check model, tool and image support before delegating. Click a Fleet Board post to read it in the pager."
+summary = "Check Fleet routes, model tools and image support before delegating. Click a Board post to open it in the pager."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -527,7 +527,7 @@ owner = "crates/engine/src/tools/workflow/verified_candidate"
 [[feature]]
 id = "automatic-workflows"
 name = "Automatic workflows"
-summary = "Sandboxed Python scripts coordinate parallel tasks and retries. Subagents handle file, shell and network access."
+summary = "Sandboxed Python workflows coordinate subagents and retries. With exec --ephemeral, reports and journals stay temporary."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/AUTOMATIC_WORKFLOWS.md"
@@ -657,7 +657,7 @@ owner = "crates/tui-support/src/image_preview.rs"
 [[feature]]
 id = "clipboard-image-prune"
 name = "Pasted image cleanup"
-summary = "codewhale sessions prune-images reports pasted clipboard images no saved session still names; --apply deletes them."
+summary = "codewhale sessions prune-images scans saved and compressed sessions. Add --apply to delete unreferenced images."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.3"
@@ -665,9 +665,39 @@ docs = "docs/READ_MEDIA.md#pasted-image-storage"
 owner = "crates/engine/src/session_image_prune.rs"
 
 [[feature]]
+id = "session-index"
+name = "Session index"
+summary = "Large session stores list, search and open the picker from a local index that is rebuilt from the session files."
+status = "stable"
+surfaces = { tui = "stable", api = "stable" }
+since = "unreleased"
+docs = "docs/CONFIGURATION.md#session-storage"
+owner = "crates/engine/src/session_manager/metadata_index.rs"
+
+[[feature]]
+id = "sessions-compact"
+name = "Compact archived sessions"
+summary = "codewhale sessions compact compresses archived sessions idle for seven days; --restore brings the plain files back."
+status = "experimental"
+surfaces = { tui = "preview", api = "stable" }
+since = "unreleased"
+docs = "docs/CONFIGURATION.md#session-storage"
+owner = "crates/engine/src/session_manager/compact.rs"
+
+[[feature]]
+id = "exec-ephemeral"
+name = "Exec without a saved session"
+summary = "codewhale exec --ephemeral keeps no session, checkpoint or transcript."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "unreleased"
+docs = "docs/MODES.md"
+owner = "crates/config/src/ephemeral_sessions.rs"
+
+[[feature]]
 id = "sessions-migrate"
 name = "Workspace session migration"
-summary = "Move session history, checkpoints and thread references after a folder rename. Search sessions regardless of case."
+summary = "After renaming a folder, preview or move session history, checkpoints and thread references. Search ignores case."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.3"
@@ -798,7 +828,7 @@ owner = "crates/app-server/src/runtime_api/secrets.rs"
 [[feature]]
 id = "headless-exec"
 name = "Headless exec"
-summary = "Run codewhale exec unattended. One-shot runs omit tools such as create_goal that need a person to respond."
+summary = "Run codewhale exec unattended. Use --ephemeral to leave no saved session, transcript or checkpoint."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -807,7 +837,7 @@ owner = "crates/app-server/src/exec_agent.rs"
 [[feature]]
 id = "hidden-noninteractive-sessions"
 name = "Scripted sessions stay out of default lists"
-summary = "exec and stream-json sessions stay hidden from default session lists until resumed; title search matches Unicode case."
+summary = "Default lists hide exec and stream-json sessions until resumed. Title search ignores case, including Unicode."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.10.6"
@@ -894,7 +924,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn."
+summary = "All 15 languages explain temporary runs, how to compress archived sessions and how to restore them."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
@@ -1248,7 +1278,7 @@ owner = "crates/engine/src/tools/context_archive.rs"
 [[feature]]
 id = "usage-statistics"
 name = "Usage statistics"
-summary = "Inspect request token estimates, tool retry recovery, model cache, Fleet role usage and compaction costs offline."
+summary = "Review usage offline, including compressed sessions, tool retries, model cache, Fleet roles and compaction costs."
 status = "experimental"
 surfaces = { tui = "partial" }
 since = "0.10.3"

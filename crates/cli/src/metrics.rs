@@ -632,9 +632,13 @@ fn open_diagnostic_file(path: &Path) -> io::Result<std::fs::File> {
 fn read_diagnostic_text(path: &Path) -> io::Result<String> {
     let mut raw = Vec::new();
     let limit = codewhale_engine::session_manager::SESSION_METADATA_READ_LIMIT;
-    open_diagnostic_file(path)?
-        .take(limit as u64 + 1)
-        .read_to_end(&mut raw)?;
+    let source: Box<dyn Read> =
+        if codewhale_engine::session_manager::cold_document_id(path).is_some() {
+            Box::new(codewhale_engine::session_manager::open_document(path)?)
+        } else {
+            Box::new(open_diagnostic_file(path)?)
+        };
+    source.take(limit as u64 + 1).read_to_end(&mut raw)?;
     if raw.len() > limit {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
@@ -984,6 +988,14 @@ fn read_session_files(sessions_dir: &Path, since: Option<DateTime<Utc>>, rollup:
             continue;
         }
         read_session_file(&path, since, rollup);
+    }
+    match codewhale_engine::session_manager::unshadowed_cold_documents(sessions_dir) {
+        Ok(documents) => {
+            for document in documents {
+                read_session_file(&document.path, since, rollup);
+            }
+        }
+        Err(_) => rollup.receipt_read_gaps = rollup.receipt_read_gaps.saturating_add(1),
     }
 }
 

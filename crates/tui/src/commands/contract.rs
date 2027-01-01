@@ -42,6 +42,7 @@ mod hooks;
 mod model_reference;
 mod model_setup;
 mod plugin_labels;
+mod registry_errors;
 mod repo_slug;
 mod workflow;
 use core_navigation::{NavigationAdapter, VoiceInputAdapter};
@@ -51,6 +52,7 @@ pub(crate) use plugin_labels::{
     localized_plugin_approver, localized_plugin_description, localized_plugin_turned_on_by,
     plugin_review_pages,
 };
+use registry_errors::format_registry_error;
 use repo_slug::normalize_repo_slug;
 pub(in crate::commands) mod config_policy;
 #[cfg(test)]
@@ -1634,7 +1636,8 @@ fn probe_resume_source(raw: &str, workspace: &Path) -> Result<ResumeProbe, Strin
                 .sessions_dir()
                 .join(format!("{}.json", sess.metadata.id));
             Ok(ResumeProbe::Session {
-                load_path: path.exists().then_some(path),
+                load_path: codewhale_engine::session_manager::document_exists(&path)
+                    .then_some(path),
                 truncated_id: codewhale_engine::session_manager::truncate_id(&sess.metadata.id)
                     .to_string(),
                 title: sess.metadata.title,
@@ -3164,18 +3167,22 @@ where
 pub(crate) const MAX_LOAD_SESSION_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(crate) fn read_session_file_capped(path: &Path) -> Result<String, String> {
+    use codewhale_engine::session_manager::{cold_document_id, open_document};
     use std::io::Read as _;
-    let len = std::fs::metadata(path)
-        .map_err(|err| err.to_string())?
-        .len();
-    if len > MAX_LOAD_SESSION_BYTES {
-        return Err(format!(
-            "session file is {len} bytes, over the {MAX_LOAD_SESSION_BYTES}-byte load limit"
-        ));
-    }
+    let source: Box<dyn std::io::Read> = match std::fs::metadata(path) {
+        Ok(metadata) if cold_document_id(path).is_none() => {
+            let len = metadata.len();
+            if len > MAX_LOAD_SESSION_BYTES {
+                return Err(format!(
+                    "session file is {len} bytes, over the {MAX_LOAD_SESSION_BYTES}-byte load limit"
+                ));
+            }
+            Box::new(std::fs::File::open(path).map_err(|err| err.to_string())?)
+        }
+        _ => Box::new(open_document(path).map_err(|err| err.to_string())?),
+    };
     let mut raw = String::new();
-    std::fs::File::open(path)
-        .map_err(|err| err.to_string())?
+    source
         .take(MAX_LOAD_SESSION_BYTES + 1)
         .read_to_string(&mut raw)
         .map_err(|err| err.to_string())?;
@@ -3275,62 +3282,6 @@ fn sync_registry_to_cache(cache_dir: Option<PathBuf>) -> Result<SkillSyncOutcome
         }
         Err(err) => Err(format_registry_error("Sync failed", &err)),
     }
-}
-
-/// Inspect an anyhow chain and surface a one-line hint pointing at the most
-/// common cause of a registry fetch failure (DNS, refused, TLS, HTTP status,
-/// timeout). Mirrors `groups/skills/skills.rs::registry_fetch_error_hint`.
-fn registry_fetch_error_hint(err: &anyhow::Error) -> Option<&'static str> {
-    let msg = format!("{err:#}").to_lowercase();
-    if msg.contains("dns")
-        || msg.contains("name resolution")
-        || msg.contains("getaddrinfo")
-        || msg.contains("nodename nor servname")
-    {
-        Some(
-            "Hint: DNS lookup failed. Check internet/DNS connectivity, or override the registry URL in [skills] of ~/.codewhale/config.toml.",
-        )
-    } else if msg.contains("connection refused")
-        || msg.contains("connection reset")
-        || msg.contains("connection aborted")
-    {
-        Some(
-            "Hint: connection refused/reset. The registry host may be unreachable from this network (corporate proxy, firewall, offline).",
-        )
-    } else if msg.contains("tls")
-        || msg.contains("certificate")
-        || msg.contains("ssl")
-        || msg.contains("handshake")
-    {
-        Some(
-            "Hint: TLS handshake failed. The system trust store may be missing the registry's CA, or a TLS-intercepting proxy is rewriting the certificate.",
-        )
-    } else if msg.contains(" 404") || msg.contains("not found") {
-        Some(
-            "Hint: registry URL returned 404. Verify the registry URL in [skills] of ~/.codewhale/config.toml.",
-        )
-    } else if msg.contains(" 401") || msg.contains(" 403") || msg.contains("forbidden") {
-        Some(
-            "Hint: registry returned an auth error. The registry may require credentials or have been moved.",
-        )
-    } else if msg.contains(" 429") || msg.contains("rate limit") || msg.contains("too many") {
-        Some("Hint: rate-limited by the registry. Try again in a moment.")
-    } else if msg.contains("timed out") || msg.contains("timeout") {
-        Some("Hint: request timed out. Network may be slow or the registry host may be down.")
-    } else {
-        None
-    }
-}
-
-/// Append the actionable hint to a registry fetch error. Mirrors
-/// `groups/skills/skills.rs::format_registry_error`.
-fn format_registry_error(prefix: &str, err: &anyhow::Error) -> String {
-    let mut out = format!("{prefix}: {err:#}");
-    if let Some(hint) = registry_fetch_error_hint(err) {
-        out.push_str("\n\n");
-        out.push_str(hint);
-    }
-    out
 }
 
 /// Discover the enabled visible skills for the current App state.

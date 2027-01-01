@@ -153,6 +153,10 @@ pub(crate) async fn run_exec_command(
     plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
     receipt_written: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
+    crate::sessions_storage::begin_exec_ephemeral(
+        &args,
+        args.agent.as_deref().or(cli.agent.as_deref()),
+    )?;
     let (prompt, prep) = resolve_exec_prompt_overlapped(
         {
             let prompt_args = args.clone();

@@ -557,6 +557,32 @@ fn collect_document_references(
         }
     };
     let checkpoints_dir = sessions_dir.join(CHECKPOINTS_DIR);
+    let inspect = |path: &Path, read_body: bool, references: &mut References| {
+        let metadata = match SessionManager::load_session_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                references.failed(path, error);
+                return;
+            }
+        };
+        references.documents.insert(metadata.id);
+        if let Some(binding) = metadata.runtime_store {
+            references.bound_stores.insert(canonical(&binding.data_dir));
+            references.bound_stores.insert(binding.data_dir);
+        }
+        if read_body {
+            match read_session_reference_bytes(path) {
+                Ok(bytes) => {
+                    if let Some(set) = &mentions {
+                        for index in set.matches(&bytes).iter() {
+                            references.mentioned.insert(candidates[index].0.clone());
+                        }
+                    }
+                }
+                Err(error) => references.failed(path, error),
+            }
+        }
+    };
     let scan = |dir: &Path, references: &mut References| {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -579,7 +605,9 @@ fn collect_document_references(
                 && path
                     .file_name()
                     .and_then(|name| name.to_str())
-                    .is_some_and(is_offline_queue_file)
+                    .is_some_and(|name| {
+                        is_offline_queue_file(name) || crate::session_manager::is_cold_guard(&path)
+                    })
             {
                 continue;
             }
@@ -587,34 +615,28 @@ fn collect_document_references(
                 continue;
             };
             references.documents.insert(id);
-            let metadata = match SessionManager::load_session_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    references.failed(&path, error);
-                    continue;
-                }
-            };
-            references.documents.insert(metadata.id);
-            if let Some(binding) = metadata.runtime_store {
-                references.bound_stores.insert(canonical(&binding.data_dir));
-                references.bound_stores.insert(binding.data_dir);
-            }
-            if artifacts.is_some() {
-                match read_session_reference_bytes(&path) {
-                    Ok(bytes) => {
-                        if let Some(set) = &mentions {
-                            for index in set.matches(&bytes).iter() {
-                                references.mentioned.insert(candidates[index].0.clone());
-                            }
-                        }
-                    }
-                    Err(error) => references.failed(&path, error),
-                }
-            }
+            inspect(&path, artifacts.is_some(), references);
         }
     };
     scan(sessions_dir, &mut references);
     scan(&checkpoints_dir, &mut references);
+    match crate::session_manager::stored_documents(sessions_dir) {
+        Ok(documents) => {
+            for document in documents {
+                if references.documents.insert(document.id) {
+                    inspect(
+                        &document.path,
+                        artifacts.is_some() && (!document.cold || mentions.is_some()),
+                        &mut references,
+                    );
+                }
+            }
+        }
+        Err(error) => references.failed(
+            &sessions_dir.join(crate::session_manager::COLD_SESSIONS_DIR),
+            error,
+        ),
+    }
     references
 }
 

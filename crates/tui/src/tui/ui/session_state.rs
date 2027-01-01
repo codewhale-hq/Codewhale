@@ -1263,7 +1263,7 @@ pub(crate) fn resume_launch_session(app: &mut App, session_id: &str) -> commands
     let path = manager
         .sessions_dir()
         .join(format!("{}.json", saved.metadata.id));
-    if !path.exists() {
+    if !codewhale_engine::session_manager::document_exists(&path) {
         return failed(app, "saved session file is gone");
     }
     app.launch.dissolve_card(app.ambient_clock_ms);

@@ -37,12 +37,22 @@ pub fn visible_sessions_lenient(manager: &SessionManager) -> Vec<SessionMetadata
 pub fn visible_sessions_with_recovery(
     manager: &SessionManager,
 ) -> io::Result<(Vec<SessionMetadata>, HashSet<String>, Option<String>)> {
-    let (sessions, recovery, warning) = manager.list_sessions_with_recovery()?;
-    let sessions = sessions
-        .into_iter()
-        .filter(|session| !is_hidden_from_default_lists(session))
-        .collect();
-    Ok((sessions, recovery, warning))
+    manager
+        .list_sessions_with_recovery()
+        .map(visible_recovery_rows)
+}
+
+pub fn visible_session_headers(
+    manager: &SessionManager,
+) -> io::Result<(Vec<SessionMetadata>, HashSet<String>, Option<String>)> {
+    manager.list_session_headers().map(visible_recovery_rows)
+}
+
+fn visible_recovery_rows(
+    (mut sessions, recovery, warning): (Vec<SessionMetadata>, HashSet<String>, Option<String>),
+) -> (Vec<SessionMetadata>, HashSet<String>, Option<String>) {
+    sessions.retain(|session| !is_hidden_from_default_lists(session));
+    (sessions, recovery, warning)
 }
 
 pub fn retain_title_matches(sessions: &mut Vec<SessionMetadata>, query: &str) {

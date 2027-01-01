@@ -544,7 +544,7 @@ same turn; a `--no-tools` run takes at most 8 model steps unless `--max-turns`
 says otherwise.
 --auto defaults to Full Access: no shell sandbox and trust mode on. Use --sandbox workspace-write to keep the shell sandbox and file-tool workspace restrictions; stricter configured policies also apply. A denied sandbox retry requires --allow-sandbox-elevation or --sandbox danger-full-access.
 Any --sandbox other than danger-full-access (or an equivalent sandbox_mode in config) disables trust mode.
-Runs that offer tools, stream-json runs, and resumed sessions are saved for codewhale sessions, exec --continue, and codewhale receipts <id>. Answer-only (--no-tools) text/--json runs are not saved unless compaction needs recovery.
+Runs that offer tools, stream-json runs, and resumed sessions are saved for codewhale sessions, exec --continue, and codewhale receipts <id>. Answer-only (--no-tools) text/--json runs are not saved unless compaction needs recovery. --ephemeral saves no session from any run.
 Put flags before the prompt. Put -- before a prompt starting with - or containing literal exec flags.
 Piped stdin is the prompt when no prompt argument is given, or is appended to it; with a prompt argument, stdin that sends nothing for 2 seconds is ignored with a note on stderr.
 ",
@@ -3195,24 +3195,8 @@ fn tui_args(command: &str, args: TuiPassthroughArgs) -> Vec<String> {
     forwarded
 }
 
-fn setup_is_status_report(args: &TuiPassthroughArgs) -> bool {
-    args.args.iter().any(|arg| arg == "--status")
-}
-
-fn command_runs_startup_migration(command: Option<&Commands>) -> bool {
-    match command {
-        Some(Commands::Doctor(_)) => false,
-        Some(Commands::Setup(args)) => !setup_is_status_report(args),
-        Some(Commands::Auth(args)) => !matches!(
-            &args.command,
-            AuthCommand::Status {
-                diagnostic: true,
-                ..
-            }
-        ),
-        _ => true,
-    }
-}
+mod startup_migration;
+use startup_migration::{command_runs_startup_migration, setup_is_status_report};
 
 /// Clap consumes the escape immediately after the subcommand. Restore it
 /// from the exact argv suffix before interpreting forwarded startup options.

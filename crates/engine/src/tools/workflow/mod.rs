@@ -3953,7 +3953,10 @@ fn now_ms() -> u64 {
 
 mod journal;
 
-use journal::{WorkflowWorkspaceState, peek_shared_workflow_state, shared_workflow_state};
+use journal::{
+    WorkflowWorkspaceState, peek_shared_workflow_state, shared_workflow_state,
+    workflow_journal_exists,
+};
 
 /// Bounded, read-only projection of one workflow run for the human-only
 /// `/structcopy` command (#2033).
@@ -4089,13 +4092,6 @@ fn host_workflow_state_for_cancel(workspace: &Path) -> Option<Arc<WorkflowWorksp
     }
     workflow_journal_exists(workspace)
         .then(|| WorkflowWorkspaceState::open_preserving_running(workspace))
-}
-
-fn workflow_journal_exists(workspace: &Path) -> bool {
-    workspace
-        .join(journal::CODEWHALE_DIR)
-        .join(journal::WORKFLOW_RUNS_FILE)
-        .is_file()
 }
 
 /// Every workflow run this workspace knows about (live and journaled),

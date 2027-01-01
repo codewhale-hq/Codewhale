@@ -1,4 +1,5 @@
 use super::{SCHEMA_RAW_PREVIEW_CHARS, WorkflowRunRecord, WorkflowRunStatus};
+use codewhale_config::ephemeral_sessions::ephemeral_sessions_root;
 use std::path::{Path, PathBuf};
 
 /// Persist a durable per-run report under `.codewhale/reports/<run_id>.md`
@@ -11,7 +12,8 @@ pub(super) fn write_run_report_artifact(workspace: &Path, record: &WorkflowRunRe
             | WorkflowRunStatus::Degraded
             | WorkflowRunStatus::Failed
             | WorkflowRunStatus::Cancelled
-    ) {
+    ) || ephemeral_sessions_root().is_some()
+    {
         return;
     }
     let Some(relative) = run_report_relative_path(&record.run_id) else {
@@ -89,7 +91,7 @@ pub(super) fn write_schema_raw_artifact(
             .collect::<String>()
     };
     let (safe_run, safe_task) = (safe(run_id), safe(task_id));
-    if safe_run.is_empty() || safe_task.is_empty() {
+    if safe_run.is_empty() || safe_task.is_empty() || ephemeral_sessions_root().is_some() {
         return None;
     }
     let path = workspace.join(".codewhale").join("reports").join(format!(
