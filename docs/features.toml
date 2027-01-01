@@ -1113,7 +1113,7 @@ owner = "crates/tui/src/tui/work_surface/terminal.rs"
 [[feature]]
 id = "telemetry"
 name = "Telemetry"
-summary = "Inspect queued reports with codewhale config telemetry --show-pending. The random install id rotates every 90 days."
+summary = "Inspect queued reports with codewhale config telemetry --show-pending. The random install id rotates every 90 days. Nightly reports carry the nightly build version."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/TELEMETRY.md"
