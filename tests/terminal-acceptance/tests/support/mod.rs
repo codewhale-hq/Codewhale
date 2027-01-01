@@ -22,6 +22,7 @@ pub struct Sandbox {
     pub sealed: SealedWorkspace,
     pub provider: Provider,
     pub animated: bool,
+    pub terminal_colors: Option<&'static str>,
 }
 
 pub struct Output {
@@ -53,6 +54,7 @@ impl Sandbox {
             sealed,
             provider,
             animated: false,
+            terminal_colors: None,
         };
         std::fs::write(sandbox.state().join(".onboarded"), "").expect("onboarded marker");
         sandbox.write_config("");
@@ -69,7 +71,7 @@ impl Sandbox {
         std::fs::write(
             self.state().join("config.toml"),
             format!(
-                "provider = \"deepseek\"\n{extra}\n[providers.deepseek]\nbase_url = \"{}/v1\"\napi_key = \"loopback-only\"\nmodel = \"{MODEL}\"\n[notifications]\nmethod = \"off\"\ncompletion_sound = \"off\"\n",
+                "provider = \"deepseek\"\n{extra}\n[providers.deepseek]\nbase_url = \"{}/v1\"\napi_key = \"loopback-only\"\nmodel = \"{MODEL}\"\nmodel_policy = \"pinned\"\n[notifications]\nmethod = \"off\"\ncompletion_sound = \"off\"\n",
                 self.provider.origin()
             ),
         )
@@ -240,7 +242,12 @@ impl Sandbox {
     pub fn open_with(self, (cols, rows): (u16, u16), args: &[&str]) -> App {
         let tui = self.spawn((cols, rows), args);
         let mut app = App { tui, sandbox: self };
-        app.expect("the first screen", |frame| {
+        let wait = if args.contains(&"--resume") {
+            LONG_WAIT
+        } else {
+            WAIT
+        };
+        app.expect_within("the first screen", wait, |frame| {
             composer_row(frame).is_some() || frame.any_visible_text()
         });
         app.settle();
@@ -256,6 +263,9 @@ impl Sandbox {
             .args(["--no-project-config", "--mouse-capture"])
             .args(args.iter().copied())
             .size(rows, cols);
+        if let Some(colors) = self.terminal_colors {
+            builder = builder.env("COLORFGBG", colors);
+        }
         for (name, value) in self.environment() {
             builder = builder.env(name, value);
         }
@@ -381,7 +391,12 @@ pub fn trust_choice(frame: &Frame, number: char) -> Option<String> {
             let mut chars = row.chars();
             chars.next() == Some(number)
                 && chars.next().is_some_and(|next| " .)]".contains(next))
-                && row.chars().filter(|ch| ch.is_alphabetic()).count() > 2
+                && row
+                    .chars()
+                    .filter(|ch| ch.is_alphabetic())
+                    .filter_map(unicode_width::UnicodeWidthChar::width)
+                    .sum::<usize>()
+                    >= 3
         })
 }
 

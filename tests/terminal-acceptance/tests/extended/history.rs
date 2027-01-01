@@ -32,9 +32,23 @@ fn a_tool_history_survives_export_and_import() {
     let target = Sandbox::trusted();
     let output = target.cli(&["sessions", "import", archive]);
     assert_eq!(output.code, Some(0), "{}", output.dump());
-    assert_eq!(saved_messages(&source, &id), saved_messages(&target, &id));
+    let original = saved_messages(&source, &id);
+    assert!(original.as_array().is_some_and(|items| !items.is_empty()));
+    assert_eq!(original, saved_messages(&target, &id));
+    let moved = target.cli(&[
+        "sessions",
+        "migrate",
+        "--session",
+        &id,
+        "--old-path",
+        source.workspace().to_str().unwrap(),
+        "--new-path",
+        target.workspace().to_str().unwrap(),
+    ]);
+    assert_eq!(moved.code, Some(0), "{}", moved.dump());
+    assert_eq!(original, saved_messages(&target, &id));
     let mut app = target.open_with((100, 28), &["--resume", &id]);
-    app.expect_text("latest answer");
+    app.expect_text("fixture answer turn-11");
 }
 
 #[test]

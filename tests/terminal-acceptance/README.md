@@ -13,9 +13,9 @@ python3 scripts/e2e/terminal-acceptance.py fast --bin target/debug/codewhale
 python3 scripts/e2e/terminal-acceptance.py extended --bin target/debug/codewhale
 ```
 
-`fast` takes a couple of minutes and suits ordinary CI. `extended` covers every
+`fast` takes a couple of minutes and runs on the first Linux CI shard against the archived executable. `extended` covers every
 size, language and theme, long conversations, thousands of saved sessions and
-the whole completion tree, and suits a nightly run.
+the whole completion tree, and runs on the Linux x64 binary before staging in the manual nightly workflow.
 
 Add words after the options to run only matching cases, for example
 `fast --bin PATH trust::`. `--results FILE` writes one result per case as JSON,

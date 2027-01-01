@@ -163,7 +163,15 @@ fn luminance(color: crate::qa_harness::Color) -> Option<f64> {
 fn light_and_dark_themes_keep_the_draft_and_reply_readable() {
     let mut problems = Vec::new();
     for theme in ["shoreline", "light", "dark", "grayscale"] {
-        let sandbox = Sandbox::trusted();
+        use crate::qa_harness::Color;
+        let mut sandbox = Sandbox::trusted();
+        let (default_fg, default_bg) = if theme == "light" {
+            sandbox.terminal_colors = Some("0;15");
+            (Color::Rgb(0, 0, 0), Color::Rgb(255, 255, 255))
+        } else {
+            sandbox.terminal_colors = Some("15;0");
+            (Color::Rgb(255, 255, 255), Color::Rgb(0, 0, 0))
+        };
         sandbox.write_settings(&format!("theme = \"{theme}\"\n"));
         let mut app = sandbox.open((100, 28));
         app.submit("fixture:answer readable");
@@ -180,6 +188,8 @@ fn light_and_dark_themes_keep_the_draft_and_reply_readable() {
                 problems.push(format!("{theme}: no colors at {text:?}"));
                 continue;
             };
+            let fg = if fg == Color::Default { default_fg } else { fg };
+            let bg = if bg == Color::Default { default_bg } else { bg };
             if let (Some(fg), Some(bg)) = (luminance(fg), luminance(bg)) {
                 let ratio = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
                 if ratio < 4.5 {

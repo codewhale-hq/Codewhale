@@ -541,6 +541,13 @@ jobs:
             -A clippy::uninlined_format_args \
             -A clippy::too_many_arguments \
             -A clippy::unnecessary_map_or
+      - name: Lint opt-in terminal suites
+        run: |
+          cargo clippy -p codewhale-terminal-acceptance --test fast --test extended --locked -- \
+            -D warnings \
+            -A clippy::uninlined_format_args \
+            -A clippy::too_many_arguments \
+            -A clippy::unnecessary_map_or
       - name: sccache stats
         if: steps.sccache.outcome == 'success'
         continue-on-error: true
