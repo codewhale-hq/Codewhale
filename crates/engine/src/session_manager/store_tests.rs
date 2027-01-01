@@ -83,7 +83,7 @@ fn flat_hashes(dir: &Path) -> BTreeMap<String, String> {
         .map(|path| {
             (
                 path.file_stem().unwrap().to_str().unwrap().to_owned(),
-                codewhale_runtime::hashing::sha256_hex(&fs::read(&path).unwrap()),
+                codewhale_runtime::hashing::sha256_hex(fs::read(&path).unwrap()),
             )
         })
         .collect()
@@ -795,7 +795,7 @@ fn compacted_sessions_keep_their_artifacts_images_and_secret_cleanup() {
     fs::write(images.join("clipboard-2222.png"), b"2").unwrap();
     let pruned = crate::session_image_prune::prune_clipboard_images(
         &images,
-        &[dir.clone()],
+        std::slice::from_ref(&dir),
         Duration::ZERO,
         true,
     );
