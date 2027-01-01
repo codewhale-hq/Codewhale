@@ -131,7 +131,7 @@ owner = "crates/engine/src/tools/web_search.rs"
 [[feature]]
 id = "search-provider"
 name = "Search provider setup"
-summary = "Use /search-provider to compare and test web search providers and choose a separate image search service."
+summary = "/search-provider shows when Automatic uses the model’s own search and which fallback services your settings allow."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "unreleased"
@@ -471,7 +471,7 @@ owner = "crates/engine/src/core/engine/turn_loop/continuation.rs"
 [[feature]]
 id = "terminal-discovery"
 name = "What Codewhale can do"
-summary = "Help fills the prompt with /provider, /view, /role or /rc. Review permissions below the message box."
+summary = "Home loads recent sessions in the background and waits for the count before offering starter tasks."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
@@ -1436,7 +1436,7 @@ owner = "crates/engine/src/runtime_threads/manager/session_coordination.rs"
 [[feature]]
 id = "compaction-fold"
 name = "Incremental cache-stable fold"
-summary = "Set [compaction] strategy to fold to append summaries while preserving the earlier prefix. The default is legacy."
+summary = "Choose fold under [compaction] to keep prior summaries after reopening a session. The default remains legacy."
 status = "experimental"
 since = "0.10.6"
 surfaces = { tui = "preview" }

@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "2a7f9f47ff0a45d86b8906246889f41bf68d54d4d3c615dffcb7ecd94e6919d5"
+    "sha256": "6c798d437e1b6678c73b8eba3379df048a924fe4e0ba066eba7b715ee7f19703"
   },
   "features": [
     {
@@ -126,7 +126,7 @@
     {
       "id": "search-provider",
       "name": "Search provider setup",
-      "summary": "Use /search-provider to compare and test web search providers and choose a separate image search service.",
+      "summary": "/search-provider shows when Automatic uses the model’s own search and which fallback services your settings allow.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -582,7 +582,7 @@
     {
       "id": "terminal-discovery",
       "name": "What Codewhale can do",
-      "summary": "Help fills the prompt with /provider, /view, /role or /rc. Review permissions below the message box.",
+      "summary": "Home loads recent sessions in the background and waits for the count before offering starter tasks.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1947,7 +1947,7 @@
     {
       "id": "compaction-fold",
       "name": "Incremental cache-stable fold",
-      "summary": "Set [compaction] strategy to fold to append summaries while preserving the earlier prefix. The default is legacy.",
+      "summary": "Choose fold under [compaction] to keep prior summaries after reopening a session. The default remains legacy.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"

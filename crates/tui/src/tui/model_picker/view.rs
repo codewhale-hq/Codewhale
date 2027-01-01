@@ -159,10 +159,18 @@ impl ModelPickerView {
             tr(self.locale, MessageId::AgentViewNoMatch).into_owned()
         } else if query.is_empty() {
             tr(self.locale, MessageId::RouteNoModels).into_owned()
-        } else if let Some(filter) = self.provider_filter.as_deref() {
+        } else if let Some(label) = self
+            .provider_filter
+            .as_deref()
+            .map(provider_filter_label)
+            .or_else(|| {
+                self.maker_filter
+                    .map(|id| self.page_maker().map_or(id, |maker| maker.name).to_owned())
+            })
+        {
             tr(self.locale, MessageId::ModelPickerNoMatchHere)
+                .replace("{provider}", &label)
                 .replace("{query}", query)
-                .replace("{provider}", &provider_filter_label(filter))
                 .replace("{key}", "Esc")
         } else {
             tr(self.locale, MessageId::RouteNoModelMatch)
