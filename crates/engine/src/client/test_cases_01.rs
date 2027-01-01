@@ -1605,6 +1605,116 @@ async fn chat_stream_drains_chunks_carrying_more_lines_than_the_per_chunk_cap() 
 }
 
 #[tokio::test]
+async fn provider_stream_does_not_certify_damaged_content_at_a_later_stop() {
+    for (wire, provider, model, start, stop) in [
+        (
+            WireFormat::AnthropicMessages,
+            "anthropic",
+            "claude-sonnet-4-6",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"kept\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ),
+        (
+            WireFormat::GenerateContent,
+            "google",
+            "gemini-3.1-pro-preview",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"kept\"}]}}]}\n\n",
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
+        ),
+        (
+            WireFormat::Responses,
+            "openai",
+            "gpt-5.5",
+            concat!(
+                "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\",\"id\":\"m\"}}\n\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"kept\"}\n\n",
+            ),
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
+        ),
+    ] {
+        let noise = "data: {prelude\n\n";
+        let optional = ": ping\n\ndata:   \n\ndata: {\"type\":\"future.counters\"}\n\n";
+        for (case, body) in [
+            ("ok", format!("{noise}{start}{optional}{stop}")),
+            ("damaged", format!("{start}data: {{damaged-frame\n\n{stop}")),
+            ("eof", start.to_owned()),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", "text/event-stream")
+                        .set_body_string(body),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let url = format!("{}/v1", server.uri());
+            let client = if wire == WireFormat::Responses {
+                let mut config = Config::default();
+                config.provider = Some(provider.into());
+                config.providers = Some(ProvidersConfig {
+                    openai: ProviderConfig {
+                        api_key: Some("test-token".into()),
+                        base_url: Some(url.clone()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                CodewhaleClient::from_parts(
+                    url,
+                    model.into(),
+                    wire,
+                    None,
+                    Some(standard_responses_profile()),
+                    false,
+                    &config,
+                )
+                .unwrap()
+            } else {
+                attempt_telemetry_wire_client(provider, &url)
+            };
+            let mut request = minimal_zen_request(model);
+            request.model = model.into();
+            let stream = client.create_message_stream(request).await.unwrap();
+            let events: Vec<_> = tokio::time::timeout(Duration::from_secs(5), stream.collect())
+                .await
+                .expect("stream terminates");
+            assert!(events.iter().any(|event| matches!(
+                event, Ok(StreamEvent::ContentBlockDelta { delta: Delta::TextDelta { text }, .. }) if text == "kept"
+            )), "{provider} {case}: {events:?}");
+            let (last, earlier) = events.split_last().expect("terminal event");
+            assert!(
+                earlier
+                    .iter()
+                    .all(|e| e.is_ok() && !matches!(e, Ok(StreamEvent::MessageStop))),
+                "{provider} {case}: {events:?}"
+            );
+            if case == "ok" {
+                assert!(
+                    matches!(last, Ok(StreamEvent::MessageStop)),
+                    "{provider}: {events:?}"
+                );
+            } else {
+                let error = last.as_ref().expect_err("damaged or truncated reply");
+                if case == "damaged" {
+                    assert!(matches!(
+                        error.downcast_ref::<crate::llm_client::LlmError>(),
+                        Some(crate::llm_client::LlmError::ParseError(_))
+                    ));
+                    assert!(!error.to_string().contains("damaged-frame"));
+                } else {
+                    assert!(
+                        error.to_string().contains("closed before"),
+                        "{provider}: {error}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn chat_stream_malformed_json_cannot_complete_a_partial_reply() {
     let prefix = concat!(
         ": keep-alive\r\n\r\n",
