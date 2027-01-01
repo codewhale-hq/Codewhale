@@ -1296,3 +1296,29 @@ async fn grep_files_reports_coverage_at_size_boundary_for_explicit_and_recursive
         }
     }
 }
+
+#[tokio::test]
+async fn grep_files_counts_binary_files_without_calling_the_search_incomplete() {
+    let tmp = tempdir().unwrap();
+    let ctx = ToolContext::new(tmp.path());
+    fs::write(tmp.path().join("notes.txt"), "needle\n").unwrap();
+    fs::write(tmp.path().join("logo.png"), b"\x89PNG\r\n\x1a\n\0\xff").unwrap();
+    fs::File::create(tmp.path().join("video.mp4"))
+        .unwrap()
+        .set_len(super::MAX_FILE_SIZE + 1)
+        .unwrap();
+    for mode in ["matches", "files_only", "count"] {
+        for (path, skipped, partial) in [(".", 2, false), ("logo.png", 1, true)] {
+            let result = GrepFilesTool
+                .execute(json!({"pattern":"needle","path":path,"mode":mode}), &ctx)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_str(&result.content).unwrap();
+            assert_eq!(body["skipped"]["not_utf8"], skipped);
+            assert_eq!(body["skipped"]["over_10_mib"], 0);
+            assert_eq!(body["partial"] == true, partial);
+            assert_eq!(body.get("coverage").is_some(), partial);
+            assert_eq!(result.metadata.is_some(), partial);
+        }
+    }
+}

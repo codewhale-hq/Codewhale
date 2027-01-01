@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::fs;
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
@@ -303,7 +303,7 @@ impl GrepFilesTool {
                         }
                         check_cancelled(cancel_token)?;
 
-                        let file = match crate::tools::file::open_verified_search_file(
+                        let mut file = match crate::tools::file::open_verified_search_file(
                             file_path,
                             &boundary,
                             follow_symlinks,
@@ -319,7 +319,11 @@ impl GrepFilesTool {
                             .metadata()
                             .is_ok_and(|metadata| metadata.len() > MAX_FILE_SIZE)
                         {
-                            oversized_files += 1;
+                            if starts_like_binary(&mut file) {
+                                non_text_files += 1;
+                            } else {
+                                oversized_files += 1;
+                            }
                             return Ok(WalkControl::Continue);
                         }
 
@@ -471,17 +475,22 @@ impl GrepFilesTool {
                 if unreadable > 0 {
                     output["unreadable_paths_skipped"] = json!(unreadable);
                 }
+                let named_non_text = non_text_files > 0 && search_path.is_file();
                 if oversized_files + non_text_files + unreadable > 0 {
-                    output["partial"] = json!(true);
                     output["skipped"] = json!({
                         "over_10_mib": oversized_files,
                         "not_utf8": non_text_files,
                         "unreadable": unreadable,
                     });
+                }
+                if oversized_files + unreadable > 0 || named_non_text {
+                    output["partial"] = json!(true);
                     output["coverage"] = json!(if oversized_files > 0 {
                         "Incomplete search. Files larger than 10 MiB were skipped. Use read with offset and limit to inspect a large text file, or search it with a separately approved shell command."
+                    } else if named_non_text {
+                        "Incomplete search. This file is not UTF-8 text, so it was not searched."
                     } else {
-                        "Incomplete search. Some paths were unreadable or were not UTF-8 text."
+                        "Incomplete search. Some paths were unreadable."
                     });
                 }
                 Ok(match stopped_after.get() {
@@ -630,6 +639,13 @@ fn grep_match_to_json(item: &GrepMatch, context_lines: usize) -> Value {
     } else {
         json!(item)
     }
+}
+
+fn starts_like_binary(file: &mut fs::File) -> bool {
+    let mut head = Vec::new();
+    file.take(8192)
+        .read_to_end(&mut head)
+        .is_ok_and(|_| head.contains(&0))
 }
 
 enum FileCountScan {
