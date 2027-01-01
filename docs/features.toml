@@ -527,7 +527,7 @@ owner = "crates/engine/src/tools/workflow/verified_candidate"
 [[feature]]
 id = "automatic-workflows"
 name = "Automatic workflows"
-summary = "Sandboxed Python scripts coordinate parallel tasks and retries. Subagents handle file, shell and network access."
+summary = "Sandboxed Python scripts coordinate tasks and retries through subagents. With exec --ephemeral, workflow reports and journals stay in temporary storage."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/AUTOMATIC_WORKFLOWS.md"
@@ -657,7 +657,7 @@ owner = "crates/tui-support/src/image_preview.rs"
 [[feature]]
 id = "clipboard-image-prune"
 name = "Pasted image cleanup"
-summary = "codewhale sessions prune-images reports pasted clipboard images no saved session still names; --apply deletes them."
+summary = "codewhale sessions prune-images checks saved and compressed sessions for pasted images. Use --apply to delete unreferenced images."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.3"
