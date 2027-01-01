@@ -226,6 +226,7 @@ jobs:
           node --test scripts/release/assemble-release-assets.test.js
           node --test scripts/release/ensure-release-assets-absent.test.js
           python3 -B scripts/ci/fast-gates.test.py
+          python3 -B scripts/ci/npm-audit-all.test.py
           python3 -B scripts/test_ci_migration_wiring.py
           python3 -B -m unittest scripts/test_check_command_session_proof.py
           node --test scripts/ci/compiled-host-native-receipt.test.js
@@ -468,7 +469,7 @@ jobs:
           sh scripts/with-hermetic-test-home.sh cargo test -p codewhale-execpolicy --locked
 
   lint:
-    name: Lint
+    name: ${{ (inputs.crate != '' || inputs.filter != '') && 'Lint did not run (scoped run)' || 'Lint' }}
     needs: [changes, versions, fast-gates]
     if: ${{ !cancelled() && needs.changes.outputs.scoped != 'true' }}
     timeout-minutes: 75
@@ -837,7 +838,7 @@ jobs:
       debug: '0'
 
   test-windows-required:
-    name: Test (windows-latest)
+    name: ${{ (inputs.crate != '' || inputs.filter != '' || inputs.workspace_test_mode == 'shared-process-twice') && 'Windows suite did not run (partial run)' || 'Test (windows-latest)' }}
     needs: [changes, test-windows]
     if: >-
       always() &&

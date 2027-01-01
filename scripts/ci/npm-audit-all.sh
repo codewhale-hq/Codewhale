@@ -25,6 +25,14 @@ audit_lock() {
   return "${status}"
 }
 
+locks="$(git ls-files 'package-lock.json' '**/package-lock.json')"
+if [[ -z "${locks}" ]]; then
+  echo "::error title=npm audit::No committed package-lock.json was found, so nothing was audited." >&2
+  exit 1
+fi
+listed="$(wc -l <<< "${locks}" | tr -d ' ')"
+
+audited=0
 failed=()
 while IFS= read -r lock; do
   directory="$(dirname "${lock}")"
@@ -34,22 +42,28 @@ while IFS= read -r lock; do
   status=0
   case "${directory}" in
     web)
-      (cd web && npm ci --no-audit && npm run audit:dependencies -- --report "${reports}/${name}.json") || status=$?
+      (cd web && npm ci --no-audit && npm run audit:dependencies -- --report "${reports}/${name}.json") </dev/null || status=$?
       ;;
     extensions/vscode)
-      (cd extensions/vscode && npm run audit:dependencies -- --report "${reports}/${name}.json") || status=$?
+      (cd extensions/vscode && npm run audit:dependencies -- --report "${reports}/${name}.json") </dev/null || status=$?
       ;;
     *)
-      (cd "${directory}" && audit_lock "${reports}/${name}.json") || status=$?
+      (cd "${directory}" && audit_lock "${reports}/${name}.json") </dev/null || status=$?
       ;;
   esac
   if [[ "${status}" -ne 0 ]]; then
     failed+=("${directory}")
     echo "::error title=npm audit::${directory}/package-lock.json failed; read ${name}.json in the npm-audit artifact."
   fi
-done < <(git ls-files 'package-lock.json' '**/package-lock.json')
+  [[ -s "${reports}/${name}.json" ]] && audited=$((audited + 1))
+done <<< "${locks}"
 
 if [[ "${#failed[@]}" -gt 0 ]]; then
   echo "npm audit failed for: ${failed[*]}" >&2
   exit 1
 fi
+if [[ "${audited}" -ne "${listed}" ]]; then
+  echo "::error title=npm audit::Only ${audited} of ${listed} lockfiles were audited." >&2
+  exit 1
+fi
+echo "Audited ${audited} of ${listed} lockfiles."

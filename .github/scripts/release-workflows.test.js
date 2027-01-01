@@ -178,12 +178,18 @@ for (const [file, source] of fs.readdirSync(path.join(repoRoot, ".github/workflo
   }
 }
 
-const jobNames = (source) => [...source.matchAll(/^  [A-Za-z0-9_-]+:\n    name: (.+)$/gm)].map((m) => m[1]);
-assert.deepEqual(
-  [...jobNames(ci), ...jobNames(ciSuite)].filter((name) => /^Test \(/.test(name) || name === "Lint"),
-  ["Lint", "Test (windows-latest)"],
-  "ci.yml has one Lint job and the required Windows test gate",
-);
+const jobNames = (source, inputs) => [...source.matchAll(/^  [A-Za-z0-9_-]+:\n    name: (.+)$/gm)].map(([, name]) => {
+  const expression = name.match(/^\$\{\{ (inputs\..+|\(inputs\..+) \}\}$/)?.[1];
+  return expression ? vm.runInNewContext(expression, { inputs }) : name;
+});
+const requiredNames = (inputs) => [
+  ...jobNames(ci, { crate: "", filter: "", workspace_test_mode: "nextest", ...inputs }),
+  ...jobNames(ciSuite, {}),
+].filter((name) => /^Test \(/.test(name) || name === "Lint");
+assert.deepEqual(requiredNames({}), ["Lint", "Test (windows-latest)"], "a full run publishes each required check name once");
+assert.deepEqual(requiredNames({ crate: "codewhale-tui" }), [], "GitHub counts a skipped required check as passed, so a scoped run must not publish its name");
+assert.deepEqual(requiredNames({ filter: "test(x)" }), []);
+assert.deepEqual(requiredNames({ workspace_test_mode: "shared-process-twice" }), ["Lint"], "a run without the Windows suite must not publish its required name");
 
 const gates = ["safety-gate", "msrv", "test-ubuntu", "test-macos", "test-windows", "portable-boundaries", "npm-wrapper-smoke", "mobile-smoke"];
 for (const job of gates) {
@@ -1361,11 +1367,10 @@ assert.match(
   "only the nightly may build an undated main; every other candidate keeps the dated-release gate",
 );
 for (const job of ["Change detection", "Lint", "Shared-process tests"]) {
-  assert.ok(ci.split("\n").includes(`    name: ${job}`), `ci.yml must still name the "${job}" job`);
+  assert.ok(jobNames(ci, { crate: "", filter: "" }).includes(job) || ci.split("\n").includes(`    name: ${job}`), `ci.yml must still name the "${job}" job`);
   assert.ok(fullCiReceipt.includes(`"${job}"`), `require-full-ci-receipt.sh must check "${job}"`);
 }
 const requiredWindowsGate = jobBlock(ci, "test-windows-required");
-assert.match(requiredWindowsGate, /^    name: Test \(windows-latest\)\n/m, "ci.yml must publish the branch protection's required Windows check name");
 assert.match(requiredWindowsGate, /^    needs: \[changes, test-windows\]\n/m, "the required Windows gate must wait for change detection and the Windows test workflow");
 assert.match(jobIf(ci, "test-windows-required"), /always\(\)/, "the required Windows gate must run after a failed Windows test workflow");
 assert.match(
