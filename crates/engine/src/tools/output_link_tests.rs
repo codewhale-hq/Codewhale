@@ -36,7 +36,6 @@ pub(super) async fn in_pandoc_fixture(test: &str) -> bool {
     if let Some(expected) = std::env::var_os(STUB) {
         let actual = codewhale_dependencies::resolve_pandoc().expect("fixture pandoc");
         assert_eq!(Path::new(&actual), Path::new(&expected));
-        println!("pandoc fixture ran {test}");
         return true;
     }
     let bin = tempdir().expect("pandoc fixture directory");
@@ -45,7 +44,7 @@ pub(super) async fn in_pandoc_fixture(test: &str) -> bool {
         stub_pandoc_path(bin.path())
     };
     let output = tokio::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .args(["--exact", test, "--format=pretty", "--test-threads=1"])
         .env(STUB, bin.path().join("pandoc"))
         .env("PATH", path)
         .kill_on_drop(true)
@@ -54,7 +53,7 @@ pub(super) async fn in_pandoc_fixture(test: &str) -> bool {
         .expect("run isolated pandoc fixture");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success() && stdout.contains(&format!("pandoc fixture ran {test}")),
+        output.status.success() && stdout.contains(test) && stdout.contains("1 passed; 0 failed"),
         "{test}: {stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
