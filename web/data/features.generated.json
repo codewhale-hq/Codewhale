@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "17d4161b509066bd2b64b6bd3650ee24dd268f1beb243284702dbe33922df6e6"
+    "sha256": "27b7c5aec2d66e4ce1b7fd263af8313ac74aacdea36d4aa150696a1167eb14ef"
   },
   "features": [
     {
@@ -1173,7 +1173,7 @@
     {
       "id": "keybindings",
       "name": "Keybindings",
-      "summary": "Press F6 to open Agent View in the terminal and follow conversations and Fleet workers.",
+      "summary": "Ctrl+A and Ctrl+E move to the start and end of a line. Press again to reach the start or end of the draft. F6 opens Agent View to follow conversations and Fleet workers.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

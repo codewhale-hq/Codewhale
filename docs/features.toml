@@ -887,7 +887,7 @@ owner = "crates/app-server/src/runtime_web"
 [[feature]]
 id = "keybindings"
 name = "Keybindings"
-summary = "Press F6 to open Agent View in the terminal and follow conversations and Fleet workers."
+summary = "Ctrl+A and Ctrl+E move to the start and end of a line. Press again to reach the start or end of the draft. F6 opens Agent View to follow conversations and Fleet workers."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/KEYBINDINGS.md"
