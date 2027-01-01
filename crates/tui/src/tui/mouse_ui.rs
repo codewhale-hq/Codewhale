@@ -862,9 +862,11 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
                 && let Some(point) = app.viewport.transcript_selection.anchor
                 && app.viewport.transcript_selection.head == Some(point)
                 && selection_point_from_mouse(app, mouse) == Some(point)
-                && let Some(link) = transcript_link_at_point(app, point)
             {
-                return activate_transcript_link(app, &link);
+                if let Some(link) = transcript_link_at_point(app, point) {
+                    return activate_transcript_link(app, &link);
+                }
+                reasoning::toggle_reasoning_header(app, point, mouse.row);
             }
         }
         MouseEventKind::Down(MouseButton::Right) => {
@@ -1408,6 +1410,8 @@ pub(crate) fn push_context_menu(
     ));
     app.needs_redraw = true;
 }
+
+mod reasoning;
 
 fn transcript_link_at_point(
     app: &App,

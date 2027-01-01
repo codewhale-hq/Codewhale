@@ -230,6 +230,25 @@ impl TranscriptViewCache {
             .map(|cache| cache.work())
     }
 
+    pub(super) fn reasoning_header_action(
+        &self,
+        rendered: usize,
+        epoch: u64,
+        streaming: bool,
+    ) -> Option<TranscriptFold> {
+        let cell = self.per_cell.get(rendered)?;
+        if self.identity_epoch != Some(epoch)
+            || cell.kind != TranscriptBlockKind::Reasoning
+            || (streaming && self.options.live_thinking_elsewhere)
+        {
+            return None;
+        }
+        Some(match cell.fold_action? {
+            CellFoldAction::Expand => TranscriptFold::Expanded,
+            CellFoldAction::Collapse => TranscriptFold::Collapsed,
+        })
+    }
+
     pub(crate) fn take_transcript_action(
         &mut self,
     ) -> Option<(TranscriptActionOwner, Option<CellFoldActionTarget>)> {
