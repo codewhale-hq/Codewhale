@@ -15,6 +15,7 @@ describes the channel.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import datetime as dt
 import hashlib
 import importlib.util
@@ -145,6 +146,22 @@ def fragments_since(since: str, commit: str) -> list:
                 entries[path] = meta.split()[2]
         return entries
 
+    def released_entries(ref: str) -> Counter:
+        entries = Counter()
+        if not git("ls-tree", ref, "CHANGELOG.md"):
+            return entries
+        section = None
+        released = False
+        for line in git("show", f"{ref}:CHANGELOG.md").splitlines():
+            if line.startswith("## "):
+                released = bool(re.match(r"## \[\d+\.\d+\.\d+", line))
+                section = None
+            elif released and line.startswith("### "):
+                section = line[4:].strip()
+            elif section in changelog.SECTIONS and line.startswith("- "):
+                entries[section, line] += 1
+        return entries
+
     before = tree(since)
     folded = {}
     releases = git(
@@ -152,8 +169,7 @@ def fragments_since(since: str, commit: str) -> list:
         f"{since}..{commit}", "--", "changes/",
     )
     for release in releases.splitlines():
-        patch = git("diff", "--unified=0", f"{release}^", release, "--", "CHANGELOG.md")
-        additions = {line[1:] for line in patch.splitlines() if line.startswith("+- ")}
+        additions = released_entries(release) - released_entries(f"{release}^")
         if not additions:
             continue
         previous, remaining = tree(f"{release}^"), tree(release)
@@ -173,7 +189,7 @@ def fragments_since(since: str, commit: str) -> list:
                 if key in pending:
                     raise
                 continue
-            if key in pending or fragment.render() in folded[key]:
+            if key in pending or (fragment.section, fragment.render()) in folded[key]:
                 fragments.append(fragment)
     return fragments
 

@@ -160,9 +160,11 @@ class NightlyTests(unittest.TestCase):
     def test_stable_release_preserves_new_fragments_only(self) -> None:
         self.repo.write("changes/dropped.md", fragment("Dropped before release."))
         self.repo.write("changes/new.md", fragment("Recovered fix.", "credit: @helper\nhighlight: Recovered highlight\n"))
+        withdrawn = fragment("Recovered fix.", "credit: @helper\nhighlight: Withdrawn feature\n")
+        self.repo.write("changes/withdrawn.md", withdrawn.replace("section: Fixed", "section: Added"))
         self.repo.commit("Add pending changes")
-        self.repo.git("rm", "changes/dropped.md", "changes/old.md", "changes/new.md")
-        section = "## [1.2.4] - 2027-01-01\n\n- Recovered fix. Thanks [@helper](https://github.com/helper).\n"
+        self.repo.git("rm", "changes/withdrawn.md", "changes/dropped.md", "changes/old.md", "changes/new.md")
+        section = "## [1.2.4] - 2027-01-01\n\n### Fixed\n\n- Recovered fix. Thanks [@helper](https://github.com/helper).\n"
         self.repo.write("CHANGELOG.md", section)
         self.repo.commit("Fold changes and withdraw a pending fragment")
         (self.repo.root / "changes").mkdir(exist_ok=True)
@@ -177,6 +179,8 @@ class NightlyTests(unittest.TestCase):
         notes = (self.repo.assemble(self.repo.plan()) / "NIGHTLY.md").read_text(encoding="utf-8")
         self.assertIn("Recovered fix. Thanks [@helper]", notes)
         self.assertIn("Recovered highlight", notes)
+        self.assertNotIn("Withdrawn feature", notes)
+        self.assertEqual(notes.count("Recovered fix."), 1)
         self.assertIn("Second fold.", notes)
         self.assertIn("An extra fix", notes)
         self.assertIn("Later fix.", notes)
