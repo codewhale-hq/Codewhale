@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "635003a5de03a282c615967158c3ba27c699f5776ca72bdc6618774e95a24d93"
+    "sha256": "c625065aea2985dbfd0d58a62854f93b6ec6efbacfac3730b7e78594c1ec43b0"
   },
   "features": [
     {
