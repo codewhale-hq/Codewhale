@@ -296,6 +296,15 @@ pub fn sanitize_field(text: &str) -> String {
             .replace('\r', "\n"),
     );
     let structured = redact_structured(&stripped);
+    let structured = if structured.contains(['{', '[']) {
+        structured
+            .lines()
+            .map(redact_structured_line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        structured
+    };
     let redacted = redact_credentials(&structured);
     codewhale_sanitize::sanitize::sanitize_text(&redacted)
         .lines()
@@ -621,6 +630,29 @@ fn redact_structured(text: &str) -> String {
         cursor = end;
     }
     out.push_str(&text[cursor..]);
+    out
+}
+
+fn redact_structured_line(text: &str) -> String {
+    if !text.contains(['{', '[']) {
+        return text.to_string();
+    }
+    static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
+    let res = regex_cache(
+        &PATTERNS,
+        [
+            r#"\{[^{}]*"[^"]*"\s*:[^{}]*\}"#,
+            r#"\[\s*(?:\{[^\[\]]*\}|"[^"]*"(?:\s*,\s*"[^"]*")*)\s*\]"#,
+        ],
+    );
+    let mut out = text.to_string();
+    for re in res {
+        out = re.replace_all(&out, HIDDEN_DETAILS).into_owned();
+    }
+    let trimmed = out.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') && trimmed.contains('"') {
+        return HIDDEN_DETAILS.to_string();
+    }
     out
 }
 
@@ -985,6 +1017,12 @@ mod tests {
             NotificationPayload::model_notify("Ran tool", Some(whole_pretty)).body(),
             HIDDEN_DETAILS
         );
+
+        assert_eq!(
+            sanitize_field(r#"sent {\"color\":\"blue\"} ok"#),
+            "sent [details hidden] ok"
+        );
+        assert_eq!(sanitize_field(r#"{color: "blue"}"#), HIDDEN_DETAILS);
 
         let nested_inline = r#"ran {"outer":{"inner":"x"},"command":"cat /etc/shadow"} done"#;
         assert_eq!(

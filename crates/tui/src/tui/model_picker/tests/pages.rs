@@ -304,3 +304,35 @@ fn keyboard_sorts_by_maker_in_both_directions_and_leaves_unknowns_last() {
         }
     }
 }
+
+#[test]
+fn returning_from_each_owner_restores_the_exact_route_after_reordering() {
+    for maker in [false, true] {
+        let mut picker = test_picker();
+        picker.view = ModelListView::Catalog;
+        picker.model_rows = vec![
+            offering(ProviderKind::Openai, "kimi-k3", "kimi", "2026-07-22"),
+            offering(ProviderKind::Anthropic, "kimi-k3", "kimi", "2026-07-21"),
+        ];
+        picker.selected_model_idx = 1;
+        let original = picker.highlighted_route().expect("highlighted route");
+        if maker {
+            picker.follow_maker(1);
+        } else {
+            picker.follow_provider(1);
+        }
+        assert!(picker.in_page());
+        picker.pinned_models = vec![PinnedModel {
+            provider: original
+                .1
+                .clone()
+                .unwrap_or_else(|| original.0.as_str().to_owned()),
+            model: original.2.clone(),
+            label: None,
+        }];
+        *picker.projection.get_mut() = None;
+        key(&mut picker, KeyCode::Esc);
+        assert_eq!(picker.selected_model_idx, 0);
+        assert_eq!(picker.highlighted_route(), Some(original));
+    }
+}
