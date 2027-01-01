@@ -380,10 +380,6 @@ async fn import_into_owner(
         )
         .map_err(anyhow::Error::msg)?;
         session.write_receipt = publication_source;
-        session.metadata.publication_id = session
-            .write_receipt
-            .as_ref()
-            .and_then(|receipt| receipt.publication_id());
         session.metadata.id = operation.receipt.session_id.clone();
         session.system_prompt.clone_from(&thread.system_prompt);
         session.session_role.clone_from(&thread.session_role);
@@ -423,10 +419,6 @@ async fn import_into_owner(
                 })
                 .await?,
             );
-            observed.metadata.publication_id = observed
-                .write_receipt
-                .as_ref()
-                .and_then(|receipt| receipt.publication_id());
             ensure!(
                 observed.metadata.id == operation.receipt.session_id,
                 "canonical target session changed before source merge"
@@ -473,9 +465,7 @@ async fn import_into_owner(
             serde_json::to_writer(&mut bound, &observed)?;
             session = observed;
         }
-        session.schema_version = session
-            .schema_version
-            .max(codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION);
+        session.prepare_history_publication()?;
         let document_digest = saved_document_digest(&session)?;
         let prepare_runtime = Arc::clone(&runtime);
         let prepared_operation = operation.clone();
@@ -1807,7 +1797,6 @@ async fn mutate_in_owner(
         Some(source) => source.session_role.clone(),
         None => session.session_role.or_else(|| thread.session_role.clone()),
     };
-    session.metadata.publication_id = publication_source.publication_id();
     session.write_receipt = Some(publication_source);
     session.metadata.id = operation.receipt.session_id.clone();
     if !is_resume {
@@ -1826,9 +1815,7 @@ async fn mutate_in_owner(
             .ok_or_else(|| anyhow!("canonical thread has no provider identity"))?,
         thread.model_provider_id.as_deref(),
     );
-    session.schema_version = session
-        .schema_version
-        .max(codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION);
+    session.prepare_history_publication()?;
     let document_digest = saved_document_digest(&session)?;
     let prepare_runtime = Arc::clone(&runtime);
     let operation = history_owner_work(move || {
