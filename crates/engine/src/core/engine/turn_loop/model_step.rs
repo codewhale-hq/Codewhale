@@ -1,6 +1,7 @@
 //! One private phase of the existing Engine turn loop.
 
 use super::*;
+use crate::llm_client::rate_limit;
 use anyhow::anyhow;
 
 impl Engine {
@@ -218,6 +219,7 @@ impl Engine {
                             client.create_message_stream(stream_request.clone()).await
                         }
                     });
+                let opening = rate_limit::observe_waits(self.turn_heartbeat.clone(), opening);
                 let opening = crate::client::attempt_telemetry::observe(opening);
                 tokio::pin!(opening);
                 tokio::select! {
@@ -550,7 +552,7 @@ impl Engine {
                         return tokio::select! {
                             biased;
                             () = self.cancel_token.cancelled() => PhaseResult::Return((TurnOutcomeStatus::Interrupted, None)),
-                            () = crate::llm_client::rate_limit::wait(delay) => PhaseResult::Retry,
+                            () = rate_limit::observe_waits(self.turn_heartbeat.clone(), rate_limit::wait(delay)) => PhaseResult::Retry,
                         };
                     }
                     let spent = progress.stream_server_error_retry_budget.spent();
