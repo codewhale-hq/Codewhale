@@ -317,6 +317,39 @@ pub fn derived_session_title(messages: &[impl AsRef<Message>]) -> Option<String>
     provisional
 }
 
+pub(crate) fn is_internal_runtime_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if codewhale_core::prefix_cache::is_context_update_envelope(trimmed) {
+        return true;
+    }
+    if trimmed.starts_with("<codewhale:runtime_event ")
+        && trimmed.ends_with("</codewhale:runtime_event>")
+    {
+        return true;
+    }
+    if trimmed.starts_with('{')
+        && serde_json::from_str::<serde_json::Value>(trimmed)
+            .ok()
+            .is_some_and(|value| {
+                value["type"] == "current_deferred_toolbox"
+                    && value["active_deferred_tools"].is_array()
+            })
+    {
+        return true;
+    }
+    let instruction_header = codewhale_localization::tr(
+        codewhale_localization::Locale::En,
+        codewhale_localization::MessageId::InstructionNoticeHeader,
+    );
+    trimmed.lines().next().is_some_and(|line| {
+        line == instruction_header.as_ref()
+            || line == "Standing instructions were trimmed or skipped before this session started:"
+    })
+}
+
 fn user_prompts(messages: &[impl AsRef<Message>]) -> impl Iterator<Item = &str> {
     messages
         .iter()
@@ -327,9 +360,8 @@ fn user_prompts(messages: &[impl AsRef<Message>]) -> impl Iterator<Item = &str> 
         })
         .filter_map(|message| {
             message.content.iter().find_map(|block| match block {
-                ContentBlock::Text { text, .. } => {
-                    Some(extract_user_prompt(text)).filter(|prompt| !prompt.is_empty())
-                }
+                ContentBlock::Text { text, .. } => Some(extract_user_prompt(text))
+                    .filter(|prompt| !is_internal_runtime_text(prompt)),
                 _ => None,
             })
         })

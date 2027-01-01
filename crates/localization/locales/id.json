@@ -923,6 +923,7 @@
   "LinksDocs": "Dok:",
   "LinksKimiCodeRouteNote": "Rute paket keanggotaan Kimi Code: `{route}` (konsol paket: `{console}`; gunakan model k3). Codewhale tidak pernah mengimpor kredensial Kimi CLI.",
   "LinksTip": "Kiat: Gunakan env var yang ditampilkan untuk penyedia Anda, atau simpan kunci dengan `codewhale auth set --provider <id>`.",
+  "WorkspaceCurrent": "Workspace saat ini: {path}",
   "WorkspaceNotFound": "Workspace tidak ada: {path}",
   "WorkspaceNotDirectory": "Workspace bukan direktori: {path}",
   "WorkspaceSwitching": "Beralih ke workspace {path}...",

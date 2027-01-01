@@ -581,7 +581,10 @@ fn workspace_without_arg_opens_the_folder_picker() {
             Some(AppAction::OpenFolderPicker),
             "{command}"
         );
-        assert!(result.message.is_none(), "{command}");
+        assert_eq!(
+            result.message,
+            Some(format!("Current workspace: {}", app.workspace.display()))
+        );
     }
     let home = codewhale_paths::user_home().expect("hermetic home");
     let result = workspace_switch(&mut app, Some("~"));

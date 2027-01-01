@@ -1662,6 +1662,9 @@ fn launch_fit(
             4 => fit.blanks = 0,
             5 => {
                 fit.extensions = fit.extensions.min(1);
+                if first_run && fit.examples > 0 && fit.rows() > height {
+                    fit.brand = false;
+                }
                 if fit.rows() > height {
                     fit.notice = false;
                 }
@@ -2809,7 +2812,7 @@ mod launch_card_tests {
         let area = Rect::new(0, 0, 100, 30);
         refresh_launch_row_hitboxes(&mut app, area);
         let rows = launch_rows_for_app(&app);
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 7);
         let lines = painted(&app, 100, 30);
         for (index, row) in rows.iter().enumerate() {
             let (id, hit) = &app.launch.row_hitboxes[index];
@@ -2820,6 +2823,7 @@ mod launch_card_tests {
                 LaunchRowId::Example(example) => {
                     assert_eq!(action, LaunchAction::Example(*example));
                 }
+                LaunchRowId::ChangeFolder => assert_eq!(action, LaunchAction::ChangeFolder),
                 _ => assert_ne!(action, LaunchAction::None),
             }
         }
@@ -2881,6 +2885,9 @@ mod launch_card_tests {
             let fit = launch_fit(height, None, false, true, 2, 0, true, false, 3, false, true);
             assert_eq!(fit.examples > 0, height >= 7, "{height}: {fit:?}");
             assert_eq!(fit.new_session, fit.examples == 0, "{height}: {fit:?}");
+            if height == 7 {
+                assert!(fit.folder && !fit.brand, "{fit:?}");
+            }
             if fit.examples == 0 {
                 assert_eq!(
                     (fit.blanks, fit.notice, fit.whats_new),
