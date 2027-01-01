@@ -62,6 +62,7 @@ fn browsing_lists_folders_and_walks_up_and_down() {
         labels(&view),
         [
             (RowKind::Parent, "~".to_string()),
+            (RowKind::Find, String::new()),
             (RowKind::Child, format!("~{sep}work{sep}api")),
             (RowKind::Child, format!("~{sep}work{sep}web")),
         ]
@@ -131,11 +132,11 @@ fn mouse_selects_then_switches_and_opens_folders() {
         row: area.y,
         modifiers: KeyModifiers::NONE,
     };
-    let web = hit(&view, 2, false);
+    let web = hit(&view, 3, false);
     assert!(matches!(view.handle_mouse(click(web)), ViewAction::None));
-    assert_eq!(view.selected, 2);
+    assert_eq!(view.selected, 3);
     assert!(command(view.handle_mouse(click(web))).ends_with("web"));
-    let inside = hit(&view, 1, true);
+    let inside = hit(&view, 2, true);
     view.handle_mouse(click(inside));
     assert!(view.browse.ends_with("api"));
 }
@@ -149,6 +150,169 @@ fn small_terminals_keep_the_list() {
             assert!(text.contains(".."), "{width}x{height}\n{text}");
         }
     }
+}
+
+fn with_history() -> (TempDir, FolderPickerView, PathBuf) {
+    let (root, view) = fixture();
+    let notes = root.path().join("home/notes");
+    let sessions = root.path().join("home/.codex/sessions/2026/12/31");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let line = serde_json::json!({
+        "type": "session_meta",
+        "payload": {"cwd": notes, "instructions": "PRIVATE PROMPT"}
+    });
+    std::fs::write(sessions.join("rollout-a.jsonl"), format!("{line}\n")).unwrap();
+    (root, view, notes)
+}
+
+fn select_find(view: &mut FolderPickerView) {
+    view.selected = view
+        .rows
+        .iter()
+        .position(|row| row.kind == RowKind::Find)
+        .unwrap();
+}
+
+#[test]
+fn projects_are_found_on_request_and_open_only_after_a_selection() {
+    let (_root, mut view, notes) = with_history();
+    assert!(view.projects.is_none());
+    assert!(view.rows.iter().all(|row| row.kind != RowKind::Project));
+
+    select_find(&mut view);
+    let text = paint(&view, 80, 20);
+    assert!(text.contains("Nothing is opened"), "{text}");
+    assert!(matches!(
+        view.handle_key(key(KeyCode::Enter)),
+        ViewAction::None
+    ));
+    assert_eq!(
+        view.rows,
+        [Row {
+            kind: RowKind::Project,
+            path: notes.clone()
+        }]
+    );
+    assert_eq!(view.chosen(), None);
+    let text = paint(&view, 80, 20);
+    assert!(text.contains("notes") && text.contains("back"), "{text}");
+    assert!(
+        !text.contains("PRIVATE") && !text.contains("not trusted"),
+        "{text}"
+    );
+
+    assert!(matches!(
+        view.handle_key(key(KeyCode::Enter)),
+        ViewAction::None
+    ));
+    assert_eq!(view.chosen(), Some(0));
+    assert_eq!(
+        command(view.handle_key(key(KeyCode::Enter))),
+        format!("/cd {}", notes.display())
+    );
+}
+
+#[test]
+fn projects_filter_and_go_back_to_folders() {
+    let (_root, mut view, _) = with_history();
+    typed(&mut view, "find pro");
+    assert_eq!(view.rows.len(), 1);
+    view.handle_key(key(KeyCode::Enter));
+    assert!(view.query.is_empty());
+    typed(&mut view, "zzz");
+    assert!(paint(&view, 60, 16).contains("No folder matches"));
+    view.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    typed(&mut view, "~/NO");
+    if MAIN_SEPARATOR == '/' {
+        assert_eq!(view.rows.len(), 1);
+    }
+
+    assert!(matches!(
+        view.handle_key(key(KeyCode::Esc)),
+        ViewAction::None
+    ));
+    assert!(view.projects.is_none() && view.query.is_empty());
+    assert_eq!(view.rows[view.selected].kind, RowKind::Find);
+    assert!(matches!(
+        view.handle_key(key(KeyCode::Esc)),
+        ViewAction::Close
+    ));
+}
+
+#[test]
+fn projects_work_with_the_mouse_in_small_terminals() {
+    for (width, height) in [(40, 12), (60, 16), (80, 24)] {
+        let (_root, mut view, notes) = with_history();
+        let hit = |view: &FolderPickerView, kind: RowKind| {
+            let area = view
+                .hits
+                .borrow()
+                .iter()
+                .find(|hit| view.rows[hit.row].kind == kind && !hit.enters)
+                .map(|hit| hit.area)
+                .unwrap();
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: area.x,
+                row: area.y,
+                modifiers: KeyModifiers::NONE,
+            }
+        };
+        let text = paint(&view, width, height);
+        assert!(text.contains("Find projects"), "{width}x{height}\n{text}");
+        let click = hit(&view, RowKind::Find);
+        assert!(matches!(view.handle_mouse(click), ViewAction::None));
+        let text = paint(&view, width, height);
+        assert!(text.contains("notes"), "{width}x{height}\n{text}");
+        let click = hit(&view, RowKind::Project);
+        assert!(matches!(view.handle_mouse(click), ViewAction::None));
+        assert_eq!(view.chosen(), Some(0));
+        assert_eq!(
+            command(view.handle_mouse(click)),
+            format!("/cd {}", notes.display())
+        );
+    }
+}
+
+#[test]
+fn leaving_or_closing_cancels_the_search_and_drops_late_results() {
+    let (_root, mut view, notes) = with_history();
+    let start = |view: &mut FolderPickerView| {
+        let cancel = Arc::new(AtomicBool::new(false));
+        view.projects = Some(ProjectSearch {
+            cancel: Arc::clone(&cancel),
+            found: None,
+            picked: false,
+        });
+        view.edit(String::clear);
+        cancel
+    };
+    let stale = start(&mut view);
+    assert!(paint(&view, 40, 12).contains("Looking for projects"));
+    view.handle_key(key(KeyCode::Esc));
+    assert!(stale.load(Ordering::Relaxed));
+
+    let current = start(&mut view);
+    view.inbox.lock().unwrap().push(Loaded::Projects {
+        cancel: stale,
+        found: FoundProjects {
+            paths: vec![notes],
+            unreadable: false,
+        },
+    });
+    view.tick();
+    assert!(view.rows.is_empty());
+    view.inbox.lock().unwrap().push(Loaded::Projects {
+        cancel: Arc::clone(&current),
+        found: FoundProjects {
+            paths: Vec::new(),
+            unreadable: true,
+        },
+    });
+    view.tick();
+    assert!(paint(&view, 60, 16).contains("Some history could not be read"));
+    drop(view);
+    assert!(current.load(Ordering::Relaxed));
 }
 
 #[test]
