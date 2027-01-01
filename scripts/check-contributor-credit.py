@@ -59,6 +59,8 @@ NOREPLY = re.compile(r"\d+\+([^@<>\s]+)@users\.noreply\.github\.com")
 
 def not_a_person(name: str, email: str) -> bool:
     low, addr = name.strip().lower(), email.lower()
+    if addr == "noreply@omp.sh" and re.fullmatch(r"omp/copilot v\d+\.\d+\.\d+", low):
+        return True
     return any(low.startswith(skip) for skip in SKIP) or "[bot]" in addr \
         or addr.endswith(("noreply@anthropic.com", "noreply@openai.com"))
 
