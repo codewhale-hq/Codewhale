@@ -430,6 +430,31 @@ mod tests {
     }
 
     #[test]
+    fn pictures_fill_provider_cards_and_setup_without_leaking_into_compact_headers() {
+        use crate::tui::graphics::{Graphics, is_placeholder};
+        use codewhale_ratatui::LogoShow;
+        let config = Config::default().with_legacy_root(Some("configured".into()), None);
+        let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
+        let _frame = Graphics::new(LogoShow::Pictures).enter();
+        let count = |buffer: &Buffer| {
+            buffer
+                .content
+                .iter()
+                .filter(|cell| is_placeholder(cell))
+                .count()
+        };
+        assert!(count(&render(&picker, 100, 32)) >= 2);
+        let mut catalog = ProviderPickerView::new(ProviderKind::Deepseek, &config);
+        catalog.view = ProviderListView::Catalog;
+        catalog.show_all_providers = true;
+        assert!(count(&render(&catalog, 100, 32)) >= 18);
+        picker.handle_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE));
+        assert_eq!(picker.stage, Stage::KeyEntry);
+        assert_eq!(count(&render(&picker, 96, 40)), 32);
+        assert_eq!(count(&render(&picker, 36, 16)), 0);
+    }
+
+    #[test]
     fn setup_header_contains_an_eight_by_four_mark_only_when_it_fits() {
         let config = Config::default().with_legacy_root(Some("configured".into()), None);
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);

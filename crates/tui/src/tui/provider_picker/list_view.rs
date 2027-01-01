@@ -409,6 +409,7 @@ impl ProviderPickerView {
             (false, _) => (hint, String::new()),
         };
         TableRow {
+            provider_id: Some(row.provider_id.clone()),
             heading,
             cells: vec![state, self.model_count_words(row)],
             cell_tone: if row.needs_attention() {

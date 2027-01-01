@@ -1167,9 +1167,14 @@ pub fn resolve_runtime_route_for_identity(
     identity: &ProviderIdentity,
     model_selector: Option<&str>,
 ) -> Result<ResolvedRuntimeRoute, String> {
-    if model_selector.is_none() && crate::model_preference::uses_policy(config, identity) {
-        let choice = crate::model_preference::preference(config, identity);
-        return crate::model_preference::resolve_route(config, identity, &choice);
+    if model_selector.is_none() {
+        if crate::model_preference::uses_policy(config, identity) {
+            let choice = crate::model_preference::preference(config, identity);
+            return crate::model_preference::resolve_route(config, identity, &choice);
+        }
+        if let Some(model) = crate::model_preference::implicit_change(config, identity) {
+            return resolve_concrete_route(config, identity, Some(&model?));
+        }
     }
     resolve_concrete_route(config, identity, model_selector)
 }

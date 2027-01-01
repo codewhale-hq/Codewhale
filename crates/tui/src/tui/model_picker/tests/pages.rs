@@ -304,3 +304,46 @@ fn keyboard_sorts_by_maker_in_both_directions_and_leaves_unknowns_last() {
         }
     }
 }
+
+#[test]
+fn provider_and_maker_pictures_keep_the_same_model_rows_and_page_footprint() {
+    use crate::tui::graphics::{Graphics, is_placeholder};
+    use codewhale_ratatui::LogoShow;
+    let mut picker = test_picker();
+    picker.model_rows = vec![offering(
+        ProviderKind::Openrouter,
+        "deepseek/deepseek-v4-flash",
+        "deepseek",
+        "",
+    )];
+    let session = Graphics::new(LogoShow::Pictures);
+    let draw = |picker: &ModelPickerView, width, height| {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        picker.render(area, &mut buf);
+        buf
+    };
+    let letters = draw(&picker, 120, 34);
+    let _frame = session.clone().enter();
+    let pictures = draw(&picker, 120, 34);
+    let count = |buffer: &Buffer| {
+        buffer
+            .content
+            .iter()
+            .filter(|cell| is_placeholder(cell))
+            .count()
+    };
+    assert_eq!(count(&letters), 0);
+    assert_eq!(count(&pictures), 4);
+    for (cell, plain) in pictures.content.iter().zip(&letters.content) {
+        if !is_placeholder(cell) {
+            assert_eq!(cell.symbol(), plain.symbol());
+        }
+    }
+    picker.follow_maker(0);
+    assert_eq!(picker.maker_filter, Some("deepseek"));
+    assert!(count(&draw(&picker, 120, 34)) >= 32);
+    assert!(count(&draw(&picker, 34, 14)) < 32);
+    key(&mut picker, KeyCode::Esc);
+    assert_eq!(count(&draw(&picker, 120, 34)), 4);
+}

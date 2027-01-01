@@ -1679,6 +1679,7 @@ pub struct PendingRouteSave {
     pub provider_identity: String,
     /// Exact model id the session is now on.
     pub model: String,
+    pub automatic: bool,
     /// The selected Fleet at change time, when one exists.
     pub fleet: Option<(String, codewhale_engine::fleet::store::FleetScope)>,
 }
@@ -1688,29 +1689,15 @@ fn persist_route_as_startup_default(
     locale: Locale,
     identity: &codewhale_runtime::config::ProviderIdentity,
     model: &str,
+    automatic: bool,
 ) -> String {
-    let route = format!("{}/{model}", identity.key);
-    let saved = crate::tui::account_sync::remember_pick(try_persist_route_as_startup_default(
-        selected, identity, model,
+    let saved = crate::tui::account_sync::remember_pick(crate::tui::startup_defaults::save_route(
+        selected, locale, identity, model, automatic,
     ));
     match saved {
-        Ok(()) => tr(locale, MessageId::RouteSaveRememberedDefault).replace("{route}", &route),
+        Ok(words) => words,
         Err(err) => tr(locale, MessageId::RouteSaveFailed).replace("{error}", &err.to_string()),
     }
-}
-
-fn try_persist_route_as_startup_default(
-    selected: Option<&std::path::Path>,
-    identity: &codewhale_runtime::config::ProviderIdentity,
-    model: &str,
-) -> anyhow::Result<()> {
-    let path = codewhale_engine::model_preference::preference_path(selected)?;
-    codewhale_engine::route_preferences::persist_provider_selection(
-        Some(&path),
-        identity,
-        Some(model),
-    )
-    .map(|_| ())
 }
 
 /// Caller scope captured by a background catalog scan; results never install
@@ -3285,6 +3272,7 @@ impl App {
                     locale,
                     identity,
                     &pending.model,
+                    pending.automatic,
                 )
             }
         }
@@ -3293,24 +3281,30 @@ impl App {
     /// Persist the live route with a typed failure for onboarding, whose next
     /// transition depends on knowing that the restart route actually landed.
     pub(crate) fn try_save_live_route_as_startup_default(&mut self) -> anyhow::Result<String> {
-        let provider_identity = self.provider_identity_for_persistence().to_string();
         let model = if self.auto_model {
             "auto".to_string()
         } else {
             self.model.clone()
         };
-        try_persist_route_as_startup_default(
+        let automatic = self.pending_route_save.as_ref().is_some_and(|pending| {
+            pending.automatic
+                && pending.model == model
+                && (pending.provider_identity == self.provider_identity_for_persistence()
+                    || Some(pending.provider_identity.as_str())
+                        == self.provider_id_for_persistence())
+        });
+        let words = crate::tui::startup_defaults::save_route(
             self.config_path.as_deref(),
+            self.ui_locale,
             self.admitted_provider_identity()
                 .map_err(anyhow::Error::msg)?,
             &model,
+            automatic,
         )?;
         // Resolve the prompt only after the write lands. If persistence fails,
         // keep the retry available instead of discarding the operator's route.
         self.pending_route_save = None;
-        Ok(self
-            .tr(MessageId::RouteSaveRememberedDefault)
-            .replace("{route}", &format!("{provider_identity}/{model}")))
+        Ok(words)
     }
 
     /// Record that the live session route changed to `provider_identity` /
@@ -3322,6 +3316,7 @@ impl App {
         self.pending_route_save = Some(PendingRouteSave {
             provider_identity: provider_identity.to_string(),
             model: model.to_string(),
+            automatic: false,
             fleet,
         });
     }
@@ -8044,6 +8039,7 @@ impl App {
     }
 
     pub fn set_model_selection(&mut self, model: String) {
+        self.model_list.startup_recommendation = None;
         let auto_model = !self.uses_literal_auto() && model.trim().eq_ignore_ascii_case("auto");
         let model_changed = self.model != model || self.auto_model != auto_model;
         self.model = if auto_model {

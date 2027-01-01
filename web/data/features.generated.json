@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "27b7c5aec2d66e4ce1b7fd263af8313ac74aacdea36d4aa150696a1167eb14ef"
+    "sha256": "c9969d904a1a3a763cb498c36c118c5f4758688cf49896bc452655a0a5e3eb9a"
   },
   "features": [
     {
@@ -1239,7 +1239,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 locales explain workbar controls, context estimates and blocked conversation switches, offer compact trust choices, show Fleet mail status and warn about edits lost on restore.",
+      "summary": "All 15 locales explain model choices, workbar controls, context estimates and blocked conversation switches, offer compact trust choices, show Fleet mail status and warn about edits lost on restore.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1963,7 +1963,7 @@
     {
       "id": "provider-model-preferences",
       "name": "Model preferences for new conversations",
-      "summary": "Follow the recommended model, follow a family or keep one specific model for a provider.",
+      "summary": "See which model each preference uses now. Follow a provider recommendation or family, or pin a specific model.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",

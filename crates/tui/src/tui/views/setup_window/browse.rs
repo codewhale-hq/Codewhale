@@ -1,5 +1,7 @@
 use std::rc::Rc;
 
+use codewhale_ratatui::Paint;
+
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -42,6 +44,7 @@ pub(crate) struct SetupChoices {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TableRow {
+    pub(crate) provider_id: Option<String>,
     pub(crate) heading: Option<String>,
     pub(crate) name: String,
     pub(crate) name_tone: Tone,
@@ -57,6 +60,7 @@ pub(crate) struct TableRow {
 impl TableRow {
     pub(crate) fn new(name: impl Into<String>) -> Self {
         Self {
+            provider_id: None,
             heading: None,
             name: name.into(),
             name_tone: Tone::Normal,
@@ -118,7 +122,8 @@ impl Table {
             ..Self::default()
         };
         for row in &rows {
-            table.name = table.name.max(row.name.width());
+            let logo = if row.provider_id.is_some() { 3 } else { 0 };
+            table.name = table.name.max(row.name.width() + logo);
             table.note = table.note.max(row.note.width());
             if table.cells.len() < row.cells.len() {
                 table.cells.resize(row.cells.len(), 0);
@@ -388,10 +393,22 @@ impl SetupTable {
         } else {
             columns.name.min(free)
         };
+        let mut lead = 0;
+        if let Some(id) = row.provider_id.as_deref()
+            && width >= 32
+            && name_room >= 12
+        {
+            crate::tui::graphics::provider_logo(id, &row.name, 2, 1).paint(
+                Rect::new(x, band.y, 2, 1),
+                buf,
+                &crate::tui::ocean::modal_theme(),
+            );
+            lead = 3;
+        }
         buf.set_string(
-            x,
+            x + rows(lead),
             band.y,
-            fit_identifier(&row.name, name_room),
+            fit_identifier(&row.name, name_room - lead),
             look.on(toned(row.name_tone), ground).add_modifier(bold),
         );
         if !row.wide.is_empty() {

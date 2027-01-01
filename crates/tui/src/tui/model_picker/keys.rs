@@ -59,10 +59,11 @@ impl ModelPickerView {
         }
         if session && self.model_row_count() > 0 && !is_agent {
             let what = words(MessageId::ModelPickerKeysStartup);
+            let now = self.saved_preference_words();
             if searching {
-                push(alt, KeyCode::Char('d'), "Alt+D", what, String::new());
+                push(alt, KeyCode::Char('d'), "Alt+D", what, now);
             } else {
-                push(shift, KeyCode::Char('D'), "Shift+D", what, String::new());
+                push(shift, KeyCode::Char('D'), "Shift+D", what, now);
             }
         }
         if session && route.is_some() {

@@ -5,6 +5,7 @@ use tokio::sync::oneshot;
 
 #[derive(Default)]
 pub(crate) struct ModelListWatch {
+    pub(crate) startup_recommendation: Option<(u64, u64)>,
     picker_revision: Option<(u64, u64)>,
     refresh: Option<oneshot::Receiver<ModelListRefresh>>,
     report_in_transcript: bool,
@@ -13,6 +14,20 @@ pub(crate) struct ModelListWatch {
 }
 
 impl ModelListWatch {
+    pub(crate) fn at_launch(config: &Config, fresh: bool) -> Self {
+        use codewhale_engine::model_preference::{ModelPreference, preference};
+        let watch = fresh
+            && !config.environment_model_applied
+            && config.project_model.is_none()
+            && config.active_provider_identity().is_ok_and(|identity| {
+                preference(config, &identity) == ModelPreference::Recommended
+            });
+        Self {
+            startup_recommendation: watch.then(codewhale_engine::provider_lake::catalog_revision),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn is_checking(&self) -> bool {
         self.refresh.is_some()
     }
@@ -56,12 +71,67 @@ fn begin_refresh(app: &mut App, config: &Config) {
     });
 }
 
+pub(super) fn awaiting_first_message(app: &App) -> bool {
+    app.model_list.startup_recommendation.is_some()
+        && app.api_messages.is_empty()
+        && app.pending_turn_route.is_none()
+}
+
+pub(super) fn refresh_startup_recommendation(app: &mut App, config: &Config) -> bool {
+    let Some(previous) = app.model_list.startup_recommendation else {
+        return false;
+    };
+    let changed = codewhale_engine::provider_lake::catalog_revision();
+    if changed == previous {
+        return false;
+    }
+    if !app.api_messages.is_empty()
+        || app.external_agent.is_some()
+        || app.cloud_thread.is_some()
+        || app.auto_model
+        || app.admitted_provider_identity().ok() != config.active_provider_identity().as_ref().ok()
+    {
+        app.model_list.startup_recommendation = None;
+        return false;
+    }
+    app.model_list.startup_recommendation = Some(changed);
+    let Ok(selected) = crate::launch_resume::interactive_launch_model(config) else {
+        return false;
+    };
+    let selected = selected.unwrap_or_default();
+    if selected == app.model {
+        return false;
+    }
+    let key = app.provider_identity_for_persistence().to_owned();
+    if app.model.is_empty()
+        && codewhale_engine::provider_catalog_live::pin_missing_from_fresh_roster(
+            config, &key, &selected,
+        ) != Some(false)
+    {
+        return false;
+    }
+    if selected.is_empty() {
+        app.provider_models.remove(&key);
+        app.show_command_result(
+            format!("{} /model", app.tr(MessageId::ModelPickerTitle)),
+            StatusToastLevel::Warning,
+        );
+    } else {
+        app.provider_models.insert(key, selected.clone());
+    }
+    app.set_model_selection(selected);
+    app.model_list.startup_recommendation = Some(changed);
+    app.update_model_compaction_budget();
+    true
+}
+
 pub(super) async fn poll_model_list(
     app: &mut App,
     config: &Config,
     engine_handle: &EngineHandle,
 ) -> bool {
-    let finished = poll_model_list_refresh(app, config);
+    let changed = refresh_startup_recommendation(app, config);
+    let finished = poll_model_list_refresh(app, config) || changed;
     if finished && sync_active_session_after_catalog_refresh(app, config) {
         apply_model_and_compaction_update(
             engine_handle,
@@ -396,6 +466,142 @@ mod tests {
             assert_eq!(app.model, "session-only");
             assert_eq!(app.current_session_id.as_deref(), Some("open-thread"));
         }
+    }
+
+    #[test]
+    fn a_list_check_updates_an_open_preference_before_it_is_saved() {
+        use codewhale_config::catalog as cat;
+        use codewhale_engine::provider_catalog_live as live;
+        let _lock = crate::test_support::lock_test_env();
+        let _snapshot = codewhale_engine::provider_lake::lock_live_snapshot();
+        let root = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        live::reset_cache_for_test();
+        let (mut app, config) = open_picker(root.path());
+        let identity = config.active_provider_identity().unwrap();
+        app.view_stack
+            .handle_key(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::NONE));
+        assert!(screen(&app).contains("Recommended — "), "{}", screen(&app));
+        live::record_success(cat::ProviderCatalogDelta {
+            provider: identity.key.to_string(),
+            base_url_fingerprint: cat::base_url_fingerprint(&config.base_url_for_route(&identity)),
+            fetched_at: cat::now_unix(),
+            offerings: vec![cat::CatalogOffering {
+                provider: identity.key.to_string(),
+                wire_model_id: "deepseek-v9.1-flash".into(),
+                endpoint_key: "chat".into(),
+                ..Default::default()
+            }],
+        });
+        assert!(refresh_open_model_picker(&mut app, &config, None));
+        let events = app
+            .view_stack
+            .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        live::reset_cache_for_test();
+        assert!(
+            matches!(events.as_slice(), [ViewEvent::ModelPreferenceSelected {
+            choice: codewhale_engine::model_preference::ModelPreference::Recommended,
+            resolved,
+            ..
+        }] if resolved == "deepseek-v9.1-flash"),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_recommendation_is_named_at_startup_and_offers_another_choice() {
+        use codewhale_config::catalog as cat;
+        use codewhale_engine::provider_catalog_live as live;
+        let _lock = crate::test_support::lock_test_env();
+        let _snapshot = codewhale_engine::provider_lake::lock_live_snapshot();
+        let root = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        let body = "provider = 'deepseek'\n[providers.deepseek]\nmodel_policy = 'recommended'\n";
+        std::fs::write(codewhale_runtime::config::home_config_path().unwrap(), body).unwrap();
+        live::reset_cache_for_test();
+        let config = codewhale_runtime::config::parse_config_base(body).unwrap();
+        let identity = config.active_provider_identity().unwrap();
+        let old = codewhale_engine::model_preference::launch_model(&config);
+        let mut early = App::new(
+            crate::tui::test_support::test_tui_options(root.path()),
+            &config,
+        );
+        assert_eq!(early.model, old);
+        live::record_success(cat::ProviderCatalogDelta {
+            provider: "deepseek".into(),
+            base_url_fingerprint: cat::base_url_fingerprint(&config.base_url_for_route(&identity)),
+            fetched_at: cat::now_unix(),
+            offerings: vec![cat::CatalogOffering {
+                provider: "deepseek".into(),
+                wire_model_id: "deepseek-v9.1-pro".into(),
+                endpoint_key: "chat".into(),
+                ..Default::default()
+            }],
+        });
+        assert_eq!(
+            crate::launch_resume::interactive_launch_model(&config).unwrap(),
+            None
+        );
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(root.path()),
+            &config,
+        );
+        app.ui_locale = Locale::En;
+        let notice = app.setup_notice().map(|notice| notice.text.clone());
+        assert!(
+            notice
+                .as_deref()
+                .is_some_and(|text| text.contains(&old) && text.contains("no longer listed")),
+            "{notice:?}"
+        );
+        let send = |app: &mut App| {
+            prepare_user_dispatch(app, &config, QueuedMessage::new("hello".to_owned(), None))
+        };
+        for fresh in [&mut app, &mut early] {
+            let error = send(fresh).unwrap_err().to_string();
+            assert!(error.contains("/model"), "{error}");
+            assert!(fresh.model.is_empty());
+            assert!(!fresh.provider_models.contains_key("deepseek"));
+            assert!(fresh.api_messages.is_empty());
+        }
+        let mut options = crate::tui::test_support::test_tui_options(root.path());
+        options.resume_session_id = Some("prior".into());
+        options.model = old.clone();
+        let mut resumed = App::new(options, &config);
+        assert_eq!(send(&mut resumed).unwrap().app_model, old);
+        let pinned = codewhale_runtime::config::parse_config_base(&body.replace(
+            "model_policy = 'recommended'",
+            &format!("model_policy = 'pinned'\nmodel = '{old}'"),
+        ))
+        .unwrap();
+        assert_eq!(
+            crate::launch_resume::interactive_launch_model(&pinned).unwrap(),
+            Some(old.clone())
+        );
+        let mut picker = crate::tui::model_picker::ModelPickerView::new(&app, &config);
+        assert!(picker.offer_migration());
+        app.view_stack.push(picker);
+        let text = screen(&app);
+        app.set_model_selection("deepseek-v9.1-pro".into());
+        assert_eq!(send(&mut app).unwrap().app_model, "deepseek-v9.1-pro");
+        live::record_success(cat::ProviderCatalogDelta {
+            provider: "deepseek".into(),
+            base_url_fingerprint: cat::base_url_fingerprint(&config.base_url_for_route(&identity)),
+            fetched_at: cat::now_unix(),
+            offerings: vec![cat::CatalogOffering {
+                provider: "deepseek".into(),
+                wire_model_id: "deepseek-v9.1-flash".into(),
+                endpoint_key: "chat".into(),
+                ..Default::default()
+            }],
+        });
+        assert_eq!(send(&mut early).unwrap().app_model, "deepseek-v9.1-flash");
+        assert_eq!(send(&mut app).unwrap().app_model, "deepseek-v9.1-pro");
+        live::reset_cache_for_test();
+        for words in [old.as_str(), "no longer listed", "Choose another model"] {
+            assert!(text.contains(words), "{text}");
+        }
+        assert!(!text.contains("Use recommended"), "{text}");
     }
 
     #[tokio::test]

@@ -1565,10 +1565,10 @@ async fn configured_review_default_keeps_named_custom_route_and_exact_receipt() 
         .expect("custom A")
         .model = Some("model-a".to_string());
     config.default_text_model = Some("stale-root-deepseek-model".to_string());
-    let model = resolve_review_model(&config, None);
+    let model = resolve_review_model(&config, None).unwrap();
     assert_eq!(model, "model-a");
     assert_eq!(
-        resolve_review_model(&config, Some("explicit-review-model")),
+        resolve_review_model(&config, Some("explicit-review-model")).unwrap(),
         "explicit-review-model"
     );
 

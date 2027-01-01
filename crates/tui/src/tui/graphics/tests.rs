@@ -67,39 +67,60 @@ fn capability_matrix_respects_multiplexers_and_color_limits() {
 }
 
 #[test]
-fn every_public_maker_and_every_unapproved_provider_stays_on_letters() {
+fn pictures_use_the_reviewed_identity_and_fall_back_to_the_same_letters() {
     for show in [LogoShow::Pictures, LogoShow::Dots, LogoShow::Letters] {
         let _frame = Graphics::new(show).enter();
+        let approved = [
+            "codewhale",
+            "arcee",
+            "cerebras",
+            "deepseek",
+            "fireworks",
+            "github",
+            "groq",
+            "lmstudio",
+            "minimax",
+            "mistral",
+            "orcarouter",
+            "qwen",
+            "stepfun",
+            "together",
+            "xiaomi-mimo",
+            "zai",
+        ];
         for id in codewhale_config::ProviderKind::ALL
             .into_iter()
             .map(|p| p.as_str())
+            .chain(approved)
             .chain([
-                "deepseek",
-                "zai",
                 "openai",
                 "anthropic",
                 "xai",
-                "stepfun",
                 "google",
                 "moonshot",
-                "mistral",
-                "qwen",
-                "minimax",
                 "meta",
                 "tencent",
                 "xiaomi",
                 "meituan",
-                "arcee",
                 "openaiCodex",
                 "openrouter-custom",
                 "other",
                 "huggingface",
                 "openrouter",
+                "DeepSeek",
+                "deepseek-anthropic",
+                "custom/deepseek",
             ])
         {
             let letters = painted(Logo::new(id, id), 6, 3);
-            assert_eq!(painted(maker_logo(id, id), 6, 3), letters, "maker {id}");
+            let maker = painted(maker_logo(id, id, 6, 3), 6, 3);
             let provider = painted(provider_logo(id, id, 6, 3), 6, 3);
+            if approved.contains(&id) && show == LogoShow::Pictures {
+                assert!(maker.content.iter().all(is_placeholder), "maker {id}");
+                assert_eq!(maker, provider);
+                continue;
+            }
+            assert_eq!(maker, letters, "maker {id}");
             match (id, show) {
                 ("huggingface" | "openrouter", LogoShow::Pictures) => {
                     assert!(provider.content.iter().all(is_placeholder));
@@ -239,4 +260,47 @@ fn dock_shelf_quantizes_context_and_skips_inactive_rare_panels() {
     assert_eq!(draw(0.51, None), 0);
     assert_eq!(draw(0.80, Some(1)), 2);
     assert_eq!(draw(0.80, Some(1)), 0);
+}
+
+#[test]
+fn provider_and_maker_slots_share_only_identical_art_and_size() {
+    let session = Graphics::new(LogoShow::Pictures);
+    let mut bytes = Vec::new();
+    for mode in [PaletteMode::Light, PaletteMode::Dark] {
+        let _frame = session.frame(mode).enter();
+        let novita = painted(provider_logo("novita", "Novita", 2, 1), 2, 1);
+        assert_eq!(
+            novita.content.iter().all(is_placeholder),
+            mode == PaletteMode::Light
+        );
+        let provider = painted(provider_logo("deepseek", "DeepSeek", 2, 1), 2, 1);
+        let maker = painted(maker_logo("deepseek", "DeepSeek", 2, 1), 2, 1);
+        assert_eq!(maker, provider);
+        for (width, height) in [(6, 3), (8, 4)] {
+            let logo = provider_logo("deepseek", "DeepSeek", width, height);
+            let frame = painted(logo, width, height);
+            assert!(frame.content.iter().all(is_placeholder));
+        }
+        for id in ["custom", "deepseek-proxy"] {
+            let frame = painted(provider_logo(id, "DeepSeek", 2, 1), 2, 1);
+            assert!(!frame.content.iter().any(is_placeholder));
+        }
+        assert!(
+            !painted(maker_logo("deepseek", "DeepSeek", 1, 1), 1, 1)
+                .content
+                .iter()
+                .any(is_placeholder)
+        );
+    }
+    session.flush(&mut bytes).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&bytes).matches("a=T,U=1").count(),
+        7
+    );
+    bytes.clear();
+    session.clear(&mut bytes).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&bytes).matches("a=d,d=I").count(),
+        7
+    );
 }

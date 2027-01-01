@@ -677,6 +677,7 @@ impl ModelPickerView {
                 })
             };
         let show_custom_model_row = initial_external_agent_id.is_none()
+            && !initial_model.is_empty()
             && selected_model_idx.is_none()
             && !app.nothing_chosen();
         if show_custom_model_row {
@@ -4041,6 +4042,9 @@ impl ModelPickerView {
             return ViewAction::None;
         }
         if !self.selected_model_is_selectable() {
+            if self.purpose == ModelPickerPurpose::Session && self.highlighted_is_unlisted() {
+                return self.open_preference();
+            }
             return self.explain_unselectable_selection();
         }
         if self.resolved_context_override_change().is_err() {
@@ -5797,7 +5801,10 @@ mod tests {
             assert!(hints.contains(shown), "missing {shown}: {hints}");
         }
         assert_eq!(picker.hits.borrow().actions.len(), 4, "{hints}");
-        assert!(text.contains("Shift+D set startup default"), "{text}");
+        assert!(
+            text.contains("Shift+D Model for new conversations"),
+            "{text}"
+        );
         for chord in ["Shift+A", "Shift+F", "Shift+P", "Ctrl+S"] {
             assert!(!text.contains(chord), "{chord} belongs under ?: {text}");
         }

@@ -502,6 +502,12 @@ impl ProviderPickerView {
                     row.display_name.as_str(),
                     !self.toggle_row_selected && idx == self.selected_idx,
                 )
+                .logo(crate::tui::graphics::provider_logo(
+                    &row.provider_id,
+                    &row.display_name,
+                    2,
+                    1,
+                ))
                 .status(tone, row.list_row_hint(self.locale, self.view))
                 .hovered(self.hovered_list_idx == Some(idx)),
             );

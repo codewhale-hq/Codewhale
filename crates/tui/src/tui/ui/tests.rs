@@ -12393,7 +12393,7 @@ fn first_run_ollama_choice_survives_restart_from_canonical_config() {
         codewhale_config::descriptors::defaults::DEFAULT_OLLAMA_MODEL
     );
     let options = TuiOptions {
-        model: crate::launch_resume::interactive_launch_model(&restart_config)
+        model: crate::launch_resume::initial_model(&restart_config, false)
             .expect("a saved Ollama route can launch before the local catalog refresh"),
         ..create_test_options()
     };

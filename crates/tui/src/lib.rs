@@ -7399,7 +7399,7 @@ async fn run_review(config: &Config, args: ReviewArgs) -> Result<()> {
         })
         .transpose()?;
     let review_workspace = std::env::current_dir()?;
-    let model = resolve_review_model(config, args.model.as_deref());
+    let model = resolve_review_model(config, args.model.as_deref())?;
     anyhow::ensure!(
         args.money_cap_usd.is_none() || !model.trim().eq_ignore_ascii_case("auto"),
         "--money-cap-usd requires a fixed review model; Auto may dispatch a separately priced classifier"
@@ -8138,12 +8138,11 @@ fn non_empty_flag(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
-fn resolve_review_model(config: &Config, explicit_model: Option<&str>) -> String {
-    explicit_model
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| codewhale_engine::model_preference::launch_model(config))
+fn resolve_review_model(config: &Config, explicit_model: Option<&str>) -> Result<String> {
+    if let Some(model) = non_empty_flag(explicit_model) {
+        return Ok(model.to_string());
+    }
+    codewhale_engine::model_preference::try_launch_model(config).map_err(anyhow::Error::msg)
 }
 
 fn validate_review_receipt_args(args: &ReviewArgs) -> Result<()> {
@@ -10671,11 +10670,8 @@ async fn run_interactive_prepared(
     startup_trace::mark("interactive_config");
 
     launch_resume::refresh_model_catalogs(cli, config).await;
-    let model = if resume_session_id.is_some() || cli.continue_session {
-        codewhale_engine::model_preference::launch_model(config)
-    } else {
-        launch_resume::interactive_launch_model(config).map_err(anyhow::Error::msg)?
-    };
+    let model =
+        launch_resume::initial_model(config, resume_session_id.is_some() || cli.continue_session)?;
 
     // Boot janitors — snapshot prune (7-day default), spillover prune
     // (#422), and managed-session cleanup (v0.8.44) — are best-effort disk
