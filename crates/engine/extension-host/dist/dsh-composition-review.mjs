@@ -2961,8 +2961,8 @@ var init_entry = __esm({
         if (error instanceof ModuleNotFoundError) {
           const location = this.getLocation(["name"]);
           if (location) {
-            const [first, ...hints] = error.message.split("\n");
-            relocate(error, [`${first} (at name, ${formatLocation(location)})`, ...hints].join("\n"), this.getOuterStack());
+            const [first2, ...hints] = error.message.split("\n");
+            relocate(error, [`${first2} (at name, ${formatLocation(location)})`, ...hints].join("\n"), this.getOuterStack());
           }
         }
         this.ctx.logger.error(error);
@@ -7740,9 +7740,9 @@ function parseBlockScalarHeader({ offset: offset2, props }, strict, onError) {
 }
 function splitLines(source) {
   const split = source.split(/\n( *)/);
-  const first = split[0];
-  const m = first.match(/^( *)/);
-  const line0 = m?.[1] ? [m[1], first.slice(m[1].length)] : ["", first];
+  const first2 = split[0];
+  const m = first2.match(/^( *)/);
+  const line0 = m?.[1] ? [m[1], first2.slice(m[1].length)] : ["", first2];
   const lines = [line0];
   for (let i2 = 1; i2 < split.length; i2 += 2)
     lines.push([split[i2], split[i2 + 1]]);
@@ -13382,16 +13382,16 @@ var init_acorn = __esm({
       return this.finishNode(node, "ExportSpecifier");
     };
     pp$8.parseExportSpecifiers = function(exports$1) {
-      var nodes = [], first = true;
+      var nodes = [], first2 = true;
       this.expect(types$1.braceL);
       while (!this.eat(types$1.braceR)) {
-        if (!first) {
+        if (!first2) {
           this.expect(types$1.comma);
           if (this.afterTrailingComma(types$1.braceR)) {
             break;
           }
         } else {
-          first = false;
+          first2 = false;
         }
         nodes.push(this.parseExportSpecifier(exports$1));
       }
@@ -13440,7 +13440,7 @@ var init_acorn = __esm({
       return this.finishNode(node, "ImportNamespaceSpecifier");
     };
     pp$8.parseImportSpecifiers = function() {
-      var nodes = [], first = true;
+      var nodes = [], first2 = true;
       if (this.type === types$1.name) {
         nodes.push(this.parseImportDefaultSpecifier());
         if (!this.eat(types$1.comma)) {
@@ -13453,13 +13453,13 @@ var init_acorn = __esm({
       }
       this.expect(types$1.braceL);
       while (!this.eat(types$1.braceR)) {
-        if (!first) {
+        if (!first2) {
           this.expect(types$1.comma);
           if (this.afterTrailingComma(types$1.braceR)) {
             break;
           }
         } else {
-          first = false;
+          first2 = false;
         }
         nodes.push(this.parseImportSpecifier());
       }
@@ -13472,15 +13472,15 @@ var init_acorn = __esm({
       }
       this.expect(types$1.braceL);
       var attributeKeys = {};
-      var first = true;
+      var first2 = true;
       while (!this.eat(types$1.braceR)) {
-        if (!first) {
+        if (!first2) {
           this.expect(types$1.comma);
           if (this.afterTrailingComma(types$1.braceR)) {
             break;
           }
         } else {
-          first = false;
+          first2 = false;
         }
         var attr = this.parseImportAttribute();
         var keyName = attr.key.type === "Identifier" ? attr.key.name : attr.key.value;
@@ -13640,10 +13640,10 @@ var init_acorn = __esm({
       return this.parseIdent();
     };
     pp$7.parseBindingList = function(close, allowEmpty, allowTrailingComma, allowModifiers) {
-      var elts = [], first = true;
+      var elts = [], first2 = true;
       while (!this.eat(close)) {
-        if (first) {
-          first = false;
+        if (first2) {
+          first2 = false;
         } else {
           this.expect(types$1.comma);
         }
@@ -14447,12 +14447,12 @@ var init_acorn = __esm({
       if (this.options.ecmaVersion >= 6) {
         this.next();
         var innerStartPos = this.start, innerStartLoc = this.startLoc;
-        var exprList = [], first = true, lastIsComma = false;
+        var exprList = [], first2 = true, lastIsComma = false;
         var refDestructuringErrors = new DestructuringErrors(), oldYieldPos = this.yieldPos, oldAwaitPos = this.awaitPos, spreadStart;
         this.yieldPos = 0;
         this.awaitPos = 0;
         while (this.type !== types$1.parenR) {
-          first ? first = false : this.expect(types$1.comma);
+          first2 ? first2 = false : this.expect(types$1.comma);
           if (allowTrailingComma && this.afterTrailingComma(types$1.parenR, true)) {
             lastIsComma = true;
             break;
@@ -14595,17 +14595,17 @@ var init_acorn = __esm({
       return !prop.computed && prop.key.type === "Identifier" && prop.key.name === "async" && (this.type === types$1.name || this.type === types$1.num || this.type === types$1.string || this.type === types$1.bracketL || this.type.keyword || this.options.ecmaVersion >= 9 && this.type === types$1.star) && !lineBreak.test(this.input.slice(this.lastTokEnd, this.start));
     };
     pp$5.parseObj = function(isPattern, refDestructuringErrors) {
-      var node = this.startNode(), first = true, propHash = {};
+      var node = this.startNode(), first2 = true, propHash = {};
       node.properties = [];
       this.next();
       while (!this.eat(types$1.braceR)) {
-        if (!first) {
+        if (!first2) {
           this.expect(types$1.comma);
           if (this.options.ecmaVersion >= 5 && this.afterTrailingComma(types$1.braceR)) {
             break;
           }
         } else {
-          first = false;
+          first2 = false;
         }
         var prop = this.parseProperty(isPattern, refDestructuringErrors);
         if (!isPattern) {
@@ -14825,15 +14825,15 @@ var init_acorn = __esm({
       }
     };
     pp$5.parseExprList = function(close, allowTrailingComma, allowEmpty, refDestructuringErrors) {
-      var elts = [], first = true;
+      var elts = [], first2 = true;
       while (!this.eat(close)) {
-        if (!first) {
+        if (!first2) {
           this.expect(types$1.comma);
           if (allowTrailingComma && this.afterTrailingComma(close)) {
             break;
           }
         } else {
-          first = false;
+          first2 = false;
         }
         var elt = void 0;
         if (allowEmpty && this.type === types$1.comma) {
@@ -17159,7 +17159,7 @@ var init_acorn = __esm({
     };
     pp.readWord1 = function() {
       this.containsEsc = false;
-      var word = "", first = true, chunkStart = this.pos;
+      var word = "", first2 = true, chunkStart = this.pos;
       var astral = this.options.ecmaVersion >= 6;
       while (this.pos < this.input.length) {
         var ch = this.fullCharCodeAtPos();
@@ -17174,7 +17174,7 @@ var init_acorn = __esm({
           }
           ++this.pos;
           var esc = this.readCodePoint();
-          if (!(first ? isIdentifierStart : isIdentifierChar)(esc, astral)) {
+          if (!(first2 ? isIdentifierStart : isIdentifierChar)(esc, astral)) {
             this.invalidStringToken(escStart, "Invalid Unicode escape");
           }
           word += codePointToString(esc);
@@ -17182,7 +17182,7 @@ var init_acorn = __esm({
         } else {
           break;
         }
-        first = false;
+        first2 = false;
       }
       return word + this.input.slice(chunkStart, this.pos);
     };
@@ -17563,12 +17563,12 @@ var init_lib3 = __esm({
       /** Materialize only a requested range, never the cumulative source. */
       slice(start, end) {
         if (start >= end) return "";
-        const first = this.chunkAt(start);
+        const first2 = this.chunkAt(start);
         const last = this.chunkAt(end - 1);
-        const base = first === 0 ? 0 : this.#ends[first - 1];
-        if (first === last) return this.chunks[first].slice(start - base, end - base);
-        const parts = [this.chunks[first].slice(start - base)];
-        for (let i2 = first + 1; i2 < last; i2++) parts.push(this.chunks[i2]);
+        const base = first2 === 0 ? 0 : this.#ends[first2 - 1];
+        if (first2 === last) return this.chunks[first2].slice(start - base, end - base);
+        const parts = [this.chunks[first2].slice(start - base)];
+        for (let i2 = first2 + 1; i2 < last; i2++) parts.push(this.chunks[i2]);
         parts.push(this.chunks[last].slice(0, end - this.#ends[last - 1]));
         return parts.join("");
       }
@@ -18150,10 +18150,10 @@ async function compositionProblem(path2, harnessBase, resolves, io) {
     const full = error instanceof Error ? error.message : String(error);
     return `the composition's plugins cannot be checked: ${full.replace(/\n[\s\S]*$/, "")}`;
   }
-  const [first] = unresolvable;
-  if (first === void 0) return void 0;
+  const [first2] = unresolvable;
+  if (first2 === void 0) return void 0;
   if (unresolvable.length === 1) {
-    return `${first.label} names a plugin that cannot be resolved: ${first.name}`;
+    return `${first2.label} names a plugin that cannot be resolved: ${first2.name}`;
   }
   return `${String(unresolvable.length)} rows name plugins that cannot be resolved:
 ` + unresolvable.map((row) => `- ${row.label}: ${row.name}`).join("\n");
@@ -18697,6 +18697,51 @@ var init_session_prompt = __esm({
   }
 });
 
+// src/dsh/web-auth.ts
+function webAuthRule(auth, where) {
+  if (auth === void 0) return "required";
+  if (typeof auth === "function" || POLICIES.has(auth)) return auth;
+  throw new RpcError(ErrorCode.InvalidParams, `${where} auth must be 'required', 'anonymous', 'deny' or a function that returns one of them`);
+}
+function first(value) {
+  return Array.isArray(value) ? value[0] : value;
+}
+function isLoopbackHost(raw) {
+  const trimmed = raw?.trim().toLowerCase();
+  if (!trimmed) return true;
+  let host = trimmed;
+  if (host.startsWith("[")) {
+    const close = host.indexOf("]");
+    if (close < 0) return false;
+    host = host.slice(1, close);
+  } else {
+    const colon = host.indexOf(":");
+    if (colon >= 0) host = host.slice(0, colon);
+  }
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  const octets = match.slice(1).map(Number);
+  return octets[0] === 127 && octets.every((n) => n >= 0 && n <= 255);
+}
+function sourceRejection(headers) {
+  if (!headers) return null;
+  if (!isLoopbackHost(first(headers.host))) return { status: 403, message: "forbidden: host is not loopback" };
+  if (first(headers["sec-fetch-site"])?.toLowerCase() === "cross-site") {
+    return { status: 403, message: "forbidden: cross-site request rejected" };
+  }
+  return null;
+}
+var POLICIES;
+var init_web_auth = __esm({
+  "src/dsh/web-auth.ts"() {
+    "use strict";
+    init_protocol();
+    init_rpc();
+    POLICIES = /* @__PURE__ */ new Set(["anonymous", "required", "deny"]);
+  }
+});
+
 // src/dsh/webserver.ts
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute as isAbsolute3, resolve as resolve4 } from "node:path";
@@ -18747,43 +18792,21 @@ function addOwnerRoute(owner, route) {
     if (current2.length === 0) routesByOwner.delete(ownerToken);
   };
 }
-function isLoopbackHostHeader(raw) {
-  if (!raw) return true;
-  const trimmed = raw.trim().toLowerCase();
-  if (trimmed === "") return true;
-  let host = trimmed;
-  if (host.startsWith("[")) {
-    const close = host.indexOf("]");
-    if (close < 0) return false;
-    host = host.slice(1, close);
-  } else {
-    const colon = host.indexOf(":");
-    if (colon >= 0) host = host.slice(0, colon);
-  }
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!match) return false;
-  const octets = match.slice(1).map(Number);
-  return octets[0] === 127 && octets.every((n) => n >= 0 && n <= 255);
-}
-function checkRequestRejection(req) {
-  if (!req || !req.headers) return null;
-  const hostHeader = req.headers.host;
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
-  if (!isLoopbackHostHeader(host)) {
-    return { status: 403, message: "forbidden: host is not loopback" };
-  }
-  const fetchSiteHeader = req.headers["sec-fetch-site"];
-  const fetchSite = Array.isArray(fetchSiteHeader) ? fetchSiteHeader[0] : fetchSiteHeader;
-  if (typeof fetchSite === "string" && fetchSite.toLowerCase() === "cross-site") {
-    return { status: 403, message: "forbidden: cross-site request rejected" };
-  }
-  return null;
-}
 function teamStateRequest(owner) {
   const request = stateRequests.getStore();
   if (!request || owner !== request.owner || owner.state !== "active" || owner.disposing || request.signal.aborted) return void 0;
   return request;
+}
+function rpcChannelAuth(options) {
+  if (options === void 0) return "required";
+  if (options === null || typeof options !== "object" || Array.isArray(options)) {
+    throw new RpcError(ErrorCode.InvalidParams, "connection.rpc.handle options must be an object");
+  }
+  const unsupported = Reflect.ownKeys(options).find((key) => key !== "auth");
+  if (unsupported !== void 0) {
+    throw new RpcError(ErrorCode.NotAvailable, `connection.rpc.handle does not support the option ${String(unsupported)}`);
+  }
+  return webAuthRule(options.auth, "connection.rpc.handle");
 }
 function extractSessionId(session2) {
   if (typeof session2 === "string" && session2.trim() !== "") return session2.trim();
@@ -18805,6 +18828,7 @@ var init_webserver = __esm({
     init_lib2();
     init_protocol();
     init_rpc();
+    init_web_auth();
     MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
     MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
     MAX_ROUTES_PER_OWNER = 256;
@@ -18834,8 +18858,9 @@ var init_webserver = __esm({
             const kind = route.kind === "prefix" ? "prefix" : "exact";
             const path2 = normalizePath(route.path);
             const methods = normalizeMethods(route.method, route.methods);
+            const auth = webAuthRule(route.auth, "webServer.register");
             return this.ctx.effect(
-              () => addOwnerRoute(owner, { kind, path: path2, methods, mode: "node", nodeHandler: route.handler }),
+              () => addOwnerRoute(owner, { kind, path: path2, methods, mode: "node", auth, nodeHandler: route.handler }),
               `webServer.register(${kind}:${path2})`
             );
           }
@@ -18869,7 +18894,8 @@ var init_webserver = __esm({
             }
             return this.register({ kind: "prefix", path: pathOrHandler, handler: maybeHandler });
           }
-          registerUpgrade(_spec) {
+          registerUpgrade(spec) {
+            webAuthRule(spec?.auth, "webServer.registerUpgrade");
             return () => {
             };
           }
@@ -18893,7 +18919,7 @@ var init_webserver = __esm({
             super(ctx, "connection");
           }
           requestRejection(req) {
-            const refusal = checkRequestRejection(req);
+            const refusal = sourceRejection(req?.headers);
             return host.ownerOf(this.ctx)?.bundledFirstParty ? refusal?.status : refusal;
           }
           get fetch() {
@@ -18907,8 +18933,12 @@ var init_webserver = __esm({
                 }
                 const path2 = normalizePath(route.path);
                 const methods = normalizeMethods(void 0, route.methods);
+                const auth = webAuthRule(route.auth, "connection.fetch.register");
+                if (route.requestBody !== void 0 && route.requestBody !== "buffered") {
+                  throw route.requestBody === "streaming" ? new RpcError(ErrorCode.NotAvailable, `connection.fetch.register cannot stream request bodies; use requestBody 'buffered' (at most ${MAX_REQUEST_BODY_BYTES} bytes)`) : new RpcError(ErrorCode.InvalidParams, "connection.fetch.register requestBody must be 'buffered'");
+                }
                 return ctx.effect(
-                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods, mode: "fetch", fetchHandler: route.fetch }),
+                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods, mode: "fetch", auth, fetchHandler: route.fetch }),
                   `connection.fetch.register(${path2})`
                 );
               }
@@ -18917,15 +18947,16 @@ var init_webserver = __esm({
           get rpc() {
             const ctx = this.ctx;
             return {
-              handle: (channel, handler, _options) => {
+              handle: (channel, handler, options) => {
                 const owner = host.ownerOf(ctx);
                 if (!owner) throw new Error("connection.rpc.handle called outside a plugin owner");
                 if (typeof handler !== "function") {
                   throw new RpcError(ErrorCode.InvalidParams, "connection.rpc.handle requires a handler function");
                 }
                 const path2 = normalizePath(channel);
+                const auth = rpcChannelAuth(options);
                 return ctx.effect(
-                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods: /* @__PURE__ */ new Set(["POST"]), mode: "rpc", rpcHandler: handler }),
+                  () => addOwnerRoute(owner, { kind: "prefix", path: path2, methods: /* @__PURE__ */ new Set(["POST"]), mode: "rpc", auth, rpcHandler: handler }),
                   `connection.rpc.handle(${path2})`
                 );
               }
@@ -24903,10 +24934,10 @@ var require_range = __commonJS({
           throw new TypeError(`Invalid SemVer Range: ${this.raw}`);
         }
         if (this.set.length > 1) {
-          const first = this.set[0];
+          const first2 = this.set[0];
           this.set = this.set.filter((c) => !isNullSet(c[0]));
           if (this.set.length === 0) {
-            this.set = [first];
+            this.set = [first2];
           } else if (this.set.length > 1) {
             for (const c of this.set) {
               if (c.length === 1 && isAny(c[0])) {
