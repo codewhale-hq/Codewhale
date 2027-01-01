@@ -217,6 +217,7 @@ mod tests {
         let _lock = crate::test_support::lock_test_env();
         let (_temp, _home, workspace, mut app, config) = workspace_app();
         let path = selected_fleet_path(&workspace, "Workers");
+        app.ui_locale = codewhale_localization::Locale::Ja;
         apply(
             &mut app,
             &config,
@@ -230,6 +231,44 @@ mod tests {
         let member = fleet.member("reviewer").expect("saved role");
         assert_eq!(member.provider.as_deref(), Some("openrouter"));
         assert_eq!(member.model.as_deref(), Some("qwen/qwen3.7-plus"));
+        let receipt = tr(app.ui_locale, MessageId::FleetModelAddedAs)
+            .replace("{roles}", "reviewer")
+            .replace("{route}", "openrouter/qwen/qwen3.7-plus")
+            .replace("{fleet}", "Workers");
+        assert_eq!(app.status_toasts.back().unwrap().text, receipt);
+        apply(
+            &mut app,
+            &config,
+            "openrouter",
+            "qwen/qwen3.7-plus",
+            "reviewer",
+            "worker-1",
+        )
+        .await;
+        let receipt = tr(app.ui_locale, MessageId::FleetModelUnchanged)
+            .replace(
+                "{reason}",
+                &tr(app.ui_locale, MessageId::FleetModelReasonAlreadyPresent),
+            )
+            .replace("{route}", "openrouter/qwen/qwen3.7-plus")
+            .replace("{fleet}", "Workers");
+        assert_eq!(app.status_toasts.back().unwrap().text, receipt);
+        apply(
+            &mut app,
+            &config,
+            "missing-provider",
+            "missing-model",
+            "reviewer",
+            "worker-1",
+        )
+        .await;
+        assert!(
+            app.status_toasts
+                .back()
+                .unwrap()
+                .text
+                .starts_with("worker-1 · ")
+        );
         assert!(app.fleet_roster_stale);
     }
 

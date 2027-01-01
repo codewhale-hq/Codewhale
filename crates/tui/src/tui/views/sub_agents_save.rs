@@ -130,12 +130,22 @@ mod tests {
     fn workers_view_renders_save_hint_in_narrow_terminal() {
         let agent = worker("task.model", None);
         let mut view = SubAgentsView::new(vec![agent]);
-        for (width, height) in [(80, 24), (60, 16)] {
-            let area = Rect::new(0, 0, width, height);
-            let mut buffer = Buffer::empty(area);
-            view.render(area, &mut buffer);
-            let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
-            assert!(text.contains("save in role"), "{width}x{height}");
+        use codewhale_localization::{Locale, MessageId, tr};
+
+        let compact = |s: &str| s.split_whitespace().collect::<String>();
+        for &locale in Locale::shipped_complete() {
+            view.locale = locale;
+            let label = tr(locale, MessageId::SubagentsActionSaveInRole);
+            for (width, height) in [(80, 24), (60, 16), (40, 12)] {
+                let area = Rect::new(0, 0, width, height);
+                let mut buffer = Buffer::empty(area);
+                view.render(area, &mut buffer);
+                let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+                assert!(
+                    compact(&text).contains(&compact(&label)),
+                    "{locale:?} {width}x{height}: {text}"
+                );
+            }
         }
         let key = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
         assert!(matches!(
