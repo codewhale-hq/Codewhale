@@ -205,8 +205,15 @@ fn text(output: &Output) -> String {
 }
 
 fn expected_remains(file: &str) -> bool {
-    const FILES: &[&str] = &[];
-    const TREES: &[&str] = &[];
+    const FILES: &[&str] = &[
+        "home/.codewhale/settings.toml.lock",
+        "home/.codewhale/skills/.system-install.lock",
+    ];
+    const TREES: &[&str] = &[
+        "home/.codewhale/builtin-plugins/snapshots/",
+        "home/.codewhale/extension-host/",
+        "home/.codewhale/skills/.system/",
+    ];
     FILES.contains(&file) || TREES.iter().any(|tree| file.starts_with(tree))
 }
 
@@ -243,7 +250,12 @@ async fn ephemeral_exec_leaves_only_the_listed_files_after_an_image_and_a_workfl
     let unexpected: Vec<&String> = left.iter().filter(|file| !expected_remains(file)).collect();
     assert!(unexpected.is_empty(), "left behind: {unexpected:#?}");
     for file in &left {
-        let bytes = std::fs::read(ephemeral.root.path().join(file)).unwrap_or_default();
+        let bytes = std::fs::read(ephemeral.root.path().join(file)).expect("read leftover");
+        let baseline = std::fs::read(saved.root.path().join(file)).expect("matching startup file");
+        assert!(
+            bytes == baseline,
+            "{file} changed between saved and temporary runs"
+        );
         for secret in [PROMPT, WORKFLOW_RESULT, ANSWER] {
             assert!(
                 !bytes

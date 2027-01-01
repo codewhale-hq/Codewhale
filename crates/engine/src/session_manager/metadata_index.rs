@@ -163,6 +163,10 @@ impl MetadataIndex {
     }
 
     fn try_open(sessions_dir: &Path) -> Result<Self, OpenError> {
+        #[cfg(unix)]
+        let sessions_dir = fs::canonicalize(sessions_dir)?;
+        #[cfg(unix)]
+        let sessions_dir = sessions_dir.as_path();
         let dir = sessions_dir.join(INDEX_DIR);
         private_dir(&dir)?;
         let metadata = fs::symlink_metadata(&dir)?;
@@ -388,6 +392,11 @@ pub(super) fn forget_session(sessions_dir: &Path, id: &str) {
 
 pub(super) fn discard(sessions_dir: &Path) -> bool {
     let dir = sessions_dir.join(INDEX_DIR);
+    if !fs::symlink_metadata(&dir).is_ok_and(|metadata| {
+        metadata.is_dir() && !codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata)
+    }) {
+        return false;
+    }
     let Ok(lease) = open_private_lock_file(&dir.join(INDEX_LEASE)) else {
         return false;
     };

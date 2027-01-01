@@ -865,3 +865,23 @@ fn a_kill_at_any_step_loses_nothing() {
         assert_eq!(flat_hashes(&dir), original, "restored after {step}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn index_supports_an_aliased_parent_but_never_follows_a_linked_index() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let parent = tmp.path().join("actual");
+    let alias = tmp.path().join("alias");
+    let sessions = alias.join("sessions");
+    std::fs::create_dir_all(parent.join("sessions")).unwrap();
+    symlink(&parent, &alias).unwrap();
+    drop(MetadataIndex::open(&sessions).expect("index under an aliased parent"));
+    let other = tmp.path().join("other");
+    let index = sessions.join(INDEX_DIR);
+    fs::rename(&index, &other).unwrap();
+    symlink(&other, &index).unwrap();
+    assert!(MetadataIndex::open(&sessions).is_none());
+    assert!(!super::metadata_index::discard(&sessions));
+    assert!(other.join("metadata-v1.sqlite3").is_file());
+}

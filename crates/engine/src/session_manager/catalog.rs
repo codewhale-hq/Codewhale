@@ -299,16 +299,27 @@ impl SessionManager {
         Ok(catalog)
     }
 
-    fn late_usage_names(&self, extension: &str) -> Option<HashSet<String>> {
+    fn late_usage_names(&self, extensions: &[&str]) -> Option<HashSet<String>> {
         let mut names = HashSet::new();
-        let entries = match fs::read_dir(self.sessions_dir.join(LATE_USAGE_DIR)) {
+        let dir = self.sessions_dir.join(LATE_USAGE_DIR);
+        match fs::symlink_metadata(&dir) {
+            Ok(metadata)
+                if metadata.is_dir()
+                    && !codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(names),
+            _ => return None,
+        }
+        let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(names),
             Err(_) => return None,
         };
         for entry in entries {
             let path = entry.ok()?.path();
-            if path.extension().is_some_and(|found| found == extension)
+            if path
+                .extension()
+                .and_then(|suffix| suffix.to_str())
+                .is_some_and(|found| extensions.contains(&found))
                 && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
             {
                 names.insert(stem.to_owned());
@@ -318,7 +329,7 @@ impl SessionManager {
     }
 
     fn deleted_session_ids(&self) -> Option<HashSet<String>> {
-        self.late_usage_names("deleted")
+        self.late_usage_names(&["deleted"])
     }
 
     fn is_deleted_session(&self, deleted: &Option<HashSet<String>>, id: &str) -> bool {
@@ -341,7 +352,7 @@ impl SessionManager {
         &self,
         sessions: impl IntoIterator<Item = &'a mut SessionMetadata>,
     ) {
-        let ledgers = self.late_usage_names("json");
+        let ledgers = self.late_usage_names(&["json", "deleted"]);
         for metadata in sessions {
             if ledgers
                 .as_ref()
