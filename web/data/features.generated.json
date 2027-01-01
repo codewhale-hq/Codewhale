@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "2b4f7caa28b102a66bf826c3422c2aa16007ce12078e16e3b5c4eb8b4696b73f"
+    "sha256": "13cc6302481a4ee19d9d9d92fb464acc8b2750e106166ff1b90ff2f5264b2930"
   },
   "features": [
     {
@@ -1187,7 +1187,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn.",
+      "summary": "All 15 locales show Fleet mail status, warn before restoring a turn and explain when a local dictation pack needs repair.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
