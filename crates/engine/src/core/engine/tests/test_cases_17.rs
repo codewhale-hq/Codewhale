@@ -442,6 +442,31 @@ async fn run_turn_with_stream_open_failures(
     crate::tool_inspection::TurnStopDiagnostics,
     Vec<Event>,
 ) {
+    run_turn_with_stream_open_config(
+        failures,
+        max_resumes,
+        open_retries,
+        server_error_retries,
+        open_failure,
+        &Config::default(),
+    )
+    .await
+}
+
+async fn run_turn_with_stream_open_config(
+    failures: usize,
+    max_resumes: Option<u32>,
+    open_retries: Option<u32>,
+    server_error_retries: Option<u32>,
+    open_failure: StreamOpenFailure,
+    api: &Config,
+) -> (
+    std::sync::Arc<FlakyNetworkDropModelClient>,
+    TurnOutcomeStatus,
+    Option<String>,
+    crate::tool_inspection::TurnStopDiagnostics,
+    Vec<Event>,
+) {
     let workspace = tempdir().expect("tempdir");
     let model = std::sync::Arc::new(FlakyNetworkDropModelClient {
         calls: std::sync::atomic::AtomicUsize::new(0),
@@ -464,8 +489,7 @@ async fn run_turn_with_stream_open_failures(
         ),
         ..deterministic_engine_config(workspace.path())
     };
-    let (mut engine, handle) =
-        Engine::new_with_model_client(engine_config, &Config::default(), client);
+    let (mut engine, handle) = Engine::new_with_model_client(engine_config, api, client);
     let registry = crate::tools::ToolRegistry::new(crate::tools::ToolContext::new(
         workspace.path().to_path_buf(),
     ));
@@ -743,6 +767,33 @@ async fn stream_open_server_error_waits_as_long_as_the_provider_asks() {
         )),
         "{events:?}"
     );
+}
+
+#[tokio::test]
+async fn stream_open_server_error_refuses_more_than_one_hour_even_with_a_longer_budget() {
+    let mut api = Config::default();
+    api.retry = Some(
+        serde_json::from_value(serde_json::json!({
+            "rate_limit": { "recovery_budget_secs": 7200 }
+        }))
+        .unwrap(),
+    );
+    let (model, status, _, terminal, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        run_turn_with_stream_open_config(
+            1,
+            None,
+            None,
+            Some(1),
+            StreamOpenFailure::ServerErrorAskingToWait(3700),
+            &api,
+        ),
+    )
+    .await
+    .expect("an over-cap provider minimum must fail immediately");
+    assert_eq!(status, TurnOutcomeStatus::Failed);
+    assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(terminal.stream_resumes, 0);
 }
 
 #[tokio::test]

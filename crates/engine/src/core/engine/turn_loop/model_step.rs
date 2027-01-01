@@ -1614,6 +1614,47 @@ mod tests {
     use tokio::time::Instant;
 
     #[tokio::test(start_paused = true)]
+    async fn child_api_budget_skips_a_long_admitted_wait() {
+        let limit = Duration::from_secs(30);
+        let response = open_with_child_budget(
+            limit,
+            rate_limit::with_recovery_clock(async {
+                rate_limit::new_attempt();
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                rate_limit::wait(Duration::from_secs(45)).await;
+                rate_limit::new_attempt();
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok("recovered")
+            }),
+        )
+        .await;
+        assert_eq!(response.unwrap(), "recovered");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn child_api_budget_does_not_restart_on_a_new_attempt() {
+        let limit = Duration::from_secs(30);
+        let started = Instant::now();
+        let error = open_with_child_budget(
+            limit,
+            rate_limit::with_recovery_clock(async {
+                rate_limit::new_attempt();
+                tokio::time::sleep(Duration::from_secs(18)).await;
+                rate_limit::wait(Duration::from_secs(45)).await;
+                rate_limit::new_attempt();
+                tokio::time::sleep(Duration::from_secs(18)).await;
+                Ok(())
+            }),
+        )
+        .await
+        .expect_err("36s of active work must exceed one 30s child budget");
+        assert!(
+            matches!(error.downcast_ref::<LlmError>(), Some(LlmError::Timeout(actual)) if *actual == limit)
+        );
+        assert!((Duration::from_secs(75)..Duration::from_secs(76)).contains(&started.elapsed()));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn child_retry_outlasts_the_first_response_bound_then_restores_it() {
         let heartbeat = TurnHeartbeat::new();
         let turn = CancellationToken::new();
