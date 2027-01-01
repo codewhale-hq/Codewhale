@@ -1575,6 +1575,7 @@ mod tests {
         assert!(body.contains("second match") && body.contains("2/2"));
         press(&mut v, KeyCode::Char('N'));
         press(&mut v, KeyCode::Char('n'));
+        assert!(buffer_text(&find_frame(&v, 40, 12)).contains("2/2"));
         v.snapshots.truncate(1);
         mark_snapshots_changed(&v);
         assert!(buffer_text(&find_frame(&v, 40, 12)).contains("1/1"));
@@ -1627,6 +1628,159 @@ mod tests {
         let hit = size_of::<Hit>();
         eprintln!(
             "Find on {rows} rows: new query {initial:?}, unchanged mean {unchanged:?}, revised suffix {suffix:?}, cached line {original} -> {current} B plus {joins} B flattened, {hit} B/hit"
+        );
+    }
+
+    #[test]
+    fn live_prompt_projection_preserves_rendered_rows_and_exact_line_breaks() {
+        let mut v = LiveTranscriptOverlay::new();
+        for text in [
+            "",
+            "\n",
+            " a  b\tc\n",
+            "試験 ★ https://example.test/url",
+            "first\n**plain** and $x$\n",
+            "123456789\nend",
+        ] {
+            for width in [3, 12, 34, 111] {
+                for newest_user_turn in [false, true] {
+                    let options = TranscriptRenderOptions {
+                        newest_user_turn,
+                        ..Default::default()
+                    };
+                    for cell in [
+                        user(text),
+                        HistoryCell::Answer {
+                            content: text.into(),
+                        },
+                    ] {
+                        let live = cell.live_transcript_lines(width, options);
+                        let plain = cell.lines_with_copy_metadata(width, options);
+                        assert!(
+                            live.iter()
+                                .map(|r| &r.line)
+                                .eq(plain.iter().map(|r| &r.line)),
+                            "text={text:?} width={width} newest={newest_user_turn}"
+                        );
+                    }
+                }
+            }
+        }
+        let mut cells = vec![
+            user(&format!("{}\n海", "x".repeat(31))),
+            user(&format!("{}海", "x".repeat(30))),
+        ];
+        cells.push(user("app \nlevel"));
+        install_snapshots(&mut v, cells);
+        type_query(&mut v, "x海");
+        find_frame(&v, 40, 12);
+        {
+            let find = v.find.as_ref().unwrap().borrow();
+            assert_eq!(find.hits.len(), 1);
+            assert!(find.hits[0].last > find.hits[0].first);
+        }
+        press(&mut v, KeyCode::Enter);
+        type_query(&mut v, "app level");
+        assert!(buffer_text(&find_frame(&v, 40, 12)).contains("0/0"));
+    }
+
+    #[test]
+    fn find_empty_backspace_paste_cap_and_quit_follow_the_current_mode() {
+        let mut v = LiveTranscriptOverlay::new();
+        install_snapshots(&mut v, vec![user("private query"); 50]);
+        prime_layout(&mut v, 16);
+        let original = v.scroll_offset();
+        type_query(&mut v, "");
+        v.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        let paused = v.scroll_offset();
+        assert!(paused < original);
+        press(&mut v, KeyCode::Backspace);
+        prime_layout(&mut v, 16);
+        assert_eq!(v.scroll_offset(), paused);
+        assert!(v.handle_paste(&format!("{}e\u{301}", "a".repeat(254))));
+        assert_eq!(v.find.as_ref().unwrap().borrow().query.len(), 254);
+        press(&mut v, KeyCode::Esc);
+        type_query(&mut v, "q");
+        assert_eq!(v.find.as_ref().unwrap().borrow().query, "q");
+        press(&mut v, KeyCode::Enter);
+        assert!(matches!(
+            press(&mut v, KeyCode::Char('q')),
+            ViewAction::Close
+        ));
+    }
+
+    #[test]
+    fn find_highlight_offsets_use_only_columns_actually_removed() {
+        let flat = FlattenedTranscript {
+            lines: vec![Line::from("海abc"), Line::from("a".repeat(10000))],
+            joins: vec![
+                (1, CopyLineSeparator::Newline),
+                (0, CopyLineSeparator::Newline),
+            ],
+            line_links: vec![vec![], vec![]],
+            highlighted_range: None,
+        };
+        let mut find = TranscriptFind::start(0, false);
+        find.edit(KeyCode::Char('a'));
+        find.scan(&flat);
+        assert_eq!(find.hits.len(), 10001);
+        assert_eq!((find.hits[0].left, find.hits[0].right), (2, 3));
+        assert!(
+            find.hits[1..]
+                .iter()
+                .enumerate()
+                .all(|(i, h)| usize::from(h.left) == i && usize::from(h.right) == i + 1)
+        );
+    }
+
+    #[test]
+    fn find_reuses_a_growing_wrapped_reply_without_skipping_boundary_hits() {
+        use std::time::Instant;
+        let mut v = LiveTranscriptOverlay::new();
+        let mut reply = "reef ".repeat(4000);
+        install_snapshots(&mut v, vec![assistant(&reply, true)]);
+        let area = Rect::new(0, 0, 40, 12);
+        let mut buf = Buffer::empty(area);
+        v.render(area, &mut buf);
+        let rows = v.last_total_lines.get();
+        assert!(rows > 500);
+        type_query(&mut v, "reef reef");
+        let start = Instant::now();
+        v.render(area, &mut buf);
+        let cold = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..20 {
+            v.render(area, &mut buf);
+        }
+        let warm = start.elapsed() / 20;
+        assert_eq!(v.find.as_ref().unwrap().borrow().rows_examined, rows);
+        let mut changed = Vec::new();
+        for _ in 0..8 {
+            let previous = v.find.as_ref().unwrap().borrow().rows_examined;
+            reply.push_str("reef reef reef ");
+            v.snapshots[0].cell = assistant(&reply, true);
+            v.snapshots[0].revision += 1;
+            mark_snapshots_changed(&v);
+            v.render(area, &mut buf);
+            let state = v.find.as_ref().unwrap().borrow();
+            let examined = state.rows_examined - previous;
+            changed.push(examined);
+            let mut fresh = TranscriptFind::start(0, false);
+            for ch in state.query.chars() {
+                fresh.edit(KeyCode::Char(ch));
+            }
+            fresh.scan(&v.flat_cache.borrow().as_ref().unwrap().flat);
+            assert!(fresh.hits.len() > 1900);
+            assert_eq!(state.hits.len(), fresh.hits.len());
+            assert!(state.hits.iter().zip(fresh.hits.iter()).all(|(a, b)| (
+                a.first, a.last, a.left, a.right
+            ) == (
+                b.first, b.last, b.left, b.right
+            )));
+            assert!(examined < 10, "revisited {examined} of {rows} rows");
+        }
+        eprintln!(
+            "Find on one active {rows}-line reply: cold {cold:?}, repeated mean {warm:?}, rows examined per append {changed:?}"
         );
     }
 
