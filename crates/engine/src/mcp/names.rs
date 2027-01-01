@@ -135,11 +135,28 @@ pub fn computer_use_operation(name: &str) -> Option<&str> {
 
 const COMPUTER_USE_WIRE: &str = "computer_use-";
 
+const ACCOUNT_PREFIX: &str = "mcp_plugin-25-codewhale-account-plugins-codewhale-plugins_";
+const ACCOUNT_WIRE: &str = "acct-mcp-";
+
 pub(crate) fn provider_alias(name: &str) -> Option<String> {
+    if let Some(op) = name
+        .strip_prefix(ACCOUNT_PREFIX)
+        .filter(|op| !op.is_empty())
+    {
+        return Some(format!(
+            "{ACCOUNT_WIRE}{}",
+            crate::client::wire::encode_delimited_tool_name(op)
+        ));
+    }
     computer_use_operation(name).map(|op| format!("{COMPUTER_USE_WIRE}{op}"))
 }
 
 pub(crate) fn resolve_provider_alias(name: &str) -> Option<String> {
+    if let Some(wire) = name.strip_prefix(ACCOUNT_WIRE) {
+        let op = crate::client::wire::decode_delimited_tool_name(wire);
+        return (!op.is_empty() && crate::client::wire::encode_delimited_tool_name(&op) == wire)
+            .then(|| format!("{ACCOUNT_PREFIX}{op}"));
+    }
     name.strip_prefix(COMPUTER_USE_WIRE)
         .filter(valid_operation)
         .map(|op| format!("{}{op}", computer_use_prefix()))
@@ -165,6 +182,9 @@ pub(crate) fn exact_mcp_query(surface: SearchNames, query: &str, regex: bool) ->
     } else {
         term.to_owned()
     };
+    if surface == SearchNames::Provider && name.starts_with(ACCOUNT_WIRE) {
+        return resolve_provider_alias(&name);
+    }
     // At least one byte on each side of a possible separator. A server
     // prefix on its own is a keyword search. Names can begin with '_'.
     let (_, operation) = name.strip_prefix("mcp_")?.get(1..)?.split_once('_')?;

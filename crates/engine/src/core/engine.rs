@@ -7439,6 +7439,12 @@ impl Engine {
         // which is not necessarily the installed one under auto routing.
         let capability = route.capability_profile();
         let mut always_load = self.effective_tools_always_load();
+        always_load.extend(
+            dynamic_tools
+                .iter()
+                .filter(|spec| !spec.defer_loading)
+                .map(|spec| spec.name.clone()),
+        );
         if let Some(allowed) = allowed_tools.as_deref() {
             tool_catalog::extend_always_load_from_exact_rules(&mut always_load, allowed);
         }

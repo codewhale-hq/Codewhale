@@ -323,7 +323,7 @@ pub fn to_api_tool_name(name: &str) -> String {
     crate::mcp::names::provider_alias(name).unwrap_or_else(|| encode_delimited_tool_name(name))
 }
 
-fn encode_delimited_tool_name(name: &str) -> String {
+pub(crate) fn encode_delimited_tool_name(name: &str) -> String {
     let mut out = String::new();
     for ch in name.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -339,7 +339,7 @@ fn encode_delimited_tool_name(name: &str) -> String {
     out
 }
 
-fn decode_delimited_tool_name(name: &str) -> String {
+pub(crate) fn decode_delimited_tool_name(name: &str) -> String {
     let mut out = String::new();
     let mut iter = name.chars().peekable();
     while let Some(ch) = iter.next() {
@@ -886,6 +886,24 @@ mod tests {
             assert_eq!(from_api_tool_name(&old), name);
             assert_ne!(to_api_tool_name(&readable), readable);
             assert_eq!(from_api_tool_name(&to_api_tool_name(&readable)), readable);
+        }
+    }
+
+    #[test]
+    fn account_connector_names_fit_every_route_and_come_back_exact() {
+        let account = "mcp_plugin-25-codewhale-account-plugins-codewhale-plugins_";
+        for (operation, wire) in [
+            ("linear__create_issue", "acct-mcp-linear__create_issue"),
+            ("walk-open__whoami", "acct-mcp-walk--open__whoami"),
+            ("files.v2__read", "acct-mcp-files-x00002E-v2__read"),
+        ] {
+            let name = format!("{account}{operation}");
+            assert_eq!(to_api_tool_name(&name), wire);
+            assert_eq!(from_api_tool_name(wire), name);
+            assert!(!tool_name_exceeds_limit(&name, TOOL_NAME_LIMIT_64));
+        }
+        for own in ["acct-mcp-linear__create_issue", "acct-mcp-", account] {
+            assert_eq!(from_api_tool_name(&to_api_tool_name(own)), own);
         }
     }
 
