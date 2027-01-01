@@ -2822,9 +2822,16 @@ async fn run_async_main_dispatch(
         )?));
     }
 
-    // Handle subcommands first
-    if let Some(command) = command {
-        return match command {
+    // In debug builds the poll frame for all CLI subcommands together can
+    // exceed 13 MiB. Keep it off every terminal frame, including resume
+    // and fork. Pinning a future alone does not shrink its poll stack.
+    async fn run_subcommand(
+        cli: Cli,
+        command: Commands,
+        plugin_discovery: Arc<codewhale_plugins::PluginDiscoveryContext>,
+        plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
+    ) -> Result<()> {
+        match command {
             Commands::Doctor(args) => {
                 if let Some(stamp) = &args.restore {
                     return crate::doctor::run_restore(stamp);
@@ -3245,6 +3252,14 @@ async fn run_async_main_dispatch(
                     unreachable!("server mode count checked above")
                 }
             }
+            Commands::Resume { .. } | Commands::Fork { .. } => {
+                unreachable!("interactive commands are routed before CLI dispatch")
+            }
+        }
+    }
+
+    if let Some(command) = command {
+        return match command {
             Commands::Resume { session_id, last } => {
                 tui::ui::require_interactive_terminal(
                     io::stdin().is_terminal(),
@@ -3295,6 +3310,15 @@ async fn run_async_main_dispatch(
                     None,
                     pending_telemetry_notice.take(),
                     std::sync::Arc::clone(&plugin_registry),
+                ))
+                .await
+            }
+            command => {
+                Box::pin(run_subcommand(
+                    cli,
+                    command,
+                    plugin_discovery,
+                    plugin_registry,
                 ))
                 .await
             }
