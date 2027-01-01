@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "c4f01931e7c8d2fbd481c7e865e4899ea9bf64e9c4b1f153171cbee4337429d6"
+    "sha256": "0c6f08573af784871bf63d4ca9ed0e92d0bb4981e25fa44ae753c7638d080524"
   },
   "features": [
     {
@@ -1109,7 +1109,7 @@
     {
       "id": "hidden-noninteractive-sessions",
       "name": "Scripted sessions stay out of default lists",
-      "summary": "exec and stream-json sessions stay hidden from default session lists until resumed; title search matches Unicode case.",
+      "summary": "Default lists hide exec and stream-json sessions until resumed. Title search ignores case, including Unicode.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

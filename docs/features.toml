@@ -837,7 +837,7 @@ owner = "crates/app-server/src/exec_agent.rs"
 [[feature]]
 id = "hidden-noninteractive-sessions"
 name = "Scripted sessions stay out of default lists"
-summary = "exec and stream-json sessions stay hidden from default session lists until resumed; title search matches Unicode case."
+summary = "Default lists hide exec and stream-json sessions until resumed. Title search ignores case, including Unicode."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.10.6"
