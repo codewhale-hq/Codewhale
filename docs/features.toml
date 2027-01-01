@@ -1416,7 +1416,7 @@ owner = "crates/app-server/src/remote_control/computer.rs"
 [[feature]]
 id = "cloud-session-view"
 name = "Cloud conversation in the terminal"
-summary = "Start a cloud conversation with codewhale --cloud or return to one with codewhale resume."
+summary = "Start with codewhale --cloud or return with codewhale resume. Composer undo stays within the current cloud thread."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.6"

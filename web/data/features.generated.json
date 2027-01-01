@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "1c5a6c2cfc12df5e4c1f8b2524d25021d299914ebd61193fc19c851c27b07645"
+    "sha256": "3e6e95bd04cf4fe9dcb75e03afc23abeda11700e06f2baff182e339ac8d4faf3"
   },
   "features": [
     {
@@ -1921,7 +1921,7 @@
     {
       "id": "cloud-session-view",
       "name": "Cloud conversation in the terminal",
-      "summary": "Start a cloud conversation with codewhale --cloud or return to one with codewhale resume.",
+      "summary": "Start with codewhale --cloud or return with codewhale resume. Composer undo stays within the current cloud thread.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
