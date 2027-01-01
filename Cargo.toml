@@ -111,7 +111,7 @@ tracing = "0.1"
 gix = { version = "=0.91.0", default-features = false, features = ["sha1", "sha256"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1.11", features = ["v4"] }
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "3.7", default-features = false }
 # Off-by-default alternative to mimalloc behind the `rusty-alloc` feature in
 # codewhale-tui / codewhale-cli (#5872): the pure-Rust mimalloc v2.4.5
 # remake — no C compiler, no build script on that path. `rusty_alloc-api` is
