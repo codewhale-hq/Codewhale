@@ -602,7 +602,7 @@ impl CodewhaleClient {
                                 "Anthropic stream error ({error_type}): {message}"
                             );
                             yield Err(crate::llm_error_envelope::ProviderFailureCause::with_stream_rejection(
-                                failure, &error, &message,
+                                failure, &error, None, &message,
                             ));
                             return;
                         }

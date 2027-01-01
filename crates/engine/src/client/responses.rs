@@ -934,11 +934,10 @@ impl CodewhaleClient {
                                 } else {
                                     anyhow::Error::msg(message)
                                 };
-                                let frame = event.get("response")
-                                    .filter(|response| response["error"].is_object())
-                                    .unwrap_or(&event);
+                                let nested = event.get("response")
+                                    .filter(|response| response["error"].is_object());
                                 yield Err(crate::llm_error_envelope::ProviderFailureCause::with_stream_rejection(
-                                    failure, frame, &msg,
+                                    failure, &event, nested, &msg,
                                 ));
                                 return;
                             }

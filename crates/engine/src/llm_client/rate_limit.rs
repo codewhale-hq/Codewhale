@@ -423,10 +423,15 @@ fn independent_billing_evidence(body: &serde_json::Value, raw: &str, bounded_hin
             })
 }
 
-pub(crate) fn stream_limit(error: &serde_json::Value, message: &str) -> LlmError {
-    let bounded =
-        parsed_body_delay(error).is_some() || super::retry_delay_from_error_body(message).is_some();
-    if independent_billing_evidence(error, message, bounded) {
+pub(crate) fn stream_limit<'a>(
+    mut frames: impl Iterator<Item = &'a serde_json::Value> + Clone,
+    message: &str,
+) -> LlmError {
+    let bounded = frames
+        .clone()
+        .any(|frame| parsed_body_delay(frame).is_some())
+        || super::retry_delay_from_error_body(message).is_some();
+    if frames.any(|frame| independent_billing_evidence(frame, message, bounded)) {
         LlmError::QuotaExhausted(super::QuotaExhaustionError::from_http_message(
             message.to_owned(),
         ))

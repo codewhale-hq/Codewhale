@@ -168,16 +168,17 @@ impl ProviderFailureCause {
     }
 
     pub(crate) fn from_stream_error(error: &serde_json::Value, display: &ErrorEnvelope) -> Self {
-        Self::stream_rejection(error, &display.message)
+        Self::stream_rejection(error, None, &display.message)
             .unwrap_or_else(|| Self::from_envelope(display, Some("stream")))
     }
 
     pub(crate) fn with_stream_rejection(
         error: anyhow::Error,
         frame: &serde_json::Value,
+        nested: Option<&serde_json::Value>,
         message: &str,
     ) -> anyhow::Error {
-        let Some(mut cause) = Self::stream_rejection(frame, message) else {
+        let Some(mut cause) = Self::stream_rejection(frame, nested, message) else {
             return error;
         };
         cause.transmission = Some(
@@ -189,17 +190,24 @@ impl ProviderFailureCause {
         error.context(StreamRejection { message, cause })
     }
 
-    fn stream_rejection(error: &serde_json::Value, message: &str) -> Option<Self> {
-        let mut labels = [
-            "/code",
-            "/type",
-            "/error_code",
-            "/error/code",
-            "/error/type",
-            "/error/error_code",
-        ]
-        .into_iter()
-        .filter_map(|path| error.pointer(path)?.as_str());
+    fn stream_rejection(
+        error: &serde_json::Value,
+        nested: Option<&serde_json::Value>,
+        message: &str,
+    ) -> Option<Self> {
+        let frames = std::iter::once(error).chain(nested);
+        let mut labels = frames.clone().flat_map(|frame| {
+            [
+                "/code",
+                "/type",
+                "/error_code",
+                "/error/code",
+                "/error/type",
+                "/error/error_code",
+            ]
+            .into_iter()
+            .filter_map(move |path| frame.pointer(path)?.as_str())
+        });
         let typed = if labels
             .clone()
             .any(|label| matches!(label, "invalid_api_key" | "authentication_error"))
@@ -209,7 +217,7 @@ impl ProviderFailureCause {
             matches!(label, "rate_limit_error" | "rate_limit_exceeded")
                 || crate::llm_client::is_explicit_quota_code(label)
         }) {
-            crate::llm_client::rate_limit::stream_limit(error, message)
+            crate::llm_client::rate_limit::stream_limit(frames, message)
         } else {
             return None;
         };
