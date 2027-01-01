@@ -35,11 +35,9 @@ Changes made while combining them:
 ## Open work
 
 - [ ] Full CI on the exact candidate commit.
-- [ ] #8099: remote pairing, trust step, saved history fork, operator source,
-      engine notice and Windows job folder tests failed on its own branch.
-- [ ] #8078: Windows shard 4/4 failed
-      `mcp_tool_search_failed_connection_is_bounded_without_guessed_tools`.
-      It checks for a connection error when a five second wait ends.
+- [ ] #8099 and #8078 test failures: updated in `188f57a28`, awaiting CI. The
+      #8099 tests still expected folder trust, forks, pairing and retries to
+      carry machine file access, which that change removes on purpose.
 - [ ] Review the prompt and tool goldens in `crates/tui/tests/fixtures/conformance`.
 - [ ] Remaining milestone issues, version bump and release candidate run.
 
@@ -47,8 +45,8 @@ Changes made while combining them:
 
 - `main` requires `Lint`, `Test (windows-latest)` and `zh-hans-review`.
 - Chinese review by @SparkofSpike: #8072, #7996, #8078, #8087, #8089, #8092,
-  #8094, #8098, #8099, #8100. #7743 has an approval on its current commit but
-  its `zh-hans-review` status still reads pending.
+  #8094, #8098, #8099, #8100. #7743 is approved. The gate workflow fails to start on
+  pull request events, so dispatch `zh-hans-review.yml` with `pull_number`.
 - #8097 passed full CI and GitHub still reports it blocked. Auto-merge is on.
 - #8025 gained commits after its approval at `9f34e4187`.
 - Live provider, terminal and Windows sign-in checks listed in #8009.
