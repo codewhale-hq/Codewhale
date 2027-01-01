@@ -168,7 +168,7 @@ impl Inventory {
             .filter(|entry| entry.class == InstallClass::OursUnreceipted && !entry.same_as_running)
         {
             lines.push(format!(
-                "{} is an older Codewhale without a receipt; `codewhale update` or `codewhale doctor --fix` brings it in line.",
+                "{} is a different Codewhale build without a receipt; `codewhale update` or `codewhale doctor --fix` brings it in line.",
                 display(&entry.path)
             ));
         }
@@ -590,7 +590,7 @@ fn owned_by(_meta: &fs::Metadata, _owner: Option<u64>) -> bool {
     true
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)

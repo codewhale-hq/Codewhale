@@ -26,6 +26,8 @@ use wait_timeout::ChildExt;
 use codewhale_dependencies::ExternalTool;
 
 mod agent_profiles;
+mod command_surface;
+pub use command_surface::{forwarded_command, parse_outcome};
 mod commands;
 mod composer_history;
 mod composer_stash;
@@ -155,7 +157,7 @@ struct Cli {
     #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
     continue_session: bool,
     /// Recover the exact durable Resume/Fork intent without repeating its mutation.
-    #[arg(long, global = true, value_name = "KEY")]
+    #[arg(long, global = true, hide = true, value_name = "KEY")]
     operation_key: Option<String>,
     /// Conversation mode for a new interactive session (for example `creator`).
     /// With `--resume` or `--continue` it must match the session's saved mode.
@@ -288,7 +290,10 @@ enum Commands {
 
 #[derive(Subcommand, Debug, Clone)]
 enum PluginsCommand {
-    #[command(about = "Inspect plugin status and diagnostics", alias = "list")]
+    #[command(
+        about = "Inspect plugin status and diagnostics",
+        visible_alias = "list"
+    )]
     Status {
         #[arg(value_name = "NAME")]
         name: Option<String>,
@@ -695,7 +700,7 @@ struct ExecArgs {
 }
 
 fn parse_cli_args(args: &[impl AsRef<str>]) -> Result<Cli, clap::Error> {
-    let mut command = Cli::command();
+    let mut command = command_surface::engine_command();
     let matches = command.try_get_matches_from_mut(args.iter().map(|arg| arg.as_ref()))?;
     let cli = Cli::from_arg_matches(&matches)?;
     if let Some(Commands::Exec(exec)) = &cli.command {
@@ -2119,77 +2124,6 @@ enum McpCommand {
     },
 }
 
-/// The `codewhale mcp` subcommands with their one-line descriptions, for the
-/// dispatcher's `codewhale mcp --help`.
-///
-/// That help exits in the dispatcher's parser, before this crate's parser
-/// runs, and the dispatcher only sees forwarded arguments. Reading the list
-/// off `McpCommand` keeps it from naming a subcommand that does not exist
-/// or missing one that does.
-#[must_use]
-pub fn mcp_subcommand_help() -> String {
-    subcommand_help(McpCommand::augment_subcommands(clap::Command::new("mcp")))
-}
-
-#[must_use]
-pub fn fleet_command_surface() -> clap::Command {
-    FleetCommand::augment_subcommands(clap::Command::new("fleet"))
-}
-
-#[must_use]
-pub fn fleet_subcommand_help() -> String {
-    subcommand_help(fleet_command_surface())
-}
-
-#[must_use]
-pub fn sandbox_subcommand_help() -> String {
-    subcommand_help(SandboxCommand::augment_subcommands(clap::Command::new(
-        "sandbox",
-    )))
-}
-
-fn subcommand_help(command: clap::Command) -> String {
-    use std::fmt::Write as _;
-
-    let width = command
-        .get_subcommands()
-        .map(|subcommand| subcommand.get_name().len())
-        .max()
-        .unwrap_or(0);
-    let mut help = String::from("Commands:\n");
-    for subcommand in command.get_subcommands() {
-        let about = subcommand
-            .get_about()
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        let _ = writeln!(help, "  {:<width$}  {about}", subcommand.get_name());
-    }
-    let _ = write!(
-        help,
-        "\nRun `codewhale {} <COMMAND> --help` for a command's options.",
-        command.get_name()
-    );
-    help
-}
-
-#[must_use]
-pub fn doctor_options_help() -> String {
-    DoctorArgs::augment_args(clap::Command::new("doctor"))
-        .disable_help_flag(true)
-        .help_template("Doctor options:\n{options}")
-        .render_help()
-        .to_string()
-}
-
-#[must_use]
-pub fn exec_options_help() -> String {
-    ExecArgs::augment_args(clap::Command::new("exec"))
-        .disable_help_flag(true)
-        .help_template("Exec options:\n{options}")
-        .render_help()
-        .to_string()
-}
-
 #[derive(Args, Debug, Clone)]
 struct FeaturesCli {
     #[command(subcommand)]
@@ -3000,12 +2934,7 @@ async fn run_async_main_dispatch(
                 if args.context_json {
                     run_doctor_context_json(&config, &workspace)
                 } else if args.json {
-                    run_doctor_json(
-                        &config,
-                        &workspace,
-                        cli.config.as_deref(),
-                        plugin_registry.as_ref(),
-                    )
+                    run_doctor_json(&config, &cli, plugin_registry.as_ref())
                 } else {
                     let probes = crate::doctor::DoctorProbeRequest {
                         check_updates: args.check_updates,
@@ -3016,9 +2945,7 @@ async fn run_async_main_dispatch(
                     };
                     run_doctor(
                         &config,
-                        &workspace,
-                        cli.config.as_deref(),
-                        effective_config_profile(&cli).as_deref(),
+                        &cli,
                         probes,
                         plugin_registry.as_ref(),
                         if args.brief {
@@ -10266,6 +10193,17 @@ fn merge_project_config_with_approval_baseline(
     workspace: &Path,
     saved_permission_posture: Option<&str>,
 ) -> Result<()> {
+    merge_project_config_from(config, workspace, saved_permission_posture, || {
+        codewhale_config::migrate_project_legacy_entry(workspace, "config.toml")
+    })
+}
+
+fn merge_project_config_from(
+    config: &mut Config,
+    workspace: &Path,
+    saved_permission_posture: Option<&str>,
+    resolve_path: impl FnOnce() -> PathBuf,
+) -> Result<()> {
     // When the workspace is the user's home directory, the project-scope
     // config file is also the global config file. Skip the merge to avoid
     // redundant processing and a misleading "project-scope config key
@@ -10280,9 +10218,7 @@ fn merge_project_config_with_approval_baseline(
         return Ok(());
     }
 
-    // Prefer .codewhale/config.toml; a legacy .deepseek copy is migrated there
-    // once before reading.
-    let primary = codewhale_config::migrate_project_legacy_entry(workspace, "config.toml");
+    let primary = resolve_path();
     let (path, raw) = match read_project_config_file(&primary) {
         Ok(Some(raw)) => (primary, raw),
         Ok(None) => return Ok(()),

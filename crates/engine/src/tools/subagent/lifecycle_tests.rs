@@ -1010,15 +1010,21 @@ fn reasoning_override_note_names_requested_and_effective_tiers() {
     };
     assert_eq!(
         lifecycle::reasoning_override_note(&route).as_deref(),
-        Some(
-            "requested thinking 'xhigh' runs as 'high' on gemini/gemini-4 (route ceiling; profile 'scout')"
-        )
+        Some("gemini/gemini-4 maps requested thinking 'xhigh' to 'high' (profile 'scout')")
     );
     route.resolved_profile_id = None;
     assert_eq!(
         lifecycle::reasoning_override_note(&route).as_deref(),
-        Some("requested thinking 'xhigh' runs as 'high' on gemini/gemini-4 (route ceiling)")
+        Some("gemini/gemini-4 maps requested thinking 'xhigh' to 'high'")
     );
+    route.requested_reasoning = "low".into();
+    let raised = lifecycle::reasoning_override_note(&route).expect("raised effort note");
+    assert_eq!(
+        raised,
+        "gemini/gemini-4 maps requested thinking 'low' to 'high'"
+    );
+    assert!(!raised.contains("ceiling"));
+    route.requested_reasoning = "xhigh".into();
     route.effective_reasoning = None;
     assert_eq!(
         lifecycle::reasoning_override_note(&route).as_deref(),

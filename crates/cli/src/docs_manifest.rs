@@ -34,7 +34,7 @@ fn render() -> Value {
         "schema_version": SCHEMA_VERSION,
         "version": env!("CODEWHALE_BUILD_VERSION"),
         "msrv": env!("CARGO_PKG_RUST_VERSION"),
-        "cli": command_tree(&super::command_with_open_gates()),
+        "cli": command_tree(&crate::command_surface::documented_command()),
         "config": config(),
         "slash_commands": codewhale_tui::docs_manifest::slash_commands(),
         "keybindings": codewhale_tui::docs_manifest::keybindings(),
