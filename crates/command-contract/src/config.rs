@@ -201,6 +201,11 @@ pub struct CommandConfigAuditReport {
 /// outside this contract is a host bug.
 pub const EFFECT_REPLY_TEMPLATES: &[(&str, &[&str])] = &[
     ("config_command_invalid_value", &["key", "value", "choices"]),
+    ("config_notification_quiet_hours_active", &["start", "end"]),
+    (
+        "config_notification_quiet_hours_scheduled",
+        &["start", "end"],
+    ),
     ("config_notification_updated", &["key", "value", "scope"]),
     ("config_notifications_set_hint", &[]),
     ("config_prompt_suggestion_updated", &["value", "scope"]),

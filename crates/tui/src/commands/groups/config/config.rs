@@ -1843,6 +1843,28 @@ mod tests {
     }
 
     #[test]
+    fn quiet_hours_status_prepares_both_window_states_before_rendering() {
+        let mut presentation = EchoWithCount::default();
+        let mut parts = CommandContexts::empty()
+            .with_presentation(&mut presentation)
+            .into_parts();
+        let prepared = preflight(&mut parts).expect("preflight");
+        for key in [
+            "config_notification_quiet_hours_active",
+            "config_notification_quiet_hours_scheduled",
+        ] {
+            let message = ConfigMessage::keyed_with(
+                key,
+                vec![
+                    ("start".to_string(), ConfigMessage::literal("22:00")),
+                    ("end".to_string(), ConfigMessage::literal("07:00")),
+                ],
+            );
+            assert_eq!(render_message(message, &prepared).unwrap(), "22:0007:00");
+        }
+    }
+
+    #[test]
     fn prepared_rendering_rejects_missing_duplicate_and_extra_parameters() {
         for (name, params) in [
             (
