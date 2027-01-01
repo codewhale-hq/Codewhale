@@ -911,7 +911,7 @@ fn staged_bytes(dir: &Path) -> u64 {
     )
     .map_or(0, |entries| {
         entries
-            .filter_map(|entry| entry.ok()?.metadata().ok())
+            .filter_map(|entry| fs::File::open(entry.ok()?.path()).ok()?.metadata().ok())
             .map(|metadata| metadata.len())
             .sum()
     })
