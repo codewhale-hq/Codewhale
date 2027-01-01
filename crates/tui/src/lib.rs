@@ -26,6 +26,8 @@ use wait_timeout::ChildExt;
 use codewhale_dependencies::ExternalTool;
 
 mod agent_profiles;
+mod command_surface;
+pub use command_surface::{forwarded_command, parse_outcome};
 mod commands;
 mod composer_history;
 mod composer_stash;
@@ -155,7 +157,7 @@ struct Cli {
     #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
     continue_session: bool,
     /// Recover the exact durable Resume/Fork intent without repeating its mutation.
-    #[arg(long, global = true, value_name = "KEY")]
+    #[arg(long, global = true, hide = true, value_name = "KEY")]
     operation_key: Option<String>,
     /// Conversation mode for a new interactive session (for example `creator`).
     /// With `--resume` or `--continue` it must match the session's saved mode.
@@ -288,7 +290,10 @@ enum Commands {
 
 #[derive(Subcommand, Debug, Clone)]
 enum PluginsCommand {
-    #[command(about = "Inspect plugin status and diagnostics", alias = "list")]
+    #[command(
+        about = "Inspect plugin status and diagnostics",
+        visible_alias = "list"
+    )]
     Status {
         #[arg(value_name = "NAME")]
         name: Option<String>,
@@ -695,7 +700,7 @@ struct ExecArgs {
 }
 
 fn parse_cli_args(args: &[impl AsRef<str>]) -> Result<Cli, clap::Error> {
-    let mut command = Cli::command();
+    let mut command = command_surface::engine_command();
     let matches = command.try_get_matches_from_mut(args.iter().map(|arg| arg.as_ref()))?;
     let cli = Cli::from_arg_matches(&matches)?;
     if let Some(Commands::Exec(exec)) = &cli.command {
@@ -2117,77 +2122,6 @@ enum McpCommand {
         #[arg(long)]
         workspace: Option<String>,
     },
-}
-
-/// The `codewhale mcp` subcommands with their one-line descriptions, for the
-/// dispatcher's `codewhale mcp --help`.
-///
-/// That help exits in the dispatcher's parser, before this crate's parser
-/// runs, and the dispatcher only sees forwarded arguments. Reading the list
-/// off `McpCommand` keeps it from naming a subcommand that does not exist
-/// or missing one that does.
-#[must_use]
-pub fn mcp_subcommand_help() -> String {
-    subcommand_help(McpCommand::augment_subcommands(clap::Command::new("mcp")))
-}
-
-#[must_use]
-pub fn fleet_command_surface() -> clap::Command {
-    FleetCommand::augment_subcommands(clap::Command::new("fleet"))
-}
-
-#[must_use]
-pub fn fleet_subcommand_help() -> String {
-    subcommand_help(fleet_command_surface())
-}
-
-#[must_use]
-pub fn sandbox_subcommand_help() -> String {
-    subcommand_help(SandboxCommand::augment_subcommands(clap::Command::new(
-        "sandbox",
-    )))
-}
-
-fn subcommand_help(command: clap::Command) -> String {
-    use std::fmt::Write as _;
-
-    let width = command
-        .get_subcommands()
-        .map(|subcommand| subcommand.get_name().len())
-        .max()
-        .unwrap_or(0);
-    let mut help = String::from("Commands:\n");
-    for subcommand in command.get_subcommands() {
-        let about = subcommand
-            .get_about()
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        let _ = writeln!(help, "  {:<width$}  {about}", subcommand.get_name());
-    }
-    let _ = write!(
-        help,
-        "\nRun `codewhale {} <COMMAND> --help` for a command's options.",
-        command.get_name()
-    );
-    help
-}
-
-#[must_use]
-pub fn doctor_options_help() -> String {
-    DoctorArgs::augment_args(clap::Command::new("doctor"))
-        .disable_help_flag(true)
-        .help_template("Doctor options:\n{options}")
-        .render_help()
-        .to_string()
-}
-
-#[must_use]
-pub fn exec_options_help() -> String {
-    ExecArgs::augment_args(clap::Command::new("exec"))
-        .disable_help_flag(true)
-        .help_template("Exec options:\n{options}")
-        .render_help()
-        .to_string()
 }
 
 #[derive(Args, Debug, Clone)]
