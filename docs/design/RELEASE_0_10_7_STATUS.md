@@ -36,82 +36,61 @@ Changes made while combining them:
 
 ## Open work
 
-- [ ] Full CI on the exact candidate commit. Run 53182887542 covers the older
-      `516fa339f`. Windows shards 2 and 3 and Ubuntu shard 3 fail there on the
-      same two tests: a duplicate Inference.net pricing entry and a miscounted
-      stop check in the retention test. Both are fixed in later commits, which
-      need their own run.
-- [x] Local macOS run of the full `codewhale-config`, `codewhale-app-server`
-      and `codewhale-engine` suites at `45a9241b9`: exit code 0. Nextest hid the
-      pass count, so none is recorded.
-- [x] Horizontal workbars no longer show a `+N` count (`0eea43d38`). Clicking
-      the active title opens the session list; the side column keeps its
-      "N more" row. 273 `codewhale-ratatui` tests and 202 focused
-      `codewhale-tui` tests pass.
-- [x] "The draft was lost" in `active_composer_pointer_pty`. Delaying the
-      onboarding marker write by 600 ms reproduces it with the old test (2 of 2
-      runs) and passes with the updated one (2 of 2). That supports a slow
-      write as the cause; the CI machine itself was not observed.
-- [x] Prompt and event goldens re-recorded in `e33222a48` and compared field by
-      field. #8100 removes the per-turn context estimate the model used to
-      see, on purpose. Tool definitions shrink by 319 bytes (#8094, #8078).
-      That commit's message mentions only the tool definitions.
-- [x] Independent review of the combined changes, by reading. No blockers in
-      the product code. Fixed: an accepted VS Code prompt stayed in the
-      composer after a thread switch and could be sent twice, a terminal signal
-      dropped an unsent draft, `setup --clean` removed the marker that protects
-      compressed sessions, the Windows Git panel listed the current worktree
-      twice, and two dictation pack cleanup cases.
-- [ ] Decide whether recovery after a dropped stream should allow a repeated
-      command. `tool_replay.rs` ends the turn when the model runs any earlier
-      non-read-only command again, including a test rerun after an edit.
-- [ ] Small known gaps: a hard crash loses a draft restored from disk, doctor
-      calls a compressed session unmigrated when a legacy copy exists,
-      set-aside duplicates survive delete and secret scrub, and the first
-      dictation in each process loads the model twice.
-- [x] `thread_job_sandbox_policy` can stay as it is. The sandbox policy never
-      reads `trust_mode`, so honoring `workspace_file_access` there would
-      change nothing. `runtime_api/jobs.rs` checks the working directory.
-- [x] Full local `codewhale-tui` and `codewhale-cli` suites at `0eea43d38`:
-      7,820 passed, 1 failed. `go_doctor_probe_reads_the_account_listing` hit
-      its 60-second limit under load. Alone it passes in 52 to 54 seconds,
-      because `doctor` searches the 745 MB debug binary byte by byte for a
-      marker. The installed release build takes 2.6 seconds.
-- [x] OpenCode Go hid 22 published models, such as `hy4-flash`, and listed 9
-      retired ones, because rows from the codewhale.net list were filtered by a
-      table compiled into the app. The published list now decides. 2,161
-      focused tests pass, and the built app lists the same 32 models.
-- [x] A chat ended when the provider's stream closed while the model was
-      reasoning or writing a tool call. The unfinished step is now discarded
-      unrun and asked for again. 934 focused tests pass.
-- [ ] The offline model seed needs a new pin before 2027-01-13, when the 30-day
-      check starts to fail. Five curated models have left Models.dev: three
-      Kimi K2 and two Muse Spark contributor rows.
-- [ ] Native Rex terminal support (#8105), on `feat/rex-terminal-support`.
-- [ ] DSH 0.4 plugin support, on `feat/dsh-04-support`. The version gate stays
-      at 0.2.x until the marketplace plugins pass on the new host.
-- [ ] Harness work: the Auto-Review credential check and its labelled
-      evaluation come first, then the `execute_tools` comparison, batched
-      review and the editing and compaction gaps.
-- [ ] Remaining milestone issues, version bump and release candidate run.
+- [ ] Land #8103 at `36fb1294adb`, adding the tool-replay rerun after a new
+      mutating batch on top of the CI fixes in `c6880c6c716`. Full CI run
+      53207530970 is in progress. Still needs @SparkofSpike's zh-hans approval
+      and the protect-main extra approval for the bot-authored commits.
+- [x] CI run 53194126015 failures fixed: the thinking-only drop test now
+      expects the recovered step, and the workbar acceptance test checks the
+      removed +N control and opens the session list from the active title.
+- [x] Rex terminal support on `feat/rex-terminal-support` (`35af7982317`),
+      draft PR #8107 stacked on #8103. TUI lib 6857 passed (8 ignored), notify
+      36, feature registry 2, clippy clean. Live Rex 1.0.1 isolated server:
+      idle, working, permission/question blocked, done, error, clear on /exit;
+      two sessions in one folder restored themselves after a server restart;
+      token absent from saved state. A notification in the Rex app window was
+      not observed. Hunter should remove old rex-* hooks from
+      `~/.codewhale/config.toml`.
+- [x] DSH 0.4 plugin support on `feat/dsh-04-support` (`6076f8d575e`), draft
+      PR #8120 stacked on #8103. Extension-host 444 (442 plus 2 compiled-host
+      tests with a signed canonical image), engine plugin 217, plugins 324
+      (1 skipped), app-server plugin_ui 9, bun 566 (6 skipped), node
+      compiled-host 6, typecheck and build reproduce clean, clippy clean for
+      engine and plugins. Install/marketplace gate stays 0.2.x until A7; A5
+      and A7 not started. `docs/zh_hans/EXTENSIONS.md` needs @SparkofSpike.
+- [x] Auto-Review harness B1 on `fix/auto-review-credential-commands`
+      (`7d7fcb22f72`), draft PR #8122. Eval over 49 train / 16 held-out:
+      deepseek-v4-pro 0 missed, 2/21 wrong train, 0/7 held-out; glm-5.4 2/21
+      plus 1 no-verdict; kimi-k3.1-pro 3/21; grok-4.7 4/21; gpt-6-luna 6/21.
+      Added deepseek-v4-pro as the OpenCode Go reviewer preference. 165
+      auto_review tests, 1 live_eval test, 1 resolution test, clippy clean.
+- [x] Hunter decisions: clear CompletedActions.writes after a new mutating
+      batch (`36fb1294adb`, keeping provider_ids turn-wide); keep
+      stream.unknown_outcome_retries default 0. Audit: close #5915 after
+      #8103, move #6992 to v0.11, close #7903 with follow-up #8124.
+- [x] Offline model seed re-pinned to 2027-01-01 (0.0 days old) with five
+      removed upstream rows kept as curated compatibility rows; built-in
+      catalog refreshed (330 providers, 10,753 text offerings). Config 916
+      tests, runtime model_resolution golden and catalog script 24 tests pass.
+- [x] 0.10.7 version bump on `release-0107-prep` (`aeaba6fb13a`). Not yet on
+      main; rerun prepare-release after remaining PRs land.
+- [ ] B2 (execute_tools on/off), B3 (batched Auto-Review) and B4 (edit/
+      apply_patch stale checks and replace_all, multi-hunk errors, compaction
+      summary shrinking, all-argument errors, session_search body search)
+      moved out of 0.10.7 under the fallback rule.
+- [ ] Close the remaining delivered milestone issues after #8103 lands and
+      retarget the deferred ones.
 
 ## Needs a person
 
 - `main` requires `Lint`, `Test (windows-latest)` and `zh-hans-review`.
-- Chinese review by @SparkofSpike, requested on #8103 for all 32 files. Earlier
-  change requests on #8072 and #7996 are addressed there, except the workbar
-  naming they plan to unify separately. #7743 is approved. The gate workflow
-  fails to start on pull request events, so dispatch `zh-hans-review.yml` with
-  `pull_number`.
-- #8097 has every required check but stays blocked. The `protect-main` ruleset
-  asks for an extra approval when commits have no linked GitHub account, and
-  its 8 commits are by `CodeWhale Bot <bot@codewhale.net>`. Auto-merge cannot
-  skip that. #8103 contains the same commits and needs the same approval.
-- `catalog-refresh.yml` is disabled in Actions, and its website setup may be
-  unfinished.
-- #8025's commit after its approval only merges `main` and regenerates
-  `web/data/features.generated.json`.
-- Live provider, terminal and Windows sign-in checks listed in #8009.
+- #8103 needs @SparkofSpike's zh-hans review (requested on the PR) and the
+  extra protect-main approval for bot-authored commits.
+- #8120 needs @SparkofSpike for `docs/zh_hans/EXTENSIONS.md`; #8107 and #8120
+  are drafts stacked on #8103.
+- #6992 moved to v0.11; #7898 step 4 stays with @yunshu0909; #6011 with
+  @ruanchaves; #6560 still needs deployment confirmation; #7917 and #7903
+  closed; #8124 follows up the snapshot cleanup cost.
 - Publishing, tagging and deployment need separate authority.
 
 ## Not approved, not included
