@@ -6485,13 +6485,22 @@ impl McpPool {
     }
 
     pub fn push_required_server_errors(&self, errors: &mut Vec<McpConnectError>) {
+        self.push_scoped_required_errors(errors, None);
+    }
+
+    fn push_scoped_required_errors(
+        &self,
+        errors: &mut Vec<McpConnectError>,
+        only: Option<&HashSet<String>>,
+    ) {
         for (name, server_cfg) in &self.config.servers {
             // Only stand in for a missing diagnosis. When the connect attempt
             // above already reported why this server failed, appending a
             // second, contentless entry for the same name buries it: callers
             // fold these pairs into a `HashMap<name, message>`, so the later
             // generic string silently replaced the real cause.
-            if self.server_allowed(name)
+            if only.is_none_or(|allowed| allowed.contains(name))
+                && self.server_allowed(name)
                 && server_cfg.required
                 && server_cfg.is_enabled()
                 && !self
@@ -6672,23 +6681,12 @@ impl McpPool {
             }
         }
 
-        if let Some(allowed) = only {
-            errors.extend(
-                self.skipped_server_errors()
-                    .into_iter()
-                    .filter(|(name, _)| allowed.contains(name)),
-            );
-            let mut required_errors = Vec::new();
-            self.push_required_server_errors(&mut required_errors);
-            errors.extend(
-                required_errors
-                    .into_iter()
-                    .filter(|(name, _)| allowed.contains(name)),
-            );
-        } else {
-            errors.extend(self.skipped_server_errors());
-            self.push_required_server_errors(&mut errors);
-        }
+        errors.extend(
+            self.skipped_server_errors()
+                .into_iter()
+                .filter(|(name, _)| only.is_none_or(|allowed| allowed.contains(name))),
+        );
+        self.push_scoped_required_errors(&mut errors, only);
         errors
     }
 

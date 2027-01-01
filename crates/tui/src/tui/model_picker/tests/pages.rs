@@ -265,3 +265,74 @@ fn maker_back_keeps_the_provider_search_and_default_editor() {
     assert!(!picker.editing_default);
     assert!(!picker.in_page());
 }
+
+#[test]
+fn keyboard_sorts_by_maker_in_both_directions_and_leaves_unknowns_last() {
+    let mut picker = test_picker();
+    let route = ProviderKind::Orcarouter;
+    picker.model_rows = vec![
+        offering(route, "first", "glm", ""),
+        offering(route, "other", "auto", ""),
+        offering(route, "last", "qwen", ""),
+    ];
+    picker.follow_provider(0);
+    let selected = picker.resolved_model();
+    for (column, descending) in [
+        (ModelSortColumn::Model, false),
+        (ModelSortColumn::Model, true),
+        (ModelSortColumn::Maker, false),
+        (ModelSortColumn::Maker, true),
+        (ModelSortColumn::Context, false),
+    ] {
+        picker.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert_eq!(picker.sort, Some(ModelSort { column, descending }));
+        assert_eq!(picker.resolved_model(), selected);
+        if column == ModelSortColumn::Maker {
+            let visible = picker.visible_model_rows();
+            let ids = visible
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                ids,
+                if descending {
+                    ["first", "last", "other"]
+                } else {
+                    ["last", "first", "other"]
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn returning_from_each_owner_restores_the_exact_route_after_reordering() {
+    for maker in [false, true] {
+        let mut picker = test_picker();
+        picker.view = ModelListView::Catalog;
+        picker.model_rows = vec![
+            offering(ProviderKind::Openai, "kimi-k3", "kimi", "2026-07-22"),
+            offering(ProviderKind::Anthropic, "kimi-k3", "kimi", "2026-07-21"),
+        ];
+        picker.selected_model_idx = 1;
+        let original = picker.highlighted_route().expect("highlighted route");
+        if maker {
+            picker.follow_maker(1);
+        } else {
+            picker.follow_provider(1);
+        }
+        assert!(picker.in_page());
+        picker.pinned_models = vec![PinnedModel {
+            provider: original
+                .1
+                .clone()
+                .unwrap_or_else(|| original.0.as_str().to_owned()),
+            model: original.2.clone(),
+            label: None,
+        }];
+        *picker.projection.get_mut() = None;
+        key(&mut picker, KeyCode::Esc);
+        assert_eq!(picker.selected_model_idx, 0);
+        assert_eq!(picker.highlighted_route(), Some(original));
+    }
+}

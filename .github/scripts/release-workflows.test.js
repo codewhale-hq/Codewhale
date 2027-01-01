@@ -178,12 +178,18 @@ for (const [file, source] of fs.readdirSync(path.join(repoRoot, ".github/workflo
   }
 }
 
-const jobNames = (source) => [...source.matchAll(/^  [A-Za-z0-9_-]+:\n    name: (.+)$/gm)].map((m) => m[1]);
-assert.deepEqual(
-  [...jobNames(ci), ...jobNames(ciSuite)].filter((name) => /^Test \(/.test(name) || name === "Lint"),
-  ["Lint", "Test (windows-latest)"],
-  "ci.yml has one Lint job and the required Windows test gate",
-);
+const jobNames = (source, inputs) => [...source.matchAll(/^  [A-Za-z0-9_-]+:\n    name: (.+)$/gm)].map(([, name]) => {
+  const expression = name.match(/^\$\{\{ (inputs\..+|\(inputs\..+) \}\}$/)?.[1];
+  return expression ? vm.runInNewContext(expression, { inputs }) : name;
+});
+const requiredNames = (inputs) => [
+  ...jobNames(ci, { crate: "", filter: "", workspace_test_mode: "nextest", ...inputs }),
+  ...jobNames(ciSuite, {}),
+].filter((name) => /^Test \(/.test(name) || name === "Lint");
+assert.deepEqual(requiredNames({}), ["Lint", "Test (windows-latest)"], "a full run publishes each required check name once");
+assert.deepEqual(requiredNames({ crate: "codewhale-tui" }), [], "GitHub counts a skipped required check as passed, so a scoped run must not publish its name");
+assert.deepEqual(requiredNames({ filter: "test(x)" }), []);
+assert.deepEqual(requiredNames({ workspace_test_mode: "shared-process-twice" }), ["Lint"], "a run without the Windows suite must not publish its required name");
 
 const gates = ["safety-gate", "msrv", "test-ubuntu", "test-macos", "test-windows", "portable-boundaries", "npm-wrapper-smoke", "mobile-smoke"];
 for (const job of gates) {
@@ -270,19 +276,18 @@ for (const [name, source] of [["ci.yml", ci], ["ci-test-suite.yml", ciSuite]]) {
 const npmSmokeJob = ci.match(/^  npm-wrapper-smoke:\n([\s\S]*?)(?=^  \S)/m)?.[1];
 assert.ok(npmSmokeJob, "CI must retain the npm-wrapper job");
 assert.match(
-  namedStep(npmSmokeJob, "Build wrapper binaries"),
-  /run: cargo build --release --locked -p codewhale-cli --bin codewhale/,
+  namedStep(npmSmokeJob, "Download the executable this run's suite built"),
+  /name: native-engine-\$\{\{ matrix\.os \}\}\n\s+path: target\/release(?:\n|$)/,
+  "the wrapper smoke must install the executable the suite built at this commit",
 );
 assert.match(
   namedStep(npmSmokeJob, "Smoke wrapper install and delegated entrypoints"),
-  /run: node scripts\/release\/npm-wrapper-smoke\.js/,
+  /\n\s+node scripts\/release\/npm-wrapper-smoke\.js/,
 );
 const npmSmokeSteps = npmSmokeJob.split(/(?=^      - )/m).slice(1);
 const npmSmokeCases = [
-  ["Ubuntu", "ubuntu-latest", true],
-  ["Ubuntu cache failure", "ubuntu-latest", false],
-  ["Windows", "windows-latest", true],
-  ["Windows cache failure", "windows-latest", false],
+  ["Ubuntu", "ubuntu-latest"],
+  ["Windows", "windows-latest"],
 ];
 for (const [name, source] of [["ci.yml", ci], ["ci-test-suite.yml", ciSuite]]) {
   const enabled = source.match(/SCCACHE_GHA_ENABLED=true/g) ?? [];
@@ -291,21 +296,17 @@ for (const [name, source] of [["ci.yml", ci], ["ci-test-suite.yml", ciSuite]]) {
   assert.equal(modes.length, enabled.length, `${name}: every sccache enable must be read-only off main`);
   assert.doesNotMatch(source, /sccache-action[^\n]*\n(?:[^\n]*\n){0,4}\s+if: [^\n]*github\.ref == 'refs\/heads\/main'/, `${name}: sccache must install on every run`);
 }
-for (const [label, os, cache] of npmSmokeCases) {
+for (const [label, os] of npmSmokeCases) {
   const context = {
     needs: { changes: { outputs: { scoped: "false" } } },
     github: { ref: "refs/heads/main" },
     matrix: { os },
-    steps: { sccache: { outcome: cache ? "success" : "failure" } },
   };
   for (const step of npmSmokeSteps) {
     const name = step.match(/^      - (?:name|uses): (.+)$/m)?.[1];
     const guard = step.match(/^        if: (.+)$/m)?.[1];
     assert.ok(name, "every wrapper step must have a name or uses");
-    let expected = true;
-    if (name === "Install Linux system dependencies") expected = os === "ubuntu-latest";
-    else if (name === "Enable sccache") expected = cache && os !== "windows-latest";
-    else if (name === "sccache stats") expected = cache;
+    const expected = name !== "Install Linux system dependencies" || os === "ubuntu-latest";
     assert.equal(
       guard ? Boolean(vm.runInNewContext(guard, context)) : true,
       expected,
@@ -326,61 +327,48 @@ const dispatchCheck = namedStep(ci, "Check the dispatched commit");
 assert.match(dispatchCheck, /#EXPECTED_SHA.*-ne 40/s);
 assert.match(dispatchCheck, /actual.*EXPECTED_SHA/s);
 assert.doesNotMatch(ci, /github\.event_name ==|outputs\.heavy|outputs\.trusted/, "ci.yml runs only on dispatch and keeps no event or change-classification branches");
-const expectedNightlyTargets = [
-  "x86_64-unknown-linux-gnu",
-  "aarch64-unknown-linux-musl",
-  "x86_64-apple-darwin",
-  "aarch64-apple-darwin",
-  "x86_64-pc-windows-msvc",
-  "aarch64-pc-windows-msvc",
-].sort();
-assert.deepEqual([...new Set(valuesForKey(nightly, "target"))].sort(), expectedNightlyTargets);
+const nightlyTooling = read("scripts/release/nightly.py");
+const nightlyPlatforms = [...nightlyTooling.matchAll(/^    "([a-z]+-[a-z0-9]+)": \("([^"]+)", "([^"]+)"\),$/gm)].map((m) => m.slice(1));
+assert.equal(nightlyPlatforms.length, 6);
+const nightlyBuild = jobBlock(nightly, "build");
 assert.deepEqual(
-  [
-    ...valuesForKey(nightly, "primary_artifact"),
-    ...valuesForKey(nightly, "alias_artifact"),
-  ].sort(),
-  [
-    "codewhale-linux-x64",
-    "codew-linux-x64",
-    "codewhale-linux-arm64",
-    "codew-linux-arm64",
-    "codewhale-macos-x64",
-    "codew-macos-x64",
-    "codewhale-macos-arm64",
-    "codew-macos-arm64",
-    "codewhale-windows-x64.exe",
-    "codew-windows-x64.exe",
-    "codewhale-windows-arm64.exe",
-    "codew-windows-arm64.exe",
-  ].sort(),
+  valuesForKey(nightlyBuild, "platform").map((platform, i) => [platform, valuesForKey(nightlyBuild, "target")[i], valuesForKey(nightlyBuild, "artifact")[i]]),
+  nightlyPlatforms,
+  "nightly.yml must build exactly the platforms nightly.py requires",
 );
-assert.match(
-  nightly,
-  /cargo build --release --locked --target \$\{\{ matrix\.target \}\} -p codewhale-cli/,
+for (const [platform, target] of nightlyPlatforms) {
+  assert.ok(artifacts.includes(`            target: ${target}\n            platform: ${platform}\n`), `${platform} nightlies must use the stable release target`);
+}
+const nightlyTriggers = nightly.match(/^on:\n([\s\S]*?)^\S/m)[1];
+assert.deepEqual([...nightlyTriggers.matchAll(/^  (\w+):/gm)].map((m) => m[1]), ["workflow_dispatch"], "the nightly schedule stays off until Hunter approves it");
+assert.match(nightly, /^#   schedule:\n#     - cron: '0 6 \* \* \*'$/m, "the disabled schedule stays documented");
+assert.match(nightly, /github\.event_name == 'workflow_dispatch' \|\| github\.repository == 'codewhale-hq\/Codewhale'/);
+assert.match(nightly, /^permissions:\n  contents: read\n\n/m);
+assert.match(nightly, /^concurrency:\n  group: nightly-\$\{\{ github\.sha \}\}\n  cancel-in-progress: false\n/m);
+assert.doesNotMatch(nightly, /:\s*write\b|secrets\.|\bgh release\b|git push|git tag|npm publish|cargo publish|docker push|sign-release-manifest/, "the nightly build publishes, tags and signs nothing");
+assert.equal(
+  (nightly.match(/uses: actions\/checkout@/g) || []).length,
+  (nightly.match(/persist-credentials: false/g) || []).length,
+  "every nightly checkout must drop its credentials",
 );
-assert.match(nightly, /startsWith\(matrix\.target, 'x86_64-'\).*runner\.arch == 'X64'/s);
-assert.match(nightly, /startsWith\(matrix\.target, 'aarch64-'\).*runner\.arch == 'ARM64'/s);
-const nightlyArmMuslSetup = namedStep(nightly, "Install Linux ARM64 musl toolchain");
-assert.match(nightlyArmMuslSetup, /matrix\.target == 'aarch64-unknown-linux-musl'/);
-assert.match(nightlyArmMuslSetup, /apt-get install -y binutils musl-tools/);
-assert.match(nightlyArmMuslSetup, /rustup target add aarch64-unknown-linux-musl/);
-const nightlyArmStaticSmoke = namedStep(
-  nightly,
-  "Verify static Linux ARM64 binary and launch",
-);
-assert.match(
-  nightlyArmStaticSmoke,
-  /matrix\.target == 'aarch64-unknown-linux-musl' && runner\.arch == 'ARM64'/,
-);
-assert.match(nightlyArmStaticSmoke, /readelf -l "\$\{bin_path\}"/);
-assert.match(nightlyArmStaticSmoke, /grep -Fq 'INTERP'/);
-assert.match(nightlyArmStaticSmoke, /"\$\{bin_path\}" --version/);
-assert.doesNotMatch(nightly, /codewhale-tui/);
-assert.doesNotMatch(nightly, /target\/[^\n]*\/codew(?:\.exe)?/);
-assert.match(nightly, /cp "\$\{bin_path\}" "\$\{dir\}\/\$\{artifact\}"/);
-assert.match(nightly, /cmp -s[\s\S]*nightly-primary[\s\S]*nightly-alias/);
-assert.equal((nightly.match(/retention-days: 14/g) || []).length, 2);
+assert.match(nightly, /cargo build --release --locked --target \$\{\{ matrix\.target \}\} -p codewhale-cli/);
+assert.match(nightlyBuild, /^      CODEWHALE_BUILD_SHA: \$\{\{ github\.sha \}\}\n      CODEWHALE_NIGHTLY_VERSION: \$\{\{ needs\.plan\.outputs\.version \}\}$/m);
+assert.match(read("crates/build-support/src/lib.rs"), /NIGHTLY_VERSION_ENV: &str = "CODEWHALE_NIGHTLY_VERSION"/);
+assert.match(read("crates/release/src/install.rs"), /option_env!\("CODEWHALE_NIGHTLY_VERSION"\)/);
+assert.equal(jobIf(nightly, "build"), "needs.plan.outputs.build == 'true'");
+assert.match(namedStep(nightly, "Decide whether this commit needs a nightly"), /nightly-decide\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{GITHUB_SHA\}"/);
+const nightlyMusl = namedStep(nightly, "Install the Linux musl toolchain");
+assert.match(nightlyMusl, /if: endsWith\(matrix\.target, '-unknown-linux-musl'\)/);
+assert.match(nightlyMusl, /apt-get install -y binutils musl-tools/);
+assert.match(namedStep(nightly, "Verify static Linux binary"), /readelf -l "\$\{bin_path\}" \| grep -Fq 'INTERP'/);
+const nightlyIdentity = namedStep(nightly, "Check the build identity on matching native runners");
+assert.match(nightlyIdentity, /startsWith\(matrix\.target, 'x86_64-'\).*runner\.arch == 'X64'/s);
+assert.match(nightlyIdentity, /startsWith\(matrix\.target, 'aarch64-'\).*runner\.arch == 'ARM64'/s);
+assert.match(nightlyIdentity, /codewhale \$\{CODEWHALE_NIGHTLY_VERSION\} \(\$\{GITHUB_SHA::12\}\)/);
+assert.match(namedStep(nightly, "Require every platform"), /if \[\[ "\$\{BUILD_RESULT\}" != "success" \]\]; then[\s\S]*Re-run failed jobs[\s\S]*exit 1/);
+assert.match(jobBlock(nightly, "acceptance"), /^        os: \[ubuntu-latest, macos-latest, windows-latest\]$/m);
+assert.match(jobBlock(nightly, "assemble"), /retention-days: 14/);
+assert.ok(ci.includes("scripts/release/nightly.test.py\n"), "ci.yml must run the nightly tooling tests");
 
 assert.match(candidate, /^  workflow_dispatch:\n    inputs:\n      expected_sha:/m);
 assert.doesNotMatch(candidate, /^  (push|pull_request|schedule):/m);
@@ -439,6 +427,7 @@ for (const [label, workflow] of [
   ["shared artifact", artifacts],
   ["public release", release],
   ["release republish", republish],
+  ["nightly", nightly],
 ]) {
   const remoteActions = [...workflow.matchAll(/^\s+(?:-\s+)?uses:\s+([^@\s]+)@([^#\s]+)/gm)]
     .map((match) => ({ action: match[1], ref: match[2] }))
@@ -671,6 +660,27 @@ assert.doesNotMatch(
   /ref: \$\{\{ needs\.resolve\.outputs\.sha \}\}/,
   "parity must checkout GITHUB_SHA after resolve, not interpolate the tag SHA into ref",
 );
+const parityReceipt = namedStep(parity[1], "Look for a green full CI run of this exact commit");
+assert.match(parityReceipt, /require-full-ci-receipt\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{GITHUB_SHA\}"/);
+const parityReused = ["Format check", "Clippy", "Build headroom", "Build canonical executable for acceptance tests", "Workspace tests", "Workspace doctests"];
+for (const [, name] of parity[1].matchAll(/^      - name: (.+)$/gm)) {
+  const guarded = /^        if: steps\.receipt\.outputs\.verified != 'true'$/m.test(namedStep(parity[1], name));
+  assert.equal(guarded, parityReused.includes(name), `release parity: ${name} must ${parityReused.includes(name) ? "yield to a full CI receipt" : "always run"}`);
+}
+const parityReceiptScript = parityReceipt.split("        run: |\n")[1].replace(/^ {10}/gm, "");
+for (const [exit, expected] of [[0, "verified=true\n"], [1, "verified=false\n"]]) {
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "cw-parity-receipt-"));
+  fs.mkdirSync(path.join(dir, "scripts/release"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "scripts/release/require-full-ci-receipt.sh"), `echo receipt\nexit ${exit}\n`);
+  execFileSync("bash", ["-c", parityReceiptScript], {
+    cwd: dir,
+    env: { PATH: process.env.PATH, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: "a", GITHUB_OUTPUT: path.join(dir, "out"), GITHUB_STEP_SUMMARY: path.join(dir, "summary") },
+  });
+  assert.equal(fs.readFileSync(path.join(dir, "out"), "utf8"), expected);
+}
+for (const [name, source] of [["release.yml", release], ["release-candidate.yml", candidate]]) {
+  assert.match(jobBlock(source, "parity"), /^    permissions:\n      contents: read\n      actions: read$/m, `${name}: parity reads the full CI receipt`);
+}
 assert.match(parity[1], /prefix-key: v1-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-stable/);
 const parityRustCache = [...parity[1].matchAll(/uses: Swatinem\/rust-cache@[\s\S]*?(?=\n      - )/g)].map(
   (match) => match[0],
@@ -900,7 +910,7 @@ assert.doesNotMatch(
 // itself runs none: its parity job calls release-parity.yml.
 let hermeticInvocations = 0;
 for (const [label, workflow, expected] of [
-  ["CI", ci, 5],
+  ["CI", ci, 4],
   ["CI test suite", ciSuite, 5],
   ["release", release, 0],
   ["release parity", parityWorkflow, 4],
@@ -1303,6 +1313,18 @@ assert.deepEqual([...packagePreflight.matchAll(/^ +path: (.+)$/gm)].map((match) 
   "${{ runner.temp }}/windows-clipboard/",
 ]);
 
+const candidateConcurrency = candidate.match(/^concurrency:\n  group: (.+)\n  cancel-in-progress: (.+)$/m);
+const candidateRun = (ref, sha) => {
+  const context = { github: { ref, sha }, startsWith: (value, prefix) => value.startsWith(prefix) };
+  const value = (raw) => raw.replace(/\$\{\{ (.+?) \}\}/g, (_, expression) => vm.runInNewContext(expression, context));
+  return [value(candidateConcurrency[1]), value(candidateConcurrency[2])];
+};
+assert.equal(candidateRun("refs/heads/ci/x", "a")[0], candidateRun("refs/heads/ci/x", "b")[0], "a newer candidate on a ci/ branch replaces the older one");
+assert.equal(candidateRun("refs/heads/ci/x", "a")[1], "true");
+for (const ref of ["refs/heads/main", "refs/tags/v1.2.3", "refs/heads/release/1"]) {
+  assert.notEqual(candidateRun(ref, "a")[0], candidateRun(ref, "b")[0], `${ref} candidates are keyed by SHA`);
+  assert.equal(candidateRun(ref, "a")[1], "false", `${ref} candidates are never cancelled`);
+}
 const nightlyCandidate = read(".github/workflows/nightly-candidate.yml");
 const fullCiReceipt = read("scripts/release/require-full-ci-receipt.sh");
 assert.match(nightlyCandidate, /^  schedule:\n    - cron: '\d+ \d+ \* \* \*'\n  workflow_dispatch:\n/m);
@@ -1345,11 +1367,10 @@ assert.match(
   "only the nightly may build an undated main; every other candidate keeps the dated-release gate",
 );
 for (const job of ["Change detection", "Lint", "Shared-process tests"]) {
-  assert.ok(ci.split("\n").includes(`    name: ${job}`), `ci.yml must still name the "${job}" job`);
+  assert.ok(jobNames(ci, { crate: "", filter: "" }).includes(job) || ci.split("\n").includes(`    name: ${job}`), `ci.yml must still name the "${job}" job`);
   assert.ok(fullCiReceipt.includes(`"${job}"`), `require-full-ci-receipt.sh must check "${job}"`);
 }
 const requiredWindowsGate = jobBlock(ci, "test-windows-required");
-assert.match(requiredWindowsGate, /^    name: Test \(windows-latest\)\n/m, "ci.yml must publish the branch protection's required Windows check name");
 assert.match(requiredWindowsGate, /^    needs: \[changes, test-windows\]\n/m, "the required Windows gate must wait for change detection and the Windows test workflow");
 assert.match(jobIf(ci, "test-windows-required"), /always\(\)/, "the required Windows gate must run after a failed Windows test workflow");
 assert.match(
@@ -1375,10 +1396,24 @@ const mainLanding = read(".github/workflows/main-landing.yml");
 const landingPreflight = jobBlock(mainLanding, "preflight");
 assert.match(mainLanding, /^  push:\n    branches: \[main\]\n/m, "the landing gate must run on every push to main");
 assert.doesNotMatch(landingPreflight, /scripts\/preflight\.sh/, "the landing preflight must invoke direct checks instead of retired scripts/preflight.sh");
+const fastGates = JSON.parse(execFileSync("python3", ["-B", path.join(repoRoot, "scripts/ci/fast-gates.py"), "--list"], { encoding: "utf8" }))
+  .flatMap((gate) => gate.commands.map((command) => command.join(" ")));
 for (const cmd of [
+  "cargo fmt --all -- --check",
   "bash scripts/sync-changelog.sh --check",
   "python3 scripts/release/compile-changelog.py --check",
+  "python3 scripts/check-readme-translations.py",
+  "python3 scripts/check-dead-code-budget.py",
+  "python3 scripts/check-blocking-calls-budget.py",
+  "python3 scripts/check-swallowed-errors-budget.py",
   "python3 scripts/check-file-size-budget.py",
+  "python3 scripts/check-bare-git.py",
+  "python3 scripts/check-tui-locale-parity.py",
+]) {
+  assert.ok(fastGates.includes(cmd), `the fast gates must run ${cmd}`);
+}
+for (const cmd of [
+  "python3 scripts/ci/fast-gates.py",
   "node web/scripts/check-facts.mjs",
   "node web/scripts/check-cloud-facts.mjs",
   "node web/scripts/check-release-docs.mjs",
@@ -1644,5 +1679,5 @@ assert.match(
 );
 
 console.log(
-  "Workflow contracts OK: 6-target/12-asset single-runtime nightly and exact-head 8-target/38-asset release candidate.",
+  "Workflow contracts OK: 6-target dispatch-only nightly and exact-head 8-target/38-asset release candidate.",
 );

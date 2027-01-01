@@ -20,6 +20,9 @@ const MAKERS: &[(&str, &str, &str)] = &[
     ("hy", "tencent", "Tencent"),
     ("mimo", "xiaomi", "Xiaomi"),
     ("trinity", "arcee", "Arcee AI"),
+    ("mistral", "mistral", "Mistral"),
+    ("llama", "meta", "Meta"),
+    ("hunyuan", "tencent", "Tencent"),
 ];
 
 #[must_use]
@@ -42,21 +45,62 @@ const OWNERS: &[(&str, &str)] = &[
     ("xiaomimimo", "xiaomi"),
     ("deepseek-ai", "deepseek"),
     ("minimaxai", "minimax"),
+    ("mistralai", "mistral"),
+    ("alibaba", "qwen"),
+    ("zhipu", "zai"),
 ];
+
+fn reviewed_maker(family: super::reviewed::ModelFamily) -> Option<ModelMaker> {
+    use super::reviewed::ModelFamily as Family;
+    let id = match family {
+        Family::DeepSeek => "deepseek",
+        Family::Anthropic => "anthropic",
+        Family::OpenAi | Family::OpenAiCodex => "openai",
+        Family::Google => "google",
+        Family::Xai => "xai",
+        Family::Zai => "zai",
+        Family::Minimax => "minimax",
+        Family::Qwen => "qwen",
+        Family::Moonshot => "moonshot",
+        Family::XiaomiMimo => "xiaomi",
+        Family::Stepfun => "stepfun",
+        Family::Meta => "meta",
+        Family::Arcee => "arcee",
+        Family::Mistral => "mistral",
+        Family::Together | Family::Other => return None,
+    };
+    maker_by_id(id)
+}
+
+fn maker_by_id(owner: &str) -> Option<ModelMaker> {
+    let &(_, id, name) = MAKERS
+        .iter()
+        .find(|(_, id, _)| id.eq_ignore_ascii_case(owner))?;
+    Some(ModelMaker { id, name })
+}
 
 #[must_use]
 pub fn offering_maker(offering: &super::CatalogOffering) -> Option<ModelMaker> {
-    model_maker(offering.family.as_deref()).or_else(|| {
-        let (owner, _) = offering.canonical_model.as_deref()?.split_once('/')?;
+    if let Some(maker) = model_maker(offering.family.as_deref()) {
+        return Some(maker);
+    }
+    let canonical = offering.canonical_model.as_deref()?.trim();
+    if let Some((owner, _)) = canonical.split_once('/') {
         let owner = OWNERS
             .iter()
             .find(|(alias, _)| alias.eq_ignore_ascii_case(owner))
             .map_or(owner, |&(_, id)| id);
-        let &(_, id, name) = MAKERS
-            .iter()
-            .find(|(_, id, _)| id.eq_ignore_ascii_case(owner))?;
-        Some(ModelMaker { id, name })
-    })
+        if let Some(maker) = maker_by_id(owner) {
+            return Some(maker);
+        }
+    }
+    let intrinsic = &super::reviewed::bundled_reviewed().intrinsic;
+    let row = intrinsic.get(&canonical.to_ascii_lowercase())?;
+    let family = row.family.or_else(|| {
+        let base = row.canonical_id.as_deref()?;
+        intrinsic.get(&base.to_ascii_lowercase())?.family
+    })?;
+    reviewed_maker(family)
 }
 
 #[cfg(test)]
@@ -79,11 +123,11 @@ mod tests {
     }
 
     #[test]
-    fn every_seeded_offering_has_a_maker_or_is_a_named_exception() {
+    fn every_bundled_model_has_a_maker_or_is_named_as_an_exception() {
         const NO_ONE_MAKER: &[(&str, &str)] = &[("orcarouter", "orcarouter/free")];
         let missing: std::collections::BTreeSet<_> = seed_catalog_offerings()
             .iter()
-            .filter(|row| model_maker(row.family.as_deref()).is_none())
+            .filter(|row| offering_maker(row).is_none())
             .map(|row| (row.provider.as_str(), row.wire_model_id.as_str()))
             .collect();
         assert_eq!(missing.into_iter().collect::<Vec<_>>(), NO_ONE_MAKER);
@@ -107,6 +151,16 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn serving_a_known_wire_id_alone_does_not_identify_the_maker() {
+        let offering = CatalogOffering {
+            provider: "openai".to_owned(),
+            wire_model_id: "deepseek-v4-pro".to_owned(),
+            ..CatalogOffering::default()
+        };
+        assert_eq!(offering_maker(&offering), None);
     }
 
     #[test]
@@ -150,6 +204,20 @@ mod tests {
             maker("fireworks", Some("glm"), Some("openai/new")),
             Some("zai")
         );
+        assert_eq!(
+            maker("other", None, Some("mistralai/small")),
+            Some("mistral")
+        );
+        assert_eq!(
+            maker("other", None, Some("mistral-large-latest")),
+            Some("mistral")
+        );
+        assert_eq!(
+            maker("other", None, Some("DEEPSEEK-V4-PRO")),
+            Some("deepseek")
+        );
+        assert_eq!(maker("other", None, Some("deepseek-v4-pro-private")), None);
+        assert_eq!(maker("other", None, Some("mistral-proxy/small")), None);
         assert_eq!(maker("openai", None, None), None);
         assert_eq!(maker("openai", None, Some("gpt-lookalike")), None);
         assert_eq!(maker("openai", None, Some("someone/gpt-5")), None);

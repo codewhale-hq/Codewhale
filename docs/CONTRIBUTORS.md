@@ -54,7 +54,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[fireheartjerry](https://github.com/fireheartjerry)** — fixed quoted keys in named Fleet files ([#8036](https://github.com/codewhale-hq/Codewhale/pull/8036)).
 - **[gaord](https://github.com/gaord)** — added session role discovery and management to the Runtime API ([#8017](https://github.com/codewhale-hq/Codewhale/pull/8017)).
 - **[ulises-jeremias](https://github.com/ulises-jeremias)** — added bracketed paste support for interactive Witty terminals and verified that Windows and captured output retain the existing safeguards ([#8076](https://github.com/codewhale-hq/Codewhale/pull/8076)).
-- **[ICEQ-JO](https://github.com/ICEQ-JO)** — contributed provider shortcut handling for shifted Alt keys ([#8073](https://github.com/codewhale-hq/Codewhale/pull/8073)) and model maker identification from canonical owners ([#8075](https://github.com/codewhale-hq/Codewhale/pull/8075)).
+- **[ICEQ-JO](https://github.com/ICEQ-JO)** — contributed provider shortcut handling for shifted Alt keys ([#8073](https://github.com/codewhale-hq/Codewhale/pull/8073)) and model maker identification and sorting ([#8075](https://github.com/codewhale-hq/Codewhale/pull/8075)).
 - **[ilyazub](https://github.com/ilyazub)** — added SerpApi as an optional Google search backend ([#8025](https://github.com/codewhale-hq/Codewhale/pull/8025)).
 - **[Jairam479](https://github.com/Jairam479)** — fixed rounding when displayed token counts cross into the next unit ([#8029](https://github.com/codewhale-hq/Codewhale/pull/8029)).
 - **[maralski](https://github.com/maralski)** — reduced event log reads during reconnects and at the end of a turn ([#8026](https://github.com/codewhale-hq/Codewhale/pull/8026)).
@@ -63,11 +63,20 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[SparkofSpike](https://github.com/SparkofSpike)** — added continuation for responses cut short by dropped streams ([#7988](https://github.com/codewhale-hq/Codewhale/pull/7988)).
 - **[tony-aikit](https://github.com/tony-aikit)** — fixed rounding at the one-minute boundary ([#8012](https://github.com/codewhale-hq/Codewhale/pull/8012)).
 - **[tumbledseea](https://github.com/tumbledseea)** — fixed case-insensitive Unicode matches in session and thread searches ([#8014](https://github.com/codewhale-hq/Codewhale/pull/8014)).
-- **[twohappy](https://github.com/twohappy)** — reported unfinished runs in other scopes that block adopted automations ([#8043](https://github.com/codewhale-hq/Codewhale/pull/8043)).
+- **[problemsolver-web](https://github.com/problemsolver-web)** — made tool handles reuse the same bytes for previews, lengths, hashes and storage limits ([#8083](https://github.com/codewhale-hq/Codewhale/pull/8083)).
+- **[twohappy](https://github.com/twohappy)** — reported unfinished runs in other scopes that block adopted automations ([#8043](https://github.com/codewhale-hq/Codewhale/pull/8043)) and separated the doctor reports while preserving their test names ([#8077](https://github.com/codewhale-hq/Codewhale/pull/8077)).
 - **[Walternater](https://github.com/Walternater)** — avoided rewriting an unchanged task queue ([#8005](https://github.com/codewhale-hq/Codewhale/pull/8005)).
 - **[wufei-png](https://github.com/wufei-png)** — kept interrupted sessions in title searches, reduced transcript copying during roster refreshes, showed session picker reads as soon as they finish and enabled one attributed Fleet review reply ([#8030](https://github.com/codewhale-hq/Codewhale/pull/8030), [#8044](https://github.com/codewhale-hq/Codewhale/pull/8044), [#8045](https://github.com/codewhale-hq/Codewhale/pull/8045), [#8046](https://github.com/codewhale-hq/Codewhale/pull/8046)).
 - **[yhdhaidong](https://github.com/yhdhaidong)** — bound hooks to their thread, updated Fleet documentation, removed unused dependencies, reconciled completed turns after event delays and corrected MCP registry pagination ([#8018](https://github.com/codewhale-hq/Codewhale/pull/8018), [#8021](https://github.com/codewhale-hq/Codewhale/pull/8021), [#8024](https://github.com/codewhale-hq/Codewhale/pull/8024), [#8038](https://github.com/codewhale-hq/Codewhale/pull/8038), [#8039](https://github.com/codewhale-hq/Codewhale/pull/8039)).
 - **[yunshu0909](https://github.com/yunshu0909)** — reduced disk syncs while streaming responses ([#8033](https://github.com/codewhale-hq/Codewhale/pull/8033)).
+
+**Issue reports and designs**
+
+- **[k00ki](https://github.com/k00ki)** — identified the MCP registry page limit and proposed applying the local server filter as each page arrives ([#8037](https://github.com/codewhale-hq/Codewhale/issues/8037)).
+- **[mariuszwsh-alt](https://github.com/mariuszwsh-alt)** — showed how a background task could time out after its thread had already finished ([#8031](https://github.com/codewhale-hq/Codewhale/issues/8031)).
+- **[IvanWng97](https://github.com/IvanWng97)** — traced mismatched hook IDs to the executor shared by Runtime API threads ([#8016](https://github.com/codewhale-hq/Codewhale/issues/8016)).
+- **[7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX)** — reported the missing Command Code session header and supplied a fix in [#8023](https://github.com/codewhale-hq/Codewhale/pull/8023) ([#8019](https://github.com/codewhale-hq/Codewhale/issues/8019)).
+- **[tony-aikit](https://github.com/tony-aikit)** — reported the one-minute rounding error and supplied the fix in [#8012](https://github.com/codewhale-hq/Codewhale/pull/8012) ([#8011](https://github.com/codewhale-hq/Codewhale/issues/8011)).
 
 </details>
 

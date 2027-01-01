@@ -141,6 +141,9 @@ jobs:
 
   parity:
     name: Parity
+    permissions:
+      contents: read
+      actions: read
     needs: resolve
     uses: ./.github/workflows/release-parity.yml
 

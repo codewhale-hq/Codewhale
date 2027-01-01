@@ -20,6 +20,15 @@ use crate::tui::views::setup_window::{
 use crate::tui::views::{ActionHint, ViewAction};
 
 const LEAST_SEARCH_LINES: u16 = 12;
+const HEADERS: [(ModelSortColumn, MessageId); 4] = [
+    (ModelSortColumn::Model, MessageId::ModelPickerColumnModel),
+    (
+        ModelSortColumn::Provider,
+        MessageId::ModelPickerColumnProvider,
+    ),
+    (ModelSortColumn::Maker, MessageId::OneSeaMadeBy),
+    (ModelSortColumn::Context, MessageId::CtxInspContext),
+];
 
 #[derive(Default)]
 pub(super) struct PickerHits {
@@ -116,31 +125,24 @@ impl ModelPickerView {
     }
 
     fn column_headers(&self) -> Vec<(String, usize)> {
-        [
-            (ModelSortColumn::Model, MessageId::ModelPickerColumnModel),
-            (
-                ModelSortColumn::Provider,
-                MessageId::ModelPickerColumnProvider,
-            ),
-            (ModelSortColumn::Context, MessageId::CtxInspContext),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(id, (column, words))| {
-            let mut label = tr(self.locale, words).into_owned();
-            if let Some(sort) = self.sort.filter(|sort| sort.column == column) {
-                label.push_str(
-                    match (crate::tui::ocean::modal_theme().ascii(), sort.descending) {
-                        (false, true) => " ↓",
-                        (false, false) => " ↑",
-                        (true, true) => " v",
-                        (true, false) => " ^",
-                    },
-                );
-            }
-            (label, id)
-        })
-        .collect()
+        HEADERS
+            .into_iter()
+            .enumerate()
+            .map(|(id, (column, words))| {
+                let mut label = tr(self.locale, words).into_owned();
+                if let Some(sort) = self.sort.filter(|sort| sort.column == column) {
+                    label.push_str(
+                        match (crate::tui::ocean::modal_theme().ascii(), sort.descending) {
+                            (false, true) => " ↓",
+                            (false, false) => " ↑",
+                            (true, true) => " v",
+                            (true, false) => " ^",
+                        },
+                    );
+                }
+                (label, id)
+            })
+            .collect()
     }
 
     fn nothing_found(&self) -> Vec<SetupText> {
@@ -393,15 +395,7 @@ impl ModelPickerView {
         kept.headers = hits
             .headers
             .into_iter()
-            .filter_map(|(rect, id)| {
-                [
-                    ModelSortColumn::Model,
-                    ModelSortColumn::Provider,
-                    ModelSortColumn::Context,
-                ]
-                .get(id)
-                .map(|column| (rect, *column))
-            })
+            .filter_map(|(rect, id)| HEADERS.get(id).map(|(column, _)| (rect, *column)))
             .collect();
         kept.tabs = hits
             .tabs
@@ -411,9 +405,12 @@ impl ModelPickerView {
     }
 
     pub(super) fn show_view(&mut self, view: ModelListView) {
-        self.sort = self
-            .sort
-            .filter(|sort| sort.column != ModelSortColumn::Provider);
+        self.sort = self.sort.filter(|sort| {
+            !matches!(
+                sort.column,
+                ModelSortColumn::Provider | ModelSortColumn::Maker
+            )
+        });
         self.search_origin = None;
         self.slash_search = false;
         self.clear_pages();

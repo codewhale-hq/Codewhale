@@ -46,6 +46,13 @@ fn select(picker: &mut ProviderPickerView, code: KeyCode) {
     assert!(matches!(picker.handle_key(key(code)), ViewAction::None));
 }
 
+fn select_alt(picker: &mut ProviderPickerView, ch: char) {
+    assert!(matches!(
+        picker.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::ALT)),
+        ViewAction::None
+    ));
+}
+
 fn click(picker: &ProviderPickerView, choice: char) -> MouseEvent {
     let hit = picker
         .choice_row_hitboxes
@@ -113,12 +120,8 @@ fn signed_in_chatgpt_connect_opens_account_actions_and_confirms_sign_out() {
         let mut list = ProviderPickerView::new(ProviderKind::OpenaiCodex, config);
         move_to_provider(&mut list, ProviderKind::OpenaiCodex);
         let screen = render_text(&list, 80, 24);
-        assert!(
-            screen.contains(
-                crate::tui::shell_key_routing::display_chord("Alt+R switch account").as_ref()
-            ),
-            "{screen}"
-        );
+        let switch = crate::tui::shell_key_routing::display_chord("Alt+R switch account");
+        assert!(screen.contains(switch.as_ref()), "{screen}");
         assert!(screen.contains("signed in"), "{screen}");
         assert_eq!(
             list.list_key_rows()
@@ -130,6 +133,51 @@ fn signed_in_chatgpt_connect_opens_account_actions_and_confirms_sign_out() {
         select(&mut list, KeyCode::Char('R'));
         assert_eq!(list.stage, Stage::ChatgptAuthChoice);
         assert_eq!(list.chatgpt_choice, 0);
+    });
+}
+
+#[test]
+fn chatgpt_account_choices_open_while_searching_and_by_click() {
+    signed_in(|_, config, _| {
+        let switch = crate::tui::shell_key_routing::display_chord("Alt+R switch account");
+        let mut by_key = ProviderPickerView::new(ProviderKind::OpenaiCodex, config);
+        move_to_provider(&mut by_key, ProviderKind::OpenaiCodex);
+        select(&mut by_key, KeyCode::Char('/'));
+        for ch in "chatgpt".chars() {
+            select(&mut by_key, KeyCode::Char(ch));
+        }
+        assert_eq!(by_key.query, "chatgpt");
+        let screen = render_text(&by_key, 80, 24);
+        assert!(screen.contains(switch.as_ref()), "{screen}");
+        select_alt(&mut by_key, 'r');
+        assert_eq!(by_key.stage, Stage::ChatgptAuthChoice);
+
+        let mut by_click = ProviderPickerView::new(ProviderKind::OpenaiCodex, config);
+        move_to_provider(&mut by_click, ProviderKind::OpenaiCodex);
+        for ch in "chatgpt".chars() {
+            select(&mut by_click, KeyCode::Char(ch));
+        }
+        let screen = render_text(&by_click, 80, 24);
+        assert!(screen.contains(switch.as_ref()), "{screen}");
+        let hint = by_click
+            .list_screen
+            .actions
+            .borrow()
+            .iter()
+            .find(|(_, key)| key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::ALT)
+            .map(|(rect, _)| *rect)
+            .expect("clickable switch account hint");
+        assert!(matches!(
+            by_click.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: hint.x,
+                row: hint.y,
+                modifiers: KeyModifiers::NONE,
+            }),
+            ViewAction::None
+        ));
+        assert_eq!(by_click.stage, Stage::ChatgptAuthChoice);
+        assert_eq!(by_click.query, "chatgpt");
     });
 }
 
