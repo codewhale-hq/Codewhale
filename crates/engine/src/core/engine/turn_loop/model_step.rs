@@ -1040,40 +1040,6 @@ impl Engine {
 
         let recovering = progress.stream_partial_output_retry_budget.spent() > 0
             || progress.stream_unknown_outcome_retry_budget.spent() > 0;
-        if stream_errors == 0 {
-            progress.stream_retry_budget.reset();
-            let partial_output_retries = progress.stream_partial_output_retry_budget.spent();
-            if partial_output_retries > 0 {
-                progress.stream_partial_output_retry_budget.reset();
-                let _ = self
-                    .send_retry_status(format!(
-                        "Retry recovery: stream-partial-output recovered after {partial_output_retries} retries"
-                    ))
-                    .await;
-            }
-            let unknown_outcome_retries = progress.stream_unknown_outcome_retry_budget.spent();
-            if unknown_outcome_retries > 0 {
-                progress.stream_unknown_outcome_retry_budget.reset();
-                let _ = self
-                    .send_retry_status(format!(
-                        "Retry recovery: stream-unknown-outcome recovered after {unknown_outcome_retries} retries"
-                    ))
-                    .await;
-            }
-            // Reset per successful step, like its siblings: one gateway blip per
-            // step must not exhaust a whole turn's budget before later steps get
-            // their share.
-            let server_error_retries = progress.stream_server_error_retry_budget.spent();
-            if server_error_retries > 0 {
-                progress.stream_server_error_retry_budget.reset();
-                let _ = self
-                    .send_retry_status(format!(
-                        "Retry recovery: stream-server-error recovered after {server_error_retries} retries"
-                    ))
-                    .await;
-            }
-        }
-
         let mut final_text = current_text_visible.clone();
         if tool_uses.is_empty() && tool_parser::has_tool_call_markers(&current_text_raw) {
             let parsed = tool_parser::parse_tool_calls(&current_text_raw);
@@ -1394,6 +1360,40 @@ impl Engine {
             }
             let _ = self.send_stream_event(Event::error(envelope)).await;
             return PhaseResult::Break;
+        }
+
+        if stream_errors == 0 && has_sendable_assistant_content {
+            progress.stream_retry_budget.reset();
+            let partial_output_retries = progress.stream_partial_output_retry_budget.spent();
+            if partial_output_retries > 0 {
+                progress.stream_partial_output_retry_budget.reset();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry recovery: stream-partial-output recovered after {partial_output_retries} retries"
+                    ))
+                    .await;
+            }
+            let unknown_outcome_retries = progress.stream_unknown_outcome_retry_budget.spent();
+            if unknown_outcome_retries > 0 {
+                progress.stream_unknown_outcome_retry_budget.reset();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry recovery: stream-unknown-outcome recovered after {unknown_outcome_retries} retries"
+                    ))
+                    .await;
+            }
+            // Reset per successful step, like its siblings: one gateway blip per
+            // step must not exhaust a whole turn's budget before later steps get
+            // their share.
+            let server_error_retries = progress.stream_server_error_retry_budget.spent();
+            if server_error_retries > 0 {
+                progress.stream_server_error_retry_budget.reset();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry recovery: stream-server-error recovered after {server_error_retries} retries"
+                    ))
+                    .await;
+            }
         }
 
         PhaseResult::Ready(AcceptedModelStep {
