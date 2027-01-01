@@ -238,15 +238,15 @@ pub struct TranslationProviderResponse {
 /// Universal client for the resolved provider route.
 #[must_use]
 pub struct CodewhaleClient {
-    pub(super) http_client: reqwest::Client,
+    pub(super) http_client: crate::shared_service::SharedService<reqwest::Client>,
     catalog_connection_base: Option<String>,
     go_route: Option<(codewhale_config::route::CatalogConnection, String)>,
     // Catalogs and probes must never forward frozen custom auth headers to a
     // provider-supplied redirect destination. Inference keeps its own policy.
-    models_http_client: reqwest::Client,
+    models_http_client: crate::shared_service::SharedService<reqwest::Client>,
     /// HTTP/1.1-only twin of [`Self::http_client`], used for automatic
     /// stream-header fallback when H2 stalls. Same auth and headers.
-    pub(super) http1_client: reqwest::Client,
+    pub(super) http1_client: crate::shared_service::SharedService<reqwest::Client>,
     api_key: String,
     /// Where `api_key` came from (secret store slot, config file, env var
     /// name, CLI, OAuth, …), named in authentication errors (#6528).
@@ -2152,12 +2152,12 @@ impl CodewhaleClient {
             &model_bound_secret_values,
         ));
         Ok(Self {
-            http_client,
+            http_client: Arc::new(http_client).into(),
             session_key_admission,
             catalog_connection_base,
             go_route: admitted.go_route,
-            models_http_client,
-            http1_client,
+            models_http_client: Arc::new(models_http_client).into(),
+            http1_client: Arc::new(http1_client).into(),
             device_models,
             api_key,
             api_key_source,
