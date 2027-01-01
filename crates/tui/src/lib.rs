@@ -2822,9 +2822,6 @@ async fn run_async_main_dispatch(
         )?));
     }
 
-    // In debug builds the poll frame for all CLI subcommands together can
-    // exceed 13 MiB. Keep it off every terminal frame, including resume
-    // and fork. Pinning a future alone does not shrink its poll stack.
     async fn run_subcommand(
         cli: Cli,
         command: Commands,

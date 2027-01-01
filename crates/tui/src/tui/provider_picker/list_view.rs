@@ -109,7 +109,6 @@ impl ProviderPickerView {
         self.stage == Stage::List && !self.onboarding_mode
     }
 
-    // Matching ignores whitespace. Editing and Escape still see every typed character.
     pub(super) fn searching(&self) -> bool {
         self.search_mode || !self.query.is_empty()
     }

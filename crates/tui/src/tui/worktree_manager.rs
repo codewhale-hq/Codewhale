@@ -277,8 +277,6 @@ pub(crate) fn comparison_checkout(
     let path = workspace.join(&relative);
     codewhale_util::files::reject_linked_path(workspace, &path)?;
     anyhow::ensure!(!path.try_exists()?, "A checkout already exists here");
-    // Git runs at the reviewed root. Keep its argument relative so the
-    // Windows verbatim prefix from canonicalize never becomes a Git path.
     let output = Git::review_command(workspace)?
         .args(["worktree", "add", "--detach", "--"])
         .arg(&relative)

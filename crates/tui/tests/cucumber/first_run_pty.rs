@@ -74,7 +74,6 @@ impl FirstRun {
     }
 
     fn open_key_screen(&mut self, search: &str) {
-        // Skip the two direct sign-ins to open Show more providers.
         self.press(keys::key::down());
         self.press(keys::key::down());
         self.press(keys::key::enter());

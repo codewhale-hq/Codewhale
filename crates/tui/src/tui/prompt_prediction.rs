@@ -223,8 +223,6 @@ fn append_key(key: String) {
 }
 
 impl App {
-    // A queued follow-up already supplies the next prompt. Worker views cannot
-    // accept a main-session prediction. In both cases skip the paid request.
     fn can_offer_model_prediction(&self) -> bool {
         self.agent_focus.is_none()
             && self.queued_messages.is_empty()

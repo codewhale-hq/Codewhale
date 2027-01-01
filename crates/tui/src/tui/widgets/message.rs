@@ -73,7 +73,6 @@ pub(super) fn submit(app: &App, area: Rect) -> Option<Rect> {
 pub(crate) fn permission_room(app: &App, area: Rect) -> Option<Rect> {
     let foot = chrome::foot(app, area)?;
     let right = active_composer_submit_rect(app, area).map_or(foot.right(), |rect| {
-        // The icon-only button already includes a leading space.
         let gap = u16::from(rect.width > SEND_KEY);
         rect.x.saturating_sub(gap).max(foot.x)
     });

@@ -107,8 +107,6 @@ pub(super) fn permission_words(app: &App) -> std::borrow::Cow<'static, str> {
     }
 }
 
-/// Keep the permission label intact at the exact boundary. Retain an
-/// ellipsis whenever the user needs to open the chip to see the scope.
 pub(super) fn fit_permission_words(mode: &str, max_width: usize) -> String {
     if let Some((label, _)) = mode.split_once(" · ")
         && label.width() + 1 == max_width
