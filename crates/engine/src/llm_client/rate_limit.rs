@@ -88,7 +88,19 @@ pub async fn without_active_time<F: std::future::Future>(future: F) -> F::Output
 }
 
 pub(crate) trait WaitObserver: Send + Sync {
-    fn waiting_until(&self, deadline: tokio::time::Instant);
+    fn waiting_until(&self, deadline: tokio::time::Instant) -> u64;
+    fn wait_ended(&self, sequence: u64);
+}
+
+struct ObservedWait {
+    observer: std::sync::Arc<dyn WaitObserver>,
+    sequence: u64,
+}
+
+impl Drop for ObservedWait {
+    fn drop(&mut self) {
+        self.observer.wait_ended(self.sequence);
+    }
 }
 
 pub(crate) async fn observe_waits<F: std::future::Future>(
@@ -100,9 +112,16 @@ pub(crate) async fn observe_waits<F: std::future::Future>(
 
 pub async fn wait(delay: Duration) {
     let pause = tokio::time::sleep(delay);
-    if delay <= codewhale_runtime::retry_status::MAX_PROVIDER_PAUSE {
-        let _ = WAIT_OBSERVER.try_with(|observer| observer.waiting_until(pause.deadline()));
-    }
+    let _observed = if delay <= codewhale_runtime::retry_status::MAX_PROVIDER_PAUSE {
+        WAIT_OBSERVER
+            .try_with(|observer| ObservedWait {
+                observer: observer.clone(),
+                sequence: observer.waiting_until(pause.deadline()),
+            })
+            .ok()
+    } else {
+        None
+    };
     without_active_time(pause).await;
 }
 

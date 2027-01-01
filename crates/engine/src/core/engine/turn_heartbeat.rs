@@ -160,8 +160,16 @@ impl Default for TurnHeartbeat {
 }
 
 impl crate::llm_client::rate_limit::WaitObserver for TurnHeartbeat {
-    fn waiting_until(&self, deadline: Instant) {
-        self.mark_progress_at(deadline);
+    fn waiting_until(&self, deadline: Instant) -> u64 {
+        self.mark_progress_at(deadline)
+    }
+
+    fn wait_ended(&self, sequence: u64) {
+        self.with_state(|state| {
+            if state.progress_seq == sequence {
+                state.last_progress = state.last_progress.min(Instant::now());
+            }
+        });
     }
 }
 
@@ -238,12 +246,13 @@ impl TurnHeartbeat {
         self.mark_progress_at(Instant::now());
     }
 
-    fn mark_progress_at(&self, at: Instant) {
+    fn mark_progress_at(&self, at: Instant) -> u64 {
         self.with_state(|state| {
             state.last_progress = at;
             state.progress_seq = state.progress_seq.wrapping_add(1);
             state.stall = None;
-        });
+            state.progress_seq
+        })
     }
 
     /// Stream progress: the first event of a request moves the phase from
@@ -530,6 +539,8 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(heartbeat.detect_stall_at(later(40)).is_none());
+        assert!(heartbeat.detect_stall_at(later(42)).is_some());
         heartbeat.enter(TurnPhase::AwaitingModel, None, Some(bound));
         rate_limit::observe_waits(
             heartbeat.clone(),
@@ -537,6 +548,38 @@ mod tests {
         )
         .await;
         assert!(heartbeat.detect_stall_at(Instant::now()).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_an_old_wait_preserves_a_later_phase_and_retry() {
+        use crate::llm_client::rate_limit;
+
+        let heartbeat = TurnHeartbeat::new();
+        let bound = Duration::from_secs(41);
+        let start_wait = || {
+            heartbeat.enter(TurnPhase::AwaitingModel, None, Some(bound));
+            Box::pin(rate_limit::observe_waits(
+                heartbeat.clone(),
+                rate_limit::wait(Duration::from_secs(100)),
+            ))
+        };
+        let mut first = start_wait();
+        let poll_for = Duration::from_secs(1);
+        assert!(
+            tokio::time::timeout(poll_for, first.as_mut())
+                .await
+                .is_err()
+        );
+        let mut second = start_wait();
+        assert!(
+            tokio::time::timeout(poll_for, second.as_mut())
+                .await
+                .is_err()
+        );
+        drop(first);
+        assert!(heartbeat.detect_stall_at(later(42)).is_none());
+        drop(second);
+        assert!(heartbeat.detect_stall_at(later(42)).is_some());
     }
 
     #[test]
