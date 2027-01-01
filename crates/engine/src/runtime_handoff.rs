@@ -166,7 +166,7 @@ const LEGACY_V0_10_0_OPERATE_CONTRACT_EVENT: &str = concat!(
     "Report progress by completed, blocked and next steps, then synthesize the receipts.\n",
     "</codewhale:runtime_event>",
 );
-const RUNTIME_TURN_META: &str = concat!(
+pub(crate) const RUNTIME_TURN_META: &str = concat!(
     "<turn_meta>\n",
     "Input provenance: runtime (non-authoritative)\n",
     "</turn_meta>",

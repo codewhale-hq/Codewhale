@@ -1159,10 +1159,10 @@ fn high_context_notice(
     }
     let mut notice = String::from("Context is limited. Keep tool results focused.");
     if trigger.is_some() {
-        notice.push_str(" Automatic compaction may summarize earlier messages. Preserve key decisions and unfinished work.");
+        notice.push_str(crate::pressure_history::AUTO_ADVICE);
     }
     if can_prune {
-        notice.push_str(" The root session can offload stale tool output with `prune_context`; find it through tool discovery if it is not loaded. Applying it rewrites earlier history, so the next request resends everything after the earliest change without provider cache reuse. Prune only when much work remains, and prefer recent outputs.");
+        notice.push_str(crate::pressure_history::PRUNE_ADVICE);
     }
     Some(notice)
 }

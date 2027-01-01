@@ -3,20 +3,43 @@ use std::sync::LazyLock;
 use codewhale_models::{ContentBlock, Message, Role};
 use regex::Regex;
 
+pub(crate) const AUTO_ADVICE: &str = " Automatic compaction may summarize earlier messages. Preserve key decisions and unfinished work.";
+pub(crate) const PRUNE_ADVICE: &str = " The root session can offload stale tool output with `prune_context`; find it through tool discovery if it is not loaded. Applying it rewrites earlier history, so the next request resends everything after the earliest change without provider cache reuse. Prune only when much work remains, and prefer recent outputs.";
+
 fn obsolete_notice(message: &Message) -> bool {
-    if message.content.len() != 2 {
+    let [
+        ContentBlock::Text {
+            cache_control: None,
+            ..
+        },
+        ContentBlock::Text {
+            text: stamp,
+            cache_control: None,
+        },
+    ] = message.content.as_slice()
+    else {
+        return false;
+    };
+    if stamp != crate::runtime_handoff::RUNTIME_TURN_META {
         return false;
     }
-    crate::runtime_handoff::harness_notice_text(message)
-        .and_then(|text| text.strip_prefix(crate::runtime_handoff::HIGH_CONTEXT_NOTICE_PREFIX))
-        .and_then(|text| text.split_once("% full ("))
-        .is_some_and(|(percent, tail)| {
-            percent.parse::<u8>().is_ok() && tail.ends_with("\n</codewhale:runtime_event>")
-        })
+    let Some(body) = crate::runtime_handoff::harness_notice_text(message)
+        .and_then(|text| text.strip_suffix("\n</codewhale:runtime_event>"))
+    else {
+        return false;
+    };
+    let line = body.strip_suffix(PRUNE_ADVICE).unwrap_or(body);
+    let count = line.strip_suffix(AUTO_ADVICE).unwrap_or(line);
+    static COUNT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^Context is (?:0|[1-9][0-9]?|100)% full \((?:0|[1-9][0-9]*) / [1-9][0-9]* tokens\)\.$")
+            .expect("legacy context count")
+    });
+    count.len() < body.len() && COUNT.is_match(count)
 }
 
 pub(crate) fn is_retained_advice(message: &Message) -> bool {
-    crate::runtime_handoff::is_high_context_notice(message) && !obsolete_notice(message)
+    crate::runtime_handoff::harness_notice_text(message)
+        .is_some_and(|notice| notice.starts_with("Context is limited. Keep tool results focused."))
 }
 
 fn obsolete_line(line: &str) -> bool {
@@ -37,39 +60,68 @@ fn obsolete_line(line: &str) -> bool {
     estimate.starts_with("Estimated conversation input: ") && ESTIMATE.is_match(estimate)
 }
 
+fn estimate_range(meta: &str) -> Option<std::ops::Range<usize>> {
+    let rest = meta.strip_prefix("<turn_meta>\nCurrent local date: ")?;
+    let (date, workspace) = rest.split_once("\nCurrent workspace: ")?;
+    if date.len() != 10 || date.contains('\n') {
+        return None;
+    }
+    let (_, posture) = workspace.rsplit_once("\nCurrent permission posture: ")?;
+    let (permission, sandbox) = posture.split_once("\nCurrent sandbox posture: ")?;
+    if permission.contains('\n') {
+        return None;
+    }
+    let (_, mut slot) = sandbox.split_once('\n')?;
+    for prefix in [
+        "Approval prompts are disabled;",
+        "Input provenance: ",
+        "Authority narrowing: ",
+        "Authority transition: ",
+        "Authority narrowing status: ",
+    ] {
+        if slot.starts_with(prefix) {
+            (_, slot) = slot.split_once('\n')?;
+        }
+    }
+    let (line, tail) = slot.split_once('\n')?;
+    obsolete_line(line).then_some(meta.len() - slot.len()..meta.len() - tail.len())
+}
+
+fn strip_turn_estimate(message: &mut Message) {
+    if message.role == Role::User
+        && matches!(message.content.first(), Some(ContentBlock::Text { .. }))
+        && let Some((index, _)) = codewhale_models::turn_classify::turn_metadata_text(message)
+        && index != 0
+        && let ContentBlock::Text { text, .. } = &mut message.content[index]
+        && let Some(range) = estimate_range(text)
+    {
+        text.replace_range(range, "");
+    }
+}
+
 pub(crate) fn for_request(mut messages: Vec<Message>) -> Vec<Message> {
-    messages.retain_mut(|message| {
-        if message.role != Role::User {
-            return true;
-        }
-        if obsolete_notice(message) {
-            return false;
-        }
-        let Some((index, meta)) = codewhale_models::turn_classify::turn_metadata_text(message)
-        else {
-            return true;
-        };
-        if index == 0
-            || !meta.starts_with("<turn_meta>\nCurrent local date: ")
-            || !meta.contains("\nCurrent workspace: ")
-            || !meta.contains("\nCurrent permission posture: ")
-            || !meta.contains("\nCurrent sandbox posture: ")
-        {
-            return true;
-        }
-        if let ContentBlock::Text { text, .. } = &mut message.content[index] {
-            let mut start = 0;
-            for line in text.split_inclusive('\n') {
-                let end = start + line.len();
-                if obsolete_line(line.trim_end_matches('\n')) {
-                    text.replace_range(start..end, "");
-                    break;
-                }
-                start = end;
+    let mut kept = 0usize;
+    for index in 0..messages.len() {
+        if obsolete_notice(&messages[index]) {
+            let needs_separator = (kept == 0 || messages[kept - 1].role.is_assistant_like())
+                && messages
+                    .get(index + 1)
+                    .is_some_and(|next| next.role.is_assistant_like());
+            if !needs_separator {
+                continue;
             }
+            messages[index] = crate::runtime_handoff::harness_notice_runtime_message(
+                "Earlier runtime notice omitted.",
+            );
+        } else {
+            strip_turn_estimate(&mut messages[index]);
         }
-        true
-    });
+        if kept != index {
+            messages.swap(kept, index);
+        }
+        kept += 1;
+    }
+    messages.truncate(kept);
     messages
 }
 
