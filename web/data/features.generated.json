@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "446e14028f883cd7273937da9f0e941514de43949bed74351b127bfd30e5d5a9"
+    "sha256": "6ba5a45b6becb745e75fe6cea9ce43e4916481d9fc03a00f1cc80ee7f379fa1e"
   },
   "features": [
     {
@@ -1199,7 +1199,7 @@
     {
       "id": "settings",
       "name": "Settings",
-      "summary": "A saved bottom workbar moves to the top once. Settings keeps your next placement and the compact workbar preference and reports invalid configuration.",
+      "summary": "A saved bottom workbar moves to the top once. Settings remembers workbar placement and density, reports invalid configuration and lets you opt into archiving idle sessions.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1319,7 +1319,7 @@
     {
       "id": "session-switcher",
       "name": "Open session switcher",
-      "summary": "Press F7 to switch between open sessions. Pin, reorder, close and reopen them; each session keeps its unsent text.",
+      "summary": "Press F7 to switch between open sessions. Pin, reorder, close and reopen them. The optional idle archive keeps unsent drafts and unread sessions visible.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
