@@ -213,11 +213,7 @@ impl ProviderPickerView {
             && self.selected_identity().is_some()
             && self.list_enter_words() != Some(MessageId::PickerActionModels)
         {
-            push(
-                "Alt+M",
-                MessageId::PickerActionModels,
-                alt_key('m'),
-            );
+            push("Alt+M", MessageId::PickerActionModels, alt_key('m'));
         }
         if on_provider {
             if self.chatgpt_signed_in() {
@@ -229,11 +225,7 @@ impl ProviderPickerView {
             } else if self.selected_provider() != ProviderKind::OpenaiCodex
                 && self.rows[self.selected_idx].credential_state == CredentialState::Saved
             {
-                push(
-                    "Alt+R",
-                    MessageId::ProviderActionChangeKey,
-                    alt_key('r'),
-                );
+                push("Alt+R", MessageId::ProviderActionChangeKey, alt_key('r'));
             }
         }
         if on_provider || !self.searching() {

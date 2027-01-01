@@ -244,9 +244,9 @@ The built-in Go descriptor keeps `https://opencode.ai/zen/go/v1` for existing co
 
 OpenCode Zen and OpenCode Go are first-class provider routes, configured like
 any other provider below; they are not part of this table. In `/provider`,
-press `/` to search the list and `?` to see every key; letter actions use
-`Alt` so they still work while search text is present, and plain letters type
-into the search. `Ctrl+T` probes the selected row's `/models` and
+press `/` to search the list and `?` to see every key. Letter actions use
+`Alt` so they still work while search text is present. Lowercase letters
+start a search. `Ctrl+T` probes the selected row's `/models` and
 records reachability only (a 2xx is not model-ready). The check runs in the
 background while the list stays open, and `Esc` stops it. `Alt+V` shows the
 provider's address, where its key is stored, its default model and its prices.

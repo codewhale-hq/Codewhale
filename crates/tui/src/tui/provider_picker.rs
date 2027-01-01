@@ -3596,11 +3596,16 @@ impl ProviderPickerView {
         if let Some(action) = self.list_overlay_key(key) {
             return action;
         }
+        let bare = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
         let shortcut = !self.onboarding_mode
-            && (from_menu
+            && ((from_menu
                 || key.modifiers == KeyModifiers::ALT
                 || key.modifiers == KeyModifiers::ALT | KeyModifiers::SHIFT)
-            && matches!(key.code, KeyCode::Char(c) if c.is_ascii_alphabetic());
+                && matches!(key.code, KeyCode::Char(c) if c.is_ascii_alphabetic())
+                || (!self.search_mode
+                    && self.query.is_empty()
+                    && bare
+                    && matches!(key.code, KeyCode::Char(c) if c.is_ascii_uppercase() || key.modifiers == KeyModifiers::SHIFT)));
         if self.stage == Stage::List
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
         {
@@ -10547,9 +10552,14 @@ api_key = "fixture-moonshot-key"
     }
 
     #[test]
-    fn letter_shortcuts_use_alt_in_every_view_and_plain_letters_search() {
+    fn letter_shortcuts_use_alt_or_shift_in_every_view_and_plain_letters_search() {
         for view in [ProviderListView::Configured, ProviderListView::Catalog] {
-            for modifiers in [KeyModifiers::ALT, KeyModifiers::ALT | KeyModifiers::SHIFT] {
+            for modifiers in [
+                KeyModifiers::ALT,
+                KeyModifiers::ALT | KeyModifiers::SHIFT,
+                KeyModifiers::NONE,
+                KeyModifiers::SHIFT,
+            ] {
                 let mut picker = everyday_picker_with_saved_key();
                 if view == ProviderListView::Catalog {
                     picker.toggle_view();
@@ -10558,7 +10568,7 @@ api_key = "fixture-moonshot-key"
                 let action = picker.handle_key(KeyEvent::new(KeyCode::Char(code), modifiers));
                 assert!(
                     !matches!(action, ViewAction::None) || picker.stage == Stage::ModelPick,
-                    "Alt+M must open the models in {view:?}: {action:?}"
+                    "{modifiers:?}+M must open the models in {view:?}: {action:?}"
                 );
                 assert!(picker.query.is_empty(), "{}", picker.query);
 
@@ -10568,9 +10578,9 @@ api_key = "fixture-moonshot-key"
                 }
                 let code = 'R';
                 picker.handle_key(KeyEvent::new(KeyCode::Char(code), modifiers));
-                assert_eq!(picker.stage, Stage::KeyEntry, "Alt+R in {view:?}");
+                assert_eq!(picker.stage, Stage::KeyEntry, "{modifiers:?}+R in {view:?}");
             }
-            for typed in ["M", "R", "m", "r"] {
+            for typed in ["m", "r"] {
                 let mut picker = everyday_picker_with_saved_key();
                 if view == ProviderListView::Catalog {
                     picker.toggle_view();
@@ -10663,7 +10673,8 @@ api_key = "fixture-moonshot-key"
                 .collect();
             assert!(keys.len() >= 9, "{keys:?}");
             for pressed in keys {
-                if pressed.code == KeyCode::Char('/') || pressed.modifiers == KeyModifiers::CONTROL {
+                if pressed.code == KeyCode::Char('/') || pressed.modifiers == KeyModifiers::CONTROL
+                {
                     continue;
                 }
                 let mut direct = fresh(view, false);
@@ -10719,7 +10730,9 @@ api_key = "fixture-moonshot-key"
         render_text(&picker, 80, 24);
         picker.handle_key(key(KeyCode::Char('?')));
         let screen = render_text(&picker, 80, 24);
-        for shown in ["Alt+V", "Ctrl+T", "Alt+M", "Alt+R", "Alt+A", "Alt+L", "Alt+C"] {
+        for shown in [
+            "Alt+V", "Ctrl+T", "Alt+M", "Alt+R", "Alt+A", "Alt+L", "Alt+C",
+        ] {
             let shown = crate::tui::shell_key_routing::display_chord(shown);
             assert!(screen.contains(shown.as_ref()), "{shown}: {screen}");
         }

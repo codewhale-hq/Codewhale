@@ -120,7 +120,8 @@ fn signed_in_chatgpt_connect_opens_account_actions_and_confirms_sign_out() {
         let mut list = ProviderPickerView::new(ProviderKind::OpenaiCodex, config);
         move_to_provider(&mut list, ProviderKind::OpenaiCodex);
         let screen = render_text(&list, 80, 24);
-        assert!(screen.contains("Alt+R switch account"), "{screen}");
+        let switch = crate::tui::shell_key_routing::display_chord("Alt+R switch account");
+        assert!(screen.contains(switch.as_ref()), "{screen}");
         assert!(screen.contains("signed in"), "{screen}");
         assert_eq!(
             list.list_key_rows()
@@ -137,8 +138,8 @@ fn signed_in_chatgpt_connect_opens_account_actions_and_confirms_sign_out() {
 
 #[test]
 fn chatgpt_account_choices_open_while_searching_and_by_click() {
-    signed_in(|picker, config, _| {
-        let _ = picker;
+    signed_in(|_, config, _| {
+        let switch = crate::tui::shell_key_routing::display_chord("Alt+R switch account");
         let mut by_key = ProviderPickerView::new(ProviderKind::OpenaiCodex, config);
         move_to_provider(&mut by_key, ProviderKind::OpenaiCodex);
         select(&mut by_key, KeyCode::Char('/'));
@@ -147,14 +148,17 @@ fn chatgpt_account_choices_open_while_searching_and_by_click() {
         }
         assert_eq!(by_key.query, "chatgpt");
         let screen = render_text(&by_key, 80, 24);
-        assert!(screen.contains("Alt+R switch account"), "{screen}");
+        assert!(screen.contains(switch.as_ref()), "{screen}");
         select_alt(&mut by_key, 'r');
         assert_eq!(by_key.stage, Stage::ChatgptAuthChoice);
 
         let mut by_click = ProviderPickerView::new(ProviderKind::OpenaiCodex, config);
         move_to_provider(&mut by_click, ProviderKind::OpenaiCodex);
+        for ch in "chatgpt".chars() {
+            select(&mut by_click, KeyCode::Char(ch));
+        }
         let screen = render_text(&by_click, 80, 24);
-        assert!(screen.contains("Alt+R switch account"), "{screen}");
+        assert!(screen.contains(switch.as_ref()), "{screen}");
         let hint = by_click
             .list_screen
             .actions
@@ -173,6 +177,7 @@ fn chatgpt_account_choices_open_while_searching_and_by_click() {
             ViewAction::None
         ));
         assert_eq!(by_click.stage, Stage::ChatgptAuthChoice);
+        assert_eq!(by_click.query, "chatgpt");
     });
 }
 
