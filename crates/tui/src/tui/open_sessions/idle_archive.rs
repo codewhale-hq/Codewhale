@@ -107,6 +107,8 @@ impl Tabs {
         !row.archived
             && updated <= cutoff
             && row.parent_session_id.is_none()
+            && row.forked_from_message_count.is_none()
+            && row.exec_route_binding.is_none()
             && row.spawn_depth == 0
             && row.mode.as_deref() != Some("exec")
             && self.sessions.is_closed(&row.id)
@@ -146,7 +148,7 @@ impl Sweep<'_> {
         {
             if checked.get(&row.id).is_some_and(|last| {
                 last.archived && row.updated_at.timestamp() <= last.checked
-                    || last.days == self.days && self.now - last.checked < 6 * 3600
+                    || last.days == self.days && self.now.saturating_sub(last.checked) < 6 * 3600
             }) {
                 continue;
             }
@@ -176,11 +178,10 @@ impl Sweep<'_> {
         let _input = manager.acquire_offline_queue_lease(id)?;
         let queues = manager.sessions_dir().join("checkpoints");
         if manager.session_has_checkpoint(id)
+            || manager.legacy_checkpoint_origin()?.as_deref() == Some(id.as_str())
             || manager.load_session_goal(id)?.is_some()
             || read::<serde_json::Value>(&queues, "offline_queue.json")?.is_some()
-            || manager.load_offline_queue_state(id)?.is_some_and(|queue| {
-                !queue.messages.is_empty() || queue.draft.is_some() || queue.composer.is_some()
-            })
+            || read::<serde_json::Value>(&queues, &format!("{id}.offline_queue.json"))?.is_some()
         {
             return Ok(None);
         }
@@ -219,6 +220,7 @@ fn finished(saved: &SavedSession) -> bool {
     saved.session_role.is_none()
         && !saved.fleet_coordination_mode
         && saved.work_state.as_ref().is_none_or(|work| work.is_empty())
+        && saved.messages.iter().any(|message| message.role == Role::User)
         && saved.messages.last().is_some_and(|message| {
             message.role == Role::Assistant
                 && !message.content.is_empty()
@@ -286,16 +288,24 @@ mod tests {
             "child",
             "waiting",
             "recently-seen",
+            "changed",
+            "unconfirmed",
+            "reserved-input",
+            "checkpoint",
         ] {
             let mut saved = sample(id, home);
             match id {
                 "other" => saved.metadata.workspace = home.join("other"),
                 "child" => saved.metadata.parent_session_id = Some("ready".to_owned()),
                 "waiting" => saved.messages.last_mut().unwrap().role = Role::User,
+                "unconfirmed" => saved.messages.first_mut().unwrap().role = Role::Assistant,
                 "new" => saved.metadata.updated_at = chrono::Utc::now(),
                 _ => {}
             }
             manager.save_session(&saved).unwrap();
+            if id == "checkpoint" {
+                manager.save_checkpoint(&saved).unwrap();
+            }
             if id == "open" {
                 tabs.open(id);
             } else {
@@ -306,6 +316,7 @@ mod tests {
             }
         }
         marks.mark_id_seen(&board_id("recently-seen"), chrono::Utc::now().timestamp());
+        *marks.seen.get_mut(&board_id("changed")).unwrap() -= 1;
         marks.unread.insert(board_id("unread"));
         marks.save(&home.join("agent_view_marks.json"));
         tabs.save(&home.join("open_sessions.json"));
@@ -326,9 +337,34 @@ mod tests {
             )
             .unwrap();
         let _lease = manager.reserve_session_for_external_write("busy").unwrap();
+        let _input = manager
+            .acquire_offline_queue_lease("reserved-input")
+            .unwrap();
         let (mut rows, mut recovery, warning) = manager.list_session_headers().unwrap();
         assert_eq!(warning, None);
         recovery.insert("recovery".to_owned());
+        let excluded_files = || {
+            tabs.closed
+                .iter()
+                .filter(|row| row.id != "ready")
+                .map(|row| {
+                    let mut data = Vec::new();
+                    let name = format!("{}.json", row.id);
+                    WorkspaceFile::open_resolved_root(
+                        manager.sessions_dir(),
+                        Path::new(&name),
+                        false,
+                    )
+                    .unwrap()
+                    .open_file_shared()
+                    .unwrap()
+                    .read_to_end(&mut data)
+                    .unwrap();
+                    data
+                })
+                .collect::<Vec<_>>()
+        };
+        let original = excluded_files();
         assert_eq!(saved_days(), None);
         scope.apply(&manager, &mut rows, &recovery);
         assert!(!rows.iter().any(|row| row.archived));
@@ -342,6 +378,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["ready"]
         );
+        assert_eq!(original, excluded_files());
         let saved = manager.load_session("ready").unwrap();
         assert!(saved.metadata.archived);
         assert_eq!(saved.messages.len(), 2);
@@ -369,6 +406,20 @@ mod tests {
                 .display,
             "unsent"
         );
+    }
+
+    #[test]
+    fn invalid_pin_state_is_never_an_empty_pin_list() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        StoredSessions::default().save(&home.join("open_sessions.json"));
+        AgentViewMarks::default().save(&home.join("agent_view_marks.json"));
+        assert!(Tabs::load(home).unwrap().pins.is_empty());
+        WorkspaceFile::open_resolved_root(home, Path::new("agent_board_pins.json"), true)
+            .unwrap()
+            .replace(b"[broken")
+            .unwrap();
+        assert!(Tabs::load(home).is_err());
     }
 
     #[test]
