@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "fc4c31ebca52f7d487e9e27f45db8d6c9e3f0c4ce3ecf224e2686c61cae66230"
+    "sha256": "360cf82a5d07395a235519eae4752b5c6fa442825dc35db58e44efcb561a18e9"
   },
   "features": [
     {
@@ -743,7 +743,7 @@
     {
       "id": "composer-history-suggestions",
       "name": "Complete from past prompts",
-      "summary": "Grey text finishes a draft from prompts already sent in this workspace; Tab accepts. Local, no model.",
+      "summary": "Tab finishes a draft from prompts you sent in this workspace. Suggestions from history stay on this computer.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -756,7 +756,7 @@
     {
       "id": "composer-next-message",
       "name": "Next-message suggestion",
-      "summary": "Opt-in: after each turn the current model suggests your next message; Tab accepts it. Costs tokens.",
+      "summary": "Opt in to paid next-message suggestions for an empty composer. Codewhale skips them when a follow-up is queued.",
       "status": "flagged",
       "surfaces": {
         "tui": "preview"

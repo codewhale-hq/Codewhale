@@ -582,7 +582,7 @@ owner = "crates/tui/src/commands/groups/core/queue.rs"
 [[feature]]
 id = "composer-history-suggestions"
 name = "Complete from past prompts"
-summary = "Grey text finishes a draft from prompts already sent in this workspace; Tab accepts. Local, no model."
+summary = "Tab finishes a draft from prompts you sent in this workspace. Suggestions from history stay on this computer."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "unreleased"
@@ -592,7 +592,7 @@ owner = "crates/tui/src/tui/prompt_prediction.rs"
 [[feature]]
 id = "composer-next-message"
 name = "Next-message suggestion"
-summary = "Opt-in: after each turn the current model suggests your next message; Tab accepts it. Costs tokens."
+summary = "Opt in to paid next-message suggestions for an empty composer. Codewhale skips them when a follow-up is queued."
 status = "flagged"
 surfaces = { tui = "preview" }
 since = "unreleased"

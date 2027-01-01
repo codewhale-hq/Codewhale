@@ -38,7 +38,8 @@ impl Origin {
     }
 
     fn still_holds(&self, app: &App) -> bool {
-        (self.session.is_none() || self.session == app.current_session_id)
+        app.can_offer_model_prediction()
+            && (self.session.is_none() || self.session == app.current_session_id)
             && self.provider == app.provider_identity
             && self.model == app.model
             && self.workspace == app.workspace
@@ -222,8 +223,18 @@ fn append_key(key: String) {
 }
 
 impl App {
+    // A queued follow-up already supplies the next prompt. Worker views cannot
+    // accept a main-session prediction. In both cases skip the paid request.
+    fn can_offer_model_prediction(&self) -> bool {
+        self.agent_focus.is_none()
+            && self.queued_messages.is_empty()
+            && self.queued_draft.is_none()
+            && self.preparing_steers.is_empty()
+            && self.pending_paste.is_none()
+    }
+
     pub(crate) fn request_prediction(&mut self, launch: SuggestionLaunch) {
-        if !self.input.is_empty() {
+        if !self.input.is_empty() || !self.can_offer_model_prediction() {
             return;
         }
         let messages = self.api_messages.clone();

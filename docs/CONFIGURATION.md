@@ -2376,9 +2376,10 @@ dismisses it. Two separate settings control it, both under `/config`:
   one-way keys, not text, in `~/.codewhale/composer_history_workspaces.txt`.
   Only prompts sent since this setting existed can be offered.
 - `prompt_suggestion` (config.toml, off by default) asks the model you are using
-  for a likely next message after each finished turn, and shows it in the empty
-  composer. This costs tokens on every turn, and those tokens are not included
-  in `/cost`. It sends the first line, up to 120 characters, of each of the last
+  for a likely next message and shows it in the empty composer. Codewhale skips
+  the request when you have a draft or a follow-up queued, while a paste is
+  pending, or when you are viewing a worker. Each request costs tokens that
+  `/cost` does not include. It sends the first line, up to 120 characters, of each of the last
   eight messages to the same provider, endpoint and account that ran the turn.
   Providers without a Chat Completions endpoint are not supported. A new turn,
   another conversation, model or workspace, or typing cancels the request.
