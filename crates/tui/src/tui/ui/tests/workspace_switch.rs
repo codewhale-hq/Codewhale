@@ -32,6 +32,9 @@ async fn project_limits_only_tighten_and_bad_settings_are_reported() {
 
     let mut app = test_app_with_options(test_tui_options(folder.path()));
     let mut config = Config::default();
+    app.set_agent_runtime_baseline(true, true, ApprovalMode::Auto);
+    apply_project_limits(&mut app, &mut config, &ProjectLimits::default());
+    assert_eq!(app.agent_baseline(), (true, true, ApprovalMode::Auto));
     apply_project_limits(&mut app, &mut config, &limits);
     let (shell, _, approval) = app.agent_baseline();
     assert!(!shell);
@@ -44,6 +47,11 @@ async fn project_limits_only_tighten_and_bad_settings_are_reported() {
     let (shell, _, approval) = app.agent_baseline();
     assert!(!shell);
     assert_eq!(approval, ApprovalMode::Never);
+
+    apply_project_limits(&mut app, &mut config, &ProjectLimits::default());
+    assert_eq!(app.agent_baseline(), (false, true, ApprovalMode::Never));
+    assert_eq!(config.sandbox_mode.as_deref(), Some("read-only"));
+    assert_eq!(config.allow_shell, Some(false));
 
     std::fs::write(&file, "approval_policy = [").unwrap();
     assert!(project_limits(folder.path().into()).await.is_err());

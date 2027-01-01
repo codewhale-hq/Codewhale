@@ -928,7 +928,7 @@
   "WorkspacePickerUntrusted": "Esta carpeta no es de confianza: su configuración, habilidades y hooks siguen desactivados. `/trust on --save` los activa.",
   "WorkspaceSwitchElsewhere": "Esta conversación se ejecuta fuera del motor de Codewhale, así que aquí no se puede cambiar su carpeta. Primero inicia una sesión nueva.",
   "WorkspaceSwitchBadSettings": "No se cambió de carpeta: no se pudo leer su configuración de Codewhale. {error}",
-  "WorkspaceSwitchRestartSettings": "Esta carpeta tiene su propia configuración de Codewhale. Sus límites de aprobación, sandbox y shell se aplican ahora; el resto, la próxima vez que inicies Codewhale aquí.",
+  "WorkspaceSwitchRestartSettings": "Al cambiar de carpeta, esta sesión conserva los límites más estrictos de aprobación, sandbox y shell. Reinicia Codewhale aquí para recargar la configuración de esta carpeta.",
   "SubagentsFetching": "Obteniendo subagentes de la sesión actual...",
   "SubagentsNoCurrentSessionFleetWorkers": "No hay trabajadores del flota en la sesión actual.",
   "SubagentsCurrentSessionFleetWorkersTitle": "Trabajadores del flota de la sesión actual",

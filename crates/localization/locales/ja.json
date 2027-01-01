@@ -928,7 +928,7 @@
   "WorkspacePickerUntrusted": "このフォルダーは信頼されていないため、固有の設定、スキル、フックは無効のままです。`/trust on --save` で有効になります。",
   "WorkspaceSwitchElsewhere": "この会話は Codewhale 自身のエンジンの外で動いているため、ここではフォルダーを変更できません。先に新しいセッションを始めてください。",
   "WorkspaceSwitchBadSettings": "フォルダーを変更できませんでした。Codewhale の設定を読み取れません。{error}",
-  "WorkspaceSwitchRestartSettings": "このフォルダーには独自の Codewhale 設定があります。承認、サンドボックス、シェルの制限は今から適用され、残りは次にここで Codewhale を起動したときに適用されます。",
+  "WorkspaceSwitchRestartSettings": "フォルダーを切り替えても、このセッションでは承認、サンドボックス、シェルに厳しい方の制限が適用されます。このフォルダーの設定を読み込むには、ここで Codewhale を再起動してください。",
   "SubagentsFetching": "現在のセッションのサブエージェントを取得中...",
   "SubagentsNoCurrentSessionFleetWorkers": "現在のセッションに 艦隊ワーカーはいません。",
   "SubagentsCurrentSessionFleetWorkersTitle": "現在のセッションの艦隊ワーカー",

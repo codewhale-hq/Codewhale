@@ -913,7 +913,7 @@
   "WorkspacePickerUntrusted": "Folder ini belum dipercaya, jadi pengaturan, keterampilan, dan hook miliknya tetap nonaktif. `/trust on --save` mengaktifkannya.",
   "WorkspaceSwitchElsewhere": "Percakapan ini berjalan di luar mesin Codewhale sendiri, jadi foldernya tidak dapat diganti di sini. Mulai sesi baru dahulu.",
   "WorkspaceSwitchBadSettings": "Folder tidak diganti: pengaturan Codewhale miliknya tidak dapat dibaca. {error}",
-  "WorkspaceSwitchRestartSettings": "Folder ini punya pengaturan Codewhale sendiri. Batas persetujuan, sandbox, dan shell berlaku sekarang; sisanya berlaku saat Codewhale dimulai lagi di sini.",
+  "WorkspaceSwitchRestartSettings": "Saat Anda berpindah folder, sesi ini mempertahankan batas persetujuan, sandbox, dan shell yang lebih ketat. Mulai ulang Codewhale di sini untuk memuat ulang pengaturan folder ini.",
   "SubagentsFetching": "Mengambil subagen sesi saat ini...",
   "SubagentsNoCurrentSessionFleetWorkers": "Tidak ada pekerja armada di sesi saat ini.",
   "SubagentsCurrentSessionFleetWorkersTitle": "Pekerja armada sesi saat ini",

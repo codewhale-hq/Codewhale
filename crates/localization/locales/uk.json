@@ -913,7 +913,7 @@
   "WorkspacePickerUntrusted": "Цій папці не довіряють: її налаштування, навички та хуки лишаються вимкненими. `/trust on --save` вмикає їх.",
   "WorkspaceSwitchElsewhere": "Ця розмова виконується поза власним рушієм Codewhale, тому змінити її папку тут не можна. Спершу почніть нову сесію.",
   "WorkspaceSwitchBadSettings": "Папку не змінено: не вдалося прочитати її налаштування Codewhale. {error}",
-  "WorkspaceSwitchRestartSettings": "Ця папка має власні налаштування Codewhale. Обмеження схвалень, пісочниці та оболонки діють одразу, решта — під час наступного запуску Codewhale тут.",
+  "WorkspaceSwitchRestartSettings": "Коли ви змінюєте папку, у цьому сеансі зберігаються суворіші обмеження для схвалень, пісочниці та оболонки. Перезапустіть Codewhale тут, щоб знову завантажити налаштування цієї папки.",
   "SubagentsFetching": "Отримання субагентів поточного сеансу...",
   "SubagentsNoCurrentSessionFleetWorkers": "У поточному сеансі немає воркерів флоту.",
   "SubagentsCurrentSessionFleetWorkersTitle": "Воркери флоту поточного сеансу",
