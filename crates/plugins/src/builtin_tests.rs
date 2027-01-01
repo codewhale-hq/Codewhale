@@ -259,3 +259,30 @@ fn bundled_agent_teams_requires_a_fresh_native_review_and_honors_revocation() {
         .unwrap();
     assert!(registry.get(name).unwrap().active());
 }
+
+#[test]
+fn inspection_reads_an_existing_bundle_without_creating_it_or_touching_its_stamp() {
+    let home = tempfile::tempdir().unwrap();
+    let root = snapshots_dir(&home.path().canonicalize().unwrap());
+    let inspect = || {
+        bundle_at(
+            &root,
+            AGENT_TEAMS_BUNDLE_NAME,
+            AGENT_TEAMS_FILES,
+            BundleAccess::Inspect,
+        )
+    };
+    assert!(inspect().is_err());
+    assert!(!root.exists());
+    let snapshot = materialize_at_home(home.path()).unwrap().unwrap();
+    let stamp = snapshot.join(STAMP_NAME);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&stamp)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    let before = fs::metadata(&stamp).unwrap().modified().unwrap();
+    assert_eq!(inspect().unwrap(), snapshot);
+    assert_eq!(fs::metadata(&stamp).unwrap().modified().unwrap(), before);
+}

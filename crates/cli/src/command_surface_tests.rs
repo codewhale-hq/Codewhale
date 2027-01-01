@@ -63,6 +63,43 @@ fn quoted_after<'a>(text: &'a str, marker: &str) -> Vec<&'a str> {
         .collect()
 }
 
+fn zsh_long_options(script: &str) -> BTreeMap<Vec<String>, Offers> {
+    let mut commands = BTreeMap::<Vec<String>, Offers>::new();
+    let mut path = vec!["codewhale".to_owned()];
+    let mut cases = Vec::new();
+    for line in script.lines().map(str::trim) {
+        if line.starts_with("case $line[") {
+            cases.push(true);
+            path.push(String::new());
+        } else if line == "case $state in" {
+            cases.push(false);
+        } else if line == "esac" {
+            if cases.pop().expect("opened case") {
+                path.pop();
+            }
+        } else if cases.last() == Some(&true)
+            && let Some(name) = line.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+        {
+            *path.last_mut().expect("command name") = name.to_owned();
+        } else if let Some((flag, _)) = line.strip_prefix('\'').and_then(|s| s.split_once('[')) {
+            let option = flag
+                .rsplit(')')
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches('*')
+                .trim_end_matches('=');
+            if option.starts_with("--") {
+                commands
+                    .entry(path.clone())
+                    .or_default()
+                    .insert(option.to_owned());
+            }
+        }
+    }
+    assert!(cases.is_empty());
+    commands
+}
+
 #[test]
 fn every_shell_completes_the_whole_command_tree() {
     let tree = real_tree();
@@ -92,7 +129,7 @@ fn every_shell_completes_the_whole_command_tree() {
     let elvish = render_completion_script(Shell::Elvish);
     let fish = render_completion_script(Shell::Fish);
     let zsh = render_completion_script(Shell::Zsh);
-    let mut zsh_expected: BTreeMap<String, usize> = BTreeMap::new();
+    let zsh_options = zsh_long_options(&zsh);
 
     for (path, offers) in &tree {
         let label = path.join("__subcmd__").replace('-', "__subcmd__");
@@ -137,11 +174,16 @@ fn every_shell_completes_the_whole_command_tree() {
                 .collect();
         assert_eq!(&elvish_offers, offers, "elvish {path:?}");
 
-        for offer in offers {
-            if let Some(long) = offer.strip_prefix("--") {
-                *zsh_expected.entry(long.to_string()).or_default() += 1;
-            }
-        }
+        let expected: Offers = offers
+            .iter()
+            .filter(|offer| offer.starts_with("--"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            zsh_options.get(path).cloned().unwrap_or_default(),
+            expected,
+            "zsh {path:?}"
+        );
 
         let condition = match path.as_slice() {
             [_] => "\"__fish_codewhale_needs_command\"".to_string(),
@@ -177,23 +219,32 @@ fn every_shell_completes_the_whole_command_tree() {
         }
     }
 
-    for (long, count) in zsh_expected {
-        let found = [format!("--{long}["), format!("--{long}=[")]
-            .iter()
-            .map(|marker| zsh.matches(marker.as_str()).count())
-            .sum::<usize>();
-        assert_eq!(found, count, "zsh offers --{long}");
-    }
     for path in tree.keys().filter(|path| path.len() > 1) {
-        let parent = path[..path.len() - 1].join("__subcmd__").replace('-', "__");
+        let parent = path[..path.len() - 1].join("__subcmd__");
         let name = path.last().expect("command name");
+        let children = block(&zsh, &format!("_{parent}_commands() {{"), "\n}");
         assert!(
-            zsh.contains(&format!("_{parent}_commands()")) && zsh.contains(&format!("'{name}:")),
+            children.contains(&format!("'{name}:")),
             "zsh lacks {path:?}"
         );
     }
 
-    for script in [&bash, &zsh, &fish, &powershell, &elvish] {
+    for (script, binding) in [
+        (
+            &bash,
+            "complete -F _codewhale -o bashdefault -o default codew",
+        ),
+        (&zsh, "compdef _codewhale codew"),
+        (&fish, "complete -c codew -w codewhale"),
+        (
+            &powershell,
+            "Register-ArgumentCompleter -Native -CommandName 'codewhale','codew' -ScriptBlock {",
+        ),
+        (
+            &elvish,
+            "set edit:completion:arg-completer[codew] = $edit:completion:arg-completer[codewhale]",
+        ),
+    ] {
         for hidden in [
             "workflow-tool",
             "lane-log-proxy",
@@ -202,7 +253,10 @@ fn every_shell_completes_the_whole_command_tree() {
         ] {
             assert!(!script.contains(hidden), "completions offer `{hidden}`");
         }
-        assert!(script.contains("codew "), "codew is not completed");
+        assert!(
+            script.lines().any(|line| line.trim() == binding),
+            "missing {binding}"
+        );
     }
 }
 
@@ -280,7 +334,16 @@ fn recovery_key_is_shown_only_where_it_applies() {
         let shown = help(&[&["help"], &words[..]].concat()).contains("--operation-key");
         let recovers = matches!(
             words[..],
-            ["resume"] | ["fork"] | ["thread", "resume" | "fork"]
+            ["resume" | "fork" | "dispatch"]
+                | ["thread", "resume" | "fork"]
+                | ["account", "session"]
+                | ["account", "projects", "create"]
+                | ["account", "handoff", "start"]
+                | [
+                    "account",
+                    "agents",
+                    "create" | "dispatch" | "send" | "new-thread" | "work-quote" | "work-launch"
+                ]
         );
         assert_eq!(shown, recovers, "{words:?}");
     }

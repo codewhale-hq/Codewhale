@@ -7,14 +7,27 @@ use crate::*;
 /// normal doctor report because its route/capability facts would be misleading.
 /// `codewhale doctor --repair-sessions [--dry-run]` (#6144).
 pub(crate) fn run_doctor_repair_sessions(dry_run: bool) -> Result<()> {
-    let manager = session_manager::SessionManager::default_location()?;
-    let summary = codewhale_engine::session_reconcile::reconcile(
-        &manager,
-        &codewhale_engine::session_reconcile::ReconcileOptions {
+    let manager = if dry_run {
+        session_manager::SessionManager::open_read_only(codewhale_config::resolve_state_dir(
+            "sessions",
+        )?)?
+    } else {
+        Some(session_manager::SessionManager::default_location()?)
+    };
+    let summary = if let Some(manager) = manager {
+        codewhale_engine::session_reconcile::reconcile(
+            &manager,
+            &codewhale_engine::session_reconcile::ReconcileOptions {
+                dry_run,
+                ..Default::default()
+            },
+        )?
+    } else {
+        codewhale_engine::session_reconcile::ReconcileSummary {
             dry_run,
             ..Default::default()
-        },
-    )?;
+        }
+    };
     let report = serde_json::to_string_pretty(&summary)?;
     if summary.skipped_concurrent {
         println!("Another Codewhale process is repairing the session store; try again shortly.");

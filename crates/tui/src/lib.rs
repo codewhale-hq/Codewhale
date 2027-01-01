@@ -2277,14 +2277,20 @@ fn run_with_args(options: RuntimeOptions, args: Vec<String>) -> Result<()> {
     // process.
     codewhale_engine::fleet::roster::set_project_agent_profiles_enabled(!cli.no_project_config);
     let workspace = resolve_workspace(&cli);
+    let diagnostic = matches!(cli.command.as_ref(), Some(Commands::Doctor(_)))
+        || matches!(cli.command.as_ref(), Some(Commands::Setup(args)) if args.status);
     let inspect_plugin_cli = matches!(cli.command.as_ref(), Some(Commands::Plugins { .. }));
     let mut plugin_discovery = None;
     let mut plugin_registry = None;
     let (cli, command) = prepare_cli_startup(
         cli,
         || {
-            let discovery = codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv();
-            plugin_registry = Some(if inspect_plugin_cli {
+            let discovery = if diagnostic {
+                codewhale_plugins::PluginDiscoveryContext::capture_for_diagnostics()
+            } else {
+                codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv()
+            };
+            plugin_registry = Some(if diagnostic || inspect_plugin_cli {
                 discovery.inspect_registry_for_workspace(&workspace)
             } else {
                 discovery.registry_for_workspace(&workspace)

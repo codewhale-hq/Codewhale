@@ -79,11 +79,22 @@ fn restore_refuses_hashed_record_swapped_for_symlink_or_directory() {
     }
 }
 
+fn private_install_dir() -> tempfile::TempDir {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("codewhale-install-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().unwrap()
+}
+
 #[test]
 fn command_restore_preserves_ownership_and_undo() {
     use codewhale_release::installs::{RECEIPT_COMMANDS, RECEIPT_FILE, sha256_hex};
     for (prior_receipt, same_bytes) in [(false, false), (true, false), (false, true)] {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_install_dir();
         let dir = home.path();
         let old = b"previous command";
         let new = if same_bytes {
@@ -171,7 +182,7 @@ fn partial_restore_keeps_other_claims_and_only_undoes_its_own_replacement() {
         RECEIPT_COMMANDS, RECEIPT_FILE, parse_command_receipt, sha256_hex,
     };
     for backup_missing_sibling in [false, true] {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_install_dir();
         let dir = home.path();
         let prior = dir.join(RECEIPT_COMMANDS[0]);
         let untouched = dir.join(RECEIPT_COMMANDS[1]);

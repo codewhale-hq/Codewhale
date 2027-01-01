@@ -86,6 +86,15 @@ pub struct PluginDiscoveryContext {
 impl PluginDiscoveryContext {
     #[must_use]
     pub fn capture_pre_dotenv() -> Arc<Self> {
+        Self::capture(super::builtin::materialized_dirs)
+    }
+
+    #[must_use]
+    pub fn capture_for_diagnostics() -> Arc<Self> {
+        Self::capture(super::builtin::existing_dirs)
+    }
+
+    fn capture(builtin_dirs: fn() -> Vec<PathBuf>) -> Arc<Self> {
         let user_plugins_dir = super::discovery::default_user_plugins_dir();
         let state_path = user_plugins_dir.join("state.json");
         let host_environment = Arc::new(HostEnvironment::capture());
@@ -96,7 +105,7 @@ impl PluginDiscoveryContext {
         Arc::new(Self {
             state_path,
             user_plugins_dir,
-            builtin_plugin_dirs: super::builtin::materialized_dirs().into(),
+            builtin_plugin_dirs: builtin_dirs().into(),
             host_environment,
             managed_policy_path,
         })
