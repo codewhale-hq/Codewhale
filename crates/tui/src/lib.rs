@@ -10710,22 +10710,17 @@ fn list_sessions(limit: usize, search: Option<String>) -> Result<()> {
 
     let manager = SessionManager::default_location()?;
 
-    let (sessions, interrupted) = if let Some(query) = search {
-        (
-            codewhale_engine::search_visible_sessions(&manager, &query)?,
-            Default::default(),
-        )
-    } else {
-        let (sessions, interrupted, warning) =
-            codewhale_engine::visible_sessions_with_recovery(&manager)?;
-        if let Some(warning) = warning {
-            eprintln!("Some sessions could not be listed: {warning}");
-            if sessions.is_empty() {
-                anyhow::bail!("Session listing is incomplete: {warning}");
-            }
+    let (mut sessions, interrupted, warning) =
+        codewhale_engine::visible_sessions_with_recovery(&manager)?;
+    if let Some(warning) = warning {
+        eprintln!("Some sessions could not be listed: {warning}");
+        if sessions.is_empty() {
+            anyhow::bail!("Session listing is incomplete: {warning}");
         }
-        (sessions, interrupted)
-    };
+    }
+    if let Some(query) = search {
+        codewhale_engine::session_visibility::retain_title_matches(&mut sessions, &query);
+    }
 
     if sessions.is_empty() {
         println!("{}", "No sessions found.".truecolor(sky_r, sky_g, sky_b));
