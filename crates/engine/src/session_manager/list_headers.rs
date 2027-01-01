@@ -19,7 +19,11 @@ impl SessionManager {
         std::collections::HashSet<String>,
         Option<String>,
     )> {
-        let catalog = self.scan_session_records()?;
+        let catalog = if include_usage {
+            self.scan_session_records()?
+        } else {
+            self.scan_session_records_until(|_| true, catalog::CatalogRead::Headers, &|| false)?
+        };
         let mut warning = catalog.warning();
         let mut sessions: Vec<_> = catalog
             .records
@@ -28,6 +32,13 @@ impl SessionManager {
             .collect();
         if include_usage {
             self.apply_late_usage_to_all(&mut sessions);
+        } else {
+            for session in &mut sessions {
+                if metadata_index::needs_hydration(&session.cost) {
+                    session.cost.accounted_usage_sources.clear();
+                    session.cost.usage_source_fingerprints.clear();
+                }
+            }
         }
         let mut positions: std::collections::HashMap<String, usize> = sessions
             .iter()

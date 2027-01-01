@@ -6022,7 +6022,7 @@ fn list_sessions(limit: usize, search: Option<String>) -> Result<()> {
     let manager = SessionManager::default_location()?;
 
     let (mut sessions, interrupted, warning) =
-        codewhale_engine::visible_sessions_with_recovery(&manager)?;
+        codewhale_engine::session_visibility::visible_session_headers(&manager)?;
     if let Some(warning) = warning {
         eprintln!("Some sessions could not be listed: {warning}");
         if sessions.is_empty() {

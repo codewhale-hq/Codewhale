@@ -24,6 +24,12 @@ struct Enumeration {
     whole_store: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CatalogRead {
+    Headers,
+    Complete,
+}
+
 struct Resolved {
     document: StoredDocument,
     metadata: io::Result<SessionMetadata>,
@@ -126,13 +132,17 @@ fn resolve(
     sessions_dir: &Path,
     rows: &HashMap<String, IndexedRow>,
     document: StoredDocument,
+    read: CatalogRead,
 ) -> Resolved {
     let indexed = document_key(sessions_dir, &document)
         .and_then(|key| rows.get(&key))
         .filter(|row| row.matches(&Fingerprint::of(&document.metadata)))
-        .and_then(|row| row.decode(&document.id));
+        .and_then(|row| Some((row.header_only, row.decode(&document.id)?)));
     let fresh = indexed.is_none();
-    let metadata = indexed.map_or_else(
+    let cached = indexed
+        .filter(|(header_only, _)| !header_only || read == CatalogRead::Headers)
+        .map(|(_, metadata)| metadata);
+    let metadata = cached.map_or_else(
         || {
             SessionManager::load_session_metadata(&document.path).or_else(|error| {
                 if error.kind() == io::ErrorKind::NotFound {
@@ -155,6 +165,7 @@ fn resolve_all(
     sessions_dir: &Path,
     rows: &HashMap<String, IndexedRow>,
     documents: Vec<StoredDocument>,
+    read: CatalogRead,
     stop: &(impl Fn() -> bool + Sync),
 ) -> Vec<Resolved> {
     let readers = std::thread::available_parallelism()
@@ -165,7 +176,7 @@ fn resolve_all(
         return documents
             .into_iter()
             .take_while(|_| !stop())
-            .map(|document| resolve(sessions_dir, rows, document))
+            .map(|document| resolve(sessions_dir, rows, document, read))
             .collect();
     }
     let share = documents.len().div_ceil(readers);
@@ -185,7 +196,7 @@ fn resolve_all(
                 scope.spawn(move || {
                     part.into_iter()
                         .take_while(|_| !stop())
-                        .map(|document| resolve(sessions_dir, rows, document))
+                        .map(|document| resolve(sessions_dir, rows, document, read))
                         .collect::<Vec<_>>()
                 })
             })
@@ -201,17 +212,16 @@ fn resolve_all(
     })
 }
 
-fn new_rows<'a>(sessions_dir: &Path, resolved: &'a [Resolved]) -> Vec<NewRow<'a>> {
+fn new_rows<'a>(sessions_dir: &Path, resolved: &'a mut [Resolved]) -> Vec<NewRow<'a>> {
     resolved
-        .iter()
+        .iter_mut()
         .filter(|entry| entry.fresh)
         .filter_map(|entry| {
-            let metadata = entry.metadata.as_ref().ok()?;
-            Some(NewRow {
-                key: document_key(sessions_dir, &entry.document)?,
-                fingerprint: Fingerprint::of(&entry.document.metadata),
-                metadata,
-            })
+            NewRow::capture(
+                document_key(sessions_dir, &entry.document)?,
+                Fingerprint::of(&entry.document.metadata),
+                entry.metadata.as_mut().ok()?,
+            )
         })
         .collect()
 }
@@ -221,12 +231,13 @@ impl SessionManager {
         &self,
         wanted: impl Fn(&str) -> bool,
     ) -> io::Result<SessionCatalog> {
-        self.scan_session_records_until(wanted, &|| false)
+        self.scan_session_records_until(wanted, CatalogRead::Complete, &|| false)
     }
 
     pub(super) fn scan_session_records_until(
         &self,
         wanted: impl Fn(&str) -> bool,
+        read: CatalogRead,
         stop: &(impl Fn() -> bool + Sync),
     ) -> io::Result<SessionCatalog> {
         let Enumeration {
@@ -261,7 +272,7 @@ impl SessionManager {
             .iter()
             .filter_map(|document| document_key(&self.sessions_dir, document))
             .collect();
-        let resolved = resolve_all(&self.sessions_dir, &rows, documents, stop);
+        let mut resolved = resolve_all(&self.sessions_dir, &rows, documents, read, stop);
         if let Some(mut index) = index.filter(|_| !stop()) {
             let gone: Vec<String> = if whole_store && catalog.failures.is_empty() {
                 rows.keys()
@@ -271,7 +282,7 @@ impl SessionManager {
             } else {
                 Vec::new()
             };
-            let written = new_rows(&self.sessions_dir, &resolved)
+            let written = new_rows(&self.sessions_dir, &mut resolved)
                 .chunks(INDEX_BATCH)
                 .try_for_each(|batch| index.store(batch, None))
                 .and_then(|()| index.forget(&gone));
@@ -461,7 +472,13 @@ impl SessionManager {
             };
             let watermark = document_key(&self.sessions_dir, last);
             let wanted = batch.len();
-            let resolved = resolve_all(&self.sessions_dir, &rows, batch, &stop);
+            let mut resolved = resolve_all(
+                &self.sessions_dir,
+                &rows,
+                batch,
+                CatalogRead::Headers,
+                &stop,
+            );
             if resolved.len() < wanted {
                 return Ok(report);
             }
@@ -469,7 +486,7 @@ impl SessionManager {
                 .iter()
                 .filter(|entry| entry.metadata.is_err())
                 .count();
-            let fresh = new_rows(&self.sessions_dir, &resolved);
+            let fresh = new_rows(&self.sessions_dir, &mut resolved);
             if let Err(error) = index.store(&fresh, watermark.as_deref()) {
                 drop(index);
                 recover(&self.sessions_dir, &error);
@@ -493,26 +510,26 @@ impl SessionManager {
         Ok(report)
     }
 
-    pub(super) fn index_compacted(&self, moved: &[Moved]) {
+    pub(super) fn index_compacted(&self, moved: &mut [Moved]) {
         if moved.is_empty() || !index_exists(&self.sessions_dir) {
             return;
         }
         let Some(mut index) = MetadataIndex::open(&self.sessions_dir) else {
             return;
         };
-        let rows: Vec<NewRow<'_>> = moved
-            .iter()
-            .filter_map(|session| {
-                Some(NewRow {
-                    key: document_key(&self.sessions_dir, &session.document)?,
-                    fingerprint: Fingerprint::of(&session.document.metadata),
-                    metadata: &session.metadata,
-                })
-            })
-            .collect();
         let gone: Vec<String> = moved
             .iter()
             .map(|session| format!("{}.json", session.document.id))
+            .collect();
+        let rows: Vec<NewRow<'_>> = moved
+            .iter_mut()
+            .filter_map(|session| {
+                NewRow::capture(
+                    document_key(&self.sessions_dir, &session.document)?,
+                    Fingerprint::of(&session.document.metadata),
+                    &mut session.metadata,
+                )
+            })
             .collect();
         if let Err(error) = index.store(&rows, None).and_then(|()| index.forget(&gone)) {
             drop(index);

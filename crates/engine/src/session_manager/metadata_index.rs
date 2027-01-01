@@ -11,7 +11,10 @@ const INDEX_BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 const COARSE_CLOCK_NANOS: i64 = 2_000_000_000;
 pub(super) const INDEX_MIN_DOCUMENTS: usize = 64;
 pub(super) const INDEX_BATCH: usize = 64;
-const BUILDER: &str = env!("CARGO_PKG_VERSION");
+const BUILDER: &str = concat!(env!("CARGO_PKG_VERSION"), ":full-v2");
+const HEADER_BUILDER: &str = concat!(env!("CARGO_PKG_VERSION"), ":header-v2");
+const MAX_INDEXED_CONTRIBUTIONS: usize = 64;
+const MAX_INDEXED_FINGERPRINTS: usize = 1024;
 const WATERMARK: &str = "backfill_watermark";
 const COMPLETED_AT: &str = "backfill_completed_at";
 
@@ -92,6 +95,7 @@ fn nanos(time: SystemTime) -> i64 {
 pub(super) struct IndexedRow {
     pub(super) fingerprint: Fingerprint,
     trusted: bool,
+    pub(super) header_only: bool,
     metadata: String,
 }
 
@@ -108,9 +112,40 @@ impl IndexedRow {
 }
 
 pub(super) struct NewRow<'a> {
-    pub(super) key: String,
-    pub(super) fingerprint: Fingerprint,
-    pub(super) metadata: &'a SessionMetadata,
+    key: String,
+    fingerprint: Fingerprint,
+    metadata: &'a SessionMetadata,
+    header: Option<String>,
+}
+
+pub(super) fn needs_hydration(cost: &SessionCostSnapshot) -> bool {
+    cost.accounted_usage_sources.len() > MAX_INDEXED_CONTRIBUTIONS
+        || cost.usage_source_fingerprints.len() > MAX_INDEXED_FINGERPRINTS
+}
+
+impl<'a> NewRow<'a> {
+    pub(super) fn capture(
+        key: String,
+        fingerprint: Fingerprint,
+        metadata: &'a mut SessionMetadata,
+    ) -> Option<Self> {
+        let header = if needs_hydration(&metadata.cost) {
+            let contributions = std::mem::take(&mut metadata.cost.accounted_usage_sources);
+            let fingerprints = std::mem::take(&mut metadata.cost.usage_source_fingerprints);
+            let document = serde_json::to_string(metadata);
+            metadata.cost.accounted_usage_sources = contributions;
+            metadata.cost.usage_source_fingerprints = fingerprints;
+            Some(document.ok()?)
+        } else {
+            None
+        };
+        Some(Self {
+            key,
+            fingerprint,
+            metadata,
+            header,
+        })
+    }
 }
 
 pub(super) struct MetadataIndex {
@@ -228,16 +263,15 @@ impl MetadataIndex {
                 changed_ns: row.get(3)?,
                 inode: row.get(4)?,
             };
+            let builder = row.get_ref(6)?.as_str().ok();
             let trusted = fingerprint.settled(row.get(5)?)
-                && row
-                    .get_ref(6)?
-                    .as_str()
-                    .is_ok_and(|builder| builder == BUILDER);
+                && matches!(builder, Some(BUILDER | HEADER_BUILDER));
             Ok((
                 row.get::<_, String>(0)?,
                 IndexedRow {
                     fingerprint,
                     trusted,
+                    header_only: builder == Some(HEADER_BUILDER),
                     metadata: row.get(7)?,
                 },
             ))
@@ -317,8 +351,15 @@ impl MetadataIndex {
 
 fn put(transaction: &Transaction<'_>, row: &NewRow<'_>) -> rusqlite::Result<()> {
     let metadata = row.metadata;
-    let Ok(document) = serde_json::to_string(metadata) else {
-        return Ok(());
+    let document;
+    let (builder, contents) = if let Some(header) = &row.header {
+        (HEADER_BUILDER, header)
+    } else {
+        let Ok(full) = serde_json::to_string(metadata) else {
+            return Ok(());
+        };
+        document = full;
+        (BUILDER, &document)
     };
     transaction
         .prepare_cached(
@@ -349,8 +390,8 @@ fn put(transaction: &Transaction<'_>, row: &NewRow<'_>) -> rusqlite::Result<()> 
             row.fingerprint.changed_ns,
             row.fingerprint.inode,
             nanos(SystemTime::now()),
-            BUILDER,
-            document,
+            builder,
+            contents,
         ])?;
     Ok(())
 }
