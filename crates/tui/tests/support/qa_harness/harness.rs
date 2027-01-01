@@ -621,6 +621,31 @@ pub struct SealedWorkspace {
     pub home: PathBuf,
 }
 
+impl Drop for SealedWorkspace {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        make_directories_writable(self._tmp.path());
+    }
+}
+
+#[cfg(unix)]
+fn make_directories_writable(root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let _ = std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700));
+        for entry in std::fs::read_dir(&directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                pending.push(entry.path());
+            }
+        }
+    }
+}
+
 impl SealedWorkspace {
     pub fn workspace(&self) -> &Path {
         &self.workspace
@@ -731,6 +756,22 @@ mod tests {
         assert!(process.contains("wait_budget="));
         assert!(process.contains("sha256=Ok("));
         assert!(process.contains("TERM=\"xterm-256color\""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sealed_workspace_removes_read_only_directories() {
+        use std::os::unix::fs::PermissionsExt;
+        let sealed = super::make_sealed_workspace().unwrap();
+        let root = sealed._tmp.path().to_path_buf();
+        let snapshot = sealed.home().join("snapshot/nested");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::write(snapshot.join("plugin.json"), "{}").unwrap();
+        for directory in [snapshot.as_path(), snapshot.parent().unwrap()] {
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+        }
+        drop(sealed);
+        assert!(!root.exists());
     }
 
     #[test]

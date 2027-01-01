@@ -1805,6 +1805,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "codewhale-terminal-acceptance"
+version = "0.10.6"
+dependencies = [
+ "anyhow",
+ "libc",
+ "portable-pty",
+ "rio-vt",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "toml 1.2.1+spec-1.1.0",
+ "unicode-width",
+]
+
+[[package]]
 name = "codewhale-tools"
 version = "0.10.6"
 dependencies = [
