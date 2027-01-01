@@ -21,6 +21,9 @@ Global key chords are not yet user-configurable — tracked for a future release
 | `Shift+Tab`          | Step the permission dial: Ask → Accept Edits → Plan → Auto-Review → Full Access → Ask. Plan is the Plan mode; every other stop is Work with that posture. Live regardless of composer contents or whether a turn is running (suppressed only while a modal other than Config is open). During a turn the change, including into or out of Plan, applies at the agent's next step; a call you already approved runs only if the new posture is equal or broader. Model, thinking level and provider stay locked until the turn ends |
 | `Ctrl-T`             | Cycle reasoning effort for the active model. Walks the same ladder as `/model` and `/effort` (catalog or documented route dialect). Always-thinking models omit `off`; Grok 4.6 includes `xhigh`. |
 | `Ctrl-Shift-T`       | Toggle live transcript overlay (sticky-tail auto-scroll)                       |
+| `/` in the live transcript | Search displayed text, including phrases across wrapped lines. Search ignores case and pauses live scrolling. |
+| `Enter`, then `n` or `N` | Keep the match, then move to the next or previous match. The count updates as replies arrive. |
+| `Esc` during search | Return to the previous position or resume following new text if you were already following it. Press `Esc` again to close the transcript. |
 | `Ctrl-R`             | Open the resume-session picker                                 |
 | `F7`                 | Switch between open sessions; press again to list every session |
 | `Ctrl-\`             | Open or toggle the Agent Board (`/dashboard`, alias `/board`)  |

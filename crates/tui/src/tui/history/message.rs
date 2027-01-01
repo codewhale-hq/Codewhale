@@ -226,19 +226,43 @@ pub(super) fn hard_break_copy_lines(lines: Vec<Line<'static>>) -> Vec<RenderedTr
 /// Render a plain-text user message: split on newlines, word-wrap each line,
 /// preserve leading whitespace. No markdown interpretation (headings, lists,
 /// code blocks, etc. are rendered as literal text).
-pub(super) fn render_plain_message(
+fn render_plain_message(
     prefix: &str,
     label_style: Style,
     body_style: Style,
     content: &str,
     width: u16,
+    separators: Option<&mut Vec<CopyLineSeparator>>,
 ) -> Vec<Line<'static>> {
     let prefix_width = UnicodeWidthStr::width(prefix);
     let prefix_width_u16 = u16::try_from(prefix_width.saturating_add(2)).unwrap_or(u16::MAX);
     let content_width = width.saturating_sub(prefix_width_u16).max(1);
     // Pre-process $...$ and $$...$$ LaTeX math expressions into Unicode
     let content_rendered = codewhale_tui_support::latex_render::render_latex_in_text(content);
-    let rendered = markdown_render::render_plain_text(&content_rendered, content_width, body_style);
+    let rendered = if let Some(breaks) = separators {
+        let mut rows = Vec::new();
+        for physical in content_rendered.split('\n') {
+            let part = markdown_render::render_plain_text(physical, content_width, body_style);
+            let count = part.len();
+            for (index, line) in part.into_iter().enumerate() {
+                breaks.push(if index + 1 == count {
+                    CopyLineSeparator::Newline
+                } else if line
+                    .spans
+                    .last()
+                    .is_some_and(|s| s.content.ends_with(char::is_whitespace))
+                {
+                    CopyLineSeparator::Space
+                } else {
+                    CopyLineSeparator::None
+                });
+                rows.push(line);
+            }
+        }
+        rows
+    } else {
+        markdown_render::render_plain_text(&content_rendered, content_width, body_style)
+    };
     let mut lines = Vec::with_capacity(rendered.len());
 
     for (idx, line) in rendered.into_iter().enumerate() {
@@ -282,12 +306,42 @@ pub(super) fn render_user_message(
     width: u16,
     highlight: bool,
 ) -> Vec<Line<'static>> {
+    render_prompt_rows(content, width, highlight, None)
+}
+
+pub(super) fn prompt_for_live_transcript(
+    content: &str,
+    width: u16,
+    highlight: bool,
+) -> Vec<RenderedTranscriptLine> {
+    let mut separators = Vec::new();
+    let lines = render_prompt_rows(content, width, highlight, Some(&mut separators));
+    debug_assert_eq!(lines.len(), separators.len());
+    lines
+        .into_iter()
+        .zip(separators)
+        .map(|(line, copy_separator_after)| RenderedTranscriptLine {
+            line,
+            links: Vec::new(),
+            copy_prefix_width: USER_GLYPH.width() + 1,
+            copy_separator_after,
+        })
+        .collect()
+}
+
+fn render_prompt_rows(
+    content: &str,
+    width: u16,
+    highlight: bool,
+    separators: Option<&mut Vec<CopyLineSeparator>>,
+) -> Vec<Line<'static>> {
     let lines = render_plain_message(
         USER_GLYPH,
         user_label_style(),
         user_body_style(),
         content,
         width,
+        separators,
     );
     if !highlight {
         return lines;
@@ -310,11 +364,11 @@ pub(super) fn render_user_message(
         .collect()
 }
 
-pub(super) fn user_label_style() -> Style {
+fn user_label_style() -> Style {
     Style::default().fg(palette::WHALE_ACTION)
 }
 
-pub(super) fn user_body_style() -> Style {
+fn user_body_style() -> Style {
     message_body_style()
 }
 

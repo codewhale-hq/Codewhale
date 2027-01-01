@@ -27,6 +27,8 @@ use ratatui::text::Line;
 pub struct CachedTranscriptLine {
     pub line: Line<'static>,
     pub links: Vec<codewhale_tui_kit::osc8::LineLink>,
+    pub copy_prefix_width: u16,
+    pub copy_separator_after: codewhale_tui_kit::ui_text::CopyLineSeparator,
 }
 
 /// Soft cap on the number of cached entries before insertion-order eviction
@@ -155,6 +157,8 @@ mod tests {
         CachedTranscriptLine {
             line: Line::from(Span::raw(s.to_string())),
             links: Vec::new(),
+            copy_prefix_width: 0,
+            copy_separator_after: codewhale_tui_kit::ui_text::CopyLineSeparator::Newline,
         }
     }
 
