@@ -12,7 +12,7 @@ use super::{DeliveryOutcome, Method, NotificationGate};
 /// - `Ghostty` → `Ghostty` (OSC 777)
 /// - `kitty` → `Kitty` (OSC 99)
 /// - `$LC_TERMINAL` matches OSC-9 capable → `Osc9` (Cmux that sets LC_TERMINAL)
-/// - `$TERM` contains `ghostty` → `Osc9` (cmux etc.)
+/// - `$TERM` contains `ghostty` or `$LC_TERMINAL` is `iTerm2` → `Osc9` (cmux, SSH from iTerm2)
 /// - `$TERM` contains `kitty` → `Kitty`
 /// - Unknown terminal → `Off` (never invent an audible fallback)
 #[must_use]
@@ -47,7 +47,7 @@ pub fn resolve_method() -> Method {
     // Ghostty-based terminals (cmux, etc.) may not set their own
     // TERM_PROGRAM but do set TERM=xterm-ghostty. Likewise for Kitty.
     let term = std::env::var("TERM").unwrap_or_default();
-    if term.contains("ghostty") {
+    if term.contains("ghostty") || lc_terminal == "iTerm2" {
         Method::Osc9
     } else if term.contains("kitty") {
         Method::Kitty
@@ -193,5 +193,21 @@ pub fn notify_with_sinks(
                 }
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    fn auto_detect_picks_osc9_for_iterm2_over_ssh() {
+        use codewhale_runtime::test_support::{EnvVarGuard, lock_test_env};
+
+        let _lock = lock_test_env();
+        let _program = EnvVarGuard::remove("TERM_PROGRAM");
+        let _lc_terminal = EnvVarGuard::set("LC_TERMINAL", "iTerm2");
+        let _term = EnvVarGuard::set("TERM", "xterm-256color");
+
+        assert_eq!(super::resolve_method(), super::Method::Osc9);
     }
 }
