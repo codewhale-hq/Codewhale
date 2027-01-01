@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "78321089acafff19fec591802aee47e82b1383a2a562ea003900a8e2247de344"
+    "sha256": "c4f01931e7c8d2fbd481c7e865e4899ea9bf64e9c4b1f153171cbee4337429d6"
   },
   "features": [
     {
@@ -662,7 +662,7 @@
     {
       "id": "automatic-workflows",
       "name": "Automatic workflows",
-      "summary": "Sandboxed Python scripts coordinate tasks and retries through subagents. With exec --ephemeral, workflow reports and journals stay in temporary storage.",
+      "summary": "Sandboxed Python workflows coordinate subagents and retries. With exec --ephemeral, reports and journals stay temporary.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -852,7 +852,7 @@
     {
       "id": "clipboard-image-prune",
       "name": "Pasted image cleanup",
-      "summary": "codewhale sessions prune-images checks saved and compressed sessions for pasted images. Use --apply to delete unreferenced images.",
+      "summary": "codewhale sessions prune-images scans saved and compressed sessions. Add --apply to delete unreferenced images.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
