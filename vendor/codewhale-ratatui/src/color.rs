@@ -709,6 +709,15 @@ pub fn paint_translucent_shadow(
         }
     };
 
+    let bottom_y = popup_area.bottom();
+    let words_below = bottom_y < bounds.bottom()
+        && (bounds.left()..bounds.right()).any(|x| {
+            buf[(x, bottom_y)]
+                .symbol()
+                .chars()
+                .any(char::is_alphanumeric)
+        });
+
     let half_block_shadow = |buf: &mut Buffer, x: u16, y: u16, glyph: &str, strength: f32| {
         if !bounds.contains((x, y).into()) {
             return;
@@ -721,7 +730,7 @@ pub fn paint_translucent_shadow(
             return;
         };
         let is_blank = cell.symbol() == " " || cell.symbol().is_empty();
-        if !ascii && is_blank {
+        if !ascii && is_blank && !(words_below && y == bottom_y) {
             cell.set_symbol(glyph).set_fg(shaded);
         } else {
             cell.set_bg(shaded);
@@ -747,7 +756,6 @@ pub fn paint_translucent_shadow(
         }
     }
 
-    let bottom_y = popup_area.bottom();
     if bottom_y < bounds.bottom() {
         for x in popup_area.x.saturating_add(1)..popup_area.right() {
             half_block_shadow(buf, x, bottom_y, "▀", 0.48);
@@ -820,5 +828,26 @@ mod tests {
         let ratio = contrast_ratio(rgb(0xffffff), rgb(0x000000)).unwrap();
         assert!((ratio - 21.0).abs() < 0.01);
         assert_eq!(contrast_ratio(Color::Reset, rgb(0)), None);
+    }
+
+    #[test]
+    fn a_shadow_shades_a_line_of_words_without_drawing_between_them() {
+        use ratatui::style::Style;
+        let area = Rect::new(0, 0, 40, 12);
+        let popup = Rect::new(0, 0, 40, 10);
+        let mut buf = Buffer::empty(area);
+        buf.set_style(area, Style::default().bg(rgb(0x04162a)).fg(rgb(0xc0c8d0)));
+        paint_translucent_shadow(popup, area, &mut buf, ColorDepth::TrueColor, false);
+        assert_eq!(buf[(5, 10)].symbol(), "▀");
+
+        let mut buf = Buffer::empty(area);
+        buf.set_style(area, Style::default().bg(rgb(0x04162a)).fg(rgb(0xc0c8d0)));
+        buf.set_string(2, 10, "Ask before edits", Style::default());
+        paint_translucent_shadow(popup, area, &mut buf, ColorDepth::TrueColor, false);
+        let row: String = (0..40).map(|x| buf[(x, 10)].symbol()).collect();
+        assert_eq!(row.trim_end(), "  Ask before edits");
+        assert_eq!(buf[(4, 10)].bg, buf[(5, 10)].bg);
+        let contrast = contrast_ratio(buf[(2, 10)].fg, buf[(2, 10)].bg).unwrap();
+        assert!(contrast >= 4.5, "{contrast}");
     }
 }
