@@ -2312,10 +2312,6 @@ impl CodewhaleClient {
         None
     }
 
-    /// The OpenAI chat protocol is also used by independent gateways. Only
-    /// OpenAI's own API gives insufficient_quota an unambiguous billing
-    /// meaning. Keep the route identity intact for auth, receipts and retry
-    /// budgets, and interpret a gateway's 429 like any other custom endpoint.
     fn rate_limit_error_provider(&self, status: u16) -> &'static str {
         if status == 429
             && self.api_provider == ProviderKind::Openai

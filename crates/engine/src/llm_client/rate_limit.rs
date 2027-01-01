@@ -484,8 +484,6 @@ pub fn provider_error(
         .filter_map(|p| body.pointer(p).and_then(serde_json::Value::as_str))
         .any(|code| normalized_error_code(code) == "insufficientquota")
             || ambiguous_marker);
-    // Some gateways wrap an explicit upstream account refusal inside an
-    // ambiguous outer code. Respect the same marker as the HTTP classifier.
     if ambiguous_quota
         && ((marked_quota.is_some() && !ambiguous_marker)
             || independent_billing_evidence(body, raw, hint.is_some()))

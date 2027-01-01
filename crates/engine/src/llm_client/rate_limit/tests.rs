@@ -402,6 +402,8 @@ fn unknown_rate_limit_quota_code_requires_independent_billing_evidence() {
         r#"{"error":{"message":"Too many requests"},"detail":"Billing quota has been exhausted"}"#,
         r#"{"error":{"code":"gateway_limit","message":"Too many requests"},"detail":"Billing quota has been exhausted"}"#,
         r#"{"error":{"code":"insufficient_quota","type":"billing_hard_limit_reached","message":"fixture"}}"#,
+        r#"{"error":{"code":"insufficient_quota","message":"Refusal (provider error code: billing_hard_limit_reached)"}}"#,
+        r#"{"error":{"code":"insufficient_quota","message":"Refusal (provider error code: usage_limit_reached)"}}"#,
         r#"{"error":{"code":"insufficient_quota","message":"\u4f59\u989d\u4e0d\u8db3"}}"#,
     ] {
         for provider in ["custom", "dashscope", "qwen"] {
