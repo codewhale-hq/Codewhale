@@ -78,13 +78,20 @@ fn with_saved_chats() -> Sandbox {
 }
 
 #[test]
-fn the_overflow_control_lists_the_other_conversations() {
+fn the_active_title_lists_the_other_conversations() {
     let mut app = answered(with_saved_chats(), (100, 28));
-    let target = overflow_control(app.tui.frame());
-    app.check(target.is_some(), "no +N control beside the tabs");
+    assert!(
+        overflow_control(app.tui.frame()).is_none(),
+        "the horizontal workbar keeps no +N control"
+    );
     let titles = ["Amber plan", "Birch plan", "Cedar plan"];
     assert!(titles.iter().any(|title| !app.shows(title)));
-    app.click(target.expect("+N control"));
+    let target = app
+        .tui
+        .frame()
+        .find_text("fixture:answer")
+        .expect("active conversation title");
+    app.click(target);
     for title in titles {
         app.expect_text(title);
     }

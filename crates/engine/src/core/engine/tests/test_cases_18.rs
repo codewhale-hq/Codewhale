@@ -85,8 +85,8 @@ async fn interactive_thinking_only_drop_preserves_nothing_and_never_claims_it_di
 
     assert_eq!(
         model.calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "thinking-only drop must not replay an admitted request"
+        2,
+        "thinking-only drop is asked again once"
     );
     let status = events
         .iter()
@@ -95,14 +95,23 @@ async fn interactive_thinking_only_drop_preserves_nothing_and_never_claims_it_di
             _ => None,
         })
         .expect("terminal TurnComplete");
-    assert_eq!(status, TurnOutcomeStatus::Failed);
+    assert_eq!(status, TurnOutcomeStatus::Completed);
 
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::Status { message }
+                if message.starts_with("Retry attempt: stream-partial-output 1/")
+                    && message.contains("no answer had arrived; asking for the step again")
+        )),
+        "the first retry must be visible without claiming hidden reasoning was preserved"
+    );
     assert!(
         !events.iter().any(|event| matches!(
             event,
-            Event::Status { message } if message.starts_with("Retry attempt: stream-resume 1/")
+            Event::Status { message } if message.contains("partial output was kept")
         )),
-        "the first retry must be visible without claiming hidden reasoning was preserved"
+        "a thinking-only drop never claims partial output was kept"
     );
 
     // The persisted conversation keeps the operator's turn and exactly one
@@ -136,7 +145,7 @@ async fn interactive_thinking_only_drop_preserves_nothing_and_never_claims_it_di
             .iter()
             .filter(|message| message.role == "assistant")
             .count(),
-        0,
+        1,
         "exactly one authoritative assistant answer after recovery: {transcript:?}"
     );
     let transcript_text = transcript
@@ -160,7 +169,7 @@ async fn interactive_thinking_only_drop_preserves_nothing_and_never_claims_it_di
         transcript_text
             .matches("the one authoritative answer")
             .count(),
-        0,
+        1,
         "the recovered answer must be persisted exactly once: {transcript_text}"
     );
 }
