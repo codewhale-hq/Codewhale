@@ -95,7 +95,7 @@ impl TrustRun {
 
     fn assert_trusted(&self) {
         assert_ne!(self.app.onboarding, OnboardingState::TrustDirectory);
-        assert!(self.app.trust_mode);
+        assert!(!self.app.trust_mode);
         assert!(!codewhale_runtime::config::needs_trust(&self.app.workspace));
     }
 }

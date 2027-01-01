@@ -23444,7 +23444,7 @@ async fn notices_raise_from_engine_events_and_clear_on_settle_or_ack() -> Result
             workspace: None,
             mode: None,
             allow_shell: None,
-            trust_mode: Some(true),
+            permission_posture: Some("full_access".into()),
             auto_approve: Some(true),
             archived: false,
             system_prompt: None,

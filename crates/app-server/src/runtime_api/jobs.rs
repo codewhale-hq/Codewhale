@@ -1491,11 +1491,19 @@ mod tests {
                 body["error"]["message"], "cwd must stay inside the thread workspace",
                 "{mode}"
             );
-            assert_eq!(
-                start(&workspace).await?.status(),
-                StatusCode::CREATED,
-                "{mode}"
-            );
+            let inside = start(&workspace).await?;
+            if cfg!(windows) && mode == "plan" {
+                assert_eq!(inside.status(), StatusCode::FORBIDDEN);
+                let body: serde_json::Value = inside.json().await?;
+                assert!(
+                    body["error"]["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("read-only sandbox")),
+                    "{body}"
+                );
+            } else {
+                assert_eq!(inside.status(), StatusCode::CREATED, "{mode}");
+            }
         }
         set_workspace_trust(&workspace, true)?;
         let _harness = install_mock_engine(&threads, &thread.id).await;

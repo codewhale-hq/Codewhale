@@ -3495,7 +3495,15 @@ async fn mcp_tool_search_failed_connection_is_bounded_without_guessed_tools() {
     .await
     .expect("existing five-second bound")
     .unwrap();
-    assert!(engine.mcp_connection_errors.contains_key("failed"));
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !engine.mcp_connection_errors.contains_key("failed") {
+            engine
+                .wait_for_named_mcp_boot(&["failed".to_string()], Duration::from_secs(30), None)
+                .await;
+        }
+    })
+    .await
+    .expect("the failed connection is reported once its attempt ends");
     assert!(
         !catalog
             .iter()

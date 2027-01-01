@@ -22,12 +22,25 @@ impl StallRecords {
     }
 
     fn assert_compaction_timeout(&self, id: &str, turn_id: Option<&str>) {
-        let entries = fs::read_dir(&self.0)
-            .expect("timeout wrote a stall record")
-            .collect::<std::io::Result<Vec<_>>>()
-            .unwrap();
-        assert_eq!(entries.len(), 1);
-        let body = fs::read_to_string(entries[0].path()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let body = loop {
+            let paths = fs::read_dir(&self.0)
+                .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+                .unwrap_or_else(|_| Vec::new());
+            assert!(paths.len() <= 1, "{paths:?}");
+            let body = paths
+                .first()
+                .map(|path| fs::read_to_string(path).unwrap())
+                .unwrap_or_default();
+            if body.contains("Phase bound: ") {
+                break body;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timeout wrote no complete stall record: {body}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
         assert!(
             body.contains("Kind: turn-stall\nSource: engine\n"),
             "{body}"

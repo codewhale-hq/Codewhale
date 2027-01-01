@@ -260,7 +260,6 @@ impl NodeRemoteHarness {
                 "model": "deepseek-v4-pro",
                 "mode": "agent",
                 "workspace": self._fixture.workspace(),
-                "trust_mode": true,
                 "auto_approve": true,
             }))
             .send()
@@ -1849,7 +1848,7 @@ async fn the_grant_session_is_the_runtime_thread_id() -> Result<()> {
         .client
         .patch(format!("{}/v1/threads/{runtime_thread_id}", harness.origin))
         .bearer_auth(&harness.token)
-        .json(&json!({ "trust_mode": true, "auto_approve": true }))
+        .json(&json!({ "auto_approve": true }))
         .send()
         .await?
         .error_for_status()?;

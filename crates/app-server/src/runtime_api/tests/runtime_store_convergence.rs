@@ -1324,7 +1324,8 @@ async fn real_owner_rejects_different_operator_source_before_attach_and_accepts_
     .context("explicit other operator source must refuse before attach ACK")?;
     let message = error.to_string();
     assert!(
-        message == "selected owner refused guest attachment",
+        message
+            == "selected owner refused guest attachment: selected operator config differs from the captured owner source",
         "{message}"
     );
     assert!(!message.contains(token));
@@ -3357,7 +3358,7 @@ async fn a_saved_history_fork_of_a_worker_chat_keeps_the_parents_limit() -> Resu
         assert_eq!(forked.permission_posture.as_deref(), Some(expected));
         assert_eq!(forked.child_posture.as_deref(), Some(expected));
         assert_eq!(forked.auto_approve, origin.is_none());
-        assert_eq!(forked.trust_mode, origin.is_none());
+        assert!(!forked.trust_mode);
     }
     Ok(())
 }
