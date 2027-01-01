@@ -264,7 +264,8 @@ async fn reload_config_and_ensure_engine_loaded_evict_idle_engines_on_plugin_cre
             .engines
             .get(&thread.id)
             .expect("reloaded engine")
-            .plugin_creator_enabled
+            .features
+            .plugin_creator
     };
     assert!(disabled_cached);
 
@@ -280,5 +281,52 @@ async fn reload_config_and_ensure_engine_loaded_evict_idle_engines_on_plugin_cre
         let _ = handle.send(Op::Shutdown).await;
         let _ = tokio::time::timeout(Duration::from_secs(10), handle.tx_op.closed()).await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn memory_toggle_reaches_a_loaded_thread_without_a_restart() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace)?;
+    let mut off = Config::default().with_legacy_root(
+        Some("test-memory-reload-key".to_string()),
+        Some("http://127.0.0.1:1/v1".to_string()),
+    );
+    off.set_feature("mcp", false)?;
+    off.set_feature("subagents", false)?;
+    off.memory = Some(codewhale_runtime::config::MemoryConfig {
+        enabled: Some(false),
+        ..Default::default()
+    });
+    let mut on = off.clone();
+    on.memory = Some(codewhale_runtime::config::MemoryConfig {
+        enabled: Some(true),
+        ..Default::default()
+    });
+    let manager = RuntimeThreadManager::open(
+        off.clone(),
+        workspace,
+        test_manager_config(tmp.path().join("runtime")),
+    )?;
+    let thread = manager.create_thread(create_request(None)).await?;
+
+    let first = manager.get_engine(&thread.id).await?;
+    manager.reload_config(off).await?;
+    let same = manager.get_engine(&thread.id).await?;
+    assert!(first.tx_op.same_channel(&same.tx_op));
+
+    manager.reload_config(on).await?;
+    let second = manager.get_engine(&thread.id).await?;
+    assert!(!first.tx_op.same_channel(&second.tx_op));
+    assert!(
+        manager.active.lock().await.engines[&thread.id]
+            .features
+            .memory
+    );
+    tokio::time::timeout(Duration::from_secs(10), first.tx_op.closed()).await?;
+
+    second.send(Op::Shutdown).await?;
+    tokio::time::timeout(Duration::from_secs(10), second.tx_op.closed()).await?;
     Ok(())
 }

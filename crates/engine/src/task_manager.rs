@@ -1061,6 +1061,10 @@ pub trait TaskExecutor: Send + Sync {
         cancel: CancellationToken,
     ) -> TaskExecutionResult;
 
+    async fn destination_workspace(&self, _thread_id: &str) -> Option<PathBuf> {
+        None
+    }
+
     /// Test seam for the server wiring pin: the built-in executor as the
     /// manager actually received it, so the pin reads the answerability flag
     /// where `start_with_runtime_manager` forwarded it. Custom executors
@@ -1780,6 +1784,11 @@ impl TaskManager {
         )?;
         validate_preallocated_task_id(&task_id)?;
         let disallowed_tools = normalize_deny_rules(req.disallowed_tools);
+        let workspace = match (req.workspace, req.destination_thread_id.as_deref()) {
+            (Some(workspace), _) => Some(workspace),
+            (None, Some(thread)) => self.executor.destination_workspace(thread).await,
+            (None, None) => None,
+        };
 
         let task = TaskRecord {
             thread_origin,
@@ -1799,7 +1808,7 @@ impl TaskManager {
             model: req.model.unwrap_or_else(|| self.cfg.default_model.clone()),
             model_provider: req.model_provider,
             model_provider_id: req.model_provider_id,
-            workspace: match req.workspace {
+            workspace: match workspace {
                 Some(workspace) => workspace,
                 None => self.default_workspace().await,
             },
@@ -6823,33 +6832,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn task_with_deny_rules_refuses_a_destination_thread_that_lacks_them() -> Result<()> {
-        let runtime = Arc::new(test_runtime_manager().await?);
-        let open = runtime
-            .create_thread(CreateThreadRequest::default())
-            .await?;
-        let mut record = sample_task_record();
-        record.destination_thread_id = Some(open.id.clone());
-        record.disallowed_tools = vec!["mcp_secret_*".to_string()];
-        let (tx, rx) = mpsc::channel(64);
-        tokio::spawn(drain_task_events(rx));
-        let executor =
-            EngineTaskExecutor::new(runtime, TaskExecutionLimits::short_for_tests(), false);
-        let result = executor
-            .execute(ExecutionTask::from(&record), tx, CancellationToken::new())
-            .await;
-        assert_eq!(result.status, TaskStatus::Failed);
-        assert!(
-            result
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("deny rules")),
-            "{:?}",
-            result.error
-        );
-        Ok(())
-    }
+    mod destination;
 
     #[tokio::test]
     async fn engine_turn_without_terminal_event_idle_times_out() -> Result<()> {
