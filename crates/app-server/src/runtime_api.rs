@@ -15243,7 +15243,8 @@ async fn list_memory(
     Query(query): Query<ListMemoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let store = native_store_for_state(&state);
-    tokio::task::spawn_blocking(move || list_memory_sync(store, state.workspace.clone(), query))
+    let workspace = state.workspace.clone();
+    tokio::task::spawn_blocking(move || list_memory_sync(store, workspace, query))
         .await
         .map_err(|error| ApiError::internal(format!("memory list worker stopped: {error}")))?
 }

@@ -162,8 +162,9 @@ pub(super) async fn list_sessions(
     Query(query): Query<SessionsQuery>,
 ) -> Result<Json<SessionsResponse>, ApiError> {
     let projection = projection_query(&query);
+    let sessions_dir = state.sessions_dir.clone();
     tokio::task::spawn_blocking(move || {
-        let manager = SessionManager::new(state.sessions_dir.clone())
+        let manager = SessionManager::new(sessions_dir)
             .map_err(|e| ApiError::internal(format!("Failed to open sessions dir: {e}")))?;
         let all = manager.list_sessions().map_err(map_session_list_err)?;
         // This route keeps returning full `SessionMetadata` for compatibility;
@@ -190,8 +191,9 @@ pub(super) async fn list_sessions_summary(
     Query(query): Query<SessionsQuery>,
 ) -> Result<Json<Vec<SessionSummary>>, ApiError> {
     let projection = projection_query(&query);
+    let sessions_dir = state.sessions_dir.clone();
     tokio::task::spawn_blocking(move || {
-        let manager = SessionManager::new(state.sessions_dir.clone())
+        let manager = SessionManager::new(sessions_dir)
             .map_err(|e| ApiError::internal(format!("Failed to open sessions dir: {e}")))?;
         let all = manager.list_sessions().map_err(map_session_list_err)?;
         Ok::<_, ApiError>(project_sessions(&all, &projection, None))
@@ -220,12 +222,11 @@ pub(super) async fn patch_session(
     // The single writers hold the session's live lease across their load and
     // save; taking it may retry with short sleeps. Keep all of it off the
     // async worker (#6149).
-    tokio::task::spawn_blocking(move || {
-        patch_session_blocking(state.sessions_dir.clone(), &id, &req)
-    })
-    .await
-    .map_err(|_| ApiError::internal("session update failed"))?
-    .map(Json)
+    let sessions_dir = state.sessions_dir.clone();
+    tokio::task::spawn_blocking(move || patch_session_blocking(sessions_dir, &id, &req))
+        .await
+        .map_err(|_| ApiError::internal("session update failed"))?
+        .map(Json)
 }
 
 fn patch_session_blocking(
