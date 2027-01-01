@@ -749,6 +749,13 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
             }
 
             if let Some(point) = selection_point_from_mouse(app, mouse) {
+                if app
+                    .viewport
+                    .transcript_click_trace
+                    .is_some_and(|last| last.row != mouse.row)
+                {
+                    app.viewport.transcript_click_trace = None;
+                }
                 let gesture = classify_composer_click(
                     &mut app.viewport.transcript_click_trace,
                     mouse.column,
