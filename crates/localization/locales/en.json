@@ -1073,7 +1073,7 @@
   "TrustParentEnvOn": "The .env keys from the trusted folder above it are still used.",
   "TrustFilesOn": "File access this session: file tools can reach files outside this folder. `/trust off` stops this.",
   "TrustFilesOff": "File access this session: file tools stay in this folder, apart from paths added with `/trust add`.",
-  "FileScopeConfirmTitle": "Allow files on the whole computer?",
+  "FileScopeConfirmTitle": "Allow all local files?",
   "FileScopeConfirmBody": "File tools can then read and change files anywhere on this computer until you close this session or run `/trust off`. Your permission setting still applies.",
   "FileScopeChoiceProject": "Keep to this folder",
   "FileScopeChoiceMachine": "Allow the whole computer",

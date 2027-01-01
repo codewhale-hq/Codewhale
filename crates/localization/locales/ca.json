@@ -1054,7 +1054,7 @@
   "TrustParentEnvOn": "Les claus .env de la carpeta de confiança que la conté es continuen fent servir.",
   "TrustFilesOn": "Accés a fitxers en aquesta sessió: les eines de fitxers poden arribar a fitxers fora d'aquesta carpeta. `/trust off` ho atura.",
   "TrustFilesOff": "Accés a fitxers en aquesta sessió: les eines de fitxers no surten d'aquesta carpeta, excepte als camins afegits amb `/trust add`.",
-  "FileScopeConfirmTitle": "Permetre fitxers de tot l'ordinador?",
+  "FileScopeConfirmTitle": "Accés a tot l’ordinador?",
   "FileScopeConfirmBody": "Les eines de fitxers podran llegir i canviar fitxers de tot l'ordinador fins que tanquis la sessió o executis `/trust off`. El teu nivell de permisos es manté.",
   "FileScopeChoiceProject": "Limita-ho a aquesta carpeta",
   "FileScopeChoiceMachine": "Permet tot l'ordinador",

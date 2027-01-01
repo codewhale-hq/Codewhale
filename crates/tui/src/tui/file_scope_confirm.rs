@@ -227,6 +227,17 @@ mod tests {
                 let mut view = FileScopeConfirmView::new("~/fixture".into(), false, locale);
                 let mut buf = Buffer::empty(area);
                 view.render(area, &mut buf);
+                let area = view.area.get();
+                let title = tr(locale, MessageId::FileScopeConfirmTitle);
+                let heading = (area.x..area.right())
+                    .map(|x| buf[(x, area.y)].symbol())
+                    .collect::<String>();
+                assert!(
+                    !heading.contains('…')
+                        && unicode_width::UnicodeWidthStr::width(title.as_ref()) + 6
+                            <= usize::from(area.width),
+                    "{locale:?} title is cut at {width}x{height}: {heading}"
+                );
                 let rows = view.rows.get();
                 let body = Paragraph::new(tr(locale, MessageId::FileScopeConfirmBody))
                     .wrap(Wrap { trim: true });
