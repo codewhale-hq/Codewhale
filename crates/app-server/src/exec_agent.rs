@@ -3587,7 +3587,7 @@ fn stream_error_frame_category(
         return None;
     }
     match cause.get("code")?.as_str()? {
-        "llm_auth_error" | "llm_rate_limited" | "llm_quota_exhausted" => {
+        "llm_auth_error" | "llm_rate_limited" | "llm_quota_exhausted" | "llm_billing_error" => {
             serde_json::from_value(cause.get("category")?.clone()).ok()
         }
         _ => None,
