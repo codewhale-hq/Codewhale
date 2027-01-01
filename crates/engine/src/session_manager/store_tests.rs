@@ -998,6 +998,55 @@ fn stopping_in_the_middle_of_a_file_keeps_every_original() {
 }
 
 #[test]
+fn cancellation_during_enumeration_never_prunes_a_partial_store() {
+    let (_root, manager) = store(INDEX_MIN_DOCUMENTS);
+    assert!(manager.backfill_metadata_index(|| false).unwrap().complete);
+    let dir = manager.sessions_dir();
+    fs::remove_file(dir.join("session-0000.json")).unwrap();
+    let visited = AtomicUsize::new(0);
+    let catalog = manager
+        .scan_session_records_until(
+            |_| {
+                visited.fetch_add(1, Ordering::Relaxed);
+                true
+            },
+            catalog::CatalogRead::Headers,
+            &|| visited.load(Ordering::Relaxed) >= 3,
+        )
+        .unwrap();
+    assert_eq!(visited.load(Ordering::Relaxed), 3);
+    assert!(catalog.records.is_empty() && catalog.failures.is_empty());
+    assert!(index_db(&manager).is_file());
+    let rows = MetadataIndex::open(dir).unwrap().rows().unwrap();
+    assert_eq!(rows.len(), INDEX_MIN_DOCUMENTS);
+    assert!(rows.contains_key("session-0000.json"));
+    assert_eq!(
+        manager.saved_session_count().unwrap(),
+        INDEX_MIN_DOCUMENTS - 1
+    );
+}
+
+#[test]
+fn the_archive_walk_observes_cancellation_while_discovering_days() {
+    let (_root, manager) = store(12);
+    let changed = manager
+        .compact_sessions(&apply(), || false)
+        .unwrap()
+        .changed;
+    assert!(changed > 0);
+    let polls = AtomicUsize::new(0);
+    let result = cold_store::cold_documents_until(manager.sessions_dir(), &|| {
+        polls.fetch_add(1, Ordering::Relaxed) >= 4
+    });
+    assert!(matches!(result, Err(error) if compact::was_stopped(&error)));
+    assert_eq!(polls.load(Ordering::Relaxed), 5);
+    assert_eq!(
+        cold_documents(manager.sessions_dir()).unwrap().len(),
+        changed
+    );
+}
+
+#[test]
 fn a_stop_during_the_scan_or_backfill_reads_no_more_files() {
     let (_root, manager) = store(INDEX_BATCH * 2);
     let original = flat_hashes(manager.sessions_dir());
