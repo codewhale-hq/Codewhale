@@ -519,8 +519,8 @@
         "sha256": "63714076e962206fa3e0a8b3e5427ca088e3a5ae18e9e758a7ee4eb08ee1f8ab"
       },
       "src/components/bar.rs": {
-        "reason": "Shorten long model and open panel labels before dropping controls on narrow workbars.",
-        "sha256": "1d2eaa74d5d223bd4aed6e2ca51a53bd266aa5bc9163518b01adf0c0f35ed067"
+        "reason": "Preserve tab controls and the connection state on narrow workbars.",
+        "sha256": "ced0e58b238f715da9e9966ca6b51e6df5e4087e8416aa6f968e44df66f4e143"
       },
       "src/components/living_whale.rs": {
         "reason": "Keep the drawing scale positive in every quadrant and reuse the pose rotation.",
@@ -530,9 +530,17 @@
         "reason": "Reuse native editing, wrapping and menu geometry inside a host-painted message box.",
         "sha256": "838a23dfbf3ae9ff1ea0c852ed1372d96e51d9ec0eed801f5ca43fc70e252d4b"
       },
+      "src/components/pier_swim.rs": {
+        "reason": "Keep the resting whale curled on the pier when motion is off.",
+        "sha256": "0965dc8c67734190744c0b308674e33392fbeaff879c2b3a9e71d0ec7a690cf4"
+      },
       "src/components/posture.rs": {
         "reason": "Keep the localized context warning and decision clock reservation. Omit the permission marker when the message box already shows it.",
         "sha256": "6899c0b0ca26656ab41b2db37328a205cca29dd394e9508fc9583ce890e2d5b7"
+      },
+      "src/components/work_shape.rs": {
+        "reason": "Use the static resting pose when motion is off.",
+        "sha256": "2a94a941e61d177112cd9469197717e8fe0b2ba66afd47edeb0d334c200f98ad"
       },
       "src/dots.rs": {
         "reason": "Visit only the span containing light on each row when painting the whale.",
@@ -551,12 +559,12 @@
         "sha256": "8e18f63b2249cbcfd27ee595c8f60d30755cf45724afcaf2a28cc5ab8cae84ec"
       },
       "tests/bar_dock.rs": {
-        "reason": "Check localized panel readings and pointer targets alongside long model names at 80 columns.",
-        "sha256": "9f01a658cfb20491bf92b48c71af80d338c8a0cdf7663c3a31ee7ca019e93080"
+        "reason": "Check localized labels, overflow counts and pointer targets at narrow widths.",
+        "sha256": "8206df239d7970df916e816a4f2eb21fcac36a73f53377156a40f4986f67d291"
       },
       "tests/living_whale.rs": {
-        "reason": "Check equivalent whale rotations across the full circle.",
-        "sha256": "9ed8e37e2cb8f978a01bf165c84b119fc421b83bc1003d00d2a84381070c7392"
+        "reason": "Check equivalent whale rotations and the static resting pose.",
+        "sha256": "43e48c18e9142508846915b58e10fd804d4180ce9ab2e3317a9536772e0a2802"
       }
     }
   }
