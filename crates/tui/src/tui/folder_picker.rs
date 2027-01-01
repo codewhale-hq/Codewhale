@@ -31,8 +31,12 @@ use codewhale_tui_kit::ui_text::truncate_line_to_width;
 use codewhale_util::utils::display_path_with_home;
 
 mod projects;
+mod thread_preview;
+mod threads;
 
 use projects::{FoundProjects, HistorySources};
+use thread_preview::{Step, ThreadPreview};
+use threads::{FoundThreads, ThreadText};
 
 const MAX_RECENT: usize = 6;
 const MAX_CHILDREN: usize = 2_000;
@@ -46,6 +50,7 @@ enum RowKind {
     Parent,
     Child,
     Find,
+    Threads,
     Project,
 }
 
@@ -75,6 +80,14 @@ enum Loaded {
     Projects {
         cancel: Arc<AtomicBool>,
         found: FoundProjects,
+    },
+    Threads {
+        cancel: Arc<AtomicBool>,
+        found: FoundThreads,
+    },
+    Thread {
+        cancel: Arc<AtomicBool>,
+        text: ThreadText,
     },
 }
 
@@ -113,6 +126,7 @@ pub(crate) struct FolderPickerView {
     return_to: Option<PathBuf>,
     history: HistorySources,
     projects: Option<ProjectSearch>,
+    threads: Option<ThreadPreview>,
     inbox: Arc<Mutex<Vec<Loaded>>>,
     scroll: Cell<usize>,
     page: Cell<usize>,
@@ -148,6 +162,7 @@ impl FolderPickerView {
             locale,
             history: HistorySources::in_home(home.as_deref()),
             projects: None,
+            threads: None,
             home,
             browse: current.clone(),
             has_conversation,
@@ -214,6 +229,18 @@ impl FolderPickerView {
                     return;
                 };
                 search.found = Some(found);
+            }
+            Loaded::Threads { cancel, found } => {
+                if let Some(preview) = &mut self.threads {
+                    preview.list(&cancel, found);
+                }
+                return;
+            }
+            Loaded::Thread { cancel, text } => {
+                if let Some(preview) = &mut self.threads {
+                    preview.show(&cancel, text);
+                }
+                return;
             }
         }
         self.rebuild();
@@ -291,6 +318,10 @@ impl FolderPickerView {
             kind: RowKind::Find,
             path: PathBuf::new(),
         };
+        let threads = Row {
+            kind: RowKind::Threads,
+            path: self.browse.clone(),
+        };
         let mut rows = Vec::new();
         if let Some(search) = &self.projects {
             let wanted = self.query.to_lowercase();
@@ -336,6 +367,7 @@ impl FolderPickerView {
             if self.browse == self.current {
                 rows.push(find);
             }
+            rows.push(threads);
             rows.extend(
                 self.children
                     .iter()
@@ -360,6 +392,9 @@ impl FolderPickerView {
             if self.find_label().to_lowercase().contains(&wanted) {
                 rows.push(find);
             }
+            if self.threads_label().to_lowercase().contains(&wanted) {
+                rows.push(threads);
+            }
         }
         self.rows = rows;
         let position = |wanted: &dyn Fn(&Row) -> bool| self.rows.iter().position(wanted);
@@ -372,8 +407,10 @@ impl FolderPickerView {
         }
         self.selected = back
             .or_else(|| {
-                kept.filter(|kept| kept.kind != RowKind::Find || self.query.is_empty())
-                    .and_then(|kept| position(&|row| *row == kept))
+                kept.filter(|kept| {
+                    !matches!(kept.kind, RowKind::Find | RowKind::Threads) || self.query.is_empty()
+                })
+                .and_then(|kept| position(&|row| *row == kept))
             })
             .unwrap_or_else(|| self.selected.min(self.rows.len().saturating_sub(1)));
     }
@@ -386,6 +423,13 @@ impl FolderPickerView {
         format!(
             "{} (Codex, Claude Code)",
             tr(self.locale, MessageId::WorkspacePickerFindProjects)
+        )
+    }
+
+    fn threads_label(&self) -> String {
+        format!(
+            "{} (Codex, Claude Code)",
+            tr(self.locale, MessageId::WorkspacePickerThreads)
         )
     }
 
@@ -428,6 +472,38 @@ impl FolderPickerView {
         ViewAction::None
     }
 
+    fn preview_threads(&mut self, folder: PathBuf) -> ViewAction {
+        let preview = ThreadPreview::new(folder.clone(), self.shown(&folder));
+        let (folder, cancel) = preview.request();
+        self.threads = Some(preview);
+        let history = self.history.clone();
+        let started = self.load("folder-threads", move || {
+            let found = history.threads_in(&folder, &cancel);
+            Loaded::Threads { cancel, found }
+        });
+        if !started {
+            self.threads = None;
+        }
+        ViewAction::None
+    }
+
+    fn follow(&mut self, step: Step) -> ViewAction {
+        match step {
+            Step::Stay => {}
+            Step::Leave => self.threads = None,
+            Step::Read { thread, cancel } => {
+                let started = self.load("folder-thread", move || {
+                    let text = thread.read(&cancel);
+                    Loaded::Thread { cancel, text }
+                });
+                if !started && let Some(preview) = &mut self.threads {
+                    preview.close_thread();
+                }
+            }
+        }
+        ViewAction::None
+    }
+
     fn leave_projects(&mut self) -> ViewAction {
         self.projects = None;
         self.edit(String::clear);
@@ -462,8 +538,10 @@ impl FolderPickerView {
         let Some(row) = self.chosen().map(|index| self.rows[index].clone()) else {
             return ViewAction::None;
         };
-        if row.kind == RowKind::Find {
-            return self.find_projects();
+        match row.kind {
+            RowKind::Find => return self.find_projects(),
+            RowKind::Threads => return self.preview_threads(row.path),
+            _ => {}
         }
         if self.typed_path().is_some() && row.kind == RowKind::Child {
             let mut completed = self.shown(&row.path);
@@ -484,6 +562,7 @@ impl FolderPickerView {
         match row.kind {
             RowKind::Parent => return self.browse_to(row.path),
             RowKind::Find => return self.find_projects(),
+            RowKind::Threads => return self.preview_threads(row.path),
             _ => {}
         }
         ViewAction::EmitAndClose(ViewEvent::CommandPaletteSelected {
@@ -562,7 +641,7 @@ impl FolderPickerView {
         let Some(row) = self
             .chosen()
             .map(|index| &self.rows[index])
-            .filter(|row| !matches!(row.kind, RowKind::Parent | RowKind::Find))
+            .filter(|row| !matches!(row.kind, RowKind::Parent | RowKind::Find | RowKind::Threads))
         else {
             return false;
         };
@@ -578,11 +657,13 @@ impl FolderPickerView {
 
     fn notes(&self, width: usize) -> Vec<(String, bool)> {
         let mut out = Vec::new();
-        let finds = self
-            .chosen()
-            .is_some_and(|index| self.rows[index].kind == RowKind::Find);
-        if finds {
-            let note = tr(self.locale, MessageId::WorkspacePickerProjectsNote);
+        let reads = match self.chosen().map(|index| self.rows[index].kind) {
+            Some(RowKind::Find) => Some(MessageId::WorkspacePickerProjectsNote),
+            Some(RowKind::Threads) => Some(MessageId::WorkspacePickerThreadsNote),
+            _ => None,
+        };
+        if let Some(note) = reads {
+            let note = tr(self.locale, note);
             out.extend(wrap_rows(&note, width).into_iter().map(|row| (row, false)));
             return out;
         }
@@ -615,13 +696,14 @@ impl FolderPickerView {
         let label = match row.kind {
             RowKind::Recent | RowKind::Project => self.shown(&row.path),
             RowKind::Find => self.find_label(),
+            RowKind::Threads => self.threads_label(),
             RowKind::Child => leaf(&row.path).to_string(),
             RowKind::Here => tr(self.locale, MessageId::WorkspacePickerUseThis)
                 .replace("{path}", &self.shown(&row.path)),
             RowKind::Parent => format!("..  {}", self.shown(&row.path)),
         };
         let room = width.saturating_sub(marker.width() + tail.width());
-        let label = if row.kind == RowKind::Find {
+        let label = if matches!(row.kind, RowKind::Find | RowKind::Threads) {
             truncate_line_to_width(&label, room)
         } else {
             truncate_left(&label, room)
@@ -696,6 +778,10 @@ impl ModalView for FolderPickerView {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
+        if let Some(preview) = &mut self.threads {
+            let step = preview.handle_key(key);
+            return self.follow(step);
+        }
         match list_nav::motion_while_typing(&key) {
             Some(Motion::RegionNext) => return self.look_inside(),
             Some(Motion::RegionPrev) => {
@@ -733,6 +819,9 @@ impl ModalView for FolderPickerView {
     }
 
     fn handle_paste(&mut self, text: &str) -> bool {
+        if self.threads.is_some() {
+            return true;
+        }
         let line: String = text
             .trim()
             .chars()
@@ -743,6 +832,10 @@ impl ModalView for FolderPickerView {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
+        if let Some(preview) = &mut self.threads {
+            let step = preview.handle_mouse(mouse);
+            return self.follow(step);
+        }
         match mouse.kind {
             MouseEventKind::ScrollUp => {
                 self.step(Motion::Prev);
@@ -767,10 +860,9 @@ impl ModalView for FolderPickerView {
                 if let Some(search) = &mut self.projects {
                     search.picked = true;
                 }
-                let acts = self
-                    .rows
-                    .get(hit.row)
-                    .is_some_and(|row| matches!(row.kind, RowKind::Parent | RowKind::Find));
+                let acts = self.rows.get(hit.row).is_some_and(|row| {
+                    matches!(row.kind, RowKind::Parent | RowKind::Find | RowKind::Threads)
+                });
                 if hit.enters {
                     self.look_inside()
                 } else if again || acts {
@@ -799,6 +891,11 @@ impl ModalView for FolderPickerView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
+        if let Some(preview) = &self.threads {
+            self.hits.borrow_mut().clear();
+            preview.render(area, buf, self.locale);
+            return;
+        }
         let inner = render_rounded_surface(
             area,
             buf,
@@ -812,6 +909,7 @@ impl ModalView for FolderPickerView {
         let action = |id| tr(self.locale, id).into_owned();
         let enter = match self.chosen().map(|index| self.rows[index].kind) {
             Some(RowKind::Find) => MessageId::SessionsActionSearch,
+            Some(RowKind::Threads) => MessageId::ThemeActionPreview,
             _ => MessageId::PickerActionSwitch,
         };
         let leave = if self.projects.is_some() {

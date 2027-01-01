@@ -63,6 +63,7 @@ fn browsing_lists_folders_and_walks_up_and_down() {
         [
             (RowKind::Parent, "~".to_string()),
             (RowKind::Find, String::new()),
+            (RowKind::Threads, format!("~{sep}work")),
             (RowKind::Child, format!("~{sep}work{sep}api")),
             (RowKind::Child, format!("~{sep}work{sep}web")),
         ]
@@ -132,11 +133,11 @@ fn mouse_selects_then_switches_and_opens_folders() {
         row: area.y,
         modifiers: KeyModifiers::NONE,
     };
-    let web = hit(&view, 3, false);
+    let web = hit(&view, 4, false);
     assert!(matches!(view.handle_mouse(click(web)), ViewAction::None));
-    assert_eq!(view.selected, 3);
+    assert_eq!(view.selected, 4);
     assert!(command(view.handle_mouse(click(web))).ends_with("web"));
-    let inside = hit(&view, 2, true);
+    let inside = hit(&view, 3, true);
     view.handle_mouse(click(inside));
     assert!(view.browse.ends_with("api"));
 }
@@ -272,6 +273,71 @@ fn projects_work_with_the_mouse_in_small_terminals() {
             format!("/cd {}", notes.display())
         );
     }
+}
+
+#[test]
+fn conversations_are_read_only_after_choosing_the_row() {
+    let (_root, mut view, notes) = with_history();
+    let session = view
+        .home
+        .as_ref()
+        .unwrap()
+        .join(".codex/sessions/2026/12/31/rollout-a.jsonl");
+    let mut text = std::fs::read_to_string(&session).unwrap();
+    for (kind, message) in [("user_message", "Hello there"), ("agent_message", "Hi")] {
+        let line = serde_json::json!({
+            "type": "event_msg", "payload": {"type": kind, "message": message}
+        });
+        text.push_str(&format!("{line}\n"));
+    }
+    std::fs::write(&session, &text).unwrap();
+
+    select_find(&mut view);
+    view.handle_key(key(KeyCode::Enter));
+    assert!(!paint(&view, 80, 20).contains("Hello there"));
+    view.handle_key(key(KeyCode::Down));
+    view.handle_key(key(KeyCode::Tab));
+    assert_eq!(view.browse, notes);
+    assert!(view.threads.is_none());
+    view.selected = view
+        .rows
+        .iter()
+        .position(|row| row.kind == RowKind::Threads)
+        .unwrap();
+    let shown = paint(&view, 80, 20);
+    assert!(
+        shown.contains("Nothing is saved") && !shown.contains("Hello there"),
+        "{shown}"
+    );
+
+    assert!(matches!(
+        view.handle_key(key(KeyCode::Enter)),
+        ViewAction::None
+    ));
+    let shown = paint(&view, 80, 20);
+    assert!(
+        shown.contains("Hello there") && !shown.contains("PRIVATE"),
+        "{shown}"
+    );
+    assert!(matches!(
+        view.handle_key(key(KeyCode::Enter)),
+        ViewAction::None
+    ));
+    let shown = paint(&view, 80, 20);
+    assert!(
+        shown.contains("You") && shown.contains("Hi") && !shown.contains("PRIVATE"),
+        "{shown}"
+    );
+    assert!(view.handle_paste("ignored") && view.query.is_empty());
+    view.handle_key(key(KeyCode::Esc));
+    assert!(view.threads.is_some());
+    assert!(matches!(
+        view.handle_key(key(KeyCode::Esc)),
+        ViewAction::None
+    ));
+    assert!(view.threads.is_none());
+    assert_eq!(view.rows[view.selected].kind, RowKind::Threads);
+    assert_eq!(std::fs::read_to_string(&session).unwrap(), text);
 }
 
 #[test]
