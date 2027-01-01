@@ -1408,6 +1408,10 @@ mod tests {
             );
         }
         assert!(comparison_checkout(&workspace, &base, "ask-red").is_err());
+        let red = Path::new(".cw-worktrees").join("ask-red");
+        rollback_comparison_checkout(&workspace, &base, &red).unwrap();
+        assert!(!workspace.join(red).exists());
+        assert!(workspace.join(".cw-worktrees/ask-blue/base.txt").is_file());
         assert!(comparison_checkout(&workspace, &base, "ask-../outside").is_err());
         run_git(&workspace, &["commit", "-am", "changed"]);
         assert!(comparison_checkout(&workspace, &base, "ask-stale").is_err());

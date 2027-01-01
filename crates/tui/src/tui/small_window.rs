@@ -129,6 +129,27 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_permission_label_marks_the_hidden_scope_and_expands_on_resize() {
+        let mut app = app();
+        app.sandbox_backend = None;
+        app.launch.visible = false;
+        app.insert_str(DRAFT);
+        let (lines, _) = drawn(&mut app, 24, 7);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("Ask before edits…") && line.contains('↵')),
+            "{lines:?}"
+        );
+        let (lines, _) = drawn(&mut app, 100, 24);
+        assert!(
+            lines.concat().contains("files: workspace (unenforced)"),
+            "{lines:?}"
+        );
+        assert_eq!(app.input, DRAFT);
+    }
+
+    #[test]
     fn a_short_draft_leaves_the_small_window_as_it_was() {
         let mut app = app();
         app.launch.visible = false;
