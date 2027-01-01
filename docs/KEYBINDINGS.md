@@ -253,6 +253,11 @@ panel and placement. `Alt-!`/`Alt-@`/`Alt-#`/`Alt-$` switch panels.
 
 ## Session Picker (`Ctrl-R` or `/sessions`)
 
+On Home, **Continue** opens a confirmation for the newest saved conversation
+in this folder when the card has room. Titles stay hidden until you ask for
+details. **Recent** shows the list. If you came from a conversation, go back
+to it or answer its pending question first.
+
 | Chord                | Action                                              |
 |----------------------|-----------------------------------------------------|
 | `↑` / `↓` / `j` / `k`| Move selection in the session list                 |
