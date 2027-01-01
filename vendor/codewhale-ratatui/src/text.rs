@@ -85,6 +85,9 @@ fn cut(text: &str, max: usize, ascii: bool, at_word: bool) -> Cow<'_, str> {
                 word_end = Some(at);
             }
             in_word = false;
+        } else if breaks_after(g) {
+            word_end = Some(end);
+            in_word = false;
         } else {
             in_word = true;
         }
@@ -99,6 +102,23 @@ fn cut(text: &str, max: usize, ascii: bool, at_word: bool) -> Cow<'_, str> {
         body
     };
     Cow::Owned(format!("{body}{ellipsis}"))
+}
+
+/// Han and kana have no spaces to wait for: a cut may follow any of them, and
+/// their punctuation, except an opening bracket.
+fn breaks_after(grapheme: &str) -> bool {
+    grapheme.chars().next().is_some_and(|first| {
+        matches!(
+            first,
+            '\u{3001}'..='\u{30ff}'
+                | '\u{3400}'..='\u{4dbf}'
+                | '\u{4e00}'..='\u{9fff}'
+                | '\u{ff01}'..='\u{ff60}'
+        ) && !matches!(
+            first,
+            '（' | '「' | '『' | '【' | '〔' | '《' | '〈' | '［' | '｛'
+        )
+    })
 }
 
 /// Pad `text` with spaces to exactly `cells` wide (truncating first).
@@ -148,5 +168,14 @@ mod tests {
         );
         // One long word still fits by cutting inside it.
         assert_eq!(truncate_words("supercalifragilistic", 8, false), "superca…");
+        // One early space does not cost a line without spaces the rest.
+        assert_eq!(
+            truncate_words("在 Codewhale 询问前读取文件", 21, false),
+            "在 Codewhale 询问前…"
+        );
+        assert_eq!(
+            truncate_words("モデル 選択（新規）", 13, false),
+            "モデル 選択…"
+        );
     }
 }
