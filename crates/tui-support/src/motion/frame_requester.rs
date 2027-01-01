@@ -49,6 +49,11 @@ impl FrameRequester {
         });
     }
 
+    pub fn reschedule(&mut self, now: Instant, earliest: Instant, policy: MotionPolicy) {
+        self.next_due = None;
+        self.request_at(now, earliest, policy);
+    }
+
     /// Time until a coalesced frame should emit, if one is pending.
     #[must_use]
     pub fn due_in(&self, now: Instant) -> Option<Duration> {
@@ -109,6 +114,23 @@ mod tests {
         assert!(req.take_due(t0, policy));
         assert_eq!(req.emit_count(), 1);
         assert!(!req.take_due(t0, policy));
+    }
+
+    #[test]
+    fn rescheduling_a_quiet_tick_discards_an_earlier_animation_deadline() {
+        let policy = MotionPolicy::from_settings(false, true, false);
+        let mut req = FrameRequester::new();
+        let now = Instant::now();
+        let fast = now + Duration::from_millis(33);
+        let quiet = now + Duration::from_secs(1);
+        req.request_at(now, fast, policy);
+        req.reschedule(now, quiet, policy);
+        assert_eq!(req.due_in(fast), Some(Duration::from_millis(967)));
+        assert!(!req.take_due(fast, policy));
+        assert!(req.take_due(quiet, policy));
+        req.reschedule(now, quiet, policy);
+        req.reschedule(now, fast, policy);
+        assert!(req.take_due(fast, policy));
     }
 
     #[test]

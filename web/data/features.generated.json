@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "2c1a84b6d49d1ed8c44a5ee5325ff97e84bd3fd8ae05c678155d0fe899838970"
+    "sha256": "e5c71e96415382befb47ed9903c3191b3950f87f34fb8e1d021906f075a60c1b"
   },
   "features": [
     {
@@ -21,7 +21,7 @@
     {
       "id": "unix-uninstall",
       "name": "Receipt-owned uninstall",
-      "summary": "Remove a receipt-owned release install or print its package manager's command; data kept unless --purge-data.",
+      "summary": "Remove a receipt-owned release install or print its package manager's command. Data stays unless --purge-data is requested, including read-only plugin snapshots.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -906,7 +906,7 @@
     {
       "id": "plugins",
       "name": "Plugins",
-      "summary": "Check permissions before trusting a plugin. If the installation changes, Codewhale stops the update or removal.",
+      "summary": "Check permissions before trusting a plugin. If the installation changes, Codewhale stops the update or removal. Uninstall with --purge-data can remove read-only plugin snapshots.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1187,7 +1187,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn.",
+      "summary": "All 15 locales have short workspace trust choices for small windows, show Fleet mail status and warn about edits lost on restore.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1228,7 +1228,7 @@
     {
       "id": "pet",
       "name": "Whale view",
-      "summary": "/whale shows session activity with a compact logo. Use /whale still to pause or resume the animation.",
+      "summary": "/whale shows session activity with a compact logo. The animation pauses when the terminal loses focus. Use /whale still to pause or resume it manually.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

@@ -1219,6 +1219,8 @@ are checked before program removal: symlinks, another user's directory, your hom
 or its ancestors, and any target containing the installation are refused.
 Sessions, workspace snapshots and recovery copies in those targets are deleted
 by the purge; review the preview and preserve anything needed before confirming.
+Installed plugin snapshots are read-only. The purge unlocks and removes them. To
+delete the directory by hand instead, run `chmod -R u+w ~/.codewhale` first.
 
 | Retained item | How to review it |
 |---|---|

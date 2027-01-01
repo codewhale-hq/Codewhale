@@ -139,6 +139,7 @@ pub(crate) fn rail_min_chat_width(idle_empty: bool) -> u16 {
 
 fn working_clock_has_glow(app: &App) -> bool {
     app.motion_policy().should_request_animation_frames()
+        && !app.shore.away
         && app.viewport.transcript_scroll.is_at_tail()
         && app.viewport.working_glow_visible
         && app.posture_bar == codewhale_runtime::config::ChromeRowPreset::Full
@@ -157,6 +158,7 @@ fn working_clock_has_glow(app: &App) -> bool {
 
 pub(crate) fn activity_sweep_allowed(app: &App) -> bool {
     app.motion_policy().should_request_animation_frames()
+        && !app.shore.away
         && !app.effective_low_motion_for_status()
         && app
             .viewport
@@ -174,10 +176,14 @@ fn activity_motion_visible(app: &App) -> bool {
 
 pub(crate) fn shore_moves(app: &App) -> bool {
     app.motion_policy().should_request_animation_frames()
-        && !app.shore.away
         && (app.shore.opened() < 1.0
-            || crate::tui::work_surface::bar_glows(app)
-            || (app.shore.moves() && app.viewport.transcript_scroll.is_at_tail()))
+            || (!app.shore.away && crate::tui::work_surface::bar_glows(app))
+            || (app.viewport.transcript_scroll.is_at_tail()
+                && if app.shore.away {
+                    app.shore.travels()
+                } else {
+                    app.shore.moves()
+                }))
 }
 
 pub(crate) fn status_animation_interval_ms(app: &App) -> u64 {
@@ -185,7 +191,8 @@ pub(crate) fn status_animation_interval_ms(app: &App) -> u64 {
         crate::tui::display_refresh::adaptive_animation_interval_ms(true)
     } else if shore_moves(app) {
         app.shore.interval()
-    } else if decision_prompt_waiting(app)
+    } else if app.shore.away
+        || decision_prompt_waiting(app)
         || !(app.is_loading
             || app.is_compacting
             || app.is_purging

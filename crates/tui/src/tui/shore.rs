@@ -5,7 +5,8 @@ use codewhale_command_contract::elapsed::format_elapsed_secs;
 use codewhale_localization::MessageId;
 use codewhale_ratatui::color::mix_oklab;
 use codewhale_ratatui::{
-    LiveLine, MessageBox, MotionMode, Paint, PierFacts, PierState, PierView, Role, Theme, WorkKind,
+    LiveLine, MessageBox, MotionMode, Paint, PierFacts, PierState, PierView, Plane, Role, Theme,
+    WorkKind,
 };
 use ratatui::{
     buffer::Buffer,
@@ -27,6 +28,7 @@ use super::widgets::tool_card::{ToolFamily, tool_family_for_name, tool_header_su
 const FINISHED: Duration = Duration::from_millis(2_600);
 const OPENS: Duration = Duration::from_millis(240);
 const RESTING_FRAME: Duration = Duration::from_millis(125);
+const TRAVEL_FRAME: Duration = Duration::from_millis(33);
 const MAX_WATER_READINGS: usize = 1_024;
 
 #[derive(Debug, Default)]
@@ -40,6 +42,7 @@ pub(crate) struct ShoreView {
     hidden: bool,
     pub(crate) away: bool,
     pub(crate) quiet: bool,
+    pub(crate) cramped: bool,
     skipped: Duration,
     born: Option<Instant>,
     working: Option<String>,
@@ -111,6 +114,14 @@ impl ShoreView {
                 .is_none_or(|frame| frame >= RESTING_FRAME)
     }
 
+    pub(crate) fn travels(&self) -> bool {
+        self.moves()
+            && self
+                .water
+                .next_frame()
+                .is_some_and(|frame| frame <= TRAVEL_FRAME)
+    }
+
     pub(crate) fn interval(&self) -> u64 {
         self.water
             .next_frame()
@@ -134,7 +145,7 @@ impl ShoreView {
 
     fn update(&mut self, app: &App, size: Size, hidden: bool) {
         let alive = self.born.get_or_insert_with(Instant::now).elapsed();
-        if self.quiet && self.rests() {
+        if self.quiet && self.rests() || self.away && !self.travels() {
             self.skipped = alive.saturating_sub(self.clock);
         }
         let now = alive.saturating_sub(self.skipped);
@@ -251,7 +262,8 @@ impl ShoreView {
             self.water.settle();
         }
         self.open = open;
-        self.words = words.map(|line| line.clock(now, motion));
+        let words_motion = if self.away { MotionMode::Still } else { motion };
+        self.words = words.map(|line| line.clock(now, words_motion));
     }
 
     fn remember_context(&mut self, cell: usize, depth: f32, at: chrono::DateTime<chrono::Utc>) {
@@ -591,7 +603,10 @@ fn live_rect(app: &App, shore: Rect) -> Rect {
 pub(super) fn paint(app: &App, water: &Water, buf: &mut Buffer) {
     let theme = super::ocean::frame_theme(app);
     let shore = water.shore;
-    if !water.pool.is_empty() && !shore.is_empty() {
+    if shore.is_empty() {
+        let ground = theme.fg(Role::Foreground).patch(theme.plane(Plane::Yours));
+        buf.set_style(water.pool.intersection(buf.area), ground);
+    } else if !water.pool.is_empty() {
         let ledge = Rect {
             y: water.pool.y - 1,
             height: water.pool.height + 1,

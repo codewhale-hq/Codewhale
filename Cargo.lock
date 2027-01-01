@@ -1019,6 +1019,7 @@ dependencies = [
  "codewhale-lane",
  "codewhale-net",
  "codewhale-paths",
+ "codewhale-plugins",
  "codewhale-release",
  "codewhale-runtime",
  "codewhale-sanitize",

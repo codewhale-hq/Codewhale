@@ -5765,6 +5765,7 @@ pub(crate) async fn run_event_loop(
             });
         let ambient_settled = app.ambient_idle_settled(ambient_busy, Instant::now());
         let underwater_ambient_motion = shell_motion_enabled
+            && !terminal_unfocused
             && underwater_motion_visible
             && !ambient_settled
             && !browsing_history
@@ -5786,7 +5787,7 @@ pub(crate) async fn run_event_loop(
         let launch_motion = crate::tui::underwater::launch_motion_active(
             app,
             underwater_surface_obscured,
-            ambient_settled,
+            ambient_settled || terminal_unfocused,
         );
         let input_quiet_for = idle_clock.input_quiet_for(Instant::now());
         app.shore.away = terminal_unfocused;
@@ -5804,13 +5805,10 @@ pub(crate) async fn run_event_loop(
         // Read once here so the animation tick and the frame limiter below
         // agree on the same tier for this frame.
         let cadence_tier = transcript_cadence_tier(app, has_running_agents);
+        let out_of_sight = underwater_surface_obscured || terminal_unfocused;
         let underwater_life_motion =
-            underwater_life_motion_requested(app, underwater_surface_obscured, ambient_settled)
-                || crate::tui::underwater::launch_light_drifts(
-                    app,
-                    underwater_surface_obscured || terminal_unfocused,
-                    input_quiet_for,
-                );
+            underwater_life_motion_requested(app, out_of_sight, ambient_settled)
+                || crate::tui::underwater::launch_light_drifts(app, out_of_sight, input_quiet_for);
         let underwater_life_only = underwater_life_motion
             && !(status_motion
                 || underwater_ambient_motion
@@ -5881,7 +5879,7 @@ pub(crate) async fn run_event_loop(
             // Aim the poll at the next tick. Without a deadline the tick only
             // ran when the idle/active poll happened to return, which
             // quantized an 80 ms cadence to 96 ms and a 120 ms one to 144 ms.
-            frame_requester.request_at(
+            frame_requester.reschedule(
                 Instant::now(),
                 last_status_frame + animation_interval,
                 motion_policy,

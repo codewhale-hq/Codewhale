@@ -199,8 +199,8 @@ use self::activity_detail::{
 /// Bumped from 6 to 128 to fix #64 (selection couldn't reach commands beyond
 /// the visible window because the source list itself was capped).
 const SLASH_MENU_LIMIT: usize = 128;
-const MIN_CHAT_HEIGHT: u16 = 3;
-const MIN_COMPOSER_HEIGHT: u16 = 2;
+pub(crate) const MIN_CHAT_HEIGHT: u16 = 3;
+pub(crate) const MIN_COMPOSER_HEIGHT: u16 = 2;
 use codewhale_runtime::context_budget::{
     CONTEXT_CRITICAL_THRESHOLD_PERCENT, CONTEXT_WARNING_THRESHOLD_PERCENT,
 };

@@ -7,7 +7,7 @@ const HELD_KEY_STARTS: Duration = Duration::from_millis(600);
 const HELD_KEY_GAP: Duration = Duration::from_millis(150);
 
 pub(crate) fn note_drawn(app: &mut App) {
-    if trust_question_has_the_screen(app) {
+    if trust_question_has_the_screen(app) && app.trust_question.controls_visible {
         app.trust_question
             .shown_since
             .get_or_insert_with(Instant::now);
@@ -48,7 +48,10 @@ fn is_deliberate(app: &mut App, key: &KeyEvent, observed_at: Instant) -> bool {
     let Some(shown) = question.shown_since else {
         return false;
     };
-    if matches!(key.code, KeyCode::Up | KeyCode::Down) {
+    if matches!(
+        key.code,
+        KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+    ) {
         return observed_at >= shown;
     }
     key.kind == KeyEventKind::Press && !held && observed_at >= shown + HELD_KEY_STARTS

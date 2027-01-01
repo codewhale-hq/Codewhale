@@ -558,6 +558,7 @@ fn render_info_row(
             route_area.is_some_and(|route| route.x <= x && x < route.right() && route.y == y)
         })
         && app.motion_policy().should_request_animation_frames()
+        && !app.shore.away
         && matches!(
             crate::tui::underwater::ShellPhase::from_app(app),
             crate::tui::underwater::ShellPhase::Working
@@ -1842,16 +1843,15 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     } else {
         info_height
     };
-    let body_height = initial.content.height;
-    let density_rows = crate::tui::widgets::composer_max_height(app.composer_density);
-    let composer_max_height = body_height
-        .saturating_sub(
-            MIN_CHAT_HEIGHT
-                .saturating_add(footer_height)
-                .saturating_add(info_height),
-        )
-        .max(MIN_COMPOSER_HEIGHT)
-        .min((body_height / 2).max(density_rows));
+    let rows = crate::tui::small_window::share(
+        app,
+        (!pet_main && !mini).then_some(size.height),
+        initial.content.as_size(),
+        footer_height,
+        info_height,
+        (&slash_menu_entries, &mention_menu_entries),
+    );
+    let (composer_max_height, info_height) = (rows.composer, rows.info);
     let composer_height = if !pet_main && mini && !mini_cfg.keep_input {
         0
     } else {
@@ -1952,7 +1952,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
         .direction(Direction::Vertical)
         .flex(ratatui::layout::Flex::Start)
         .constraints([
-            Constraint::Min(1),                            // Chat area
+            Constraint::Min(rows.chat),                    // Chat area
             Constraint::Length(preview_height),            // Pending input preview (0 if empty)
             Constraint::Length(attachment_preview_height), // Image thumbnail (0 if none)
             Constraint::Length(plugin_cta_height),         // Live plugin CTA (0 unless matched)
@@ -2173,7 +2173,8 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     };
     let cursor_pos = composer_plan.cursor.map(|pos| (pos.x, pos.y));
     crate::tui::shore::register(app, water.shore);
-    app.shore.pool = (look.sea.is_some() && !water.shore.is_empty()).then_some(water.pool);
+    let paints_pool = look.sea.is_some() && crate::tui::composer_chrome::paints_water(app);
+    app.shore.pool = paints_pool.then_some(water.pool);
     app.viewport.last_composer_area = Some(composer_area);
     app.view_stack.set_composer_top(Some(composer_area.y));
     app.viewport.last_composer_content = Some(composer_plan.geometry.inner);
@@ -2219,7 +2220,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
                         started.elapsed(),
                         codewhale_ratatui::MotionMode::from_settings(
                             app.low_motion,
-                            app.fancy_animations,
+                            app.fancy_animations && !app.shore.away,
                         ),
                     )
                 })
@@ -2423,6 +2424,7 @@ pub(crate) fn draw_app_frame_inner(
     config: &Config,
     repaint: FrameRepaint,
 ) -> Result<()> {
+    let _whole_frame = io::stdout().lock();
     terminal.backend_mut().set_palette_mode(app.ui_theme.mode);
     terminal.backend_mut().set_theme(app.theme_id, app.ui_theme);
     app.viewport.ocean_caps = Some(terminal.backend().native_ocean_caps());
