@@ -386,3 +386,73 @@ fn the_vendored_bar_water_whale_and_table_stay_inside_any_room() {
         }
     }
 }
+
+#[test]
+fn depth_visitors_and_worker_whales_share_only_clear_water() {
+    let mut app = app(ThemeId::Underwater);
+    app.low_motion = false;
+    app.fancy_animations = true;
+    app.composer_border = true;
+    for (percent, features) in [
+        (4, ["⣯⣶", "⣷⣤"]),
+        (31, ["⡯⠶", "⣇⣀"]),
+        (62, ["⠶⣯", "⣭⣤"]),
+        (91, ["⣴⠟", "⣿⡿"]),
+    ] {
+        fill(&mut app, percent);
+        let frame = text(&draw(&mut app, 80, 24));
+        assert!(
+            features.iter().any(|part| frame.contains(*part)),
+            "{percent}% {frame}"
+        );
+        assert!(frame.contains("answeredlast"));
+    }
+    app.agent_label_map.insert("agent_a".into(), "Orca".into());
+    app.agent_progress
+        .insert("agent_a".into(), "private worker payload".into());
+    let frame = text(&draw(&mut app, 116, 48));
+    assert!(frame.contains("Orca · "), "{frame}");
+    assert!(!frame.contains("private worker payload"));
+    app.low_motion = true;
+    assert!(!text(&draw(&mut app, 116, 48)).contains("Orca · "));
+}
+
+#[test]
+fn prompt_has_room_for_a_caret_and_light_without_moving_the_footer() {
+    let mut app = app(ThemeId::Underwater);
+    app.low_motion = false;
+    app.fancy_animations = true;
+    app.composer_border = true;
+    app.composer_density = crate::tui::app::ComposerDensity::Comfortable;
+    for (width, height, launch) in [(80, 24, true), (80, 24, false), (116, 48, false)] {
+        app.launch.visible = launch;
+        app.input.clear();
+        app.cursor_position = 0;
+        let before = draw(&mut app, width, height);
+        let area = app.viewport.last_composer_area.unwrap();
+        let layout = crate::tui::composer_chrome::water(&app, area);
+        assert!(layout.text.y > layout.pool.y);
+        assert!(layout.text.bottom() < layout.foot.unwrap().y);
+        app.insert_str("hi 海");
+        let after = draw(&mut app, width, height);
+        assert_eq!(area, app.viewport.last_composer_area.unwrap());
+        assert!(text(&after).contains("hi 海"));
+        assert!(
+            layout.text.positions().any(|p| before[p].bg != after[p].bg),
+            "no light at {width}x{height}"
+        );
+        let look = crate::tui::ocean::frame_look(crate::tui::ocean::frame_theme(&app));
+        let caret = (layout.text.x + 5, layout.text.bottom() - 1);
+        let mut water = before.clone();
+        for position in layout.pool.positions() {
+            water[position].reset();
+            water[position].set_bg(Color::Rgb(10, 30, 48));
+        }
+        let mut lit = water.clone();
+        crate::tui::shore::illuminate(&app, &look, layout, Some(caret), &mut lit);
+        assert_ne!(lit[caret].bg, water[caret].bg);
+        for position in layout.foot.unwrap().positions() {
+            assert_eq!(lit[position], water[position]);
+        }
+    }
+}

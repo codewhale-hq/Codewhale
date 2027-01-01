@@ -30,17 +30,22 @@ use codewhale_engine::tools::subagent::{
 const SUBAGENT_TERMINAL_CARD_TTL: Duration = Duration::from_secs(45);
 const SUBAGENT_TERMINAL_CARD_MAX_RETAINED: usize = 24;
 
-pub(super) fn running_agent_count(app: &App) -> usize {
-    let mut ids: std::collections::HashSet<&str> =
+pub(super) fn running_agent_ids(app: &App) -> std::collections::BTreeSet<&str> {
+    let mut ids: std::collections::BTreeSet<_> =
         app.agent_progress.keys().map(String::as_str).collect();
-    for agent in app
-        .subagent_cache
-        .iter()
-        .filter(|agent| matches!(agent.status, SubAgentStatus::Running))
-    {
-        ids.insert(agent.agent_id.as_str());
+    for agent in &app.subagent_cache {
+        let id = agent.agent_id.as_str();
+        if matches!(agent.status, SubAgentStatus::Running) {
+            ids.insert(id);
+        } else {
+            ids.remove(id);
+        }
     }
-    ids.len()
+    ids
+}
+
+pub(super) fn running_agent_count(app: &App) -> usize {
+    running_agent_ids(app).len()
 }
 
 /// Describe detached workers that deliberately survive a parent-turn stop.
@@ -50,14 +55,7 @@ pub(super) fn running_agent_count(app: &App) -> usize {
 /// Use stable UI labels where available and raw ids as a lossless fallback;
 /// sorting keeps the receipt deterministic across HashMap iteration order.
 pub(super) fn parent_stop_status(app: &App, base: &str) -> String {
-    let mut ids = std::collections::BTreeSet::new();
-    ids.extend(app.agent_progress.keys().cloned());
-    ids.extend(
-        app.subagent_cache
-            .iter()
-            .filter(|agent| matches!(agent.status, SubAgentStatus::Running))
-            .map(|agent| agent.agent_id.clone()),
-    );
+    let ids = running_agent_ids(app);
     if ids.is_empty() {
         return base.to_string();
     }
@@ -66,10 +64,9 @@ pub(super) fn parent_stop_status(app: &App, base: &str) -> String {
         .into_iter()
         .map(|id| {
             app.agent_label_map
-                .get(&id)
+                .get(id)
                 .filter(|label| !label.trim().is_empty())
-                .cloned()
-                .unwrap_or(id)
+                .map_or(id, String::as_str)
         })
         .collect::<Vec<_>>();
     format!(
@@ -2113,6 +2110,60 @@ mod tests {
             raw.contains('\u{1b}'),
             "source mailbox payload stays untouched"
         );
+    }
+
+    #[test]
+    fn stale_agent_progress_cannot_mask_the_command_or_keep_the_title_working() {
+        use crate::tui::active_cell::ActiveCell;
+        use crate::tui::history::{ExecCell, ExecSource, ToolCell, ToolStatus};
+        use crate::tui::underwater::{
+            LiveActivity, LiveActivityKind, ShellPhase, title_activity_verb,
+        };
+
+        let mut app = App::new(test_options(), &Config::default());
+        app.agent_progress
+            .insert("worker".into(), "a late update".into());
+        assert_eq!(title_activity_verb(&app), "fleet underway…");
+        app.subagent_cache
+            .push(subagent_result("worker", SubAgentStatus::Completed));
+        assert_eq!(running_agent_count(&app), 0);
+        assert_eq!(ShellPhase::from_app(&app), ShellPhase::Idle);
+        assert_eq!(title_activity_verb(&app), "idle");
+        app.runtime_turn_status = Some("completed".into());
+        assert_eq!(title_activity_verb(&app), "done");
+
+        app.runtime_turn_status = Some("in_progress".into());
+        let mut active = ActiveCell::new();
+        active.push_tool(
+            "pause",
+            HistoryCell::Tool(ToolCell::Exec(ExecCell {
+                command: "sleep 440".into(),
+                description: Some("Wait for workers".into()),
+                status: ToolStatus::Running,
+                output: None,
+                live_output: None,
+                shell_task_id: None,
+                owner_agent_id: None,
+                owner_agent_name: None,
+                started_at: Some(Instant::now()),
+                duration_ms: None,
+                stale_elapsed_since_output_ms: None,
+                waiting: None,
+                source: ExecSource::Assistant,
+                interaction: None,
+                output_summary: None,
+            })),
+        );
+        app.active_cell = Some(active);
+        assert_eq!(
+            LiveActivity::from_app(&app).kind(),
+            LiveActivityKind::UsingTool
+        );
+        assert_eq!(title_activity_verb(&app), "using tool…");
+        app.subagent_cache
+            .push(subagent_result("next", SubAgentStatus::Running));
+        assert_eq!(running_agent_count(&app), 1);
+        assert_eq!(title_activity_verb(&app), "fleet underway…");
     }
 
     #[test]

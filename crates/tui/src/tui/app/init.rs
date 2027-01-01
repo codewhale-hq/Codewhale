@@ -232,8 +232,16 @@ impl App {
         let provider_choice = crate::tui::provider_choice::chosen_at_launch(config);
         // Provider and model come from the same resolved config, even on the
         // first run. An options default must not replace a configured model.
+        let model_list = crate::tui::ui::model_list::ModelListWatch::at_launch(
+            config,
+            resume_session_id.is_none() && (selected || startup_route_configured),
+        );
         let model = if selected || startup_route_configured {
-            crate::launch_resume::interactive_launch_model(config).unwrap_or_default()
+            match crate::launch_resume::interactive_launch_model(config) {
+                Ok(Some(resolved)) => resolved,
+                Ok(None) if resume_session_id.is_some() => model,
+                Ok(None) | Err(_) => String::new(),
+            }
         } else {
             model
         };
@@ -460,7 +468,9 @@ impl App {
                 provider_models.insert(identity.key.to_string(), model.clone());
             }
         }
-        if let Some(identity) = &provider_identity {
+        if let Some(identity) = &provider_identity
+            && !model.is_empty()
+        {
             provider_models.insert(identity.key.to_string(), model.clone());
         }
         // Providers with `literal_auto` give `auto` a provider-specific
@@ -791,6 +801,29 @@ impl App {
             .or_else(|| {
                 xai_dangling_repair_message.map(|message| (message, StatusToastLevel::Warning))
             })
+            .or_else(|| {
+                if resume_session_id.is_some() {
+                    return None;
+                }
+                if model.is_empty() && crate::launch_resume::follows_family(config) {
+                    let words = codewhale_localization::tr(
+                        ui_locale,
+                        codewhale_localization::MessageId::ModelPickerTitle,
+                    );
+                    return Some((format!("{words} /model"), StatusToastLevel::Warning));
+                }
+                let old =
+                    codewhale_engine::model_preference::unavailable_launch_recommendation(config)?;
+                let identity = config.active_provider_identity().ok()?;
+                let provider = identity.provider.provider().display_name();
+                let words = codewhale_localization::tr(
+                    ui_locale,
+                    codewhale_localization::MessageId::ModelPreferenceMissing,
+                )
+                .replace("{old}", &old)
+                .replace("{provider}", provider);
+                Some((format!("{words} /model"), StatusToastLevel::Warning))
+            })
             .or_else(|| settings_parse_warning.map(|message| (message, StatusToastLevel::Warning)))
             .or_else(|| tui_prefs_migration_notice.map(|message| (message, StatusToastLevel::Info)))
             .or_else(|| theme_warning.map(|message| (message, StatusToastLevel::Warning)));
@@ -809,6 +842,7 @@ impl App {
                 clear_undo_buffer: None,
                 history_index: None,
                 history_navigation_draft: None,
+                preferred_column: None,
                 composer_history_search: None,
                 selected_attachment_index: None,
                 slash_menu_selected: 0,
@@ -844,6 +878,7 @@ impl App {
                     work_surface_top_height,
                     work_surface_side_width,
                 );
+                state.compact = settings.work_surface_compact;
                 state.panel = crate::tui::work_surface::RailPanel::parse(&settings.rail_panel);
                 state
             },
@@ -886,9 +921,10 @@ impl App {
             pending_paste: None,
             paste_shortcut_press_seen: false,
             provider_wait_incident_logged: false,
-            prompt_suggestion: None,
+            prediction: crate::tui::prompt_prediction::Prediction::new(
+                settings.history_suggestions,
+            ),
             notification_settings: config.notifications_config(),
-            prompt_suggestion_gen: std::sync::atomic::AtomicU64::new(0),
             offline_mode: false,
             turn_error_posted: false,
             turn_error_notice: None,
@@ -1030,7 +1066,7 @@ impl App {
             external_agents: Vec::new(),
             external_agents_rx: None,
             external_agent: None,
-            model_list: Default::default(),
+            model_list,
             cloud_thread: None,
             provider_picker_memory: None,
             last_mouse_pos: None,
@@ -1250,7 +1286,6 @@ impl App {
             mcp_login: None,
             mcp_retries: Vec::new(),
             mcp_login_reconnect: None,
-            prompt_suggestion_cell: std::sync::Arc::new(std::sync::Mutex::new(None)),
             balance_initiated: false,
             last_balance_fetch: None,
             runtime_turn_id: None,

@@ -1,6 +1,7 @@
 //! One private phase of the existing Engine turn loop.
 
 use super::*;
+use crate::llm_client::rate_limit;
 use anyhow::anyhow;
 
 impl Engine {
@@ -10,6 +11,7 @@ impl Engine {
         progress: &mut TurnLoopProgress,
         client: &SharedModelClient,
         prepared: PreparedModelStep,
+        registry: &crate::tools::ToolRegistry,
     ) -> PhaseResult<AcceptedModelStep> {
         let _timing = codewhale_runtime::logging::PhaseTimer::start("model_step");
         let PreparedModelStep {
@@ -203,20 +205,16 @@ impl Engine {
                             ));
                         }
                         if let Some(job) = child_job.as_ref() {
-                            tokio::time::timeout(
+                            open_with_child_budget(
                                 job.authority.runtime.step_api_timeout,
                                 client.create_message_stream(stream_request.clone()),
                             )
                             .await
-                            .unwrap_or_else(|_| {
-                                Err(anyhow::Error::new(LlmError::Timeout(
-                                    job.authority.runtime.step_api_timeout,
-                                )))
-                            })
                         } else {
                             client.create_message_stream(stream_request.clone()).await
                         }
                     });
+                let opening = rate_limit::observe_waits(self.turn_heartbeat.clone(), opening);
                 let opening = crate::client::attempt_telemetry::observe(opening);
                 tokio::pin!(opening);
                 tokio::select! {
@@ -523,8 +521,8 @@ impl Engine {
                     && !self.cancel_token.is_cancelled()
                 {
                     let policy = self.api_config.retry_policy();
-                    let budget =
-                        std::time::Duration::from_secs(policy.rate_limit.recovery_budget_secs);
+                    let budget = Duration::from_secs(policy.rate_limit.recovery_budget_secs)
+                        .min(codewhale_runtime::retry_status::MAX_PROVIDER_PAUSE);
                     let wait_too_long = retry_after.is_some_and(|wait| wait > budget);
                     if !retry_refused
                         && !wait_too_long
@@ -549,7 +547,7 @@ impl Engine {
                         return tokio::select! {
                             biased;
                             () = self.cancel_token.cancelled() => PhaseResult::Return((TurnOutcomeStatus::Interrupted, None)),
-                            () = crate::llm_client::rate_limit::wait(delay) => PhaseResult::Retry,
+                            () = rate_limit::observe_waits(self.turn_heartbeat.clone(), rate_limit::wait(delay)) => PhaseResult::Retry,
                         };
                     }
                     let spent = progress.stream_server_error_retry_budget.spent();
@@ -686,6 +684,10 @@ impl Engine {
                 ));
             }
         };
+        let mut continuation = continued_text::ContinuedText::new(
+            &self.session.messages,
+            progress.stream_partial_output_retry_budget.spent(),
+        );
         let StreamOutcome {
             current_text_raw,
             current_text_visible,
@@ -710,16 +712,21 @@ impl Engine {
             first_visible_at,
             request_dispatched_at,
             mut stream_error,
+            stream_failure,
             deferred_partial_error,
             deferred_unknown_outcome_error,
         } = self
-            .process_stream(
+            .process_continued_stream(
+                &mut continuation,
                 stream,
                 &stream_request,
                 request_dispatched_at,
                 request_receipt,
             )
             .await;
+        if stream_error.is_some() || stream_errors > 0 {
+            turn.request_failure = stream_failure;
+        }
         self.session.total_usage.record_spend(accounting.as_ref());
         if turn.first_output.is_none() {
             turn.first_output = first_visible_at
@@ -891,7 +898,7 @@ impl Engine {
         }
 
         if steer_preempted {
-            self.add_interrupted_assistant_text(&current_text_visible)
+            self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                 .await;
             return self
                 .resume_after_model_steer(turn, progress, pending_steers, true)
@@ -920,7 +927,7 @@ impl Engine {
                             .unwrap_or_else(|| stop_reason_detail(stop_reason.as_deref()))
                     )
                 };
-                self.add_interrupted_assistant_text(&current_text_visible)
+                self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                     .await;
                 // The provider stream produced an unusable response.
                 turn.latch_terminal_error_source(TurnErrorSource::Model);
@@ -929,9 +936,6 @@ impl Engine {
             // Rejected fragments remain in the interrupted Session/code receipt,
             // but cannot replace the last admitted answer or execute FINAL/REPL.
             state.last_response = current_text_visible.clone();
-        }
-        if !response_stream_failed {
-            progress.child_request_retries = Default::default();
         }
 
         // The injected Child transport owns its response grammar, including
@@ -950,7 +954,7 @@ impl Engine {
             protocol,
             tool_uses.iter().map(|tool| tool.id.as_str()),
         ) {
-            self.add_interrupted_assistant_text(&current_text_visible)
+            self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                 .await;
             // The model produced tool-call ids the wire protocol cannot admit.
             turn.latch_terminal_error_source(TurnErrorSource::Model);
@@ -959,7 +963,7 @@ impl Engine {
 
         if self.cancel_token.is_cancelled() {
             let _ = self.send_event(Event::status("Request cancelled")).await;
-            self.add_interrupted_assistant_text(&current_text_visible)
+            self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                 .await;
             return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
         }
@@ -1011,7 +1015,7 @@ impl Engine {
                         })
                         .await;
                 } else {
-                    self.add_interrupted_assistant_text(&current_text_visible)
+                    self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                         .await;
                 }
                 let error = if self.child_host.is_some() {
@@ -1031,40 +1035,8 @@ impl Engine {
             }
         }
 
-        if stream_errors == 0 {
-            progress.stream_retry_budget.reset();
-            let partial_output_retries = progress.stream_partial_output_retry_budget.spent();
-            if partial_output_retries > 0 {
-                progress.stream_partial_output_retry_budget.reset();
-                let _ = self
-                    .send_retry_status(format!(
-                        "Retry recovery: stream-partial-output recovered after {partial_output_retries} retries"
-                    ))
-                    .await;
-            }
-            let unknown_outcome_retries = progress.stream_unknown_outcome_retry_budget.spent();
-            if unknown_outcome_retries > 0 {
-                progress.stream_unknown_outcome_retry_budget.reset();
-                let _ = self
-                    .send_retry_status(format!(
-                        "Retry recovery: stream-unknown-outcome recovered after {unknown_outcome_retries} retries"
-                    ))
-                    .await;
-            }
-            // Reset per successful step, like its siblings: one gateway blip per
-            // step must not exhaust a whole turn's budget before later steps get
-            // their share.
-            let server_error_retries = progress.stream_server_error_retry_budget.spent();
-            if server_error_retries > 0 {
-                progress.stream_server_error_retry_budget.reset();
-                let _ = self
-                    .send_retry_status(format!(
-                        "Retry recovery: stream-server-error recovered after {server_error_retries} retries"
-                    ))
-                    .await;
-            }
-        }
-
+        let recovering = progress.stream_partial_output_retry_budget.spent() > 0
+            || progress.stream_unknown_outcome_retry_budget.spent() > 0;
         let mut final_text = current_text_visible.clone();
         if tool_uses.is_empty() && tool_parser::has_tool_call_markers(&current_text_raw) {
             let parsed = tool_parser::parse_tool_calls(&current_text_raw);
@@ -1074,7 +1046,7 @@ impl Engine {
                 turn.stop_diagnostics.last_response_tool_calls_suppressed =
                     Some(parsed.tool_calls.len());
                 let _ = self.send_stream_event(Event::error(envelope)).await;
-                self.add_interrupted_assistant_text(&current_text_visible)
+                self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                     .await;
                 // The model emitted more calls than the admission gate allows.
                 turn.latch_terminal_error_source(TurnErrorSource::Model);
@@ -1097,7 +1069,7 @@ impl Engine {
                 protocol,
                 tool_uses.iter().map(|tool| tool.id.as_str()),
             ) {
-                self.add_interrupted_assistant_text(&current_text_visible)
+                self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                     .await;
                 turn.latch_terminal_error_source(TurnErrorSource::Model);
                 return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error.to_string())));
@@ -1119,7 +1091,7 @@ impl Engine {
                 &stream_failed_tool_result(&summarize_text(&error, 200)),
             )
             .await;
-            self.add_interrupted_assistant_text(&current_text_visible)
+            self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                 .await;
             turn.stop_diagnostics.last_response_tool_calls_suppressed = Some(tool_uses.len());
             // The error (and its paired source, when the producer classified
@@ -1128,6 +1100,58 @@ impl Engine {
                 turn.latch_terminal_error_source(source);
             }
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
+        }
+
+        // Schema-directed argument repair uses the spelling dispatch will
+        // resolve: a Moonshot minted `_<digit>` wire name normalizes against
+        // its unprefixed registry tool's schema. The minted spelling never
+        // sits in the catalog — the request path refuses to advertise a mint
+        // whose encoded name collides with a catalog sibling — so without
+        // this recovery the owner's schema-directed repair would silently
+        // not run while the same call under its registry name would.
+        let moonshot_wire = matches!(self.api_provider, codewhale_config::ProviderKind::Moonshot);
+        for tool in &mut tool_uses {
+            let mut repair_name = tool.name.as_str();
+            if moonshot_wire
+                && !progress
+                    .tool_catalog
+                    .iter()
+                    .any(|candidate| candidate.name.as_str() == repair_name)
+                && let Some(unprefixed) = moonshot_digit_led_wire_recovery_name(repair_name)
+            {
+                repair_name = unprefixed;
+            }
+            let Some(schema) = progress
+                .tool_catalog
+                .iter()
+                .find(|candidate| candidate.name.as_str() == repair_name)
+                .map(|candidate| &candidate.input_schema)
+            else {
+                continue;
+            };
+            normalize_schema_json_containers(&mut tool.input, schema);
+        }
+
+        if recovering
+            && !tool_uses.is_empty()
+            && progress.completed_actions.overlaps(
+                &tool_uses,
+                registry,
+                &progress.tool_catalog,
+                moonshot_wire,
+            )
+        {
+            let error = "Stopped recovery because the model repeated a tool action that may have run or reused its call ID. No tools from this response ran. Check the earlier result before retrying.";
+            self.settle_unadmitted_tool_calls(&tool_uses, &ToolResult {
+                content: error.into(),
+                success: false,
+                metadata: Some(json!({"side_effect_status":"not_started","error_category":"repeated_tool_action"})),
+            }).await;
+            self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
+                .await;
+            turn.stop_diagnostics.last_response_tool_calls_suppressed = Some(tool_uses.len());
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
+            return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error.into())));
         }
 
         for tool in &tool_uses {
@@ -1186,7 +1210,7 @@ impl Engine {
         {
             turn.stop_diagnostics.reason = Some(TurnStopReason::ProviderToolCallMissing);
             turn.stop_diagnostics.last_response_tool_calls_suppressed = Some(0);
-            self.add_interrupted_assistant_text(&current_text_visible)
+            self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                 .await;
             let reason = stop_reason.as_deref().expect("matched tool stop");
             // The provider promised a tool call and delivered none.
@@ -1203,36 +1227,6 @@ impl Engine {
             ));
         }
 
-        // Schema-directed argument repair uses the spelling dispatch will
-        // resolve: a Moonshot minted `_<digit>` wire name normalizes against
-        // its unprefixed registry tool's schema. The minted spelling never
-        // sits in the catalog — the request path refuses to advertise a mint
-        // whose encoded name collides with a catalog sibling — so without
-        // this recovery the owner's schema-directed repair would silently
-        // not run while the same call under its registry name would.
-        let moonshot_wire = matches!(self.api_provider, codewhale_config::ProviderKind::Moonshot);
-        for tool in &mut tool_uses {
-            let mut repair_name = tool.name.as_str();
-            if moonshot_wire
-                && !progress
-                    .tool_catalog
-                    .iter()
-                    .any(|candidate| candidate.name.as_str() == repair_name)
-                && let Some(unprefixed) = moonshot_digit_led_wire_recovery_name(repair_name)
-            {
-                repair_name = unprefixed;
-            }
-            let Some(schema) = progress
-                .tool_catalog
-                .iter()
-                .find(|candidate| candidate.name.as_str() == repair_name)
-                .map(|candidate| &candidate.input_schema)
-            else {
-                continue;
-            };
-            normalize_schema_json_containers(&mut tool.input, schema);
-        }
-
         // A zero-tool turn (plain `exec`) has no tool channel, yet a model
         // can still answer with nothing but a tool call written as text
         // (DeepSeek's DSML). The stream filter strips the markup and leaves
@@ -1243,7 +1237,10 @@ impl Engine {
             && tool_uses.is_empty()
             && final_text.trim().is_empty()
             && contains_fake_tool_wrapper(&current_text_raw);
-        if !final_text.is_empty() && !zero_tool_text_call {
+        let repeated_answer = server_blocks.is_empty()
+            && continuation.remove_from_answer(&mut final_text)
+            && tool_uses.is_empty();
+        if !repeated_answer && !final_text.is_empty() && !zero_tool_text_call {
             content_blocks.push(ContentBlock::Text {
                 text: final_text,
                 cache_control: None,
@@ -1272,11 +1269,12 @@ impl Engine {
         // DeepSeek chat API rejects assistant messages that contain only
         // Keep thinking for UI stream events, but persist only sendable
         // assistant turns in the conversation state.
-        let has_sendable_assistant_content = content_blocks.iter().any(|block| match block {
-            ContentBlock::Text { text, .. } => !text.trim().is_empty(),
-            ContentBlock::ToolUse { .. } => true,
-            _ => false,
-        });
+        let has_sendable_assistant_content = repeated_answer
+            || content_blocks.iter().any(|block| match block {
+                ContentBlock::Text { text, .. } => !text.trim().is_empty(),
+                ContentBlock::ToolUse { .. } => true,
+                _ => false,
+            });
         let has_provider_reasoning = content_blocks.iter().any(|block| {
             matches!(
                 block,
@@ -1301,7 +1299,17 @@ impl Engine {
         let no_sendable_assistant_content = !has_sendable_assistant_content;
 
         // Add assistant message to session
-        if has_sendable_assistant_content {
+        if repeated_answer {
+            if !response_stream_failed
+                && let Some(previous) = self.session.messages.last_mut()
+                && previous.role == Role::InterruptedAssistant
+            {
+                previous.role = Role::Assistant;
+                content_blocks.append(&mut previous.content);
+                previous.content = content_blocks;
+                self.emit_session_updated().await;
+            }
+        } else if has_sendable_assistant_content {
             self.add_session_message(Message {
                 role: if response_stream_failed {
                     Role::InterruptedAssistant
@@ -1349,6 +1357,41 @@ impl Engine {
             }
             let _ = self.send_stream_event(Event::error(envelope)).await;
             return PhaseResult::Break;
+        }
+
+        if stream_errors == 0 && has_sendable_assistant_content {
+            progress.child_request_retries = Default::default();
+            progress.stream_retry_budget.reset();
+            let partial_output_retries = progress.stream_partial_output_retry_budget.spent();
+            if partial_output_retries > 0 {
+                progress.stream_partial_output_retry_budget.reset();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry recovery: stream-partial-output recovered after {partial_output_retries} retries"
+                    ))
+                    .await;
+            }
+            let unknown_outcome_retries = progress.stream_unknown_outcome_retry_budget.spent();
+            if unknown_outcome_retries > 0 {
+                progress.stream_unknown_outcome_retry_budget.reset();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry recovery: stream-unknown-outcome recovered after {unknown_outcome_retries} retries"
+                    ))
+                    .await;
+            }
+            // Reset per successful step, like its siblings: one gateway blip per
+            // step must not exhaust a whole turn's budget before later steps get
+            // their share.
+            let server_error_retries = progress.stream_server_error_retry_budget.spent();
+            if server_error_retries > 0 {
+                progress.stream_server_error_retry_budget.reset();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry recovery: stream-server-error recovered after {server_error_retries} retries"
+                    ))
+                    .await;
+            }
         }
 
         PhaseResult::Ready(AcceptedModelStep {
@@ -1521,17 +1564,148 @@ impl Engine {
                         job.authority.runtime.client.redact_model_bound_text(&note),
                     ))
                     .await;
-                tokio::select! {
-                    biased;
-                    () = self.cancel_token.cancelled() => Some(PhaseResult::Return((TurnOutcomeStatus::Interrupted, None))),
-                    () = job.authority.runtime.cancel_token.cancelled() => Some(PhaseResult::Return((TurnOutcomeStatus::Interrupted, None))),
-                    () = tokio::time::sleep(delay) => {
-                        progress.turn_error = None;
-                        progress.turn_error_source = None;
-                        Some(PhaseResult::Retry)
-                    }
+                if !child_retry_elapsed(
+                    self.turn_heartbeat.clone(),
+                    &self.cancel_token,
+                    &job.authority.runtime.cancel_token,
+                    delay,
+                )
+                .await
+                {
+                    return Some(PhaseResult::Return((TurnOutcomeStatus::Interrupted, None)));
                 }
+                progress.turn_error = None;
+                progress.turn_error_source = None;
+                Some(PhaseResult::Retry)
             }
+        }
+    }
+}
+
+async fn open_with_child_budget<T>(
+    limit: Duration,
+    opening: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    rate_limit::active_timeout_total(limit, opening)
+        .await
+        .unwrap_or_else(|()| Err(anyhow::Error::new(LlmError::Timeout(limit))))
+}
+
+async fn child_retry_elapsed(
+    heartbeat: Arc<super::turn_heartbeat::TurnHeartbeat>,
+    turn: &CancellationToken,
+    child: &CancellationToken,
+    delay: Duration,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = turn.cancelled() => false,
+        () = child.cancelled() => false,
+        () = rate_limit::observe_waits(heartbeat, rate_limit::wait(delay)) => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::turn_heartbeat::{TurnHeartbeat, TurnPhase};
+    use super::*;
+    use tokio::time::Instant;
+
+    #[tokio::test(start_paused = true)]
+    async fn child_api_budget_skips_a_long_admitted_wait() {
+        let limit = Duration::from_secs(30);
+        let response = open_with_child_budget(
+            limit,
+            rate_limit::with_recovery_clock(async {
+                rate_limit::new_attempt();
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                rate_limit::wait(Duration::from_secs(45)).await;
+                rate_limit::new_attempt();
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok("recovered")
+            }),
+        )
+        .await;
+        assert_eq!(response.unwrap(), "recovered");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn child_api_budget_does_not_restart_on_a_new_attempt() {
+        let limit = Duration::from_secs(30);
+        let started = Instant::now();
+        let error = open_with_child_budget(
+            limit,
+            rate_limit::with_recovery_clock(async {
+                rate_limit::new_attempt();
+                tokio::time::sleep(Duration::from_secs(18)).await;
+                rate_limit::wait(Duration::from_secs(45)).await;
+                rate_limit::new_attempt();
+                tokio::time::sleep(Duration::from_secs(18)).await;
+                Ok(())
+            }),
+        )
+        .await
+        .expect_err("36s of active work must exceed one 30s child budget");
+        assert!(
+            matches!(error.downcast_ref::<LlmError>(), Some(LlmError::Timeout(actual)) if *actual == limit)
+        );
+        assert!((Duration::from_secs(75)..Duration::from_secs(76)).contains(&started.elapsed()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn child_retry_outlasts_the_first_response_bound_then_restores_it() {
+        let heartbeat = TurnHeartbeat::new();
+        let turn = CancellationToken::new();
+        let worker = CancellationToken::new();
+        let bound = Duration::from_secs(45);
+        heartbeat.enter(TurnPhase::AwaitingModel, None, Some(bound));
+        let retry = child_retry_elapsed(heartbeat.clone(), &turn, &worker, Duration::from_secs(55));
+        tokio::pin!(retry);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(50), retry.as_mut())
+                .await
+                .is_err()
+        );
+        assert!(heartbeat.detect_stall_at(Instant::now()).is_none());
+        assert!(retry.await);
+        assert_eq!(heartbeat.snapshot().bound, Some(bound));
+        assert!(
+            heartbeat
+                .detect_stall_at(Instant::now() + Duration::from_secs(46))
+                .is_some()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn child_retry_stops_immediately_on_either_cancellation() {
+        for cancel_turn in [true, false] {
+            let heartbeat = TurnHeartbeat::new();
+            let turn = CancellationToken::new();
+            let worker = CancellationToken::new();
+            heartbeat.enter(
+                TurnPhase::AwaitingModel,
+                None,
+                Some(Duration::from_secs(45)),
+            );
+            let start = Instant::now();
+            let retry =
+                child_retry_elapsed(heartbeat.clone(), &turn, &worker, Duration::from_secs(55));
+            tokio::pin!(retry);
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), retry.as_mut())
+                    .await
+                    .is_err()
+            );
+            let cancel = if cancel_turn { &turn } else { &worker };
+            cancel.cancel();
+            assert!(!retry.await);
+            assert!(!child_retry_elapsed(heartbeat.clone(), &turn, &worker, Duration::ZERO).await);
+            assert_eq!(start.elapsed(), Duration::from_secs(1));
+            assert!(
+                heartbeat
+                    .detect_stall_at(Instant::now() + Duration::from_secs(46))
+                    .is_some()
+            );
         }
     }
 }

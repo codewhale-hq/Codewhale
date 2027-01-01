@@ -592,6 +592,35 @@ async fn a_sign_in_that_cannot_be_saved_is_an_error_notice() {
 }
 
 #[tokio::test]
+async fn disabling_prompt_suggestion_preserves_the_local_example() {
+    let mut backend = ColorCompatBackend::new(
+        std::io::stdout(),
+        codewhale_palette::ColorDepth::Monochrome,
+        codewhale_palette::PaletteMode::Dark,
+    );
+    backend.set_terminal_size(ratatui::layout::Size::new(80, 24));
+    let mut terminal = Terminal::new(backend).unwrap();
+    let mut engine = mock_engine_handle();
+    let mut config = Config::default();
+    let mut app = create_test_app();
+    app.prediction.offer("/fleet Review these changes");
+    apply_command_result(
+        &mut terminal,
+        &mut app,
+        &mut engine.handle,
+        &mut config,
+        commands::CommandResult::action(AppAction::UpdatePromptSuggestion { enabled: false }),
+    )
+    .await
+    .unwrap();
+    assert!(!config.prompt_suggestion_enabled());
+    assert_eq!(
+        app.prediction.offered(),
+        Some("/fleet Review these changes")
+    );
+}
+
+#[tokio::test]
 async fn command_results_reach_the_conversation_as_the_right_kind() {
     let mut backend = ColorCompatBackend::new(
         std::io::stdout(),

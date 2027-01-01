@@ -39,6 +39,7 @@ codewhale-workflow = { path = "../workflow", version = "0.10.6" }
 codewhale-workflow-py = { path = "../workflow-py", version = "0.10.6" }
 codewhale-execpolicy = { path = "../execpolicy", version = "0.10.6" }
 codewhale-paths = { path = "../paths", version = "0.10.6" }
+codewhale-plugins = { path = "../plugins", version = "0.10.6" }
 codewhale-release = { path = "../release", version = "0.10.6" }
 codewhale-sanitize = { path = "../sanitize", version = "0.10.6" }
 codewhale-secrets = { path = "../secrets", version = "0.10.6" }

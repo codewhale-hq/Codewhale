@@ -24,6 +24,7 @@ pub struct PierView {
     pub foot: Rect,
     /// Rows of conversation there are, where that is known.
     said: Option<u16>,
+    deck_visible: bool,
 }
 
 impl PierView {
@@ -43,7 +44,14 @@ impl PierView {
                 ..area
             },
             said: None,
+            deck_visible: true,
         }
+    }
+
+    #[must_use]
+    pub const fn open_water(mut self) -> Self {
+        self.deck_visible = false;
+        self
     }
 
     /// How many rows the conversation takes. On a short screen the whale then

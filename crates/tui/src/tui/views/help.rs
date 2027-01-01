@@ -46,6 +46,7 @@ use codewhale_engine::keybinding_table::KEYBINDINGS;
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
+use codewhale_tui_kit::ui_text::semantic_truncate;
 
 mod keycaps;
 
@@ -433,19 +434,19 @@ impl HelpView {
         let entry = &self.entries[entry_idx];
         if let Some(way_in) = &entry.way_in {
             return (entry.label.width() > lead_width(inner_width, way_in))
-                .then(|| shed_to_width(&entry.label, inner_width, self.locale).to_string());
+                .then(|| shed_to_width(&entry.label, inner_width).to_string());
         }
         let label_width = label_widths
             .get(&entry.section)
             .copied()
             .unwrap_or(label_cap);
         let inline_capacity = inner_width.saturating_sub(label_width + 4);
-        let inline = shed_to_width(&entry.description, inline_capacity, self.locale);
-        let full = shed_to_width(&entry.description, inner_width, self.locale);
+        let inline = shed_to_width(&entry.description, inline_capacity);
+        let full = shed_to_width(&entry.description, inner_width);
         let repaired = (full != inline && !full.is_empty()).then(|| full.to_string());
         match (entry.usage.as_deref(), repaired) {
             (None, repaired) => repaired,
-            (Some(usage), None) => Some(shed_to_width(usage, inner_width, self.locale).to_string()),
+            (Some(usage), None) => Some(shed_to_width(usage, inner_width).to_string()),
             (Some(usage), Some(description)) => {
                 // They join at a joint `shed_to_width` already sheds on, and
                 // the description leads: repairing the shed is what this slot
@@ -453,7 +454,7 @@ impl HelpView {
                 // spend itself on the argument shape and drop the sentence
                 // the row could not print.
                 let joined = format!("{description} — {usage}");
-                Some(shed_to_width(&joined, inner_width, self.locale).to_string())
+                Some(shed_to_width(&joined, inner_width).to_string())
             }
         }
     }
@@ -927,18 +928,12 @@ const COMMON_COMMANDS: [&str; 11] = [
 /// comma boundaries.
 const FIELD_JOINTS: [&str; 7] = [" (", " （", "; ", " — ", ". ", ": ", ", "];
 
-/// Fit a description into `max_width` by shedding whole fields, never by
-/// cutting one.
-///
-/// The overlay used to hand every label and description to a
-/// `truncate_to_width` that appended `…`. In a list of two hundred rows an
-/// ellipsis is the worst possible mark: it promises text the row has no way
-/// to reveal, and it lands mid-token — `(aliases: /qin…` leaves an unclosed
-/// parenthesis, and `deepseek-v4-…` names no model, because these strings
-/// share prefixes. So the description sheds its alias parenthetical first,
-/// then trailing clauses at its own joints, and finally itself. The label is
-/// never shed at all: it is the string the user has to type.
-fn shed_to_width(text: &str, max_width: usize, locale: Locale) -> Cow<'_, str> {
+/// Fit a description into `max_width`. Whole trailing fields go first: the
+/// alias parenthetical, then clauses at their own joints, so what remains is
+/// a finished phrase and needs no mark. A single clause that is still too
+/// wide is cut between words and ends in `…`; the focused row restates it at
+/// panel width in the detail slot.
+fn shed_to_width(text: &str, max_width: usize) -> Cow<'_, str> {
     let trimmed = text.trim_end();
     if max_width == 0 {
         return Cow::Borrowed("");
@@ -958,7 +953,7 @@ fn shed_to_width(text: &str, max_width: usize, locale: Locale) -> Cow<'_, str> {
         // Only cut where the parentheses balance. `(aliases: /image, /media)`
         // holds a `: ` and a `, ` that are joints of the alias list, not of
         // the sentence; cutting there left `(aliases: /image, /media` with the
-        // parenthesis hanging open — no ellipsis, and still a broken row.
+        // parenthesis hanging open — a broken row.
         if depth > 0 {
             continue;
         }
@@ -976,163 +971,21 @@ fn shed_to_width(text: &str, max_width: usize, locale: Locale) -> Cow<'_, str> {
                 best = head;
             }
         } else if oversize_clause.is_empty() {
-            // The main clause was one column over, so the joint itself did
-            // not fire. Word-shed that clause rather than the alias list
-            // hanging off it — otherwise `/automation` keeps the adjectives
-            // and loses `automations`. Heads grow left to right, so the first
-            // oversize one is the main clause; a later, wider head is that
-            // clause plus everything trailing it, which is the text this
-            // branch exists to shed.
+            // Heads grow left to right, so the first oversize one is the main
+            // clause. Cut that clause, not the alias list hanging off it.
             oversize_clause = head;
         }
     }
     if best.is_empty() {
-        // Roughly half of these descriptions are a single clause with no
-        // joint at all — "Toggle background advisor watcher on/off for this
-        // session". Shedding the whole field there left a bare `/advisor`
-        // beside rows that still had text, which reads as a broken renderer
-        // rather than as a decision. So the last resort is the sentence's
-        // own short form: whole words, no mark, and the same text restated
-        // at panel width one row up in the detail slot. What is never done
-        // is append `…`, which
-        // would claim text this overlay has no way to reveal.
         let source = if oversize_clause.is_empty() {
             trimmed
         } else {
             oversize_clause
         };
-        shed_to_words(source, max_width, locale)
+        Cow::Owned(semantic_truncate(source, max_width))
     } else {
         Cow::Borrowed(best)
     }
-}
-
-/// Longest prefix of `text` that fits `max_width` display columns, cut on a
-/// character boundary. Used when there is no word boundary to cut on.
-fn widest_char_prefix(text: &str, max_width: usize) -> &str {
-    let mut fitted = 0usize;
-    for (idx, ch) in text.char_indices() {
-        let next = idx + ch.len_utf8();
-        if text[..next].width() > max_width {
-            break;
-        }
-        fitted = next;
-    }
-    &text[..fitted]
-}
-
-/// Longest whole-word prefix of `text` that fits, with trailing short
-/// function words dropped so the phrase does not end on `to an`.
-///
-/// The scan used to stop on a space, so the last word was never included
-/// even when it fitted, and the two-pass short-word trim then left a simple
-/// verb + modifier + noun phrase without the noun — `/automation` read
-/// `Manage durable scheduled`. In English, if that prefix lost the head noun,
-/// intervening modifiers are dropped so the noun survives.
-fn shed_to_words(text: &str, max_width: usize, locale: Locale) -> Cow<'_, str> {
-    let mut end = 0usize;
-    for (idx, ch) in text.char_indices() {
-        if ch == ' ' && text[..idx].width() <= max_width {
-            end = idx;
-        }
-    }
-    // Include the last word when the whole phrase fits. The loop above only
-    // fires on spaces, so without this the head noun was always eaten.
-    if text.width() <= max_width {
-        end = text.len();
-    }
-    if end == 0 {
-        // No usable space boundary. That is the normal case for Japanese,
-        // Chinese and Thai, which do not delimit words with spaces at all —
-        // the loop above can never fire, so this used to return "" and every
-        // description in those locales rendered blank. It also happens in
-        // English whenever the first space falls beyond `max_width`.
-        // Fall back to the widest whole-character prefix that fits.
-        return Cow::Borrowed(
-            widest_char_prefix(text, max_width).trim_end_matches([' ', ',', ';', ':', '—', '-']),
-        );
-    }
-    let mut head = &text[..end];
-    // Two passes at most: enough for `to an`, not enough to eat a real word.
-    for _ in 0..2 {
-        let Some(cut) = head.rfind(' ') else { break };
-        if head.len() - cut - 1 > 3 {
-            break;
-        }
-        head = &head[..cut];
-    }
-    let head = head.trim_end_matches([' ', ',', ';', ':', '—', '-']);
-    if locale == Locale::En
-        && let Some(kept) = keep_simple_head_noun(text, head, max_width)
-    {
-        return kept;
-    }
-    Cow::Borrowed(head)
-}
-
-fn is_short_function_word(word: &str) -> bool {
-    !word.is_empty() && word.len() <= 3
-}
-
-fn is_plain_content_word(word: &str) -> bool {
-    !word.is_empty()
-        && word
-            .chars()
-            .all(|ch| ch.is_ascii_alphabetic() || matches!(ch, '-' | '/'))
-}
-
-/// Restore the head noun of a simple `verb modifier* noun` phrase when the
-/// prefix trim dropped it. Phrases with a short function word after the verb
-/// (`Toggle the background advisor for this session`) stay prefix-trimmed,
-/// as do rows that carry punctuation (`(aliases: /image, /media)`).
-fn keep_simple_head_noun<'a>(
-    text: &'a str,
-    prefix: &'a str,
-    max_width: usize,
-) -> Option<Cow<'a, str>> {
-    let words: Vec<&str> = text.split(' ').filter(|word| !word.is_empty()).collect();
-    if words.len() < 2 {
-        return None;
-    }
-    let noun = *words.last()?;
-    if is_short_function_word(noun) || prefix.ends_with(noun) {
-        return None;
-    }
-    if !words.iter().all(|word| is_plain_content_word(word)) {
-        return None;
-    }
-    if words[1..words.len() - 1]
-        .iter()
-        .any(|word| is_short_function_word(word))
-    {
-        return None;
-    }
-    if noun.width() > max_width {
-        return None;
-    }
-    let verb = words[0];
-    let modifiers = &words[1..words.len() - 1];
-    for skip in 0..=modifiers.len() {
-        let mut candidate = String::from(verb);
-        for modifier in &modifiers[skip..] {
-            candidate.push(' ');
-            candidate.push_str(modifier);
-        }
-        candidate.push(' ');
-        candidate.push_str(noun);
-        if candidate.width() <= max_width {
-            if text.starts_with(&candidate)
-                && text
-                    .as_bytes()
-                    .get(candidate.len())
-                    .is_none_or(|byte| *byte == b' ')
-            {
-                return Some(Cow::Borrowed(&text[..candidate.len()]));
-            }
-            return Some(Cow::Owned(candidate));
-        }
-    }
-    Some(Cow::Borrowed(noun))
 }
 
 impl ModalView for HelpView {
@@ -1298,16 +1151,23 @@ impl ModalView for HelpView {
             !self.query.is_empty(),
         );
 
-        let content = render_rounded_footer(
-            inner,
-            buf,
-            &[
-                ActionHint::new("", self.tr(MessageId::HelpFooterMove)),
-                ActionHint::new("", self.tr(MessageId::HelpFooterUse)),
-                ActionHint::new("", self.tr(MessageId::HelpFooterClose)),
-                ActionHint::new("", self.tr(MessageId::HelpFooterJump)),
-            ],
-        );
+        if inner.is_empty() {
+            return;
+        }
+        let content = if inner.height < 7 {
+            inner
+        } else {
+            render_rounded_footer(
+                inner,
+                buf,
+                &[
+                    ActionHint::new("", self.tr(MessageId::HelpFooterMove)),
+                    ActionHint::new("", self.tr(MessageId::HelpFooterUse)),
+                    ActionHint::new("", self.tr(MessageId::HelpFooterClose)),
+                    ActionHint::new("", self.tr(MessageId::HelpFooterJump)),
+                ],
+            )
+        };
 
         let mut lines: Vec<Line<'static>> = Vec::new();
 
@@ -1325,16 +1185,13 @@ impl ModalView for HelpView {
                 .replace("{total}", &self.entries.len().to_string())
         };
         let rows = self.render_rows();
-        let visible_rows = content.height.saturating_sub(2) as usize;
-        let visible = Self::visible_row_range(&rows, self.focus.as_ref(), visible_rows.max(1));
-        let content = render_panel_scroll_rail(
-            content,
-            buf,
-            rows.len(),
-            visible.start,
-            visible_rows.max(1),
-            true,
-        );
+        let show_filter = content.height > 1;
+        let show_detail = content.height > 3;
+        let visible_rows =
+            usize::from(content.height) - usize::from(show_filter) - usize::from(show_detail);
+        let visible = Self::visible_row_range(&rows, self.focus.as_ref(), visible_rows);
+        let content =
+            render_panel_scroll_rail(content, buf, rows.len(), visible.start, visible_rows, true);
 
         let inner_width = content.width as usize;
         let label_cap = 28.min(inner_width.saturating_sub(8));
@@ -1343,25 +1200,28 @@ impl ModalView for HelpView {
         let gap = (content.width as usize)
             .saturating_sub(query_label.width() + match_count.width())
             .max(2);
-        lines.push(Line::from(vec![
-            Span::styled(
-                query_label,
-                Style::default()
-                    .fg(palette::WHALE_ACTION)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" ".repeat(gap)),
-            Span::styled(match_count, Style::default().fg(palette::TEXT_MUTED)),
-        ]));
-
+        if show_filter {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    query_label,
+                    Style::default()
+                        .fg(palette::WHALE_ACTION)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(match_count, Style::default().fg(palette::TEXT_MUTED)),
+            ]));
+        }
         let detail = self
             .focused_entry_detail(inner_width, label_cap, &label_widths)
             .unwrap_or_default();
         let detail_used = detail.width();
-        lines.push(Line::from(Span::styled(
-            detail,
-            Style::default().fg(palette::TEXT_SOFT),
-        )));
+        if show_detail {
+            lines.push(Line::from(Span::styled(
+                detail,
+                Style::default().fg(palette::TEXT_SOFT),
+            )));
+        }
 
         if self.filtered.is_empty() {
             lines.push(Line::from(Span::styled(
@@ -1425,7 +1285,7 @@ impl ModalView for HelpView {
                             HelpHit::Entry(slot),
                         ));
                         let note = self.entries[entry_idx].usage.as_deref().unwrap_or_default();
-                        let note = shed_to_width(note, inner_width.saturating_sub(2), self.locale);
+                        let note = shed_to_width(note, inner_width.saturating_sub(2));
                         lines.push(Line::from(Span::styled(
                             format!("  {note}"),
                             Style::default().fg(palette::TEXT_MUTED),
@@ -1444,11 +1304,7 @@ impl ModalView for HelpView {
                             codewhale_tui_kit::glyphs::selection_marker(is_selected)
                         );
                         if let Some(way_in) = &entry.way_in {
-                            let lead = shed_to_width(
-                                &entry.label,
-                                lead_width(inner_width, way_in),
-                                self.locale,
-                            );
+                            let lead = shed_to_width(&entry.label, lead_width(inner_width, way_in));
                             let gap = inner_width
                                 .saturating_sub(cursor.width() + lead.width() + way_in.width());
                             let (lead_style, way_in_style) = if is_selected {
@@ -1474,7 +1330,7 @@ impl ModalView for HelpView {
                         let pad = label_width.saturating_sub(entry.label.width());
                         let desc_capacity =
                             inner_width.saturating_sub(cursor.width() + label_width + 2);
-                        let desc = shed_to_width(&entry.description, desc_capacity, self.locale);
+                        let desc = shed_to_width(&entry.description, desc_capacity);
                         let (label_style, desc_style) = if is_selected {
                             (
                                 menu_style::selected_row_style(),
@@ -1506,7 +1362,7 @@ impl ModalView for HelpView {
 
         Paragraph::new(lines).render(content, buf);
         if let Some(entry) = self.selected_shortcut()
-            && content.height >= 3
+            && show_detail
         {
             let offset = if detail_used == 0 {
                 0
@@ -1961,6 +1817,29 @@ mod tests {
     }
 
     #[test]
+    fn tiny_help_windows_keep_the_selected_row_and_its_hitbox() {
+        let mut view = HelpView::new_for_locale(Locale::En);
+        for (width, height) in [(24, 7), (30, 8), (10, 4)] {
+            view.handle_key(key(KeyCode::Home));
+            for _ in 0..3 {
+                let rows = rows_at(&view, width, height);
+                let hits = view.row_hitboxes.borrow();
+                let (rect, _) = hits
+                    .iter()
+                    .find(|(_, hit)| Some(hit) == view.focus.as_ref())
+                    .unwrap_or_else(|| panic!("{width}x{height} {rows:?}"));
+                assert!(rect.y > 0 && rect.y + 1 < height, "{rows:?}");
+                assert!(
+                    rows[usize::from(rect.y)].chars().any(char::is_alphanumeric),
+                    "{rows:?}"
+                );
+                drop(hits);
+                view.handle_key(key(KeyCode::Down));
+            }
+        }
+    }
+
+    #[test]
     fn mouse_click_selects_visible_help_row() {
         let mut view = HelpView::new();
         let area = Rect::new(0, 0, 100, 30);
@@ -2121,31 +2000,29 @@ mod tests {
             .collect()
     }
 
-    /// House rule, and the thing the overlay broke worst. A trailing `…` in a
-    /// list of two hundred rows promises text no keystroke can reveal, and it
-    /// lands mid-token: `(aliases: /qin…` and `deepseek-v4-…` name nothing,
-    /// because these strings share prefixes.
     #[test]
-    fn no_row_advertises_truncation_at_any_width() {
-        for width in [60u16, 80, 96, 120] {
-            let view = HelpView::new();
-            for row in rows_at(&view, width, 24) {
-                assert!(
-                    !row.contains('…'),
-                    "help must shed, not truncate, at {width} columns: {row:?}"
-                );
+    fn a_cut_row_ends_its_words_with_an_ellipsis_and_keeps_its_label() {
+        for width in [40u16, 60, 80, 96, 120] {
+            let view = view_with_catalog_open();
+            let rows = rows_at(&view, width, 60).join("\n");
+            assert!(!rows.contains("(aliases: /qin…"), "{width}: {rows}");
+            for label in ["/mode plan", "Shift+Tab", "/undo", "/resume"] {
+                assert!(rows.contains(label), "{width}: {label}\n{rows}");
             }
         }
+        let rows = rows_at(&HelpView::new(), 40, 12).join("\n");
+        assert!(!rows.contains("Choose asks first"), "{rows}");
+        assert!(rows.contains("Choose when Codewhale…"), "{rows}");
     }
 
     /// A cut inside `(aliases: /image, /media)` leaves the parenthesis hanging
-    /// open — no ellipsis, and still a broken row. Joints only count where the
+    /// open — a broken row. Joints only count where the
     /// parentheses balance.
     #[test]
     fn shedding_never_leaves_a_parenthesis_open() {
         let text = "Attach media  (aliases: /image, /media)";
         for width in 4..text.len() {
-            let shed = shed_to_width(text, width, Locale::En);
+            let shed = shed_to_width(text, width);
             let opens = shed.matches('(').count();
             let closes = shed.matches(')').count();
             assert_eq!(opens, closes, "unbalanced at width {width}: {shed:?}");
@@ -2176,7 +2053,7 @@ mod tests {
             attach.description
         );
         for width in 4..attach.description.width() {
-            let shed = shed_to_width(&attach.description, width, Locale::ZhHans);
+            let shed = shed_to_width(&attach.description, width);
             assert_eq!(
                 shed.matches('（').count(),
                 shed.matches('）').count(),
@@ -2194,19 +2071,11 @@ mod tests {
         assert!(!dump.contains("entries"), "{dump}");
     }
 
-    /// A single-clause description has no joint to shed at. Shedding the whole
-    /// field left a bare label beside rows that still had text, which reads as
-    /// a broken renderer; the short form stops on a whole word instead, and
-    /// does not end on a dangling `to an`.
     #[test]
     fn a_jointless_description_sheds_to_whole_words() {
         let text = "Move the active branch to an existing session entry";
-        let shed = shed_to_width(text, 26, Locale::En);
-        assert!(text.starts_with(&*shed), "{shed:?}");
-        assert!(!shed.is_empty());
-        assert!(!shed.ends_with(" an"), "{shed:?}");
-        assert!(!shed.ends_with(" to"), "{shed:?}");
-        assert!(!shed.ends_with('…'), "{shed:?}");
+        let shed = shed_to_width(text, 26);
+        assert_eq!(shed, "Move the active branch to…");
     }
 
     /// The label column was a flat 28 columns at every terminal size, so at 60
@@ -2251,22 +2120,25 @@ mod tests {
         );
     }
 
-    /// At 60x20 the description slot is 35 columns. `/automation`'s
-    /// "Manage durable scheduled automations" is 36, so the last-resort
-    /// word shed printed "Manage durable scheduled" — the adjectives
-    /// without the noun that says what is being managed.
     #[test]
-    fn sixty_column_help_keeps_the_automation_noun() {
-        let view = view_with_catalog_open();
-        let rows = rows_at(&view, 60, 60);
-        let row = rows
-            .iter()
-            .find(|row| row.contains("/automation"))
-            .expect("/automation is a registered command");
-        assert!(
-            row.contains("automations"),
-            "/automation lost the noun it manages: {row:?}"
-        );
+    fn sixty_column_help_keeps_a_complete_clause_and_marks_a_cut_word_group() {
+        let mut view = view_with_catalog_open();
+        let automation_row = |view: &HelpView| {
+            rows_at(view, 60, 60)
+                .into_iter()
+                .find(|row| row.contains("/automation"))
+                .expect("/automation is a registered command")
+        };
+        let row = automation_row(&view);
+        assert!(row.contains("Manage scheduled automations"), "{row:?}");
+        let entry = view
+            .entries
+            .iter_mut()
+            .find(|entry| entry.label == "/automation")
+            .unwrap();
+        entry.description = "Manage durable scheduled automations from this project".to_owned();
+        let row = automation_row(&view);
+        assert!(row.contains("Manage durable scheduled…"), "{row:?}");
     }
 
     /// The selection cursor and the collapsed chevron are both `▸`. Printed
@@ -2327,7 +2199,10 @@ mod tests {
             !detail.is_empty(),
             "narrow terminal must repair the shed: {narrow:#?}"
         );
-        assert!(description.starts_with(&detail), "{detail:?}");
+        assert!(
+            description.starts_with(detail.trim_end_matches('…')),
+            "{detail:?}"
+        );
         let inline = strip_rail(
             narrow
                 .iter()
@@ -2413,7 +2288,7 @@ mod tests {
             .trim_matches(['█', '│', '┃', ' '])
             .to_string();
         assert!(
-            description.starts_with(&detail) && !detail.is_empty(),
+            description.starts_with(detail.trim_end_matches('…')) && !detail.is_empty(),
             "the narrow detail row must still be the description: {detail:?}"
         );
     }
@@ -2892,109 +2767,47 @@ mod tests {
 }
 
 #[cfg(test)]
-mod shed_to_words_script_tests {
-    use super::{Locale, shed_to_words, widest_char_prefix};
+mod narrow_description_tests {
+    use super::{HelpView, Locale, shed_to_width};
     use unicode_width::UnicodeWidthStr;
 
-    /// Japanese, Chinese and Thai do not put spaces between words, so a
-    /// word-boundary scan finds nothing and used to yield an empty string —
-    /// every help description rendered blank in those locales.
     #[test]
-    fn a_script_without_spaces_still_gets_a_description() {
-        for text in [
-            "バックグラウンドのアドバイザーを切り替える",
-            "切换后台顾问",
-            "切換背景顧問",
-        ] {
-            for width in [8usize, 12, 20, 30] {
-                let shed = shed_to_words(text, width, Locale::En);
-                assert!(
-                    !shed.is_empty(),
-                    "{text:?} at {width}: description rendered blank",
-                );
-                assert!(
-                    shed.width() <= width,
-                    "{text:?} at {width}: {shed:?} overflows ({} cols)",
-                    shed.width(),
-                );
-                assert!(
-                    text.starts_with(&*shed),
-                    "{shed:?} is not a prefix of {text:?}"
-                );
+    fn a_cut_description_is_a_marked_prefix_and_never_drops_inner_words() {
+        for locale in Locale::shipped().iter().copied() {
+            let view = HelpView::new_for_locale(locale);
+            for entry in &view.entries {
+                let text = entry.description.trim_end();
+                for width in [8usize, 12, 17, 24, 35] {
+                    let shed = shed_to_width(text, width);
+                    assert!(shed.width() <= width, "{locale:?} {width}: {shed:?}");
+                    let kept = shed.strip_suffix('…').unwrap_or(&shed);
+                    assert!(
+                        text.starts_with(kept),
+                        "{locale:?} {width}: {shed:?} is not the start of {text:?}"
+                    );
+                    assert!(text.is_empty() || !shed.is_empty(), "{locale:?} {text:?}");
+                }
             }
         }
     }
 
-    /// The same hole opens in English whenever the first space sits past the
-    /// budget: the scan never fires and the row goes blank.
     #[test]
-    fn an_overlong_first_word_sheds_to_characters_rather_than_nothing() {
-        let text = "Internationalisation settings";
-        let shed = shed_to_words(text, 10, Locale::En);
-        assert!(!shed.is_empty(), "long first word rendered blank");
-        assert!(shed.width() <= 10, "{shed:?}");
-    }
-
-    /// Ordinary English is unchanged: still cut on a word boundary, still
-    /// drops a trailing short function word.
-    #[test]
-    fn english_still_sheds_on_word_boundaries() {
-        let text = "Toggle the background advisor for this session";
-        let shed = shed_to_words(text, 24, Locale::En);
-        assert!(shed.width() <= 24, "{shed:?}");
-        assert!(!shed.ends_with(' '), "{shed:?}");
-        assert!(
-            shed.split(' ').count() > 1 && text.starts_with(&*shed),
-            "{shed:?} should be a whole-word prefix",
+    fn a_clause_that_does_not_fit_ends_in_an_ellipsis_between_words() {
+        assert_eq!(
+            shed_to_width("Choose when Codewhale asks first", 24),
+            "Choose when Codewhale…"
         );
-    }
-
-    #[test]
-    fn widest_char_prefix_never_splits_a_character() {
-        let text = "日本語テキスト";
-        for width in 0..=14 {
-            let prefix = widest_char_prefix(text, width);
-            assert!(text.starts_with(prefix));
-            assert!(prefix.width() <= width);
-        }
-    }
-
-    /// The last-resort word shed always ended on a space, so the last word
-    /// of a simple verb + modifier + noun phrase was dropped even when it
-    /// fitted, and when it overflowed by one column the two-pass short-word
-    /// trim left the adjectives without the noun they qualify.
-    #[test]
-    fn a_simple_noun_phrase_keeps_the_head_noun() {
-        let text = "Manage durable scheduled automations";
-        // 24 fits "Manage durable scheduled" exactly and not the noun.
-        // 35 is the description slot at 60 columns (measured).
-        // 36 is the full phrase.
-        for width in [24usize, 28, 32, 35, 36] {
-            let shed = shed_to_words(text, width, Locale::En);
-            assert!(
-                shed.contains("automations"),
-                "width {width} dropped the head noun: {shed:?}"
-            );
-            assert!(
-                shed.width() <= width,
-                "width {width} overflowed: {shed:?} ({} cols)",
-                shed.width()
-            );
-        }
-
-        // Help appends `  (aliases: …)` onto the same row. The joint head is
-        // one column over the 35-column slot, so last-resort word shed must
-        // run on that clause, not on the alias list.
-        let aliased = "Manage durable scheduled automations  (aliases: /automations, /scheduled)";
-        let shed = super::shed_to_width(aliased, 35, Locale::En);
-        assert!(
-            shed.contains("automations"),
-            "aliased row dropped the head noun: {shed:?}"
+        assert_eq!(
+            shed_to_width(
+                "Manage durable scheduled automations  (aliases: /a, /b)",
+                35
+            ),
+            "Manage durable scheduled…"
         );
-        assert!(
-            !shed.contains("aliases"),
-            "aliased row kept the alias list instead of the clause: {shed:?}"
+        assert_eq!(
+            shed_to_width("Attach media  (aliases: /image, /media)", 14),
+            "Attach media"
         );
-        assert!(shed.width() <= 35, "{shed:?}");
+        assert_eq!(shed_to_width("Internationalisation", 10), "Internati…");
     }
 }

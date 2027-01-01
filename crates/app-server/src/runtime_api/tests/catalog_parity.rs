@@ -363,7 +363,30 @@ fn read_cost(readings: &mut Readings, config: &Config, route: &Route) {
 
 #[tokio::test]
 async fn one_captured_catalog_reads_the_same_on_every_model_surface() -> Result<()> {
+    const CHILD: &str = "CODEWHALE_TEST_COLD_CATALOG_CHILD";
+    const TEST: &str = "runtime_api::tests::catalog_parity::one_captured_catalog_reads_the_same_on_every_model_surface";
     let _env = lock_test_env();
+    if std::env::var_os(CHILD).is_none() {
+        let output = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        anyhow::ensure!(
+            output.status.success() && stdout.contains("PARITY captured_catalog sha256="),
+            "isolated catalog parity failed ({}): {stdout}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for line in stdout.lines() {
+            if let Some((_, reading)) = line.split_once("PARITY ") {
+                println!("PARITY {reading}");
+            }
+        }
+        return Ok(());
+    }
     let _live = codewhale_engine::provider_lake::lock_live_snapshot();
     let root = tempfile::tempdir()?;
     let captured = codewhale_config::catalog::BUNDLED_MODELS_DEV_JSON;

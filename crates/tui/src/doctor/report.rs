@@ -59,9 +59,8 @@ pub(crate) fn doctor_should_probe_auth(config: &Config) -> bool {
 /// Run system diagnostics
 pub(crate) async fn run_doctor(
     config: &Config,
-    workspace: &Path,
-    config_path_override: Option<&Path>,
-    profile: Option<&str>,
+    cli: &Cli,
+    (runtime, effective_config): (crate::doctor::effective::EffectiveRuntime, Config),
     probes: crate::doctor::DoctorProbeRequest,
     plugins: &codewhale_plugins::PluginRegistry,
     detail: crate::doctor::DoctorDetail,
@@ -69,7 +68,19 @@ pub(crate) async fn run_doctor(
     use codewhale_palette as palette;
     use colored::Colorize;
 
+    let workspace = &resolve_workspace(cli);
+    let config_path_override = cli.config.as_deref();
+    let profile = effective_config_profile(cli);
+    let profile = profile.as_deref();
     let all = detail == crate::doctor::DoctorDetail::All;
+    let executable =
+        tokio::task::spawn_blocking(crate::doctor::executable::DoctorExecutable::inspect)
+            .await
+            .unwrap_or(crate::doctor::executable::DoctorExecutable {
+                path: None,
+                others: Vec::new(),
+            });
+    let runtime_lines = crate::doctor::effective::effective_runtime_lines(&runtime);
 
     let (accent_r, accent_g, accent_b) = palette::WHALE_HUMAN_RGB;
     let (sky_r, sky_g, sky_b) = palette::WHALE_ACTION_RGB;
@@ -167,6 +178,22 @@ pub(crate) async fn run_doctor(
             live_probe.as_ref(),
         )
         .await;
+        checks.insert(
+            0,
+            crate::doctor::DoctorShortCheck::Works(executable.running_line()),
+        );
+        checks.extend(
+            executable
+                .other_lines()
+                .into_iter()
+                .chain(runtime.launch_conflict.clone())
+                .map(crate::doctor::DoctorShortCheck::NeedsAttention),
+        );
+        checks.extend(
+            runtime_lines
+                .iter()
+                .map(|line| crate::doctor::DoctorShortCheck::Note(format!("This launch: {line}"))),
+        );
         let mcp_path = config.mcp_config_path();
         if let Ok(cfg) = codewhale_engine::mcp::load_config_with_workspace_and_plugins(
             &mcp_path, workspace, plugins,
@@ -197,6 +224,15 @@ pub(crate) async fn run_doctor(
     // Version info
     println!("{}", "Version Information:".bold());
     println!("  codewhale: {}", env!("CODEWHALE_BUILD_VERSION"));
+    if let Some(path) = &executable.path {
+        println!(
+            "  running from: {}",
+            codewhale_util::utils::display_path(path)
+        );
+    }
+    for line in executable.other_lines() {
+        println!("  {} {line}", "!".truecolor(sky_r, sky_g, sky_b));
+    }
     // A release binary needs no Rust toolchain; this line describes the host,
     // not the build, so a missing rustc must not read as a fault.
     println!("  host rustc: {}", rustc_version());
@@ -375,15 +411,31 @@ pub(crate) async fn run_doctor(
     )
     .await;
 
-    let (setup_state, setup_source) = doctor_setup_state(config, workspace);
+    let setup_config = local_route.as_ref().unwrap_or(&effective_config);
+    let (setup_state, setup_source) = doctor_setup_state(setup_config, workspace);
     let route_source = doctor_route_source(config, profile, local_route.is_some());
+    println!();
+    println!("{}", "This Launch (changes to saved settings):".bold());
+    if runtime_lines.is_empty() && runtime.launch_conflict.is_none() {
+        println!("  · saved settings and defaults apply");
+    }
+    for line in &runtime_lines {
+        println!("  · {line}");
+    }
+    if let Some(conflict) = &runtime.launch_conflict {
+        println!("  {} {conflict}", "!".truecolor(sky_r, sky_g, sky_b));
+    }
     print_doctor_setup_report(
-        config,
+        setup_config,
         workspace,
         &setup_state,
         setup_source,
         &api_target,
         &route_source,
+        live_probe
+            .as_ref()
+            .filter(|result| !result.as_ref().is_err_and(doctor_probe_timed_out))
+            .map(Result::is_ok),
         (aqua_r, aqua_g, aqua_b),
         (sky_r, sky_g, sky_b),
     );
@@ -1399,15 +1451,8 @@ pub(crate) async fn doctor_short_checks(
         ));
     }
     if install_attention.is_empty() {
-        checks.push(Works(format!(
-            "Codewhale {} is installed, with no leftover copies",
-            env!("CODEWHALE_BUILD_VERSION")
-        )));
+        checks.push(Works("No leftover Codewhale copies".to_string()));
     } else {
-        checks.push(Works(format!(
-            "Codewhale {} is installed",
-            env!("CODEWHALE_BUILD_VERSION")
-        )));
         checks.push(NeedsAttention(
             "Other Codewhale copies or old backups are on this machine: `codewhale doctor --installs` lists them"
                 .to_string(),
@@ -1617,8 +1662,11 @@ pub(crate) fn run_doctor_installs_report(cli: &Cli, args: &DoctorArgs) -> Result
 }
 
 pub(crate) fn load_doctor_config_from_cli(cli: &Cli, args: &DoctorArgs) -> Result<Config> {
-    if args.probe_api || args.probe_local {
-        return load_config_from_cli(cli);
-    }
-    load_structural_config_from_cli(cli)
+    let mut config = if args.probe_api || args.probe_local {
+        load_config_from_cli(cli)?
+    } else {
+        load_structural_config_from_cli(cli)?
+    };
+    crate::doctor::effective::apply_max_subagents(&mut config, &cli.options);
+    Ok(config)
 }

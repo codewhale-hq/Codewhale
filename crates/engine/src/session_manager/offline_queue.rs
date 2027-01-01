@@ -19,6 +19,15 @@ pub struct QueuedSessionMessage {
     pub skill_provenance: Option<codewhale_skills::SkillProvenance>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ComposerDraft {
+    pub message: QueuedSessionMessage,
+    #[serde(default)]
+    pub cursor: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_anchor: Option<usize>,
+}
+
 /// Persisted queue state for recovery after restart/crash.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OfflineQueueState {
@@ -33,6 +42,8 @@ pub struct OfflineQueueState {
     pub messages: Vec<QueuedSessionMessage>,
     #[serde(default)]
     pub draft: Option<QueuedSessionMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer: Option<ComposerDraft>,
 }
 
 impl Default for OfflineQueueState {
@@ -42,6 +53,7 @@ impl Default for OfflineQueueState {
             session_id: None,
             messages: Vec::new(),
             draft: None,
+            composer: None,
         }
     }
 }

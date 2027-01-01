@@ -450,6 +450,59 @@ fn task_details(task: &FleetTaskSpec, result: &TaskResult<'_>, locale: Locale) -
     lines
 }
 
+pub(crate) fn comparison(run: &FleetRun) -> bool {
+    run.labels.get("comparison_base").is_some_and(|base| {
+        matches!(base.len(), 40 | 64) && base.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+pub(crate) fn comparison_delivered(
+    state: &FleetLedgerState,
+    run: &FleetRun,
+    expected: usize,
+) -> bool {
+    comparison(run)
+        && expected >= 2
+        && run.task_specs.len() == expected
+        && run.task_specs.iter().all(|task| {
+            state
+                .task_result(&run.id, &task.id)
+                .and_then(|receipt| comparison_answer(state, receipt))
+                .is_some()
+        })
+}
+
+fn comparison_answer(state: &FleetLedgerState, receipt: &FleetReceipt) -> Option<String> {
+    if receipt.failure_kind.is_some()
+        || receipt.completion() != FleetCompletion::Finished
+        || receipt.verification() == FleetVerification::Failed
+    {
+        return None;
+    }
+    let key = format!(
+        "{}:{}:{}",
+        receipt.worker_id, receipt.run_id.0, receipt.task_id
+    );
+    let event = state.latest_events.get(&key)?;
+    if event.run_id != receipt.run_id
+        || event.task_id != receipt.task_id
+        || event.worker_id != receipt.worker_id
+        || Some(event.seq) != receipt.terminal_seq
+    {
+        return None;
+    }
+    let codewhale_protocol::fleet::FleetWorkerEventPayload::Completed {
+        summary: Some(summary),
+        ..
+    } = &event.payload
+    else {
+        return None;
+    };
+    let answer = codewhale_sanitize::redact::redact_secrets(summary);
+    let text = codewhale_lane::control::sanitize_label(&answer, 4096);
+    (!text.trim().is_empty()).then_some(text)
+}
+
 pub(crate) fn render(
     state: &FleetLedgerState,
     run: &FleetRun,
@@ -516,6 +569,13 @@ pub(crate) fn render(
         seen = true;
         let result = task_result(state, run, task);
         text.push_str(&format!("\n\n{}", result.summary(task, locale)));
+        let answer = result
+            .receipt
+            .filter(|_| query.details && comparison(run))
+            .and_then(|receipt| comparison_answer(state, receipt));
+        if let Some(answer) = &answer {
+            text.push_str(&format!("\n  {answer}"));
+        }
         if let Some(receipt) = result.receipt {
             for file in file_list(receipt).into_iter().skip(1) {
                 text.push_str(&format!("\n  {file}"));
@@ -529,10 +589,11 @@ pub(crate) fn render(
                     check_label(scorer)
                 ));
             }
-            if let Some(notes) = result
-                .receipt
-                .and_then(|r| r.score.as_ref())
-                .and_then(|s| s.notes.as_deref())
+            if (answer.is_none() || task.scorer.is_some())
+                && let Some(notes) = result
+                    .receipt
+                    .and_then(|r| r.score.as_ref())
+                    .and_then(|s| s.notes.as_deref())
             {
                 text.push_str(&format!("\n  {}", safe(notes)));
             }
@@ -827,7 +888,7 @@ pub(crate) async fn snapshot(
         } else {
             render(&state, run, &query, locale)?
         };
-        if query.kind == FleetReviewKind::Select {
+        if query.kind == FleetReviewKind::Select && !comparison(run) {
             select(&workspace, &run.id.0)?;
         }
         Ok(Report {
@@ -1073,6 +1134,43 @@ mod tests {
             details: false,
         };
         (run, state, query)
+    }
+
+    #[test]
+    fn comparison_only_includes_the_answer_from_the_receipted_attempt() {
+        let (mut run, mut state, mut review) = data();
+        run.labels.insert("comparison_base".into(), "a".repeat(40));
+        review.details = true;
+        review.kind = FleetReviewKind::Select;
+        let receipt = state.receipts.get_mut("fleet-1234abcd:layout").unwrap();
+        receipt.terminal_seq = Some(7);
+        let key = "worker-2:fleet-1234abcd:layout";
+        state.latest_events.insert(
+            key.into(),
+            codewhale_protocol::fleet::FleetWorkerEvent {
+                seq: 7,
+                run_id: run.id.clone(),
+                worker_id: "worker-2".into(),
+                task_id: "layout".into(),
+                timestamp: "now".into(),
+                payload: codewhale_protocol::fleet::FleetWorkerEventPayload::Completed {
+                    exit_code: Some(0),
+                    summary: Some("My answer".into()),
+                },
+                extra: Default::default(),
+            },
+        );
+        assert!(
+            render(&state, &run, &review, Locale::En)
+                .unwrap()
+                .contains("My answer")
+        );
+        state.latest_events.get_mut(key).unwrap().seq = 6;
+        assert!(
+            !render(&state, &run, &review, Locale::En)
+                .unwrap()
+                .contains("My answer")
+        );
     }
 
     #[test]

@@ -11,17 +11,21 @@
 //! Archive layout (format version 1):
 //!
 //! - `session.json` — the full [`SavedSession`] serialization, the same shape
-//!   as the on-disk session record. Extract it and open it with `/load` in
-//!   the TUI for a full-fidelity restore (system prompt included); note that
-//!   `/resume <file>` imports the conversation transcript only.
+//!   as the on-disk session record. `codewhale sessions import` restores the
+//!   whole archive (see `session_import`). The extracted record also opens
+//!   with `/load` in the TUI; `/resume <file>` imports the conversation
+//!   transcript only.
 //! - `container.json` — the portable [`SessionImportContainer`] for
 //!   version-tolerant resume across schema changes.
+//! - `goal.json` — the session's goal state, when it has one.
 //! - `artifacts/<...>` — the session-owned artifact directory, when present
 //!   and not excluded. Only regular files are archived; symlinks are skipped
 //!   and opened through the existing confined-file reader. Extracted files
 //!   remain separate; `/load` does not install them into the artifact store.
+//! - `mcp-media/<...>` — media saved from MCP tool results, under the same rules.
 //! - `manifest.json` — archive format version, generator version, export
-//!   timestamp, session metadata, and the index of the preceding members.
+//!   timestamp, session metadata, and the index of the preceding members with
+//!   their sizes and SHA-256 checksums.
 //!   Written last so its index covers everything above it.
 //!
 //! Contents are intentionally **not sanitized**: this is a full-fidelity log
@@ -35,10 +39,12 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use liblzma::write::XzEncoder;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tar::Builder;
 
-use crate::session_manager::{SavedSession, SessionMetadata};
+use crate::session_import;
+use crate::session_manager::{SavedSession, SessionManager, SessionMetadata};
 use codewhale_runtime::artifacts::{ARTIFACTS_DIR_NAME, is_valid_session_id};
 use codewhale_runtime::session_tree::SessionImportContainer;
 use codewhale_util::files::WorkspaceFile;
@@ -49,11 +55,13 @@ pub const SESSION_ARCHIVE_FORMAT_VERSION: u32 = 1;
 /// Default xz compression preset (0–9), mirroring `xz -6`.
 pub const DEFAULT_XZ_COMPRESSION_LEVEL: u32 = 6;
 
-const SESSION_RECORD_MEMBER: &str = "session.json";
-const SESSION_CONTAINER_MEMBER: &str = "container.json";
-const ARCHIVE_MANIFEST_MEMBER: &str = "manifest.json";
-const MAX_ARTIFACT_DEPTH: usize = 64;
-const MAX_ARTIFACT_ENTRIES: usize = 100_000;
+pub(crate) const SESSION_RECORD_MEMBER: &str = "session.json";
+pub(crate) const SESSION_CONTAINER_MEMBER: &str = "container.json";
+pub(crate) const ARCHIVE_MANIFEST_MEMBER: &str = "manifest.json";
+pub(crate) const SESSION_GOAL_MEMBER: &str = "goal.json";
+pub(crate) const SESSION_FILE_DIRS: [&str; 2] = [ARTIFACTS_DIR_NAME, "mcp-media"];
+pub(crate) const MAX_ARTIFACT_DEPTH: usize = 64;
+pub(crate) const MAX_ARTIFACT_ENTRIES: usize = 100_000;
 
 /// Options for [`write_session_archive`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,12 +85,14 @@ impl Default for SessionArchiveOptions {
 }
 
 /// One archive member reported in the manifest and [`SessionArchiveSummary`].
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionArchiveMember {
     /// Member path inside the archive, `/`-separated.
     pub name: String,
     /// Uncompressed member size in bytes.
     pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// Outcome of a successful [`write_session_archive`] call.
@@ -143,7 +153,7 @@ pub fn write_session_archive(
     output: &Path,
     options: SessionArchiveOptions,
 ) -> io::Result<SessionArchiveSummary> {
-    if !is_valid_session_id(&session.metadata.id) {
+    if !session_import::restorable_session_id(&session.metadata.id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid session id",
@@ -173,12 +183,10 @@ pub fn write_session_archive(
         check_archive_parent(&parent, root, false)?;
     }
     let artifact_files = match (options.include_artifacts, sessions_dir.as_deref()) {
-        (true, Some(root)) => match session_artifacts_dir(root, &session.metadata.id)? {
-            Some(dir) => collect_artifact_files(root, &dir)?,
-            None => Vec::new(),
-        },
+        (true, Some(root)) => collect_session_files(root, &session.metadata.id)?,
         _ => Vec::new(),
     };
+    let goal_json = goal_json(session, sessions_dir.as_deref())?;
     let mut temp = tempfile::Builder::new()
         .prefix(".codewhale-session-export-")
         .tempfile_in(&parent)?;
@@ -207,6 +215,14 @@ pub fn write_session_archive(
             MemberContents::Bytes(container_json.as_bytes()),
             &mut summary.members,
         )?;
+        if let Some(goal_json) = &goal_json {
+            append_member(
+                &mut tar,
+                SESSION_GOAL_MEMBER,
+                MemberContents::Bytes(goal_json.as_bytes()),
+                &mut summary.members,
+            )?;
+        }
         for (name, relative) in &artifact_files {
             let root = sessions_dir
                 .as_deref()
@@ -237,8 +253,15 @@ pub fn write_session_archive(
             &mut Vec::new(),
         )?;
         let encoder = tar.into_inner()?;
+        let expanded = encoder.total_in();
         let file = encoder.finish()?;
         file.flush()?;
+        if expanded > session_import::expansion_limit(file.metadata()?.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the full archive would exceed the restore size limit",
+            ));
+        }
         file.sync_all()?;
     }
     if options.overwrite {
@@ -291,13 +314,21 @@ fn check_archive_parent(parent: &Path, root: &Path, allow_missing: bool) -> io::
 /// is re-checked against path traversal here because this helper is also the
 /// boundary for callers that build the path from user-supplied ids.
 pub fn session_artifacts_dir(sessions_dir: &Path, session_id: &str) -> io::Result<Option<PathBuf>> {
+    session_file_dir(sessions_dir, session_id, ARTIFACTS_DIR_NAME)
+}
+
+fn session_file_dir(
+    sessions_dir: &Path,
+    session_id: &str,
+    name: &str,
+) -> io::Result<Option<PathBuf>> {
     if !is_valid_session_id(session_id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid session id",
         ));
     }
-    let relative = Path::new(session_id).join(ARTIFACTS_DIR_NAME);
+    let relative = Path::new(session_id).join(name);
     // Opening a confined file reference pins and validates its parent directory;
     // this checks the artifact root without creating or opening the dummy leaf.
     match WorkspaceFile::open_resolved_root(
@@ -311,7 +342,16 @@ pub fn session_artifacts_dir(sessions_dir: &Path, session_id: &str) -> io::Resul
     }
 }
 
+pub fn session_id_argument(session_id: &str) -> std::borrow::Cow<'_, str> {
+    if session_id.starts_with('-') {
+        format!("-- {session_id}").into()
+    } else {
+        session_id.into()
+    }
+}
+
 pub fn export_recovery_hint(session_id: &str) -> String {
+    let session_id = session_id_argument(session_id);
     format!(
         "To move it to a provider you still have, run `codewhale --provider <name> resume {session_id}`. To keep its history without that provider, run `codewhale sessions export {session_id}`."
     )
@@ -353,24 +393,36 @@ fn container_json(session: &SavedSession, sessions_dir: Option<&Path>) -> io::Re
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
+fn goal_json(session: &SavedSession, sessions_dir: Option<&Path>) -> io::Result<Option<String>> {
+    let Some(root) = sessions_dir else {
+        return Ok(None);
+    };
+    let Some(manager) = SessionManager::open_read_only(root.to_path_buf())? else {
+        return Ok(None);
+    };
+    manager
+        .load_session_goal(&session.metadata.id)?
+        .map(|goal| serde_json::to_string_pretty(&goal))
+        .transpose()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 /// Collect regular artifact files as `(archive member name, source path)`,
 /// sorted by member name for stable ordering. Symlinks and other
 /// non-regular entries are skipped so an export cannot reach outside the
 /// session directory through a link.
-fn collect_artifact_files(
+fn collect_session_files(
     sessions_dir: &Path,
-    artifacts_dir: &Path,
+    session_id: &str,
 ) -> io::Result<Vec<(String, PathBuf)>> {
     let mut files = Vec::new();
     let mut entries = 0;
-    collect_artifact_files_recursive(
-        sessions_dir,
-        artifacts_dir,
-        ARTIFACTS_DIR_NAME,
-        0,
-        &mut entries,
-        &mut files,
-    )?;
+    for name in SESSION_FILE_DIRS {
+        let Some(dir) = session_file_dir(sessions_dir, session_id, name)? else {
+            continue;
+        };
+        collect_artifact_files_recursive(sessions_dir, &dir, name, 0, &mut entries, &mut files)?;
+    }
     files.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(files)
 }
@@ -403,16 +455,15 @@ fn collect_artifact_files_recursive(
             continue;
         }
         let child = entry.file_name();
-        let child = child
-            .to_str()
-            .filter(|name| !name.contains(['\\', ':']))
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "artifact name is not portable UTF-8",
-                )
-            })?;
+        let child = child.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "artifact name is not portable UTF-8",
+            )
+        })?;
         let member = format!("{prefix}/{child}");
+        session_import::check_name(&member)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let path = entry.path();
         let relative = path.strip_prefix(sessions_dir).map_err(io::Error::other)?;
         if file_type.is_dir() {
@@ -466,10 +517,13 @@ fn append_sized<W: Write, R: Read>(
     name: &str,
     reader: R,
     expected: u64,
-) -> io::Result<()> {
-    let mut limited = reader.take(expected);
-    tar.append_data(header, name, &mut limited)?;
-    if limited.limit() != 0 {
+) -> io::Result<String> {
+    let mut hashed = HashingReader {
+        inner: reader.take(expected),
+        digest: Sha256::new(),
+    };
+    tar.append_data(header, name, &mut hashed)?;
+    if hashed.inner.limit() != 0 {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             format!(
@@ -477,7 +531,22 @@ fn append_sized<W: Write, R: Read>(
             ),
         ));
     }
-    Ok(())
+    Ok(codewhale_runtime::hashing::hex_bytes(
+        hashed.digest.finalize(),
+    ))
+}
+
+struct HashingReader<R> {
+    inner: R,
+    digest: Sha256,
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.digest.update(&buffer[..count]);
+        Ok(count)
+    }
 }
 
 fn append_member<W: Write>(
@@ -486,22 +555,28 @@ fn append_member<W: Write>(
     contents: MemberContents<'_>,
     members: &mut Vec<SessionArchiveMember>,
 ) -> io::Result<()> {
+    let size = match &contents {
+        MemberContents::Bytes(bytes) => bytes.len() as u64,
+        MemberContents::File(file) => file.metadata()?.len(),
+    };
+    session_import::check_member(name, size)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut header = archive_header(size);
     match contents {
         MemberContents::Bytes(bytes) => {
-            let mut header = archive_header(bytes.len() as u64);
             tar.append_data(&mut header, name, bytes)?;
             members.push(SessionArchiveMember {
                 name: name.to_string(),
                 bytes: bytes.len() as u64,
+                sha256: Some(codewhale_runtime::hashing::sha256_hex(bytes)),
             });
         }
         MemberContents::File(file) => {
-            let size = file.metadata()?.len();
-            let mut header = archive_header(size);
-            append_sized(tar, &mut header, name, file, size)?;
+            let sha256 = append_sized(tar, &mut header, name, file, size)?;
             members.push(SessionArchiveMember {
                 name: name.to_string(),
                 bytes: size,
+                sha256: Some(sha256),
             });
         }
     }
@@ -765,6 +840,68 @@ mod tests {
     }
 
     #[test]
+    fn session_archive_bounds_match_the_restore_path() {
+        for (name, limit) in [
+            (SESSION_RECORD_MEMBER, 512_u64 << 20),
+            (SESSION_CONTAINER_MEMBER, 512 << 20),
+            (SESSION_GOAL_MEMBER, 64 << 20),
+            (ARCHIVE_MANIFEST_MEMBER, 64 << 20),
+            ("artifacts/output.txt", 4 << 30),
+        ] {
+            assert!(session_import::check_member(name, limit).is_ok());
+            assert!(session_import::check_member(name, limit + 1).is_err());
+        }
+        assert_eq!(session_import::expansion_limit(u64::MAX), 16 << 30);
+        assert!(session_import::check_name(&format!("artifacts/{}", "a".repeat(4096))).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.tar.xz");
+        fs::write(&output, b"keep").unwrap();
+        let mut session = fixture_session();
+        for id in ["latest", "Checkpoints", "-", "--option", &"x".repeat(129)] {
+            session.metadata.id = id.to_owned();
+            let failed = write_session_archive(
+                &session,
+                None,
+                &output,
+                SessionArchiveOptions {
+                    overwrite: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(fs::read(&output).unwrap(), b"keep");
+        }
+    }
+
+    #[test]
+    fn session_archive_respects_the_expanded_size_limit_before_replacing_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.tar.xz");
+        fs::write(&output, b"keep").unwrap();
+        let session = fixture_session();
+        let sessions = dir.path().join("sessions");
+        let artifacts = sessions.join(&session.metadata.id).join(ARTIFACTS_DIR_NAME);
+        fs::create_dir_all(&artifacts).unwrap();
+        fs::File::create(artifacts.join("output.txt"))
+            .unwrap()
+            .set_len(9 << 20)
+            .unwrap();
+        let error = write_session_archive(
+            &session,
+            Some(&sessions),
+            &output,
+            SessionArchiveOptions {
+                overwrite: true,
+                compression_level: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&output).unwrap(), b"keep");
+    }
+
+    #[test]
     fn session_archive_rejects_out_of_range_compression_level() {
         let session = fixture_session();
         let dir = tempfile::tempdir().expect("tempdir");
@@ -904,6 +1041,15 @@ mod tests {
             SessionArchiveOptions::default(),
         )
         .unwrap();
+        let target = SessionManager::new(dir.path().join("restored")).unwrap();
+        let report = target.import_session_archive(&output, false).unwrap();
+        assert_eq!(&report.session_id, id);
+        assert_eq!(
+            target.load_session_snapshot(id).unwrap().messages,
+            session.messages
+        );
+        assert_eq!(session_id_argument(id), "-- -archive-test");
+        assert!(export_recovery_hint(id).contains("resume -- -archive-test"));
         let (_, bytes) = read_archive_members(&output)
             .into_iter()
             .find(|(name, _)| name == SESSION_RECORD_MEMBER)
@@ -1097,17 +1243,21 @@ mod tests {
         let sessions = dir.path().join("sessions");
         let artifacts = sessions.join(&session.metadata.id).join(ARTIFACTS_DIR_NAME);
         fs::create_dir_all(&artifacts).unwrap();
-        fs::write(artifacts.join("report:private"), b"owned content").unwrap();
         let output = dir.path().join("out.tar.xz");
-        let error = write_session_archive(
-            &session,
-            Some(&sessions),
-            &output,
-            SessionArchiveOptions::default(),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(!output.exists());
+        for name in ["report:private", "report\npart", r"one\two"] {
+            let member = artifacts.join(name);
+            fs::write(&member, b"owned content").unwrap();
+            let error = write_session_archive(
+                &session,
+                Some(&sessions),
+                &output,
+                SessionArchiveOptions::default(),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(!output.exists());
+            fs::remove_file(member).unwrap();
+        }
     }
 
     #[cfg(unix)]

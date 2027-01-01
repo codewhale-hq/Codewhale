@@ -62,6 +62,10 @@ fn history_path_with_home(home: Option<PathBuf>) -> Option<PathBuf> {
     Some(home?.join(".codewhale").join(HISTORY_FILE_NAME))
 }
 
+pub(crate) fn workspace_index_path() -> Option<PathBuf> {
+    Some(default_history_path()?.with_file_name("composer_history_workspaces.txt"))
+}
+
 /// Read the persisted history into memory. Returns an empty vec if the
 /// file doesn't exist or can't be parsed — this is best-effort.
 #[must_use]
@@ -315,7 +319,7 @@ fn append_history_entries_to<'a>(
     }
 }
 
-fn write_history_atomic(path: &Path, payload: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_history_atomic(path: &Path, payload: &[u8]) -> std::io::Result<()> {
     const RETRY_DELAYS: &[Duration] = &[
         Duration::from_millis(5),
         Duration::from_millis(10),

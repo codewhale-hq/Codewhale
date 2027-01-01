@@ -138,6 +138,9 @@ pub fn notify_with_sinks(
     if !gate.allows(payload.kind()) {
         return DeliveryOutcome::SuppressedByGate;
     }
+    if gate.quiet_hours_active {
+        return DeliveryOutcome::SuppressedByQuietHours;
+    }
     let effective = if method == Method::Auto {
         resolve_method()
     } else {

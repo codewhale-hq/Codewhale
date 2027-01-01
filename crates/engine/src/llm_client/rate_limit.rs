@@ -14,6 +14,7 @@ struct Clock {
 
 tokio::task_local! {
     static RECOVERY_CLOCK: std::sync::Arc<std::sync::Mutex<Clock>>;
+    static WAIT_OBSERVER: std::sync::Arc<dyn WaitObserver>;
 }
 
 struct PauseGuard(std::sync::Arc<std::sync::Mutex<Clock>>);
@@ -86,8 +87,42 @@ pub async fn without_active_time<F: std::future::Future>(future: F) -> F::Output
     future.await
 }
 
+pub(crate) trait WaitObserver: Send + Sync {
+    fn waiting_until(&self, deadline: tokio::time::Instant) -> u64;
+    fn wait_ended(&self, sequence: u64);
+}
+
+struct ObservedWait {
+    observer: std::sync::Arc<dyn WaitObserver>,
+    sequence: u64,
+}
+
+impl Drop for ObservedWait {
+    fn drop(&mut self) {
+        self.observer.wait_ended(self.sequence);
+    }
+}
+
+pub(crate) async fn observe_waits<F: std::future::Future>(
+    observer: std::sync::Arc<dyn WaitObserver>,
+    future: F,
+) -> F::Output {
+    WAIT_OBSERVER.scope(observer, future).await
+}
+
 pub async fn wait(delay: Duration) {
-    without_active_time(tokio::time::sleep(delay)).await;
+    let pause = tokio::time::sleep(delay);
+    let _observed = if delay <= codewhale_runtime::retry_status::MAX_PROVIDER_PAUSE {
+        WAIT_OBSERVER
+            .try_with(|observer| ObservedWait {
+                observer: observer.clone(),
+                sequence: observer.waiting_until(pause.deadline()),
+            })
+            .ok()
+    } else {
+        None
+    };
+    without_active_time(pause).await;
 }
 
 /// Bound active work while a provider-directed backoff belongs to its own recovery budget.
@@ -271,7 +306,10 @@ where
 
 pub fn body_delay(body: &str) -> Option<Duration> {
     let parsed: serde_json::Value = serde_json::from_str(body).ok()?;
-    let body = super::unwrap_single_element_json_array(&parsed);
+    parsed_body_delay(super::unwrap_single_element_json_array(&parsed))
+}
+
+fn parsed_body_delay(body: &serde_json::Value) -> Option<Duration> {
     let mut objects = vec![
         body,
         body.get("error").unwrap_or(body),
@@ -385,6 +423,26 @@ fn independent_billing_evidence(body: &serde_json::Value, raw: &str, bounded_hin
             })
 }
 
+pub(crate) fn stream_limit<'a>(
+    mut frames: impl Iterator<Item = &'a serde_json::Value> + Clone,
+    message: &str,
+) -> LlmError {
+    let bounded = frames
+        .clone()
+        .any(|frame| parsed_body_delay(frame).is_some())
+        || super::retry_delay_from_error_body(message).is_some();
+    if frames.any(|frame| independent_billing_evidence(frame, message, bounded)) {
+        LlmError::QuotaExhausted(super::QuotaExhaustionError::from_http_message(
+            message.to_owned(),
+        ))
+    } else {
+        LlmError::RateLimited {
+            message: message.to_owned(),
+            retry_after: None,
+        }
+    }
+}
+
 /// Interpret native codes before sanitization; unknown 429s remain bounded.
 pub fn provider_error(
     provider: &str,
@@ -445,16 +503,10 @@ pub fn provider_error(
     // This code means billing on OpenAI, but RPM/TPM on other surfaces.
     // An unknown relay must not turn that ambiguous code alone into a
     // permanent account failure. Independent billing evidence still wins.
-    let raw_lower = raw.to_ascii_lowercase();
-    let marked = raw_lower
-        .split_once("provider error code:")
-        .map(|(_, tail)| {
-            tail.trim_start()
-                .split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')))
-                .next()
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
+    let marked_quota = super::explicit_quota_code_marker(raw);
+    let ambiguous_marker = marked_quota
+        .as_deref()
+        .is_some_and(|code| normalized_error_code(code) == "insufficientquota");
     let ambiguous_quota = status == 429
         && !matches!(
             provider.as_str(),
@@ -471,8 +523,11 @@ pub fn provider_error(
         .into_iter()
         .filter_map(|p| body.pointer(p).and_then(serde_json::Value::as_str))
         .any(|code| normalized_error_code(code) == "insufficientquota")
-            || normalized_error_code(marked) == "insufficientquota");
-    if ambiguous_quota && independent_billing_evidence(body, raw, hint.is_some()) {
+            || ambiguous_marker);
+    if ambiguous_quota
+        && ((marked_quota.is_some() && !ambiguous_marker)
+            || independent_billing_evidence(body, raw, hint.is_some()))
+    {
         return Some(LlmError::QuotaExhausted(
             super::QuotaExhaustionError::from_http_message(safe.to_owned()),
         ));

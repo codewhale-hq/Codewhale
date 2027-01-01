@@ -12,6 +12,7 @@ pub enum RunTerminationReason {
     ApprovalRequired,
     ModelError,
     ToolError,
+    InputError,
     InfrastructureError,
 }
 
@@ -27,6 +28,7 @@ impl RunTerminationReason {
             Self::ApprovalRequired => "approval_required",
             Self::ModelError => "model_error",
             Self::ToolError => "tool_error",
+            Self::InputError => "input_error",
             Self::InfrastructureError => "infrastructure_error",
         }
     }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use codewhale_sandbox::SandboxPolicy;
 use codewhale_util::files::WorkspaceFile;
 
-const APPROVAL_LOG_FILE: &str = "approval_receipts.jsonl";
+pub(crate) const APPROVAL_LOG_FILE: &str = "approval_receipts.jsonl";
 const APPROVAL_LOCK_FILE: &str = "approval_receipts.lock";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

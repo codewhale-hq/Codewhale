@@ -4,6 +4,7 @@
 //! owns terminal setup and teardown; `run_event_loop` is the frame, input, and
 //! engine-event pump it drives.
 
+use super::launch_action::apply_launch_action;
 use super::observer_hooks::{
     execute_session_error_hook, execute_session_state_transition_hooks,
     execute_turn_end_observer_hook, surface_observer_hook_submission_failure,
@@ -208,7 +209,7 @@ pub(super) fn apply_engine_session_projection(
     crate::tui::ui::dispatch::settle_accepted_steers(app);
     app.system_prompt = system_prompt;
     app.instruction_assembly = instruction_assembly;
-    if !app.auto_model {
+    if !app.auto_model && !model_list::awaiting_first_message(app) {
         let accepted_route =
             app.pending_turn_route
                 .as_ref()
@@ -349,37 +350,6 @@ fn current_session_fleet_workers_status(
         codewhale_localization::MessageId::SubagentsCurrentSessionFleetWorkersStatus,
     )
     .replace("{count}", &count.to_string())
-}
-
-/// A turn is unsettled until its authoritative terminal event lands. A local
-/// cancel clears `is_loading` at once, but the engine's `TurnComplete` is still
-/// owed: until it arrives the recovery checkpoint is the only complete record
-/// of that turn, so shutdown must not declare the session settled (U02-09).
-fn turn_unsettled_for_shutdown(app: &App) -> bool {
-    app.is_loading || app.dispatch_in_flight || app.suppress_stream_events_until_turn_complete
-}
-
-/// Host state can change without a model turn, including learning the Runtime
-/// binding of a resumed legacy session. Save that state through its captured
-/// source; the shutdown snapshot retains its recovery checkpoint.
-pub(super) fn persist_settled_session_on_shutdown(
-    app: &mut App,
-    handle: &persistence_actor::PersistActorHandle,
-) -> Result<bool, String> {
-    if turn_unsettled_for_shutdown(app)
-        || app.current_session_id.is_none()
-        || (app.pending_launch.is_some() || app.cloud_thread.is_some())
-    {
-        return Ok(false);
-    }
-    let manager = SessionManager::default_location().map_err(|error| error.to_string())?;
-    let session = build_session_snapshot(app, &manager)?;
-    let mut request = PersistRequest::SessionSnapshot(session);
-    super::session_state::prepare_session_publication(app, &mut request)?;
-    if !handle.try_send(request) {
-        return Err("persistence actor is unavailable during shutdown".into());
-    }
-    Ok(true)
 }
 
 #[derive(Debug)]
@@ -687,7 +657,7 @@ pub(super) fn handle_transcript_space(app: &mut App) -> bool {
             CellFoldAction::Expand => TranscriptFold::Expanded,
             CellFoldAction::Collapse => TranscriptFold::Collapsed,
         };
-        app.cell_folds.insert(idx, intent);
+        crate::tui::transcript::apply_rendered_fold(app, idx, intent);
     } else if app.toggle_tool_run_expansion_at(idx) {
         return true;
     } else if !app.collapsed_cells.remove(&idx) {
@@ -724,69 +694,6 @@ pub(super) fn handle_transcript_space(app: &mut App) -> bool {
     }
     app.mark_history_updated();
     true
-}
-
-async fn apply_launch_action(
-    terminal: &mut AppTerminal,
-    app: &mut App,
-    engine_handle: &mut EngineHandle,
-    config: &mut Config,
-    action: crate::tui::underwater::LaunchAction,
-) -> Result<bool> {
-    // Home stays reachable while a question is parked on the person, but a
-    // row that replaces the conversation would drop the pending request with
-    // the session that owns it. The card already hides those rows; this is
-    // the guard for any other path that reaches the same action.
-    let switches_session = matches!(
-        action,
-        crate::tui::underwater::LaunchAction::NewSession
-            | crate::tui::underwater::LaunchAction::ResumeSession(_)
-            | crate::tui::underwater::LaunchAction::BrowseSessions
-    );
-    if switches_session && app.session_transition_blocked() {
-        app.needs_redraw = true;
-        return Ok(false);
-    }
-    match action {
-        crate::tui::underwater::LaunchAction::None => {}
-        crate::tui::underwater::LaunchAction::ConnectModel => {
-            app.launch.dissolve_card(app.ambient_clock_ms);
-            open_connection_question(app);
-        }
-        crate::tui::underwater::LaunchAction::AnswerQuestion => {
-            crate::tui::underwater::reopen_pending_question(app);
-        }
-        crate::tui::underwater::LaunchAction::ReturnToSession => app.launch.dismiss(),
-        crate::tui::underwater::LaunchAction::NewSession => {
-            confirm_launch(terminal, app, engine_handle, config).await?;
-        }
-        crate::tui::underwater::LaunchAction::ResumeSession(session_id) => {
-            crate::tui::underwater::open_launch_resume_confirm(app, &session_id);
-        }
-        crate::tui::underwater::LaunchAction::ShowRecent => {
-            app.launch.expand_recent();
-        }
-        crate::tui::underwater::LaunchAction::BrowseSessions => {
-            app.launch.dissolve_card(app.ambient_clock_ms);
-            app.view_stack.push(
-                SessionPickerView::new(&app.workspace, app.ui_locale)
-                    .with_current_session(app.current_session_id.as_deref()),
-            );
-        }
-        crate::tui::underwater::LaunchAction::McpManager => {
-            app.launch.dissolve_card(app.ambient_clock_ms);
-            open_mcp_extensions(app);
-        }
-        crate::tui::underwater::LaunchAction::Example(example) => {
-            app.launch.dissolve_card(app.ambient_clock_ms);
-            crate::tui::discovery::fill_composer(app, example.fill(app.ui_locale));
-        }
-        crate::tui::underwater::LaunchAction::Help => {
-            toggle_help_view(app);
-        }
-    }
-    app.needs_redraw = true;
-    Ok(false)
 }
 
 /// Route plain input that must be decided before the composer sees it.
@@ -871,51 +778,6 @@ pub(crate) fn shell_binding_for_key(app: &App, key: &KeyEvent) -> Option<ShellBi
                 && key.code == KeyCode::F(1)
                 && app.view_stack.key_page_has_more_help())
     })
-}
-
-/// What pressing Tab did — see [`dispatch_tab_key`].
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum TabDispatch {
-    /// One of the composer's own completions consumed the key.
-    Completion,
-    /// Nobody owns Tab in this focus state.
-    Ignored,
-}
-
-/// Tab dispatch, lifted out of the event loop body so a test can press Tab.
-///
-/// The composer's completions get the key first: a mention menu, a slash
-/// menu, an in-progress command or file mention, a waiting prompt
-/// suggestion. Tab never changes the mode: the permission dial on Shift+Tab
-/// owns that.
-pub(crate) fn dispatch_tab_key(
-    app: &mut App,
-    mention_menu_entries: &[String],
-    slash_menu_entries: &[crate::tui::widgets::SlashMenuEntry],
-) -> TabDispatch {
-    if !mention_menu_entries.is_empty()
-        && crate::tui::file_mention::apply_mention_menu_selection(app, mention_menu_entries)
-    {
-        return TabDispatch::Completion;
-    }
-    if !slash_menu_entries.is_empty() && apply_slash_menu_selection(app, slash_menu_entries, true) {
-        return TabDispatch::Completion;
-    }
-    if try_autocomplete_slash_command(app) {
-        return TabDispatch::Completion;
-    }
-    if crate::tui::file_mention::try_autocomplete_file_mention(app) {
-        return TabDispatch::Completion;
-    }
-    if app.input.is_empty()
-        && let Some(suggestion) = app.prompt_suggestion.take()
-    {
-        app.input = suggestion;
-        app.cursor_position = app.input.chars().count();
-        app.needs_redraw = true;
-        return TabDispatch::Completion;
-    }
-    TabDispatch::Ignored
 }
 
 /// Whether a mouse event is a wheel/trackpad scroll in any direction.
@@ -1441,7 +1303,10 @@ pub async fn run_tui(
     // Repair the session store in the background now that this host holds
     // its own Runtime store — and any store it resumed or recovered into — so
     // those read as in use, never as candidates (#6144).
-    codewhale_engine::session_reconcile::spawn_background_reconcile(app.current_session_id.clone());
+    codewhale_engine::session_reconcile::spawn_background_reconcile(
+        app.current_session_id.clone(),
+        startup_cleanup.housekeeping(),
+    );
     let mut automation_service = AutomationManager::default_location()?;
     automation_service.bind_task_manager(&task_manager)?;
     let automations = std::sync::Arc::new(tokio::sync::Mutex::new(automation_service));
@@ -1553,8 +1418,10 @@ pub async fn run_tui(
     // Spawn the persistence actor so checkpoint/session-save I/O stays off
     // the UI thread.  The actor serialises + writes to disk in a dedicated
     // task; the UI just `try_send`s a request and returns immediately.
+    let housekeeping = startup_cleanup.housekeeping();
     let persistence_runtime = SessionManager::default_location()
         .ok()
+        .map(|manager| manager.for_resume().with_housekeeping(housekeeping.clone()))
         .map(|persist_manager| {
             let (handle, task) = persistence_actor::spawn_persistence_actor(persist_manager);
             persistence_actor::init_actor(handle.clone());
@@ -1599,6 +1466,7 @@ pub async fn run_tui(
         startup_cleanup,
     ))
     .await;
+    housekeeping.stop();
     crate::tui::app::fleet_journal::flush().await;
     automation_cancel.cancel();
     automation_scheduler.abort();
@@ -1696,14 +1564,16 @@ pub async fn run_tui(
     if let Some((handle, task)) = persistence_runtime {
         // A quit key can leave the frame before its usual queue comparison.
         // Capture the final edited draft before the shutdown durability barrier.
-        persist_offline_queue_state(&app);
-        let turn_in_flight = turn_unsettled_for_shutdown(&app);
+        persist_offline_queue_on_exit(&mut app);
+        let turn_in_flight = super::session_shutdown::turn_unsettled_for_shutdown(&app);
         if turn_in_flight {
             tracing::info!(
                 target: "persistence",
                 "shutdown preserves the in-flight checkpoint for recovery review"
             );
-        } else if let Err(error) = persist_settled_session_on_shutdown(&mut app, &handle) {
+        } else if let Err(error) =
+            super::session_shutdown::persist_settled_session_on_shutdown(&mut app, &handle)
+        {
             tracing::warn!(
                 target: "persistence",
                 %error,
@@ -1728,25 +1598,6 @@ pub async fn run_tui(
         let _ = task.await;
     }
 
-    // A host that never bound a document to its own store leaves it empty
-    // (#6144 P1b). Set it aside on the way out. A document binding it, work
-    // in it, or anything in this process still holding it keeps it; the next
-    // launch's repair applies the same exact rule to whatever remains.
-    if let Some(store) = own_store {
-        app.runtime_services.task_manager = None;
-        drop(task_manager);
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(manager) = SessionManager::default_location() {
-                codewhale_engine::session_reconcile::retire_unbound_store(
-                    &manager,
-                    &store.data_dir,
-                    "host exited without binding its store",
-                );
-            }
-        })
-        .await;
-    }
-
     terminal.backend_mut().clear_graphics()?;
     cleanup_guard.defused = true;
     codewhale_tui_kit::cursor_accent::restore_cursor_accent();
@@ -1765,6 +1616,12 @@ pub async fn run_tui(
     }
     terminal.show_cursor()?;
     drop(terminal);
+
+    if let Some(store) = own_store {
+        app.runtime_services.task_manager = None;
+        drop(task_manager);
+        super::session_shutdown::retire_own_store(&app, store).await;
+    }
 
     // Back on the primary screen, so this is somewhere the user can actually
     // read. A settings write that did not land would otherwise be invisible
@@ -2162,7 +2019,7 @@ pub(crate) fn git_panel_visible(app: &App) -> bool {
             != crate::tui::work_surface::WorkSurfacePlacement::Off
 }
 
-fn names_a_builtin_command(input: &str) -> bool {
+pub(crate) fn names_a_builtin_command(input: &str) -> bool {
     input
         .strip_prefix('/')
         .and_then(|rest| rest.split_whitespace().next())
@@ -2260,7 +2117,6 @@ pub(crate) async fn run_event_loop(
             .as_ref()
             .is_some_and(|socket| socket.enabled),
     );
-    let mut prev_input_snapshot = String::new();
     let mut terminal_paused_at: Option<Instant> = None;
     // Last observed coarse turn state for the session-state hook transitions
     // (#6004); `None` until the first publish records it without firing.
@@ -2413,7 +2269,7 @@ pub(crate) async fn run_event_loop(
 
         if let Ok(acknowledge) = signal_checkpoint.try_recv() {
             persist_offline_queue_state(app);
-            if turn_unsettled_for_shutdown(app) {
+            if super::session_shutdown::turn_unsettled_for_shutdown(app) {
                 app.cancel_in_flight_dispatch();
                 engine_handle
                     .cancel_with_reason(codewhale_engine::core::engine::CancelReason::External);
@@ -2738,23 +2594,10 @@ pub(crate) async fn run_event_loop(
         app.show_pending_lesson();
         crate::tui::account_sync::tick(app, config);
 
-        // Clear suggestion when the user modifies the input.
-        if app.input != prev_input_snapshot {
-            app.prompt_suggestion = None;
-            prev_input_snapshot = app.input.clone();
+        if !config.prompt_suggestion_enabled() {
+            app.prediction.withdraw_model_suggestion();
         }
-
-        // Poll prompt suggestion cell from background generation task.
-        // Discard stale results whose generation token no longer matches.
-        if let Ok(mut guard) = app.prompt_suggestion_cell.try_lock()
-            && let Some((gen_token, suggestion)) = guard.take()
-            && gen_token
-                == app
-                    .prompt_suggestion_gen
-                    .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            app.prompt_suggestion = Some(suggestion);
-        }
+        app.tick_prediction();
 
         // Poll the fleet-profile model-draft cell filled by the background
         // drafting task (#3757 review: the draft must not park the loop).
@@ -3474,6 +3317,7 @@ pub(crate) async fn run_event_loop(
                         }
                     }
                     EngineEvent::TurnStarted { turn_id, route, .. } => {
+                        app.retire_turn_receipt();
                         app.prune_settled_workflow_runs();
                         // A prior turn that died without its `TurnComplete`
                         // must not leak its provisional estimate into this one.
@@ -3494,9 +3338,7 @@ pub(crate) async fn run_event_loop(
                         app.turn_error_cause = None;
                         app.lsp_repair = crate::tui::app::LspRepairState::default();
                         app.guidance.begin_turn();
-                        app.prompt_suggestion = None;
-                        app.prompt_suggestion_gen
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        app.prediction.clear();
                         app.dispatch_started_at = None;
                         current_streaming_text.clear();
                         app.streaming_output_token_estimate = 0;
@@ -4025,6 +3867,11 @@ pub(crate) async fn run_event_loop(
                         // provider's credentials while deciding that.
                         let suggestion_launch = completed_turn
                             .as_ref()
+                            .filter(|_| {
+                                !newer_dispatch_owns_turn_state
+                                    && !was_locally_cancelled
+                                    && queued_to_send.is_none()
+                            })
                             .and_then(|turn| {
                                 let route = turn.route.as_ref()?;
                                 let authority = turn.suggestion_authority.as_ref()?;
@@ -4050,32 +3897,15 @@ pub(crate) async fn run_event_loop(
                                 config.snapshots_config().enabled,
                                 config.prompt_suggestion_enabled(),
                             );
+                            app.note_suggestions_available(
+                                completed_turn
+                                    .as_ref()
+                                    .is_some_and(|turn| turn.suggestion_authority.is_some()),
+                                config.prompt_suggestion_enabled(),
+                            );
                         }
                         if let Some(launch) = suggestion_launch {
-                            let suggestion_cell = app.prompt_suggestion_cell.clone();
-                            let messages = app.api_messages.clone();
-                            let gen_token = app
-                                .prompt_suggestion_gen
-                                .load(std::sync::atomic::Ordering::Relaxed);
-                            tokio::spawn(async move {
-                                let summary =
-                                    crate::tui::prompt_suggestion::summarize_recent_messages(
-                                        &messages, 8,
-                                    );
-                                if let Some(suggestion) =
-                                    crate::tui::prompt_suggestion::generate_suggestion(
-                                        &launch.api_key,
-                                        &launch.base_url,
-                                        &launch.model,
-                                        &summary,
-                                        launch.openrouter_vendor.as_deref(),
-                                    )
-                                    .await
-                                    && let Ok(mut guard) = suggestion_cell.lock()
-                                {
-                                    *guard = Some((gen_token, suggestion));
-                                }
-                            });
+                            app.request_prediction(launch);
                         }
 
                         // Generate post-turn receipt for completed turns.
@@ -4099,16 +3929,7 @@ pub(crate) async fn run_event_loop(
                                     let _ = write!(receipt, " · {}: {summary}", evidence.tool_name);
                                 }
                             }
-                            app.set_receipt_text(receipt.clone());
-                            // Mirror as a persistent status toast (10s TTL).
-                            // The footer bar visibly shows status toasts,
-                            // which is more glanceable than the composer
-                            // border receipt alone.
-                            app.push_status_toast(
-                                receipt,
-                                crate::tui::app::StatusToastLevel::Info,
-                                Some(10_000),
-                            );
+                            app.show_turn_receipt(receipt);
                         }
 
                         // Auto-save completed turn and clear crash checkpoint.
@@ -4446,9 +4267,7 @@ pub(crate) async fn run_event_loop(
                     } => {
                         app.is_purging = false;
                         app.context_token_cache.borrow_mut().message_tokens.clear();
-                        if let Some(after) = tokens_after {
-                            app.last_billed_input_tokens = u32::try_from(after).ok();
-                        }
+                        app.last_billed_input_tokens = None;
                         if let (Some(before), Some(after)) = (tokens_before, tokens_after)
                             && before > after
                         {
@@ -5765,6 +5584,7 @@ pub(crate) async fn run_event_loop(
             });
         let ambient_settled = app.ambient_idle_settled(ambient_busy, Instant::now());
         let underwater_ambient_motion = shell_motion_enabled
+            && !terminal_unfocused
             && underwater_motion_visible
             && !ambient_settled
             && !browsing_history
@@ -5786,7 +5606,7 @@ pub(crate) async fn run_event_loop(
         let launch_motion = crate::tui::underwater::launch_motion_active(
             app,
             underwater_surface_obscured,
-            ambient_settled,
+            ambient_settled || terminal_unfocused,
         );
         let input_quiet_for = idle_clock.input_quiet_for(Instant::now());
         app.shore.away = terminal_unfocused;
@@ -5804,13 +5624,10 @@ pub(crate) async fn run_event_loop(
         // Read once here so the animation tick and the frame limiter below
         // agree on the same tier for this frame.
         let cadence_tier = transcript_cadence_tier(app, has_running_agents);
+        let out_of_sight = underwater_surface_obscured || terminal_unfocused;
         let underwater_life_motion =
-            underwater_life_motion_requested(app, underwater_surface_obscured, ambient_settled)
-                || crate::tui::underwater::launch_light_drifts(
-                    app,
-                    underwater_surface_obscured || terminal_unfocused,
-                    input_quiet_for,
-                );
+            underwater_life_motion_requested(app, out_of_sight, ambient_settled)
+                || crate::tui::underwater::launch_light_drifts(app, out_of_sight, input_quiet_for);
         let underwater_life_only = underwater_life_motion
             && !(status_motion
                 || underwater_ambient_motion
@@ -5881,7 +5698,7 @@ pub(crate) async fn run_event_loop(
             // Aim the poll at the next tick. Without a deadline the tick only
             // ran when the idle/active poll happened to return, which
             // quantized an 80 ms cadence to 96 ms and a 120 ms one to 144 ms.
-            frame_requester.request_at(
+            frame_requester.reschedule(
                 Instant::now(),
                 last_status_frame + animation_interval,
                 motion_policy,
@@ -5922,6 +5739,14 @@ pub(crate) async fn run_event_loop(
             .front()
             .map_or_else(Instant::now, |event| event.observed_at);
         flush_paste_burst_before_composer(app, paste_now);
+        if let Some(pressed_at) =
+            crate::tui::paste::take_due_command_enter(app, paste_now, terminal_unfocused)
+        {
+            pending_terminal_events.push_front(ObservedTerminalEvent::new(
+                Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                pressed_at,
+            ));
+        }
         let now = Instant::now();
         crate::tui::work_surface::poll_terminal(app);
         app.prune_expired_status_toasts(Instant::now());
@@ -6438,7 +6263,7 @@ pub(crate) async fn run_event_loop(
                 let gate_binding = shell_binding_for_key(app, &key);
                 match key.code {
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        let _ = engine_handle.send(Op::Shutdown).await;
+                        shutdown_tui_engine(app, &engine_handle).await;
                         return Ok(());
                     }
                     _ if gate_binding == Some(ShellBindingId::RedactionGateConfirm) => {
@@ -6505,7 +6330,7 @@ pub(crate) async fn run_event_loop(
                         }
                     }
                     _ if gate_binding == Some(ShellBindingId::RedactionGateQuit) => {
-                        let _ = engine_handle.send(Op::Shutdown).await;
+                        shutdown_tui_engine(app, &engine_handle).await;
                         return Ok(());
                     }
                     // Esc on the final-confirmation stage steps back to the
@@ -6517,7 +6342,7 @@ pub(crate) async fn run_event_loop(
                         app.redaction_gate_scroll.set(0);
                     }
                     KeyCode::Esc => {
-                        let _ = engine_handle.send(Op::Shutdown).await;
+                        shutdown_tui_engine(app, &engine_handle).await;
                         return Ok(());
                     }
                     KeyCode::Enter => {
@@ -6671,7 +6496,7 @@ pub(crate) async fn run_event_loop(
                 // owns the keys — the legacy handler below is unreachable
                 // once a modal is on the stack.
                 OnboardingKeyRoute::Quit => {
-                    let _ = engine_handle.send(Op::Shutdown).await;
+                    shutdown_tui_engine(app, &engine_handle).await;
                     return Ok(());
                 }
                 // #3927: no provider is selected and no route is activated.
@@ -6724,7 +6549,7 @@ pub(crate) async fn run_event_loop(
             if app.onboarding != OnboardingState::None {
                 match key.code {
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        let _ = engine_handle.send(Op::Shutdown).await;
+                        shutdown_tui_engine(app, &engine_handle).await;
                         return Ok(());
                     }
                     _ if app.onboarding == OnboardingState::TrustDirectory => {
@@ -6742,7 +6567,7 @@ pub(crate) async fn run_event_loop(
                             },
                         )?;
                         if quit {
-                            let _ = engine_handle.send(Op::Shutdown).await;
+                            shutdown_tui_engine(app, &engine_handle).await;
                             return Ok(());
                         }
                     }
@@ -6984,7 +6809,7 @@ pub(crate) async fn run_event_loop(
                     {
                         match ctrl_c_disposition(app) {
                             CtrlCDisposition::ConfirmExit => {
-                                let _ = engine_handle.send(Op::Shutdown).await;
+                                shutdown_tui_engine(app, &engine_handle).await;
                                 return Ok(());
                             }
                             _ => app.arm_quit(),
@@ -7092,7 +6917,7 @@ pub(crate) async fn run_event_loop(
 
             if crate::tui::thread_session::takes_ctrl_c(app, &key) {
                 if app.quit_is_armed() {
-                    let _ = engine_handle.send(Op::Shutdown).await;
+                    shutdown_tui_engine(app, &engine_handle).await;
                     return Ok(());
                 }
                 app.arm_quit();
@@ -7258,6 +7083,7 @@ pub(crate) async fn run_event_loop(
                 )
             {
                 app.backtrack.reset();
+                app.retire_progress_notice(StatusToastKind::InputHint);
             }
 
             if handle_reasoning_effort_key(app, &key) {
@@ -7426,10 +7252,8 @@ pub(crate) async fn run_event_loop(
                     // never restores a different project's history by
                     // surprise (#1395). Press `a` inside the picker to
                     // broaden to every saved session.
-                    app.view_stack.push(
-                        SessionPickerView::new(&app.workspace, app.ui_locale)
-                            .with_current_session(app.current_session_id.as_deref()),
-                    );
+                    let picker = SessionPickerView::for_app(app);
+                    app.view_stack.push(picker);
                     continue;
                 }
                 KeyCode::Char('c') | KeyCode::Char('C')
@@ -7463,7 +7287,7 @@ pub(crate) async fn run_event_loop(
                             app.clear_composer_draft();
                         }
                         CtrlCDisposition::ConfirmExit => {
-                            let _ = engine_handle.send(Op::Shutdown).await;
+                            shutdown_tui_engine(app, &engine_handle).await;
                             return Ok(());
                         }
                         CtrlCDisposition::ArmExit => {
@@ -7476,7 +7300,7 @@ pub(crate) async fn run_event_loop(
                 KeyCode::Char('d')
                     if key.modifiers.contains(KeyModifiers::CONTROL) && app.input.is_empty() =>
                 {
-                    let _ = engine_handle.send(Op::Shutdown).await;
+                    shutdown_tui_engine(app, &engine_handle).await;
                     return Ok(());
                 }
                 // Agent focus: Esc on an empty composer returns to the main
@@ -7564,6 +7388,8 @@ pub(crate) async fn run_event_loop(
                             app.backtrack.reset();
                             let _ = app.dismiss_plugin_cta_for_session();
                         }
+                        EscapeAction::LeaveHistory => app.leave_history(),
+                        EscapeAction::DismissGhost => app.dismiss_ghost(),
                         EscapeAction::ClearInput => {
                             app.clear_composer_draft();
                         }
@@ -7968,11 +7794,8 @@ pub(crate) async fn run_event_loop(
                 KeyCode::End if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     app.scroll_to_bottom();
                 }
-                KeyCode::Home | KeyCode::Char('a')
-                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
-                {
-                    app.clear_selection();
-                    app.move_cursor_start();
+                KeyCode::Char('a' | 'e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    move_to_line_then_draft_edge(app, key.code == KeyCode::Char('e'));
                 }
                 KeyCode::Home => {
                     app.clear_selection();
@@ -7981,10 +7804,6 @@ pub(crate) async fn run_event_loop(
                 KeyCode::End => {
                     app.clear_selection();
                     app.move_cursor_line_end();
-                }
-                KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    app.clear_selection();
-                    app.move_cursor_end();
                 }
                 _ if handle_composer_alt_word_motion_key(app, key) => {}
                 _ if crate::tui::shell_key_routing::binding(
@@ -8098,7 +7917,7 @@ pub(crate) async fn run_event_loop(
                     if key.modifiers.contains(KeyModifiers::CONTROL)
                         && app.restore_last_cleared_input_if_empty() =>
                 {
-                    app.show_input_hint("Restored cleared draft");
+                    app.show_draft_hint("Restored cleared draft");
                 }
                 KeyCode::Char('w') | KeyCode::Char('W')
                     if key.modifiers.contains(KeyModifiers::CONTROL) =>

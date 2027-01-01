@@ -46,6 +46,8 @@ use codewhale_util::utils::format_context_window;
 
 mod context;
 mod current_route;
+mod external_agents;
+use external_agents::push_external_agent_rows;
 mod keys;
 mod navigation;
 mod preference;
@@ -246,6 +248,7 @@ pub struct ModelPickerView {
     /// so the picker doesn't quietly forget the user's chosen IDs.
     show_custom_model_row: bool,
     nothing_chosen: bool,
+    agents_only: bool,
     model_rows: Vec<ModelPickerRow>,
     /// Static route facts used to validate custom/current rows at apply time.
     route_config: Config,
@@ -677,6 +680,7 @@ impl ModelPickerView {
                 })
             };
         let show_custom_model_row = initial_external_agent_id.is_none()
+            && !initial_model.is_empty()
             && selected_model_idx.is_none()
             && !app.nothing_chosen();
         if show_custom_model_row {
@@ -742,6 +746,7 @@ impl ModelPickerView {
             focus: Pane::Model,
             show_custom_model_row,
             nothing_chosen: app.nothing_chosen(),
+            agents_only: false,
             model_rows,
             route_config: config.clone(),
             provider_health: app.provider_health.clone(),
@@ -1122,6 +1127,59 @@ impl ModelPickerView {
             .unwrap_or_else(|| self.initial_model.clone())
     }
 
+    fn can_compare(&self) -> bool {
+        self.purpose == ModelPickerPurpose::Session
+            && !self.agents_only
+            && !self.editing_default
+            && !self.nothing_chosen
+    }
+
+    pub(crate) fn comparison_routes(&self) -> Vec<crate::tui::ui::ask_several::Route> {
+        use crate::tui::ui::ask_several::Route;
+        let mut routes = Vec::new();
+        if !self.can_compare() {
+            return routes;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for row in &self.model_rows {
+            if !row.selectable || row.not_listed.is_some() || row.blocked_reason.is_some() {
+                continue;
+            }
+            let route = if let Some(agent) = &row.external_agent {
+                if !agent.runnable {
+                    continue;
+                }
+                Route::External {
+                    id: agent.agent_id.clone(),
+                    transport: agent.transport.clone(),
+                }
+            } else {
+                let Some(identity) = &row.admitted_identity else {
+                    continue;
+                };
+                if row.id.is_empty()
+                    || row.id.eq_ignore_ascii_case("auto")
+                    || self
+                        .route_config
+                        .verify_provider_identity(identity)
+                        .is_err()
+                {
+                    continue;
+                }
+                Route::Native {
+                    provider: identity.key.as_str().to_owned(),
+                    model: row.id.clone(),
+                    endpoint: self.route_config.base_url_for_route(identity),
+                }
+            };
+            if seen.insert(route.label()) {
+                routes.push(route);
+            }
+        }
+        routes.sort_by_key(|route| !matches!(route, Route::External { .. }));
+        routes
+    }
+
     fn selected_model_is_selectable(&self) -> bool {
         if matches!(
             self.purpose,
@@ -1301,6 +1359,9 @@ impl ModelPickerView {
         &self,
         visible_rows: &[&ModelPickerRow],
     ) -> Option<(String, codewhale_runtime::config::ProviderIdentity)> {
+        if self.agents_only {
+            return None;
+        }
         let query = self.query.trim();
         if query.is_empty() {
             return self
@@ -1947,186 +2008,6 @@ fn picker_model_rows_for_app(app: &App, config: &Config) -> Vec<ModelPickerRow> 
     current_route::hide_unchosen_route(&mut rows, app);
     push_external_agent_rows(&mut rows, app, &codex_roster);
     rows
-}
-
-fn push_external_agent_rows(
-    rows: &mut Vec<ModelPickerRow>,
-    app: &App,
-    codex_roster: &CodexModelRoster,
-) {
-    let active_agent_id = app
-        .external_agent
-        .as_ref()
-        .map(|session| session.agent_id.as_str());
-    if active_agent_id.is_some() {
-        for row in rows.iter_mut() {
-            if matches!(row.default_rank, Some((DefaultSection::Current, _))) {
-                row.default_rank = Some((DefaultSection::ProviderDefault, 0));
-            }
-        }
-    }
-    let unlisted = crate::tui::external_agent::unlisted_session_agent(app);
-    let listed = app.external_agents.iter().chain(unlisted.as_ref());
-    for (idx, agent) in listed.enumerate() {
-        let is_active = active_agent_id == Some(agent.id.as_str());
-        let is_installed = agent.state == "installed" || agent.runnable || agent.custom;
-        let (cached_model_count, thinking_levels) =
-            external_agent_cached_capabilities(&agent.id, codex_roster);
-        let mut hint_parts = Vec::new();
-        if let Some(version) = agent
-            .version
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            hint_parts.push(format!("v{version}"));
-        }
-        if let Some(count) = cached_model_count.filter(|&count| count > 0) {
-            hint_parts.push(format!(
-                "{count} cached model{}",
-                if count == 1 { "" } else { "s" }
-            ));
-        }
-        if !thinking_levels.is_empty() {
-            hint_parts.push(format!("thinking: {}", thinking_levels.join("/")));
-        }
-        let not_ready = tr(app.ui_locale, MessageId::ModelPickerExternalAgentNotReady);
-        if agent.runnable {
-            hint_parts.push(
-                tr(
-                    app.ui_locale,
-                    MessageId::ModelPickerExternalAgentRunnableHint,
-                )
-                .into_owned(),
-            );
-            if let Some(login) = agent
-                .login
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && !hint_parts.iter().any(|part| part.contains(login))
-            {
-                hint_parts.push(
-                    tr(app.ui_locale, MessageId::ModelPickerExternalAgentSignInHint)
-                        .replace("{command}", login),
-                );
-            }
-        } else {
-            if let Some(reason) = agent
-                .reason
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                hint_parts.push(reason.to_string());
-            } else {
-                hint_parts.push(not_ready.to_string());
-            }
-            if agent.needs_update
-                && let Some(upgrade) = agent
-                    .upgrade
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                && !hint_parts.iter().any(|part| part.contains(upgrade))
-            {
-                hint_parts.push(upgrade.to_string());
-            } else if agent.state == "not_installed"
-                && !agent.website.trim().is_empty()
-                && !hint_parts
-                    .iter()
-                    .any(|part| part.contains(agent.website.trim()))
-            {
-                hint_parts.push(agent.website.trim().to_string());
-            } else if agent.state == "installed"
-                && !agent.needs_update
-                && agent.reason_code.as_deref() != Some("adapter_missing")
-                && let Some(login) = agent
-                    .login
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                && !hint_parts.iter().any(|part| part.contains(login))
-            {
-                hint_parts.push(
-                    tr(app.ui_locale, MessageId::ModelPickerExternalAgentSignInHint)
-                        .replace("{command}", login),
-                );
-            }
-        }
-        let default_rank = if is_active {
-            Some((DefaultSection::Current, 0))
-        } else if is_installed {
-            Some((DefaultSection::ExternalAgent, idx))
-        } else {
-            None
-        };
-        let blocked_reason = if agent.runnable {
-            None
-        } else {
-            agent
-                .reason
-                .clone()
-                .or_else(|| Some(not_ready.into_owned()))
-        };
-        rows.push(ModelPickerRow {
-            id: agent.id.clone(),
-            provider: None,
-            provider_identity: None,
-            admitted_identity: None,
-            route_selection: None,
-            hint: hint_parts.join(" · "),
-            metadata: EffectivePickerMetadata {
-                display_name: Some(agent.name.clone()),
-                ..EffectivePickerMetadata::default()
-            },
-            selectable: agent.runnable,
-            blocked_reason,
-            need: None,
-            default_rank,
-            credentialed: agent.runnable,
-            not_listed: None,
-            external_agent: Some(ExternalAgentRowInfo {
-                agent_id: agent.id.clone(),
-                agent_name: agent.name.clone(),
-                transport: agent.transport.clone(),
-                state: agent.state.clone(),
-                runnable: agent.runnable,
-                needs_update: agent.needs_update,
-                version: agent.version.clone(),
-                reason_code: agent.reason_code.clone(),
-                reason: agent.reason.clone(),
-                login: agent.login.clone(),
-                upgrade: agent.upgrade.clone(),
-                website: agent.website.clone(),
-                cached_model_count,
-                thinking_levels,
-            }),
-        });
-    }
-}
-
-fn external_agent_cached_capabilities(
-    agent_id: &str,
-    codex_roster: &CodexModelRoster,
-) -> (Option<usize>, Vec<String>) {
-    if agent_id.eq_ignore_ascii_case("codex") && !codex_roster.models.is_empty() {
-        let mut thinking_levels = Vec::new();
-        for model in &codex_roster.models {
-            for effort in &model.efforts {
-                let normalized = effort.trim();
-                if !normalized.is_empty()
-                    && !thinking_levels
-                        .iter()
-                        .any(|existing: &String| existing.eq_ignore_ascii_case(normalized))
-                {
-                    thinking_levels.push(normalized.to_string());
-                }
-            }
-        }
-        return (Some(codex_roster.models.len()), thinking_levels);
-    }
-    (None, Vec::new())
 }
 
 /// Place rows into the default view's sections (#6533): the current route,
@@ -4042,6 +3923,9 @@ impl ModelPickerView {
             return ViewAction::None;
         }
         if !self.selected_model_is_selectable() {
+            if self.purpose == ModelPickerPurpose::Session && self.highlighted_is_unlisted() {
+                return self.open_preference();
+            }
             return self.explain_unselectable_selection();
         }
         if self.resolved_context_override_change().is_err() {
@@ -4108,6 +3992,12 @@ impl ModalView for ModelPickerView {
         }
         if self.focus == Pane::Context {
             return self.context_key(key);
+        }
+        if self.can_compare()
+            && key.modifiers == KeyModifiers::CONTROL
+            && matches!(key.code, KeyCode::Char('g' | 'G'))
+        {
+            return ViewAction::Emit(ViewEvent::AskSeveral);
         }
         if self.focus == Pane::Effort && key.modifiers.is_empty() {
             match key.code {
@@ -4181,6 +4071,9 @@ impl ModalView for ModelPickerView {
                     ModelPickerPurpose::Session => unreachable!(),
                 };
                 ViewAction::EmitAndClose(ViewEvent::FleetAssignmentPickerDismissed { editor_id })
+            }
+            KeyCode::Esc if self.agents_only => {
+                ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice { choice: None })
             }
             KeyCode::Esc => ViewAction::EmitAndClose(ViewEvent::ModelPickerDismissed {
                 catalog_view: self.view.browses_all_providers(),
@@ -4946,6 +4839,27 @@ mod tests {
         assert_eq!(picker.hovered_row, None);
     }
 
+    #[test]
+    fn ask_several_is_a_session_action_and_never_assigns_a_fleet_member() {
+        let mut picker = test_picker();
+        let key = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        assert!(matches!(
+            picker.handle_key(key),
+            ViewAction::Emit(ViewEvent::AskSeveral)
+        ));
+        picker.agents_only = true;
+        assert!(!matches!(
+            picker.handle_key(key),
+            ViewAction::Emit(ViewEvent::AskSeveral)
+        ));
+        picker.agents_only = false;
+        picker.editing_default = true;
+        assert!(!matches!(
+            picker.handle_key(key),
+            ViewAction::Emit(ViewEvent::AskSeveral)
+        ));
+    }
+
     fn test_picker() -> ModelPickerView {
         ModelPickerView {
             initial_model: "model".to_string(),
@@ -4976,6 +4890,7 @@ mod tests {
             focus: Pane::Model,
             show_custom_model_row: false,
             nothing_chosen: false,
+            agents_only: false,
             model_rows: vec![model_row(ProviderKind::Openai, true)],
             route_config: Config::default(),
             provider_health: Default::default(),
@@ -5794,11 +5709,20 @@ mod tests {
             .lines()
             .rfind(|line| line.contains("Esc"))
             .expect("hint line");
-        for shown in ["Enter use", "Tab thinking", "? more keys", "Esc back"] {
+        for shown in [
+            "Enter use",
+            "Ctrl+G Ask several agents",
+            "Tab thinking",
+            "? more keys",
+            "Esc back",
+        ] {
             assert!(hints.contains(shown), "missing {shown}: {hints}");
         }
-        assert_eq!(picker.hits.borrow().actions.len(), 4, "{hints}");
-        assert!(text.contains("Shift+D set startup default"), "{text}");
+        assert_eq!(picker.hits.borrow().actions.len(), 5, "{hints}");
+        assert!(
+            text.contains("Shift+D Model for new conversations"),
+            "{text}"
+        );
         for chord in ["Shift+A", "Shift+F", "Shift+P", "Ctrl+S"] {
             assert!(!text.contains(chord), "{chord} belongs under ?: {text}");
         }
@@ -5807,7 +5731,8 @@ mod tests {
         assert!(picker.query.is_empty(), "? must not start a search");
         let text = render_text(&picker, 100, 30);
         for chord in [
-            "Shift+P", "Shift+D", "Shift+F", "Shift+W", "Shift+T", "Ctrl+S", "Shift+A", "Ctrl+R",
+            "Shift+P", "Shift+D", "Ctrl+G", "Shift+F", "Shift+W", "Shift+T", "Ctrl+S", "Shift+A",
+            "Ctrl+R",
         ] {
             assert!(text.contains(chord), "missing {chord}: {text}");
         }
@@ -7190,6 +7115,39 @@ model = "gpt-5-codex"
                 ..app.external_agents[0].clone()
             });
         }
+
+        let discovered = std::mem::take(&mut app.external_agents);
+        let (_send, pending) = tokio::sync::oneshot::channel();
+        app.external_agents_rx = Some(pending);
+        let mut only = ModelPickerView::for_agents(&app, &config);
+        let text = render_text(&only, 80, 24);
+        assert!(text.contains("checking…"), "{text}");
+        assert!(!text.contains("No models available"));
+        app.external_agents_rx = None;
+        app.external_agents = discovered;
+        only.re_resolve_from_app(&app, &config);
+        assert!(!only.checking_list);
+        for pass in 0..2 {
+            if pass == 1 {
+                only.re_resolve_from_app(&app, &config);
+            }
+            let agents = only.visible_model_rows();
+            assert!(agents.iter().all(|row| row.external_agent.is_some()));
+            assert!(
+                agents
+                    .iter()
+                    .any(|row| row.id == "copilot" && !row.selectable)
+            );
+            assert!(
+                agents
+                    .iter()
+                    .any(|row| row.id == "opencode" && row.selectable)
+            );
+        }
+        only.update_query("openrouter/not-an-agent".into());
+        assert!(render_text(&only, 80, 24).contains("Nothing matches the search."));
+        assert_eq!(only.model_row_count(), 0);
+        assert!(only.custom_model_row().is_none());
 
         let mut picker = ModelPickerView::new(&app, &config);
         let visible_ids: Vec<String> = picker

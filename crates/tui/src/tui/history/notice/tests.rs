@@ -223,6 +223,20 @@ fn copying_a_notice_gives_its_words_without_marks_or_wrapping() {
 }
 
 #[test]
+fn only_a_wrapped_nonempty_summary_moves_the_receipt_viewport() {
+    let header = codewhale_engine::compaction::SUMMARY_HEADER;
+    for summary in [
+        None,
+        Some("Older checkpoint\n\nretained work".to_owned()),
+        Some(format!("First fact\n{header}\n\nmore")),
+        Some(format!("{header}\n\n   ")),
+    ] {
+        let notice = NoticeCell::made_room("one", "receipt".into(), summary);
+        assert_eq!(notice.compaction_detail().unwrap().1, 0);
+    }
+}
+
+#[test]
 fn made_room_is_one_localized_row_without_the_checkpoint_in_transcript_copies() {
     let notice = NoticeCell::made_room("one", "receipt".into(), Some("kept summary".into()));
     let mark = if crate::tui::color_compat::ascii_safe_enabled() {

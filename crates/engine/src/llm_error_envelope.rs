@@ -21,6 +21,13 @@ pub struct ProviderFailureCause {
     pub phase: Option<String>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct StreamRejection {
+    message: String,
+    cause: ProviderFailureCause,
+}
+
 fn llm_error_http_status(error: &LlmError) -> Option<u16> {
     match error {
         LlmError::ServerError { status, .. } | LlmError::InvalidRequest { status, .. } => {
@@ -45,6 +52,9 @@ fn llm_error_timeout_ms(error: &LlmError) -> Option<u64> {
 impl ProviderFailureCause {
     #[must_use]
     pub fn from_llm_error(error: &anyhow::Error, phase: Option<&str>) -> Self {
+        if let Some(rejection) = error.downcast_ref::<StreamRejection>() {
+            return rejection.cause.clone();
+        }
         if let Some(llm) = error.downcast_ref::<LlmError>() {
             let (code, category, default_phase) = match llm {
                 LlmError::QuotaWindow { .. } => (
@@ -155,6 +165,71 @@ impl ProviderFailureCause {
             timeout_ms: None,
             phase: phase.map(str::to_string),
         }
+    }
+
+    pub(crate) fn from_stream_error(error: &serde_json::Value, display: &ErrorEnvelope) -> Self {
+        Self::stream_rejection(error, None, &display.message)
+            .unwrap_or_else(|| Self::from_envelope(display, Some("stream")))
+    }
+
+    pub(crate) fn with_stream_rejection(
+        error: anyhow::Error,
+        frame: &serde_json::Value,
+        nested: Option<&serde_json::Value>,
+        message: &str,
+    ) -> anyhow::Error {
+        let Some(mut cause) = Self::stream_rejection(frame, nested, message) else {
+            return error;
+        };
+        cause.transmission = Some(
+            error
+                .downcast_ref::<LlmError>()
+                .map_or(RequestTransmission::OutcomeUnknown, LlmError::transmission),
+        );
+        let message = error.to_string();
+        error.context(StreamRejection { message, cause })
+    }
+
+    fn stream_rejection(
+        error: &serde_json::Value,
+        nested: Option<&serde_json::Value>,
+        message: &str,
+    ) -> Option<Self> {
+        let frames = std::iter::once(error).chain(nested);
+        let mut labels = frames.clone().flat_map(|frame| {
+            [
+                "/code",
+                "/type",
+                "/error_code",
+                "/error/code",
+                "/error/type",
+                "/error/error_code",
+            ]
+            .into_iter()
+            .filter_map(move |path| frame.pointer(path)?.as_str())
+        });
+        let envelope = if labels
+            .clone()
+            .any(|label| matches!(label, "invalid_api_key" | "authentication_error"))
+        {
+            ErrorEnvelope::from(LlmError::authentication_error(message))
+        } else if labels.clone().any(|label| label == "billing_error") {
+            ErrorEnvelope::new(
+                ErrorCategory::RateLimit,
+                ErrorSeverity::Error,
+                false,
+                "llm_billing_error",
+                message,
+            )
+        } else if labels.any(|label| {
+            matches!(label, "rate_limit_error" | "rate_limit_exceeded")
+                || crate::llm_client::is_explicit_quota_code(label)
+        }) {
+            ErrorEnvelope::from(crate::llm_client::rate_limit::stream_limit(frames, message))
+        } else {
+            return None;
+        };
+        Some(Self::from_envelope(&envelope, Some("stream")))
     }
 }
 

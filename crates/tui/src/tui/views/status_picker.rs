@@ -549,8 +549,7 @@ mod tests {
         let text = status_row_text("▸", "[ ]", &StatusItem::Cache, Locale::En, 44);
         assert_eq!(text.width(), 44);
         // Cut at a word boundary, never mid-word.
-        assert!(text.contains("% of…"), "{text:?}");
-        assert!(!text.contains("% of p"), "{text:?}");
+        assert!(text.ends_with("(% of prompt…)"), "{text:?}");
     }
 
     #[test]

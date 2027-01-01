@@ -2362,6 +2362,28 @@ Composer shortcuts keep the same role throughout a session:
   **Cmd+Enter** behavior is unchanged.
 - **Ctrl+G** and **Ctrl+S** only stash drafts; they never send or steer.
 
+### Composer suggestions
+
+Grey text after the cursor is a suggestion. **Tab** puts it in the draft, where
+you can edit it; **Enter** still sends, and never sends grey text. Typing the
+same characters keeps the suggestion, typing anything else drops it, and **Esc**
+dismisses it. Two separate settings control it, both under `/config`:
+
+- `history_suggestions` (settings.toml, on by default) finishes a draft of three
+  or more characters from a prompt you already sent in the same workspace. It
+  uses no model and sends nothing. Commands, multi-line prompts and text that
+  looks like a credential are never offered. To tell workspaces apart it keeps
+  one-way keys, not text, in `~/.codewhale/composer_history_workspaces.txt`.
+  Only prompts sent since this setting existed can be offered.
+- `prompt_suggestion` (config.toml, off by default) asks the model you are using
+  for a likely next message and shows it in the empty composer. Codewhale skips
+  the request when you have a draft or a follow-up queued, while a paste is
+  pending, or when you are viewing a worker. Each request costs tokens that
+  `/cost` does not include. It sends the first line, up to 120 characters, of each of the last
+  eight messages to the same provider, endpoint and account that ran the turn.
+  Providers without a Chat Completions endpoint are not supported. A new turn,
+  another conversation, model or workspace, or typing cancels the request.
+
 ### Composer stash (`/stash`, Ctrl+G / Ctrl+S)
 
 Press **Ctrl+G** in the composer to park the current draft to
@@ -2455,6 +2477,12 @@ Common settings keys:
   conversation. Narrow terminals temporarily show side bars at the top.
   Drag an empty part of the bar to an edge, or press Ctrl+Alt+B, choose an
   edge with an arrow key and press Enter. Escape cancels the move.
+- `work_surface_compact` (`on`/`off`; default `on`) keeps the closed workbar
+  to one row at the top or bottom, with short conversation titles. `+ New`
+  starts a conversation, `+2 more` opens the session list, and the context
+  reading shows how full the window is, such as `Context 42% · 84k / 200k`.
+  `~` marks an estimate made here. Without it, the provider reported the
+  count. Turn it off for longer titles and a row of space under the bar.
 - `rail_panel` chooses the panel to open. Click a reading or use Ctrl+]
   to cycle through Tasks (`tasks`), Fleet (`agents`), Terminal (`terminal`),
   Files (`files`), Context (`context`), Git (`git`), Cost (`price`),
@@ -2593,6 +2621,17 @@ Common settings keys:
   which session was skipped and why. It applies to the interactive launch only
   — `codewhale "<prompt>"` and `codewhale exec` are never silently prefixed
   with a prior conversation.
+- `archive_idle` defaults to `"never"`. Choose 1, 3, 7 or 30 days in
+  **Settings → Work**, or run `/config archive_idle 7 --save`. The session
+  picker checks recently closed sessions in the current workspace when it
+  opens. Both the last activity and the last read must be old enough.
+  Pinned, unread, open, waiting and working sessions stay in the list. So do
+  drafts, queued work, recovery checkpoints and sessions whose state cannot
+  be verified. The check skips a session for six hours after inspecting it
+  unless you change the interval. Archiving keeps the transcript on disk.
+  In `/sessions`, press `x` to show archived sessions and `e` to restore one.
+  A restored session stays visible until it has new activity. Use
+  `/config archive_idle never --save` to turn this off.
 - `agent_view_on_start` (`on`/`off`; default `off`; alias `agent_view`):
   open Agent View when the terminal app starts, instead of a single
   conversation. Agent View (`F6` or `/view`) groups every conversation,
@@ -3176,8 +3215,10 @@ deferred follow-up.
   `interactive_max_launch` key is accepted as an alias, with the new key
   winning when both are set). `[subagents] api_timeout_secs`
   controls the per-step API timeout for sub-agent model calls and is clamped to
-  `1..=3600`, with `0` or unset preserving the 600 second default. A timeout
-  after possible dispatch interrupts with a preserved checkpoint and unknown
+  `1..=3600`, with `0` or unset preserving the 600 second default. Active time
+  accumulates across HTTP attempts within one stream open. Admitted retry
+  waits use their own recovery budget. A timeout after possible dispatch
+  interrupts with a preserved checkpoint and unknown
   outcome. Only a transient connection timeout proven to precede dispatch uses
   exponential backoff, up to 5 retries.
   `[subagents] heartbeat_timeout_secs` controls stale running agent cleanup,
@@ -3405,7 +3446,8 @@ deferred follow-up.
   with a `Retry attempt: stream-server-error` line. Each resend waits for the
   `[retry]` backoff or the provider's `Retry-After`, whichever is longer. It
   stops if the provider sends `x-should-retry: false` or asks for a wait longer
-  than the rate-limit recovery budget. Both opt-in retries can be billed twice:
+  than the rate-limit recovery budget or one hour, whichever is shorter.
+  Both opt-in retries can be billed twice:
   a provider may have started or charged for work before it reported the error.
   After a transport drop with visible text and no tool calls, Codewhale keeps
   the partial reply as context for a fresh request. The limit is
@@ -3438,6 +3480,7 @@ deferred follow-up.
   once no agent, workflow or durable task is still running; a running shell
   (a dev server, a watcher) never holds it back. `always` sends one per item.
 - `notifications.quiet`: boolean, default `false`.
+- `notifications.quiet_hours`: `"HH:MM-HH:MM"` in local time, or `"off"` (default).
 - `notifications.events`: six boolean categories, all enabled by default; see below.
 - `notifications.completion_sound`: legacy completion cue, default `off`, with the
   same values as `sound`. Used only when `sound` is absent.
@@ -3727,6 +3770,9 @@ hidden reasoning. This option is off by default. Output-limit retries carry the
 nudge immediately and share the same `max_reprompts` allowance. Set
 `max_reprompts = 0` to disable both reasoning-only and output-limit recovery;
 transport and empty-stop recovery have their own existing limits.
+An empty or reasoning-only reply does not restore spent partial-output,
+unknown-outcome or server-error retries. An accepted answer or tool call
+starts a fresh allowance for the next model step.
 
 This applies to ordinary interactive, exec and Runtime API engines and Fleet
 workers. Workers use the captured parent configuration. RLM keeps its separate
@@ -3777,6 +3823,8 @@ codewhale config unset notifications.quiet
 /config notifications sound whale --save
 /config notifications condition unfocused --save
 /config notifications quiet true
+/config notifications quiet_hours 22:00-07:00 --save
+/config notifications quiet_hours off --save
 /config notifications status
 ```
 
@@ -3795,6 +3843,7 @@ threshold_secs = 30
 include_summary = false
 sound = "whale"        # optional; sound is opt-in, not enabled by default
 quiet = false
+quiet_hours = "off"    # or a local-time window such as "22:00-07:00"
 
 [notifications.events]
 turn-complete = true
@@ -3819,6 +3868,16 @@ transport bell. With `sound = "off"`, that transport is silent. `osc9`, `kitty`
 and `ghostty` use their terminal notification protocols; tmux passthrough is
 preserved. Terminal/OS notification preferences still govern display, attribution
 and any sound the host itself adds.
+
+`quiet_hours` mutes the same notifications and sounds during a daily window in
+this computer's local time. The start minute is included and the end minute is
+not. A start later than the end, such as `"22:00-07:00"`, runs overnight. Equal
+or malformed times are rejected. Each notification checks the clock when it
+would be sent, so a window opens and closes without a restart. Notifications
+muted during the window are not replayed afterwards.
+`/config notifications status` says whether the window is active now. Approval
+and input prompts, waiting markers in the window title, and task results stay
+in the app, and approval decisions are unchanged.
 
 By default the terminal must stay unfocused for two seconds. `condition =
 "always"` allows foreground notifications and bypasses the duration threshold;
@@ -3864,7 +3923,8 @@ expiry; a later routine update does not hide an unresolved warning at completion
 Optional plugin suggestion toasts and contextual tips share one session guidance
 budget: Codewhale volunteers at most one of them per session. A contextual tip is
 one line in the conversation after something you just did, such as a third
-approval, a turn longer than ten minutes or one that changed ten files, or an
+approval, a turn longer than ten minutes, one that changed ten files or, once,
+after five finished turns, that next-message suggestions exist, or an
 example `/fleet` prompt in the empty composer after file changes. Each tip stops
 for good after two showings or once you use what it names. Separately, the first
 failed MCP call of a session names `/mcp validate`. The example prompt

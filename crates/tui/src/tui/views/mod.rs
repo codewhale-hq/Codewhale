@@ -38,6 +38,7 @@ use codewhale_tui_kit::menu_style;
 pub mod agent_sign_in;
 mod agent_view_stack;
 pub mod automations;
+mod composer_rows;
 mod experimental_rows;
 pub mod extensions;
 pub mod fleet_detail;
@@ -93,7 +94,7 @@ pub enum ModalKind {
     SkillsManager,
     /// Read-only extensions inventory; changes go to each command's controller.
     Extensions,
-    /// Native git worktree manager (list / create / switch / compare).
+    FolderPicker,
     WorktreeManager,
     /// Live workflow run dashboard (`/workflows`), with host-side cancel.
     WorkflowsManager,
@@ -1236,6 +1237,8 @@ pub enum ViewEvent {
     /// blocked and open the provider auth/setup path when possible.
     /// Download the model list again and rebuild the open model picker's rows.
     ModelPickerRefresh,
+    AskSeveral,
+    ConfirmComparison,
     ModelPickerTogglePin {
         provider: codewhale_config::ProviderKind,
         /// Exact named route for `Custom`; built-in providers leave this unset.
@@ -2012,12 +2015,6 @@ impl ViewStack {
         true
     }
 
-    pub(crate) fn top_model_picker(
-        &mut self,
-    ) -> Option<&mut crate::tui::model_picker::ModelPickerView> {
-        self.views.last_mut()?.as_any_mut().downcast_mut()
-    }
-
     #[cfg(test)]
     pub(crate) fn top_approval_for_test(
         &mut self,
@@ -2193,23 +2190,9 @@ impl ViewStack {
             panel.refresh_snapshot(snapshot);
         }
     }
-
-    pub(crate) fn top_pager_mut(&mut self) -> Option<&mut crate::tui::pager::PagerView> {
-        self.views.last_mut()?.as_any_mut().downcast_mut()
-    }
-
-    pub(crate) fn top_fleet_missions_mut(
-        &mut self,
-    ) -> Option<&mut crate::tui::views::fleet_missions::FleetMissionsView> {
-        self.views.last_mut()?.as_any_mut().downcast_mut()
-    }
-
-    pub(crate) fn top_session_picker(
-        &mut self,
-    ) -> Option<&mut crate::tui::session_picker::SessionPickerView> {
-        self.views.last_mut()?.as_any_mut().downcast_mut()
-    }
 }
+
+mod stack_views;
 
 impl fmt::Debug for ViewStack {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -2254,6 +2237,16 @@ struct ConfigRow {
 }
 
 impl ConfigRow {
+    fn saved(key: &str, value: impl ToString) -> Self {
+        Self {
+            key: key.to_owned(),
+            value: value.to_string(),
+            editable: true,
+            scope: ConfigScope::Saved,
+            facts: ConfigRowFacts::saved_setting(),
+        }
+    }
+
     fn edit_value(&self) -> &str {
         if self.key.starts_with("notifications.") {
             self.facts.effective.as_deref().unwrap_or(&self.value)
@@ -3278,13 +3271,6 @@ impl ConfigView {
                 facts: ConfigRowFacts::saved_setting(),
             },
             ConfigRow {
-                key: "composer_multiline_mode".to_string(),
-                value: settings.composer_multiline_mode.to_string(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
-            ConfigRow {
                 key: "composer_vim_mode".to_string(),
                 value: settings.composer_vim_mode.clone(),
                 editable: true,
@@ -3335,34 +3321,11 @@ impl ConfigView {
                 facts: ConfigRowFacts::saved_setting()
                     .apply(SettingApplySemantics::UiNowEngineRestart),
             },
-            ConfigRow {
-                key: "work_surface_placement".to_string(),
-                value: settings.work_surface_placement.clone(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
-            ConfigRow {
-                key: "work_surface_top_height".to_string(),
-                value: settings.work_surface_top_height.to_string(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
-            ConfigRow {
-                key: "work_surface_side_width".to_string(),
-                value: settings.work_surface_side_width.to_string(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
-            ConfigRow {
-                key: "rail_panel".to_string(),
-                value: settings.rail_panel.clone(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
+            ConfigRow::saved("work_surface_placement", &settings.work_surface_placement),
+            ConfigRow::saved("work_surface_compact", settings.work_surface_compact),
+            ConfigRow::saved("work_surface_top_height", settings.work_surface_top_height),
+            ConfigRow::saved("work_surface_side_width", settings.work_surface_side_width),
+            ConfigRow::saved("rail_panel", &settings.rail_panel),
             ConfigRow {
                 key: "context_panel".to_string(),
                 value: settings.context_panel.to_string(),
@@ -3393,6 +3356,7 @@ impl ConfigView {
                 scope: ConfigScope::Saved,
                 facts: ConfigRowFacts::saved_setting().apply(SettingApplySemantics::NextSession),
             },
+            ConfigRow::saved("archive_idle", &settings.archive_idle),
             ConfigRow {
                 key: "auto_compact".to_string(),
                 value: settings.auto_compact.to_string(),
@@ -3539,6 +3503,7 @@ impl ConfigView {
             scope: ConfigScope::Session,
             facts: ConfigRowFacts::action("/status", MessageId::AutomationActionInspect),
         });
+        rows.extend(composer_rows::rows(&settings, &config));
         rows.extend(experimental_rows::experimental_config_rows(&config));
         rows.extend(
             codewhale_config::notifications::NotificationSetting::ALL
@@ -6121,7 +6086,7 @@ fn setting_operational_scope(row: &ConfigRow, apply: SettingApplySemantics) -> &
     }
     if matches!(
         key,
-        "auto_compact" | "auto_compact_threshold_percent" | "default_mode"
+        "archive_idle" | "auto_compact" | "auto_compact_threshold_percent" | "default_mode"
     ) {
         return "session & context behavior";
     }
@@ -10721,6 +10686,7 @@ base_url = "https://api.xiaomimimo.com/v1"
             "allow_shell",
             "managed_allow_shell",
             "telemetry",
+            "prompt_suggestion",
             "context_window",
             "effective_context_window",
             "fast_model",
@@ -10749,6 +10715,9 @@ base_url = "https://api.xiaomimimo.com/v1"
                 let samples = match setting {
                     codewhale_config::notifications::NotificationSetting::SoundFile => {
                         vec!["call with spaces.wav".to_string()]
+                    }
+                    codewhale_config::notifications::NotificationSetting::QuietHours => {
+                        vec!["22:00-07:00".to_string(), "off".to_string()]
                     }
                     codewhale_config::notifications::NotificationSetting::EventSoundEvents => {
                         vec![r#"["input-needed", "model-notify"]"#.to_string()]
@@ -11217,6 +11186,7 @@ context_window = 131072
             vec![
                 "chrome_density",
                 "work_surface_placement",
+                "work_surface_compact",
                 "work_surface_top_height",
                 "work_surface_side_width",
                 "rail_panel",
@@ -11238,6 +11208,7 @@ context_window = 131072
             vec![
                 "chrome_density",
                 "work_surface_placement",
+                "work_surface_compact",
                 "work_surface_top_height",
                 "work_surface_side_width",
                 "rail_panel",
@@ -12894,10 +12865,6 @@ context_window = 131072
         assert_eq!(
             super::ConfigRowFacts::read_only_setting(SettingAuthority::ManagedPolicy).apply,
             SettingApplySemantics::ReadOnly
-        );
-        assert_eq!(
-            row("telemetry").facts.authority,
-            SettingAuthority::WorkspaceConfiguration
         );
         assert_eq!(
             super::setting_apply_label(Locale::En, SettingApplySemantics::ReloadRequired),

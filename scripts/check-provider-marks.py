@@ -9,7 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 TUI = ROOT / "crates" / "tui"
 KIT = ROOT / "vendor" / "codewhale-ratatui"
 MARKS = TUI / "assets" / "marks"
-REVIEWED_RENDERER = "1fd375b49532eb8fce1bffde0fddefde0317ee05c6d94f8b362f4fb1c124ed79"
+REVIEWED_RENDERER = "9c2c25e6740041edf01c520f9fa4df9fb3ba4d7dc7c88b58fad2a45e42bf2105"
+CATALOG = TUI / "src/tui/graphics/marks/catalog.rs"
+MANIFEST = TUI / "assets/terminal-marks.json"
+REVIEWED_CATALOG = "91964d46cf128f665065855b753b20b051e042cc5960c2b440bd5c926a5bcbe6"
+REVIEWED_MANIFEST = "f80fc5f5cab008338fe39f39dc137f77e231f96bcf402f567ba1c7c71b82584e"
 APPROVED = {
     "huggingface": (
         "huggingface", "single",
@@ -33,9 +37,33 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def terminal_marks():
+    if MANIFEST.is_symlink() or digest(MANIFEST) != REVIEWED_MANIFEST:
+        raise SystemExit("Terminal artwork requires an exact reviewed manifest")
+    return json.loads(MANIFEST.read_text(encoding="utf-8"))
+
+
 def check_registry(path):
     registry = json.loads(path.read_text(encoding="utf-8"))
     files = {item["file"]: item for item in registry["files"]}
+    policy = registry["terminalIdentification"]
+    for key, mark in terminal_marks().items():
+        owner = mark["id"]
+        decision = policy["marks"][key]
+        if (owner in policy["excluded"] or decision["verdict"] != "allow"
+                or decision["identity"] != owner or decision["variant"] != mark["variant"]
+                or decision["pngSha256"] != mark["pngSha256"]
+                or decision["sourceSha256"] != mark["sourceSha256"]):
+            raise SystemExit(f"Terminal identification decision changed for {key}")
+        source = decision["source"]
+        if source.startswith("marks/"):
+            row = files[source]
+            if (row["identity"] != owner or row["source"] != mark["source"]
+                    or row["sha256"] != mark["sourceSha256"]
+                    or digest(path.parent.parent / source) != mark["sourceSha256"]):
+                raise SystemExit(f"Terminal artwork source changed for {key}")
+        elif source != mark["source"] or not source.startswith("https://"):
+            raise SystemExit(f"Terminal artwork origin changed for {key}")
     for name, (owner, variant, source_hash, _) in APPROVED.items():
         identity = registry["identities"][owner]
         source = f"marks/{name}.svg"
@@ -51,6 +79,7 @@ def check_registry(path):
 
 def check_package():
     approved = {MARKS / f"{name}.png": data[3] for name, data in APPROVED.items()}
+    approved.update({MARKS / f"{key}.png": mark["pngSha256"] for key, mark in terminal_marks().items()})
     if MARKS.is_symlink() or set(MARKS.iterdir()) != approved.keys():
         raise SystemExit("Terminal provider marks must exactly match the reviewed list")
     approved.update({
@@ -86,9 +115,11 @@ def check_renderers():
     policy = graphics.with_suffix("") / "marks.rs"
     source = policy.read_text(encoding="utf-8").encode("utf-8")
     if hashlib.sha256(source).hexdigest() != REVIEWED_RENDERER:
-        raise SystemExit("Review provider routing and letter-only maker rendering before changing the public policy hash")
+        raise SystemExit("Review provider and maker routing before changing the public policy hash")
+    if CATALOG.is_symlink() or digest(CATALOG) != REVIEWED_CATALOG:
+        raise SystemExit("Review terminal logo identity and background routing before changing the catalog")
     for src in (TUI / "src").rglob("*.rs"):
-        if src == policy:
+        if src in (policy, CATALOG):
             continue
         text = src.read_text(encoding="utf-8")
         if src == graphics:
@@ -107,4 +138,4 @@ if __name__ == "__main__":
         check_registry(args.registry)
     check_package()
     check_renderers()
-    print("Terminal marks verified for Hugging Face and both OpenRouter variants")
+    print("Reviewed provider and maker artwork verified")

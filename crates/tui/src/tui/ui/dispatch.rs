@@ -1109,6 +1109,15 @@ pub(crate) fn prepare_user_dispatch(
     message: QueuedMessage,
 ) -> Result<UserDispatchPrepare> {
     anyhow::ensure!(!app.redaction_gate, "{INITIAL_PROMPT_DEFERRED_STATUS}");
+    model_list::refresh_startup_recommendation(app, config);
+    anyhow::ensure!(
+        app.auto_model
+            || !app.model.trim().is_empty()
+            || app.external_agent.is_some()
+            || app.cloud_thread.is_some(),
+        "{} /model",
+        app.tr(MessageId::ModelPickerTitle),
+    );
     let _ = app.maybe_nudge_plugin_for_prompt(&message.display);
 
     // Plan paused-command changes without touching App or the engine pause

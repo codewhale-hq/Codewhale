@@ -39,7 +39,7 @@
 [[feature]]
 id = "undo-range"
 name = "Request range undo"
-summary = "/undo select checks for intervening edits before rewinding a chosen request and all later requests."
+summary = "/undo select checks for edits before rewinding a request and everything after it, including in a restored session."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.3"
@@ -49,7 +49,7 @@ owner = "crates/tui/src/tui/ui/apply.rs"
 [[feature]]
 id = "unix-uninstall"
 name = "Receipt-owned uninstall"
-summary = "Remove a receipt-owned release install or print its package manager's command; data kept unless --purge-data."
+summary = "Remove a release install or find its package manager command. Keep data by default, including plugin snapshots."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.3"
@@ -59,7 +59,7 @@ owner = "crates/cli/src/update/uninstall.rs"
 [[feature]]
 id = "install-cleanup"
 name = "Installation cleanup"
-summary = "doctor --installs lists copies and owners. Cleanup and restore check that backups stay in the recovery folder."
+summary = "Use doctor --installs to identify extra copies and their owners. Preview repairs before changing an installation."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.3"
@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Check model, tool and image support before delegating. Click a Fleet Board post to read it in the pager."
+summary = "Check provider and model support in Fleet. Follow each worker’s progress and see which ones still need attention."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -490,7 +490,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Follow mentions, page through mail, match review replies and edit selected Fleet routes across paired clients."
+summary = "Compare replies from one-off agents in separate worktrees or track tasks and mentions for a saved Fleet."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
@@ -545,7 +545,7 @@ owner = "crates/engine/src/tools/goal.rs"
 [[feature]]
 id = "thread-scheduled-turns"
 name = "Reminders into the same thread"
-summary = "Schedule a message with send_later or /v1/triggers. Use /automation settle if a blocking run lost its runtime."
+summary = "Schedule a reminder in this thread with send_later or /v1/triggers. Use /automation settle to resolve stalled runs."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -578,6 +578,26 @@ status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/KEYBINDINGS.md"
 owner = "crates/tui/src/commands/groups/core/queue.rs"
+
+[[feature]]
+id = "composer-history-suggestions"
+name = "Complete from past prompts"
+summary = "Tab finishes a draft from prompts you sent in this workspace. Suggestions from history stay on this computer."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "unreleased"
+docs = "docs/CONFIGURATION.md"
+owner = "crates/tui/src/tui/prompt_prediction.rs"
+
+[[feature]]
+id = "composer-next-message"
+name = "Next-message suggestion"
+summary = "Opt in to paid next-message suggestions for an empty composer. Codewhale skips them when a follow-up is queued."
+status = "flagged"
+surfaces = { tui = "preview" }
+since = "unreleased"
+docs = "docs/CONFIGURATION.md"
+owner = "crates/tui/src/tui/prompt_suggestion.rs"
 
 [[feature]]
 id = "receipts"
@@ -665,14 +685,44 @@ docs = "docs/READ_MEDIA.md#pasted-image-storage"
 owner = "crates/engine/src/session_image_prune.rs"
 
 [[feature]]
+id = "sessions-import"
+name = "Session backup and restore"
+summary = "Use codewhale sessions export and import to move a session without overwriting an existing conversation."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "unreleased"
+docs = "docs/GUIDE.md#back-up-move-and-restore-a-session"
+owner = "crates/engine/src/session_import.rs"
+
+[[feature]]
 id = "sessions-migrate"
 name = "Workspace session migration"
-summary = "Move session history, checkpoints and thread references after a folder rename. Search sessions regardless of case."
+summary = "Move sessions after a folder rename. Import checks the full archive before restoring a session and its saved files."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.3"
 docs = "docs/GUIDE.md#how-do-i-continue-previous-work"
 owner = "crates/engine/src/session_manager.rs"
+
+[[feature]]
+id = "folder-picker"
+name = "Folder picker"
+summary = "/cd opens recent, nearby or typed folders. Find projects lists Codex and Claude Code folders on request."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "unreleased"
+docs = "docs/GUIDE.md#how-do-i-work-in-another-folder"
+owner = "crates/tui/src/tui/folder_picker.rs"
+
+[[feature]]
+id = "conversation-preview"
+name = "Codex and Claude Code conversation preview"
+summary = "Preview conversations in the /cd picker opens local Codex and Claude Code history read-only, on request."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "unreleased"
+docs = "docs/GUIDE.md#how-do-i-work-in-another-folder"
+owner = "crates/tui/src/tui/folder_picker/thread_preview.rs"
 
 [[feature]]
 id = "memory"
@@ -697,7 +747,7 @@ owner = "crates/skills/src"
 [[feature]]
 id = "plugins"
 name = "Plugins"
-summary = "Check permissions before trusting a plugin. If the installation changes, Codewhale stops the update or removal."
+summary = "Review plugin permissions. Codewhale stops updates and removals if the installation has changed."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/PLUGINS.md"
@@ -759,7 +809,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "Paired clients can inspect search settings and distinguish the saved provider from the service used at runtime."
+summary = "Paired clients can check Fleet assignments, verify plugins and read notification settings for the selected profile."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -768,7 +818,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Check where replayed events came from. Starting a watch turn requires the dedicated endpoint and a master token."
+summary = "Replay preserves each watch event’s origin. Only the dedicated endpoint can start a watch turn with a master token."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -798,7 +848,7 @@ owner = "crates/app-server/src/runtime_api/secrets.rs"
 [[feature]]
 id = "headless-exec"
 name = "Headless exec"
-summary = "Run codewhale exec unattended. One-shot runs omit tools such as create_goal that need a person to respond."
+summary = "Run codewhale exec unattended. JSON and stream-json report invalid input even when an option fails before startup."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -847,7 +897,7 @@ owner = "crates/app-server/src/runtime_web"
 [[feature]]
 id = "keybindings"
 name = "Keybindings"
-summary = "Press F6 to open Agent View in the terminal and follow conversations and Fleet workers."
+summary = "Press Ctrl+A or Ctrl+E to reach a line boundary. Press again for the start or end of the draft. F6 opens Agent View."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/KEYBINDINGS.md"
@@ -856,7 +906,7 @@ owner = "crates/engine/src/keybinding_table.rs"
 [[feature]]
 id = "settings"
 name = "Settings"
-summary = "A saved bottom workbar moves to the top once. Settings keeps your next choice and reports invalid configuration."
+summary = "Set the workbar position and density, check configuration errors and choose whether to archive idle sessions."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md"
@@ -894,7 +944,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn."
+summary = "All 15 languages cover setup, model and project choices, history, Fleet, the workbar and recovery notices."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
@@ -920,7 +970,7 @@ docs = "docs/VOICE_INPUT.md"
 [[feature]]
 id = "pet"
 name = "Whale view"
-summary = "/whale shows session activity with a compact logo. Use /whale still to pause or resume the animation."
+summary = "Use /whale to see session activity. Animation pauses on focus loss. Use /whale still to pause or resume it."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/tui/pet_watch"
@@ -929,12 +979,21 @@ docs = "docs/PET_MODE.md"
 [[feature]]
 id = "agent-view"
 name = "Agent View"
-summary = "Press F6 or run /view to find waiting conversations and Fleet workers. Answer decisions directly from the list."
+summary = "Use F6 or /view to answer questions and follow Fleet workers. Waiting and pinned sessions appear before history."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
 docs = "docs/KEYBINDINGS.md#agent-view-f6-or-view"
 owner = "crates/tui/src/tui/agent_view"
+
+[[feature]]
+id = "session-switcher"
+name = "Open session switcher"
+summary = "Continue the latest conversation in this folder from Home, browse /sessions by date or press F7 to switch sessions."
+status = "stable"
+surfaces = { tui = "stable" }
+docs = "docs/KEYBINDINGS.md#session-picker-ctrl-r-or-sessions"
+owner = "crates/tui/src/tui/session_picker"
 
 [[feature]]
 id = "overview"
@@ -948,7 +1007,7 @@ owner = "crates/tui/src/commands/groups/core/home.rs"
 [[feature]]
 id = "home-question-resume"
 name = "Answer-required row on Home"
-summary = "Choose a waiting question on Home to reopen its conversation and answer the original question."
+summary = "A waiting question takes priority over Continue on Home. Return to the original prompt and answer in place."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
@@ -968,7 +1027,7 @@ owner = "crates/tui/src/tui/ui/human_requests.rs"
 [[feature]]
 id = "account-login"
 name = "Account login"
-summary = "Use codewhale login or /login for your account and /connect to choose a model provider. Device approval is optional."
+summary = "Use codewhale login or /login for your account. Open /connect to browse providers or connect another agent."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/commands/groups/config/config.rs"
@@ -1054,7 +1113,7 @@ owner = "crates/config/src/local_reasoning.rs"
 [[feature]]
 id = "workbar"
 name = "Workbar"
-summary = "/workbar places the tasks, agents and context bar on any edge or hides it."
+summary = "Use /workbar to move or hide the bar. Set work_surface_compact for a single row at the top or bottom."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/tui/sidebar.rs"
@@ -1073,7 +1132,7 @@ owner = "crates/tui/src/tui/work_surface/terminal.rs"
 [[feature]]
 id = "telemetry"
 name = "Telemetry"
-summary = "Inspect queued reports with codewhale config telemetry --show-pending. The random install id rotates every 90 days."
+summary = "Inspect queued reports with codewhale config telemetry --show-pending. The random install ID rotates every 90 days."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/TELEMETRY.md"
@@ -1109,7 +1168,7 @@ owner = ".github/workflows/release-artifacts.yml"
 [[feature]]
 id = "mistral-vibe-sign-in"
 name = "Sign in with Mistral Vibe"
-summary = "Choose Mistral in /connect or run /connect mistral to use the installed Vibe agent or enter a Mistral API key."
+summary = "Choose Show more providers and search for Mistral, or run /connect mistral to use Vibe or enter a Mistral API key."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
@@ -1278,7 +1337,7 @@ owner = "crates/net/src/proxy.rs"
 [[feature]]
 id = "rate-limit-recovery"
 name = "Bounded HTTP rate-limit retries"
-summary = "For HTTP 429, Codewhale respects the provider's minimum wait and limits both retry time and attempts."
+summary = "Codewhale limits HTTP 429 retries on custom OpenAI endpoints and stops on explicit billing errors."
 status = "experimental"
 surfaces = { tui = "preview", web = "partial", api = "partial" }
 owner = "crates/engine/src/llm_client/rate_limit.rs"
@@ -1357,7 +1416,7 @@ owner = "crates/app-server/src/remote_control/computer.rs"
 [[feature]]
 id = "cloud-session-view"
 name = "Cloud conversation in the terminal"
-summary = "Start work on your account’s cloud computer with codewhale --cloud. Reopen the conversation with codewhale resume."
+summary = "Start a cloud conversation with codewhale --cloud or return to one with codewhale resume."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.6"
@@ -1407,7 +1466,7 @@ owner = "web/lib/model-list.ts"
 [[feature]]
 id = "provider-model-preferences"
 name = "Model preferences for new conversations"
-summary = "Follow the recommended model, follow a family or keep one specific model for a provider."
+summary = "See which model each preference uses now. Follow a provider recommendation or family, or pin a specific model."
 status = "experimental"
 surfaces = { tui = "preview", api = "preview", web = "none" }
 since = "unreleased"

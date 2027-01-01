@@ -4,6 +4,8 @@ use codewhale_ratatui::{Logo, LogoArt, LogoShow, Picture};
 
 use super::FRAME;
 
+mod catalog;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
     HuggingFace,
@@ -60,26 +62,32 @@ impl Mark {
     }
 }
 
-pub(crate) fn maker_logo(id: &str, name: &str) -> Logo<'static> {
-    Logo::new(id.to_owned(), name)
+pub(crate) fn maker_logo(id: &str, name: &str, cols: u16, rows: u16) -> Logo<'static> {
+    brand_logo(id, name, cols, rows, false)
 }
 
 pub(crate) fn provider_logo(id: &str, name: &str, cols: u16, rows: u16) -> Logo<'static> {
+    brand_logo(id, name, cols, rows, true)
+}
+
+fn brand_logo(id: &str, name: &str, cols: u16, rows: u16, is_provider: bool) -> Logo<'static> {
     let logo = Logo::new(id.to_owned(), name);
     FRAME.with_borrow(|frame| {
         let Some(graphics) = frame else { return logo };
-        let Some(mark) = provider(id, graphics.light) else {
-            return logo;
-        };
+        let mark = is_provider.then(|| provider(id, graphics.light)).flatten();
         match graphics.show {
             LogoShow::Pictures if valid_size(cols, rows) => {
-                if let Some(id) = graphics.with_shelf(|s| s.id(mark.key(), mark.png(), cols, rows))
+                let picture = mark
+                    .map(|m| (m.key(), m.png()))
+                    .or_else(|| catalog::lookup(id, graphics.light));
+                if let Some((key, png)) = picture
+                    && let Some(id) = graphics.with_shelf(|s| s.id(key, png, cols, rows))
                 {
                     return logo.picture(Picture::Kitty(id)).show(LogoShow::Pictures);
                 }
             }
             LogoShow::Dots if cols >= 6 && rows >= 3 => {
-                if let Some(art) = mark.dots() {
+                if let Some(art) = mark.and_then(Mark::dots) {
                     return logo.art(art).show(LogoShow::Dots);
                 }
             }

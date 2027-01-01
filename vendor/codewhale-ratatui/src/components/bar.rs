@@ -15,8 +15,11 @@
 //! ([`BarState::pick_up`], arrows, Enter). Pulling its inner edge opens, closes
 //! or widens it.
 //!
-//! How full the context is belongs to the water, which gets darker, and to one
-//! fact in words when it matters. The bar has no meter.
+//! How full the context is shows twice: the water gets darker, and one fact
+//! says it in numbers. A [steady](BarFact::steady) fact keeps its reading on a
+//! narrow bar and says more where there is room ([`BarFact::longer`]).
+
+mod compact;
 
 use std::borrow::Cow;
 
@@ -79,6 +82,8 @@ pub struct BarFact<'a> {
     pub shortcut: Cow<'a, str>,
     /// Rare tools (`Jobs`, `Notes`) stay hidden when empty and closed.
     pub rare: bool,
+    pub longer: Vec<Cow<'a, str>>,
+    pub steady: bool,
 }
 
 impl<'a> BarFact<'a> {
@@ -99,6 +104,8 @@ impl<'a> BarFact<'a> {
             summary: Cow::Borrowed(""),
             shortcut: Cow::Borrowed(""),
             rare: false,
+            longer: Vec::new(),
+            steady: false,
         }
     }
 
@@ -193,6 +200,18 @@ impl<'a> BarFact<'a> {
         self
     }
 
+    #[must_use]
+    pub fn longer(mut self, readings: Vec<Cow<'a, str>>) -> Self {
+        self.longer = readings;
+        self
+    }
+
+    #[must_use]
+    pub const fn steady(mut self) -> Self {
+        self.steady = true;
+        self
+    }
+
     const fn has_mark(&self) -> bool {
         self.icon.is_some() || self.logo.is_some()
     }
@@ -251,7 +270,10 @@ impl<'a> BarFact<'a> {
     /// The value in at most `room` cells. Whole parts go before any is cut,
     /// and a cut one says so, because half a number is a different number.
     fn short(&self, room: usize, theme: &Theme) -> Line<'static> {
-        let mut line = Line::from(self.spans(theme));
+        Self::cut(Line::from(self.spans(theme)), room, theme)
+    }
+
+    fn cut(mut line: Line<'static>, room: usize, theme: &Theme) -> Line<'static> {
         while line.spans.len() > 1 && line.width() > room {
             line.spans.truncate(line.spans.len() - 2);
         }
@@ -350,6 +372,14 @@ pub struct BarWords {
     pub drop: Cow<'static, str>,
     pub esc: Cow<'static, str>,
     pub cancel: Cow<'static, str>,
+    pub new_short: Cow<'static, str>,
+    pub new_hint: Cow<'static, str>,
+    pub new_key: Cow<'static, str>,
+    pub more: Cow<'static, str>,
+    pub list: Cow<'static, str>,
+    pub list_key: Cow<'static, str>,
+    pub switch_hint: Cow<'static, str>,
+    pub open_hint: Cow<'static, str>,
 }
 
 impl Default for BarWords {
@@ -363,6 +393,14 @@ impl Default for BarWords {
             drop: "Let go to put it here".into(),
             esc: "esc".into(),
             cancel: "keeps it where it was".into(),
+            new_short: "New".into(),
+            new_hint: "".into(),
+            new_key: "".into(),
+            more: "{count} more".into(),
+            list: "Conversations".into(),
+            list_key: "".into(),
+            switch_hint: "".into(),
+            open_hint: "".into(),
         }
     }
 }
@@ -433,6 +471,7 @@ impl BarLayout {
     #[must_use]
     pub fn room(&self) -> Rect {
         match self.place {
+            _ if self.edge.is_empty() => self.content,
             WorkbarPlacement::Top | WorkbarPlacement::Left => self.content.union(self.edge),
             _ => self.content,
         }
@@ -505,6 +544,9 @@ pub struct Bar<'a> {
     hovered: Option<BarTarget>,
     words: Cow<'a, BarWords>,
     whale: Option<Picture<'a>>,
+    compact: bool,
+    strip_brand: bool,
+    beyond: usize,
 }
 
 impl<'a> Bar<'a> {
@@ -541,7 +583,28 @@ impl<'a> Bar<'a> {
             hovered: None,
             words: Cow::Owned(BarWords::default()),
             whale: None,
+            compact: false,
+            strip_brand: true,
+            beyond: 0,
         }
+    }
+
+    #[must_use]
+    pub const fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    #[must_use]
+    pub const fn strip_brand(mut self, show: bool) -> Self {
+        self.strip_brand = show;
+        self
+    }
+
+    #[must_use]
+    pub const fn beyond(mut self, tabs: usize) -> Self {
+        self.beyond = tabs;
+        self
     }
 
     /// The logo as a picture, two cells by one: see
@@ -554,9 +617,11 @@ impl<'a> Bar<'a> {
     }
 
     fn name_width(&self, frame: Rect) -> u16 {
-        if self.whale.is_some() && self.show == LogoShow::Pictures {
+        if !self.strip_brand {
+            0
+        } else if self.whale.is_some() && self.show == LogoShow::Pictures {
             2
-        } else if frame.width >= Self::NAME_NEEDS {
+        } else if frame.width >= Self::NAME_NEEDS + if self.compact { 40 } else { 0 } {
             Self::NAME.len() as u16
         } else {
             0
@@ -691,12 +756,17 @@ impl<'a> Bar<'a> {
         let row = |y: u16, height: u16| Rect { y, height, ..frame };
         if top {
             let bar = row(frame.y, 1 + open);
+            let edge = u16::from(!self.compact || open > 0);
             return BarLayout {
                 place,
                 size: self.size,
                 bar,
-                edge: row(bar.bottom(), 1),
-                content: row(bar.bottom() + 1, frame.height - bar.height - 1),
+                edge: if edge > 0 {
+                    row(bar.bottom(), edge)
+                } else {
+                    nothing
+                },
+                content: row(bar.bottom() + edge, frame.height - bar.height - edge),
                 line: row(frame.y, 1),
                 brand: Rect {
                     x: frame.x + 2,
@@ -977,6 +1047,11 @@ impl<'a> Bar<'a> {
             let chevron = at(line.right().saturating_sub(4), 3);
             plan.chevron = Some(chevron);
             end = chevron.x.saturating_sub(1);
+            if self.compact && !self.tabs.is_empty() {
+                let mut plan = self.plan_compact(line, start, end);
+                plan.chevron = Some(chevron);
+                return plan;
+            }
             // Leave a usable tab and its controls, then give any unused
             // space back to the tab labels once the facts have been fitted.
             let mut room = end.saturating_sub(start);
@@ -992,6 +1067,8 @@ impl<'a> Bar<'a> {
                     area: at(end + item.start as u16, item.width as u16),
                     compact: item.compact,
                     open: item.open,
+                    bare: false,
+                    long: None,
                 });
             }
         }
@@ -1000,8 +1077,13 @@ impl<'a> Bar<'a> {
     }
 
     fn overflow_width(&self) -> u16 {
-        if self.selected.is_some_and(|i| i < self.tabs.len()) && self.tabs.len() > 1 {
-            (self.tabs.len() - 1).ilog10() as u16 + 2
+        let hidden = self
+            .tabs
+            .len()
+            .saturating_sub(1)
+            .saturating_add(self.hidden_tabs());
+        if self.selected.is_some_and(|i| i < self.tabs.len()) && hidden > 0 {
+            hidden.ilog10() as u16 + 2
         } else {
             0
         }
@@ -1050,11 +1132,12 @@ impl<'a> Bar<'a> {
             plan.tabs.push((i, at(x, width)));
             x += width + 1;
         }
-        if others.len() > fit {
-            let label = format!("+{}", others.len() - fit);
+        let hidden = (others.len() - fit).saturating_add(self.hidden_tabs());
+        if hidden > 0 {
+            let label = format!("+{hidden}");
             let width = label.len() as u16;
             if x + width < end {
-                plan.more = Some((others.len() - fit, at(x, width)));
+                plan.more = Some((hidden, at(x, width)));
                 x += width + 1;
             }
         }
@@ -1092,6 +1175,8 @@ impl<'a> Bar<'a> {
                 area: row(first + n as u16),
                 compact: false,
                 open: self.open_fact == Some(i),
+                bare: false,
+                long: None,
             });
         }
         let foot = first;
@@ -1108,12 +1193,18 @@ impl<'a> Bar<'a> {
         let end = foot.saturating_sub(kept).max((y + 4).min(foot));
         for i in 0..self.tabs.len() {
             let last = i + 1 == self.tabs.len();
-            if y + 1 >= end && !(last && y < end) {
-                plan.more = Some((self.tabs.len() - i, row(y.min(foot.saturating_sub(1)))));
+            if y + 1 >= end && !(last && self.hidden_tabs() == 0 && y < end) {
+                plan.more = Some((
+                    (self.tabs.len() - i).saturating_add(self.hidden_tabs()),
+                    row(y.min(foot.saturating_sub(1))),
+                ));
                 break;
             }
             plan.tabs.push((i, row(y)));
             y += 1;
+        }
+        if plan.more.is_none() && self.hidden_tabs() > 0 && y < end {
+            plan.more = Some((self.hidden_tabs(), row(y)));
         }
         plan
     }
@@ -1297,12 +1388,18 @@ impl<'a> Bar<'a> {
             self.paint_tab(*i, *area, top, buf, theme);
         }
         if let Some((n, area)) = plan.more {
-            buf.set_string(area.x, area.y, format!("+{n}"), theme.fg(Role::Muted));
+            let label = plan.more_label.clone().unwrap_or_else(|| format!("+{n}"));
+            buf.set_string(area.x, area.y, label, theme.fg(Role::Muted));
             self.touch(BarTarget::MoreTabs, area, buf, theme);
         }
         if let Some(area) = plan.new_tab {
             let ink = theme.fg(Role::Foreground).add_modifier(Modifier::BOLD);
             buf.set_string(area.x + 1, area.y, "+", ink);
+            if area.width > 4 {
+                let word = text::display_safe(&self.words.new_short);
+                let word = text::truncate(&word, usize::from(area.width) - 4, theme.ascii());
+                buf.set_string(area.x + 3, area.y, word, theme.fg(Role::Foreground));
+            }
             self.touch(BarTarget::NewTab, area, buf, theme);
         }
     }
@@ -1480,7 +1577,13 @@ impl<'a> Bar<'a> {
             }
         }
         if let Some((n, area)) = plan.more {
-            buf.set_string(area.x + 2, area.y, format!("+{n}"), theme.fg(Role::Muted));
+            let label = text::truncate(
+                &self.more_words(n),
+                usize::from(area.width).saturating_sub(2),
+                theme.ascii(),
+            )
+            .into_owned();
+            buf.set_string(area.x + 2, area.y, label, theme.fg(Role::Muted));
             self.touch(BarTarget::MoreTabs, area, buf, theme);
         }
         for planned in &plan.facts {
@@ -1598,27 +1701,99 @@ impl<'a> Bar<'a> {
         }
 
         let mut x = area.x;
-        if fact.has_mark() {
+        if fact.has_mark() && !planned.bare {
             let w = 2.min(area.width);
             self.paint_fact_mark(fact, false, Rect::new(x, area.y, w, 1), buf, theme);
             x = x.saturating_add(w + 1);
         }
-        if !planned.compact && x < area.right() && !fact.is_empty_value() {
+        let long = planned.long.and_then(|form| fact.longer.get(form));
+        if !planned.compact && x < area.right() && (long.is_some() || !fact.is_empty_value()) {
             let rest = Rect::new(x, area.y, area.right() - x, 1);
-            fact.short(usize::from(rest.width), theme).render(rest, buf);
+            let room = usize::from(rest.width);
+            match long {
+                Some(long) => {
+                    let role = fact.parts.first().map_or(Role::Muted, |part| part.1);
+                    let words = text::display_safe(long).into_owned();
+                    BarFact::cut(Line::from(Span::styled(words, theme.fg(role))), room, theme)
+                }
+                None => fact.short(room, theme),
+            }
+            .render(rest, buf);
         }
         self.touch(BarTarget::Fact(i), area, buf, theme);
     }
 
-    /// Hover tooltip for the currently hovered dock fact, anchored inside `frame`.
+    /// Hover tooltip for the hovered dock fact, tab or tab control, anchored
+    /// inside `frame`.
     ///
-    /// Returns `None` when no fact is hovered, when that fact is already open,
-    /// or when the fact carries neither an icon/logo nor tooltip text.
+    /// Returns `None` when none is hovered, when that fact is already open,
+    /// or when it carries neither an icon/logo nor tooltip text.
     #[must_use]
     pub fn tooltip(&self, frame: Rect, theme: &Theme) -> Option<(Rect, BarTooltip<'a>)> {
-        let BarTarget::Fact(i) = self.hovered? else {
-            return None;
+        let layout = self.layout(frame);
+        let plan = self.plan(&layout, Some(theme));
+        let (anchor, tip) = match self.hovered? {
+            BarTarget::Fact(i) => self.fact_tip(i, &plan, frame)?,
+            target => self.control_tip(target, &plan, frame)?,
         };
+        let title_w = text::width(&text::display_safe(&tip.name))
+            + if tip.shortcut.is_empty() {
+                0
+            } else {
+                2 + text::width(&text::display_safe(&tip.shortcut))
+            };
+        let body_w = text::width(&text::display_safe(&tip.summary));
+        let width = (title_w.max(body_w) + 6).clamp(18, 48) as u16;
+        let width = width.min(frame.width);
+        let height = if tip.summary.is_empty() { 3 } else { 4 }.min(frame.height);
+        if width < 6 || height < 3 {
+            return None;
+        }
+        let (x, y) = match layout.place {
+            WorkbarPlacement::Top => {
+                let x = anchor
+                    .x
+                    .min(frame.right().saturating_sub(width))
+                    .max(frame.x);
+                let y = layout
+                    .room()
+                    .y
+                    .max(layout.edge.bottom())
+                    .min(frame.bottom().saturating_sub(height));
+                (x, y)
+            }
+            WorkbarPlacement::Bottom => {
+                let x = anchor
+                    .x
+                    .min(frame.right().saturating_sub(width))
+                    .max(frame.x);
+                let y = layout.bar.y.saturating_sub(height).max(frame.y);
+                (x, y)
+            }
+            WorkbarPlacement::Left => {
+                let x = layout.edge.right().min(frame.right().saturating_sub(width));
+                let y = anchor
+                    .y
+                    .saturating_sub(1)
+                    .min(frame.bottom().saturating_sub(height))
+                    .max(frame.y);
+                (x, y)
+            }
+            WorkbarPlacement::Right => {
+                let x = layout.bar.x.saturating_sub(width).max(frame.x);
+                let y = anchor
+                    .y
+                    .saturating_sub(1)
+                    .min(frame.bottom().saturating_sub(height))
+                    .max(frame.y);
+                (x, y)
+            }
+            WorkbarPlacement::Off => return None,
+        };
+        Some((Rect::new(x, y, width, height), tip))
+    }
+
+    fn fact_tip(&self, i: usize, plan: &Plan, bounds: Rect) -> Option<(Rect, BarTooltip<'a>)> {
         if self.open_fact == Some(i) {
             return None;
         }
@@ -1626,10 +1801,7 @@ impl<'a> Bar<'a> {
         if !fact.has_mark() && fact.summary.is_empty() && fact.shortcut.is_empty() {
             return None;
         }
-        let layout = self.layout(frame);
-        let plan = self.plan(&layout, Some(theme));
         let planned = plan.facts.iter().find(|f| f.index == i)?;
-
         let summary = if !fact.summary.is_empty() {
             fact.summary.clone()
         } else {
@@ -1646,66 +1818,9 @@ impl<'a> Bar<'a> {
             name: fact.name.clone(),
             shortcut: fact.shortcut.clone(),
             summary,
-            bounds: frame,
+            bounds,
         };
-        let title_w = text::width(&text::display_safe(&tip.name))
-            + if tip.shortcut.is_empty() {
-                0
-            } else {
-                2 + text::width(&text::display_safe(&tip.shortcut))
-            };
-        let body_w = text::width(&text::display_safe(&tip.summary));
-        let width = (title_w.max(body_w) + 6).clamp(18, 40) as u16;
-        let width = width.min(frame.width);
-        let height = if tip.summary.is_empty() { 3 } else { 4 }.min(frame.height);
-        if width < 6 || height < 3 {
-            return None;
-        }
-        let (x, y) = match layout.place {
-            WorkbarPlacement::Top => {
-                let x = planned
-                    .area
-                    .x
-                    .min(frame.right().saturating_sub(width))
-                    .max(frame.x);
-                let y = layout
-                    .edge
-                    .bottom()
-                    .min(frame.bottom().saturating_sub(height));
-                (x, y)
-            }
-            WorkbarPlacement::Bottom => {
-                let x = planned
-                    .area
-                    .x
-                    .min(frame.right().saturating_sub(width))
-                    .max(frame.x);
-                let y = layout.bar.y.saturating_sub(height).max(frame.y);
-                (x, y)
-            }
-            WorkbarPlacement::Left => {
-                let x = layout.edge.right().min(frame.right().saturating_sub(width));
-                let y = planned
-                    .area
-                    .y
-                    .saturating_sub(1)
-                    .min(frame.bottom().saturating_sub(height))
-                    .max(frame.y);
-                (x, y)
-            }
-            WorkbarPlacement::Right => {
-                let x = layout.bar.x.saturating_sub(width).max(frame.x);
-                let y = planned
-                    .area
-                    .y
-                    .saturating_sub(1)
-                    .min(frame.bottom().saturating_sub(height))
-                    .max(frame.y);
-                (x, y)
-            }
-            WorkbarPlacement::Off => return None,
-        };
-        Some((Rect::new(x, y, width, height), tip))
+        Some((planned.area, tip))
     }
 
     /// A name that leads somewhere shows it when the pointer is on it.
@@ -1731,6 +1846,8 @@ struct PlannedFact {
     area: Rect,
     compact: bool,
     open: bool,
+    bare: bool,
+    long: Option<usize>,
 }
 
 /// Where everything on the bar goes.
@@ -1739,6 +1856,7 @@ struct Plan {
     tabs: Vec<(usize, Rect)>,
     facts: Vec<PlannedFact>,
     more: Option<(usize, Rect)>,
+    more_label: Option<String>,
     new_tab: Option<Rect>,
     chevron: Option<Rect>,
     keys: Option<Rect>,

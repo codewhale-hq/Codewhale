@@ -9,12 +9,13 @@ use codewhale_engine::fleet::ledger::{
 };
 use codewhale_engine::session_manager::{SessionManager, SessionMetadata};
 use codewhale_engine::tools::subagent::{SubAgentResult, SubAgentStatus};
+use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_protocol::fleet::FleetRunStatus;
 use codewhale_ratatui::{
     Caps, MeterSegment, Paint, Role, SegmentedMeter, State, StatusMark, Theme,
 };
-use codewhale_tui_kit::ui_text::{semantic_truncate, truncate_line_to_width};
+use codewhale_tui_kit::ui_text::{semantic_truncate, text_display_width, truncate_line_to_width};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     buffer::Buffer,
@@ -26,6 +27,7 @@ use ratatui::{
 
 use crate::tui::app::App;
 use crate::tui::key_shortcuts;
+use crate::tui::open_sessions::{OpenSessions, board_id};
 use crate::tui::views::{
     ActionHint, CommandPaletteAction, ListDetailLayout, ModalKind, ModalView, SurfaceFrame,
     ViewAction, ViewEvent, render_modal_footer, render_panel_scroll_rail, render_surface_frame,
@@ -130,6 +132,15 @@ pub(crate) struct BoardItem {
     pub(crate) sort_ts: i64,
 }
 
+impl BoardItem {
+    fn session_id(&self) -> Option<&str> {
+        match &self.target {
+            BoardItemTarget::Session { session_id, .. } => Some(session_id),
+            _ => None,
+        }
+    }
+}
+
 enum DisplayRow {
     GroupHeader { state: BoardState, count: usize },
     Item { item_index: usize },
@@ -149,6 +160,9 @@ pub(crate) struct AgentBoardView {
     pin_store_path: Option<PathBuf>,
     status_notice: Option<String>,
     caps: Caps,
+    open_sessions: OpenSessions,
+    dragging: bool,
+    locale: Locale,
 }
 
 impl AgentBoardView {
@@ -156,6 +170,7 @@ impl AgentBoardView {
         let mut items = Vec::new();
         let active_session_id = app.current_session_id.as_deref();
         let active_loading = app.is_loading;
+        let active_waits = crate::tui::agent_view::current_session_waits(app);
 
         if let Ok(manager) = SessionManager::default_location()
             && let Ok((sessions, recovery_ids, _)) =
@@ -168,7 +183,12 @@ impl AgentBoardView {
                 let is_recovery = recovery_ids.contains(&metadata.id);
                 let is_active_loading =
                     active_loading && active_session_id == Some(metadata.id.as_str());
-                items.push(item_from_session(metadata, is_recovery, is_active_loading));
+                let waits = active_waits && active_session_id == Some(metadata.id.as_str());
+                let mut item = item_from_session(metadata, is_recovery, is_active_loading);
+                if waits {
+                    item.state = BoardState::NeedsYou;
+                }
+                items.push(item);
             }
         }
 
@@ -196,6 +216,9 @@ impl AgentBoardView {
             caps.ascii = true;
         }
 
+        let mut open_sessions = OpenSessions::load();
+        open_sessions.set_current(active_session_id);
+
         let mut view = Self {
             items,
             selected: 0,
@@ -210,6 +233,9 @@ impl AgentBoardView {
             pin_store_path,
             status_notice: None,
             caps,
+            open_sessions,
+            dragging: false,
+            locale: app.ui_locale,
         };
         view.sort_items();
         view
@@ -238,6 +264,9 @@ impl AgentBoardView {
             pin_store_path,
             status_notice: None,
             caps,
+            open_sessions: OpenSessions::default(),
+            dragging: false,
+            locale: Locale::En,
         };
         view.sort_items();
         view
@@ -245,10 +274,16 @@ impl AgentBoardView {
 
     fn sort_items(&mut self) {
         let pinned = &self.pinned;
+        let open = |item: &BoardItem| {
+            item.session_id()
+                .and_then(|id| self.open_sessions.rank(id))
+                .unwrap_or(usize::MAX)
+        };
         self.items.sort_by(|a, b| {
             a.state
                 .cmp(&b.state)
                 .then_with(|| pinned.contains(&b.id).cmp(&pinned.contains(&a.id)))
+                .then_with(|| open(a).cmp(&open(b)))
                 .then_with(|| b.sort_ts.cmp(&a.sort_ts))
                 .then_with(|| a.title.cmp(&b.title))
         });
@@ -329,26 +364,134 @@ impl AgentBoardView {
             false
         } else {
             self.pinned.insert(selected_id.clone());
+            if let Some(session_id) = selected_id.strip_prefix("session:") {
+                self.open_sessions.open(session_id);
+            }
             true
         };
         if let Some(path) = self.pin_store_path.as_deref() {
             save_pins(path, &self.pinned);
         }
-        self.sort_items();
-        let indices = self.filtered_indices();
-        if let Some(pos) = indices
-            .iter()
-            .position(|&idx| self.items[idx].id == selected_id)
-        {
-            self.selected = pos;
-        } else {
-            self.clamp_selection();
-        }
+        self.sort_keeping(&selected_id);
         self.status_notice = Some(if pinned_now {
             "Pinned entry to top of its state group.".to_string()
         } else {
             "Unpinned entry.".to_string()
         });
+    }
+
+    fn sort_keeping(&mut self, id: &str) {
+        self.sort_items();
+        if let Some(position) = self
+            .filtered_indices()
+            .iter()
+            .position(|&index| self.items[index].id == id)
+        {
+            self.selected = position;
+        } else {
+            self.clamp_selection();
+        }
+    }
+
+    fn selected_session_id(&self) -> Option<String> {
+        self.selected_item()
+            .and_then(BoardItem::session_id)
+            .map(str::to_string)
+    }
+
+    fn notice(&mut self, id: MessageId) {
+        self.status_notice = Some(tr(self.locale, id).into_owned());
+    }
+
+    fn toggle_open(&mut self) {
+        let Some(id) = self.selected_session_id() else {
+            self.notice(MessageId::SessionsMoveOpenOnly);
+            return;
+        };
+        if self.open_sessions.is_open(&id) {
+            self.open_sessions.close(&id);
+            self.status_notice =
+                Some(tr(self.locale, MessageId::SessionsClosedNotice).replace("{key}", "u"));
+        } else {
+            self.open_sessions.open(&id);
+            self.notice(MessageId::SessionsKeptOpen);
+        }
+        self.sort_keeping(&board_id(&id));
+    }
+
+    fn reopen_last(&mut self) {
+        let known: HashSet<&str> = self
+            .items
+            .iter()
+            .filter_map(BoardItem::session_id)
+            .collect();
+        let Some(id) = self.open_sessions.reopen_last(|id| known.contains(id)) else {
+            self.notice(MessageId::SessionsNothingToReopen);
+            return;
+        };
+        self.filter_query.clear();
+        self.sort_keeping(&board_id(&id));
+        self.notice(MessageId::SessionsKeptOpen);
+    }
+
+    fn move_open(&mut self, down: bool) -> bool {
+        let indices = self.filtered_indices();
+        let neighbor = if down {
+            self.selected.checked_add(1)
+        } else {
+            self.selected.checked_sub(1)
+        };
+        let Some(id) = self
+            .selected_session_id()
+            .filter(|id| self.open_sessions.is_open(id))
+        else {
+            self.notice(MessageId::SessionsMoveOpenOnly);
+            return false;
+        };
+        let Some((item, other)) = self.selected_item().zip(
+            neighbor
+                .and_then(|at| indices.get(at))
+                .map(|&at| &self.items[at]),
+        ) else {
+            return false;
+        };
+        let Some(other_id) = other
+            .session_id()
+            .filter(|id| self.open_sessions.is_open(id))
+            .filter(|_| {
+                item.state == other.state
+                    && self.pinned.contains(&item.id) == self.pinned.contains(&other.id)
+            })
+            .map(str::to_string)
+        else {
+            return false;
+        };
+        let moved = self.open_sessions.swap(&id, &other_id);
+        self.sort_keeping(&board_id(&id));
+        moved
+    }
+
+    fn session_cue(&self, item: &BoardItem) -> String {
+        let Some(id) = item.session_id() else {
+            return String::new();
+        };
+        let word = if self.open_sessions.is_unread(id, item.sort_ts) {
+            MessageId::AgentViewGroupUnread
+        } else if self.open_sessions.is_open(id) {
+            MessageId::SessionsOpenCompact
+        } else {
+            return String::new();
+        };
+        format!("{}: ", tr(self.locale, word))
+    }
+
+    fn item_at(&self, mouse: &MouseEvent) -> Option<usize> {
+        let list = self.list_area.get();
+        if !list.contains((mouse.column, mouse.row).into()) {
+            return None;
+        }
+        let row = usize::from(mouse.row.saturating_sub(list.y));
+        self.row_item_indices.borrow().get(row).copied().flatten()
     }
 
     fn launch_new_agent_action(&self) -> ViewAction {
@@ -621,10 +764,16 @@ impl AgentBoardView {
                     } else {
                         String::new()
                     };
-                    let max_title = usize::from(content_rect.width)
-                        .saturating_sub(prefix.len() + pin_mark.len() + 3 + meta.len().min(20));
+                    let cue = self.session_cue(item);
+                    let max_title = usize::from(content_rect.width).saturating_sub(
+                        prefix.len()
+                            + pin_mark.len()
+                            + text_display_width(&cue)
+                            + 3
+                            + meta.len().min(20),
+                    );
                     let title = semantic_truncate(&item.title, max_title.max(8));
-                    let line_text = format!("{prefix}{pin_mark}{glyph} {title}{meta}");
+                    let line_text = format!("{prefix}{pin_mark}{glyph} {cue}{title}{meta}");
                     let fitted =
                         truncate_line_to_width(&line_text, usize::from(content_rect.width));
                     let style = if is_selected {
@@ -870,8 +1019,33 @@ impl ModalView for AgentBoardView {
             }
         }
 
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => ViewAction::Close,
+            KeyCode::Up if shift => {
+                self.move_open(false);
+                ViewAction::Redraw
+            }
+            KeyCode::Down if shift => {
+                self.move_open(true);
+                ViewAction::Redraw
+            }
+            KeyCode::Char('[') => {
+                self.move_open(false);
+                ViewAction::Redraw
+            }
+            KeyCode::Char(']') => {
+                self.move_open(true);
+                ViewAction::Redraw
+            }
+            KeyCode::Char('o') => {
+                self.toggle_open();
+                ViewAction::Redraw
+            }
+            KeyCode::Char('u') => {
+                self.reopen_last();
+                ViewAction::Redraw
+            }
             KeyCode::Down | KeyCode::Char('j') => {
                 self.move_selection(1);
                 ViewAction::Redraw
@@ -935,22 +1109,35 @@ impl ModalView for AgentBoardView {
                 self.move_selection(1);
                 ViewAction::Redraw
             }
-            MouseEventKind::Down(MouseButton::Left) => {
-                let list = self.list_area.get();
-                if mouse.column >= list.x
-                    && mouse.column < list.right()
-                    && mouse.row >= list.y
-                    && mouse.row < list.bottom()
-                {
-                    let row_idx = usize::from(mouse.row.saturating_sub(list.y));
-                    if let Some(Some(item_index)) =
-                        self.row_item_indices.borrow().get(row_idx).copied()
-                    {
-                        self.selected = item_index;
-                        self.detail_scroll = 0;
-                        return ViewAction::Redraw;
+            MouseEventKind::Down(button) => {
+                let Some(index) = self.item_at(&mouse) else {
+                    self.dragging = false;
+                    return ViewAction::None;
+                };
+                let was_selected = self.selected == index;
+                self.selected = index;
+                if !was_selected {
+                    self.detail_scroll = 0;
+                }
+                match button {
+                    MouseButton::Left => self.dragging = true,
+                    MouseButton::Middle => self.toggle_open(),
+                    MouseButton::Right => self.toggle_pin(),
+                }
+                ViewAction::Redraw
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
+                if let Some(target) = self.item_at(&mouse) {
+                    for _ in 0..target.abs_diff(self.selected) {
+                        if !self.move_open(target > self.selected) {
+                            break;
+                        }
                     }
                 }
+                ViewAction::Redraw
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.dragging = false;
                 ViewAction::None
             }
             _ => ViewAction::None,
@@ -978,6 +1165,7 @@ impl ModalView for AgentBoardView {
             frame = frame.bottom_right(notice, Style::default().fg(palette::WHALE_ACTION));
         }
         let (inner, _) = render_surface_frame(area, buf, frame);
+        let body_fits_session_hints = inner.height >= 12;
         let hints: Vec<ActionHint> = if self.filter_active {
             vec![
                 ActionHint::new("↑/↓", "select"),
@@ -986,7 +1174,7 @@ impl ModalView for AgentBoardView {
                 ActionHint::new("Esc", "clear filter"),
             ]
         } else {
-            vec![
+            let mut hints = vec![
                 ActionHint::new("↑/↓ j/k", "select"),
                 ActionHint::new("Enter", "open"),
                 ActionHint::new("n", "new agent"),
@@ -994,8 +1182,27 @@ impl ModalView for AgentBoardView {
                 ActionHint::new("p", "pin"),
                 ActionHint::new("/", "filter"),
                 ActionHint::new("c", "copy catch-up"),
-                ActionHint::new("Esc", "close"),
-            ]
+            ];
+            if let Some(id) = self.selected_session_id()
+                && self.open_sessions.is_active()
+            {
+                let open = self.open_sessions.is_open(&id);
+                let hint = |key: &'static str, id| ActionHint::new(key, tr(self.locale, id));
+                hints.push(hint(
+                    "o",
+                    if open {
+                        MessageId::SessionsActionClose
+                    } else {
+                        MessageId::SessionsActionKeepOpen
+                    },
+                ));
+                if open && body_fits_session_hints {
+                    hints.push(hint("Shift+↑/↓", MessageId::SessionsActionMove));
+                    hints.push(hint("u", MessageId::SessionsActionReopen));
+                }
+            }
+            hints.push(ActionHint::new("Esc", "close board"));
+            hints
         };
         let body = render_modal_footer(inner, buf, &hints);
         let layout = ListDetailLayout::split(body, 36);
@@ -1077,7 +1284,7 @@ pub(crate) fn item_from_session(
         ));
     }
     BoardItem {
-        id: format!("session:{}", metadata.id),
+        id: board_id(&metadata.id),
         state,
         title,
         subtitle,
@@ -1763,5 +1970,72 @@ mod tests {
         assert!(rendered.contains("clear filter"), "{rendered}");
         assert!(rendered.contains("done"), "{rendered}");
         assert!(!rendered.contains("new agent"), "{rendered}");
+    }
+
+    fn idle_session(id: &str, sort_ts: i64) -> BoardItem {
+        let mut item = sample_items().remove(0);
+        item.id = board_id(id);
+        item.title = format!("Work {id}");
+        item.sort_ts = sort_ts;
+        item.target = BoardItemTarget::Session {
+            session_id: id.to_string(),
+            workspace: PathBuf::from("/tmp/repo"),
+        };
+        item
+    }
+
+    fn board_order(view: &AgentBoardView) -> Vec<&str> {
+        view.items
+            .iter()
+            .filter_map(BoardItem::session_id)
+            .collect()
+    }
+
+    #[test]
+    fn open_sessions_lead_their_group_and_close_reopen_move_by_key_and_mouse() {
+        let home = tempdir().expect("home");
+        let items = vec![
+            idle_session("a", 1),
+            idle_session("b", 2),
+            idle_session("c", 3),
+        ];
+        let mut view =
+            AgentBoardView::from_items_for_test(items, Some(home.path().join("pins.json")), true);
+        view.open_sessions = OpenSessions::at(
+            Some(home.path().join("open.json")),
+            crate::tui::agent_view::model::AgentViewMarks::default(),
+        );
+        view.open_sessions.open("a");
+        view.open_sessions.open("b");
+        view.sort_items();
+        assert_eq!(board_order(&view), ["a", "b", "c"]);
+
+        view.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+        assert_eq!(board_order(&view), ["b", "a", "c"]);
+        assert_eq!(view.selected_session_id().as_deref(), Some("a"));
+
+        let action = view.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+        assert!(matches!(action, ViewAction::Redraw));
+        assert_eq!(board_order(&view), ["b", "c", "a"]);
+        assert_eq!(view.selected_session_id().as_deref(), Some("a"));
+        view.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
+        assert_eq!(board_order(&view), ["b", "a", "c"]);
+
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        assert!(buffer_text(&buf).contains("Open: Work b"));
+        let list = view.list_area.get();
+        let mouse = |kind, row| MouseEvent {
+            kind,
+            column: list.x,
+            row: list.y + row,
+            modifiers: KeyModifiers::NONE,
+        };
+        view.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 1));
+        view.handle_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 2));
+        assert_eq!(board_order(&view), ["a", "b", "c"]);
+        view.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Middle), 1));
+        assert_eq!(board_order(&view), ["b", "c", "a"]);
     }
 }

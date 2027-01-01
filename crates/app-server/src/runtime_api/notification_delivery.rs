@@ -165,6 +165,7 @@ fn prepare_record(
         Duration::from_millis(turn.duration_ms.unwrap_or(0)),
         focused,
         unfocused_for,
+        now.with_timezone(&chrono::Local).time(),
     )
 }
 
@@ -174,6 +175,7 @@ fn prepare_payload(
     elapsed: Duration,
     focused: bool,
     unfocused_for: Duration,
+    local_time: chrono::NaiveTime,
 ) -> PreparedNotification {
     let notification_config = config.notifications_config();
     let Some((method, threshold, _)) = codewhale_notify::settings_projection(&notification_config)
@@ -202,7 +204,11 @@ fn prepare_payload(
         payload,
         threshold,
         elapsed,
-        NotificationGate::from_config(&notification_config),
+        NotificationGate::from_config(&notification_config).with_quiet_hours(
+            notification_config
+                .quiet_hours
+                .is_some_and(|hours| hours.contains(local_time)),
+        ),
         attention,
         &mut std::io::sink(),
         &mut |kind, bell| {
@@ -233,5 +239,29 @@ fn prepare_payload(
         headline: Some(payload.headline().to_string()),
         body: Some(payload.body()),
         sound,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_preparation_respects_quiet_hours() {
+        let config: Config = toml::from_str(
+            "[notifications]\ncondition = \"always\"\nsound = \"off\"\nquiet_hours = \"22:00-07:00\"\n",
+        )
+        .unwrap();
+        for (hour, expected) in [(22, "suppressed"), (6, "suppressed"), (7, "prepared")] {
+            let prepared = prepare_payload(
+                &config,
+                &NotificationPayload::input_needed("Answer needed"),
+                Duration::ZERO,
+                false,
+                Duration::from_secs(10),
+                chrono::NaiveTime::from_hms_opt(hour, 0, 0).unwrap(),
+            );
+            assert_eq!(prepared.status, expected, "{hour}:00");
+        }
     }
 }

@@ -1324,6 +1324,7 @@ pub struct ChildJob {
     initial_submission_assigned: std::sync::atomic::AtomicBool,
     response_received: std::sync::atomic::AtomicBool,
     selected_model: std::sync::Mutex<String>,
+    pub(super) accepted_steers: std::sync::Mutex<Vec<String>>,
     stop_reason: std::sync::Mutex<Option<(String, AgentLimitKind)>>,
     activation_provider_stop: std::sync::Mutex<Option<String>>,
     activation_admission_index: std::sync::Mutex<Option<usize>>,
@@ -1406,6 +1407,7 @@ impl ChildJob {
             initial_submission_assigned: std::sync::atomic::AtomicBool::new(false),
             response_received: std::sync::atomic::AtomicBool::new(false),
             selected_model: std::sync::Mutex::new(selected_model),
+            accepted_steers: Default::default(),
             stop_reason: std::sync::Mutex::new(None),
             activation_provider_stop: std::sync::Mutex::new(None),
             activation_admission_index: std::sync::Mutex::new(None),
@@ -1584,12 +1586,7 @@ impl ChildJob {
             true,
         );
         let metadata = checkpoint.without_messages(checkpoint.message_count);
-        self.authority
-            .runtime
-            .manager
-            .write()
-            .await
-            .update_checkpoint(&self.authority.owner_agent_id, checkpoint);
+        self.project_checkpoint(checkpoint).await?;
         self.publish_running_transcript(RunningTranscript {
             messages: messages.snapshot(),
             steps,
@@ -2666,6 +2663,7 @@ pub async fn drive_child_actor(
 ) -> Result<SubAgentResult> {
     let runtime = job.authority.runtime.clone();
     let agent_id = job.authority.owner_agent_id.clone();
+    let mut attach_heartbeat = true;
     let mut actor = tokio::spawn(Box::pin(core.run_child()));
     let mut guard = ChildActorGuard {
         handle: handle.clone(),
@@ -2726,6 +2724,14 @@ pub async fn drive_child_actor(
                 let _ = (&mut actor).await;
                 guard.joined = true;
                 break Err(anyhow!(UnsettledChildCancellation("child cancellation settlement deadline elapsed".into())));
+            },
+            mut manager = runtime.manager.write(), if attach_heartbeat => {
+                attach_heartbeat = false;
+                if let Some(agent) = manager.agents.get_mut(&agent_id)
+                    && agent.started_at == job.started_at
+                {
+                    agent.retry_heartbeat = Arc::downgrade(handle.turn_heartbeat());
+                }
             },
             input = input_rx.recv(), if input_open && pending_input.is_none() => match input {
                 Some(input) => pending_input = Some(InputSettlement(input)),
@@ -2919,11 +2925,17 @@ pub async fn drive_child_actor(
     while let Ok(input) = input_rx.try_recv() {
         input.mark_taken();
     }
-    let pending = runtime
-        .manager
-        .read()
-        .await
-        .pending_requests_for_agent(&agent_id);
+    let pending = {
+        let mut manager = runtime.manager.write().await;
+        if manager
+            .agents
+            .get(&agent_id)
+            .is_some_and(|agent| agent.started_at == job.started_at)
+        {
+            manager.touch(&agent_id);
+        }
+        manager.pending_requests_for_agent(&agent_id)
+    };
     for pending in pending {
         runtime
             .manager

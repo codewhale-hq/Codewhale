@@ -130,7 +130,9 @@ fn decode_sse_byte_chunks(chunks: &[&[u8]]) -> Result<Vec<StreamEvent>, SseLineE
                 &mut self.reasoning_detail_buffers,
                 &mut self.inline_reasoning_tags,
                 ReasoningStreamStyle::SeparateField,
-            ) {
+            )
+            .expect("valid SSE data frame")
+            {
                 SseDataFrame::Done => SseDataFrame::Done,
                 SseDataFrame::Events(frame_events) => {
                     self.events.extend(frame_events);
@@ -847,7 +849,7 @@ fn decoder_treats_done_frame_as_terminal() {
     );
 
     assert!(
-        matches!(outcome, SseDataFrame::Done),
+        matches!(outcome, Ok(SseDataFrame::Done)),
         "`data: [DONE]` must terminate the stream instead of waiting for the HTTP connection to close"
     );
     assert_eq!(content_index, 0);

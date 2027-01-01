@@ -36,7 +36,10 @@ async fn provider_and_f3_ask_how_to_connect_until_a_route_is_chosen() {
     for expected in [
         QUESTION,
         "Sign in to Codewhale",
-        "Use an account or API key you already have",
+        "Sign in to ChatGPT / Codex",
+        "Sign in to xAI / Grok",
+        "Show more providers",
+        "Other agents",
         "Use a model on this computer",
     ] {
         assert!(text.contains(expected), "{expected}: {text}");
@@ -153,8 +156,8 @@ async fn every_way_out_of_setup_paints_home_again_and_keeps_the_draft() {
     for (exit, rows_down, last) in [
         ("Esc on the question", None, plain(KeyCode::Esc)),
         ("Ctrl+O on the question", None, offline),
-        ("Esc on the provider list", Some(1), plain(KeyCode::Esc)),
-        ("Esc on the local list", Some(2), plain(KeyCode::Esc)),
+        ("Esc on the provider list", Some(2), plain(KeyCode::Esc)),
+        ("Esc on the local list", Some(4), plain(KeyCode::Esc)),
     ] {
         let mut app = dissolved_home(app_with_nothing_chosen());
         open_connection_question(&mut app);
@@ -200,6 +203,55 @@ async fn every_way_out_of_setup_paints_home_again_and_keeps_the_draft() {
     )
     .await;
     assert_home_with_draft(&app, "Esc on the list of a route in use");
+}
+
+#[tokio::test]
+async fn first_connection_shortcuts_never_apply_a_route_on_open() {
+    let _home = SettingsHomeGuard::new();
+    let mut engine = mock_engine_handle();
+    let mut config = Config::default();
+    for (index, title) in [
+        (0, "ChatGPT"),
+        (1, "xAI"),
+        (2, "Choose your model provider"),
+        (3, "Other agents"),
+    ] {
+        let mut app = dissolved_home(app_with_nothing_chosen());
+        let before = (app.api_provider, app.model.clone());
+        open_connection_question(&mut app);
+        for _ in 0..index {
+            press(
+                &mut app,
+                &mut config,
+                &mut engine.handle,
+                plain(KeyCode::Down),
+            )
+            .await;
+        }
+        press(
+            &mut app,
+            &mut config,
+            &mut engine.handle,
+            plain(KeyCode::Enter),
+        )
+        .await;
+        let text = screen(&app);
+        assert!(text.contains(title), "{text}");
+        assert_eq!((app.api_provider, app.model.clone()), before);
+        assert_eq!(app.input, "explain this folder");
+        assert!(app.needs_first_connection());
+        if index == 3 {
+            assert!(app.view_stack.top_model_picker().unwrap().agents_only());
+            press(
+                &mut app,
+                &mut config,
+                &mut engine.handle,
+                plain(KeyCode::Esc),
+            )
+            .await;
+            assert_home_with_draft(&app, "Other agents");
+        }
+    }
 }
 
 #[tokio::test]

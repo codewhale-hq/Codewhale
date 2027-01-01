@@ -6,6 +6,7 @@
 //! light field. The underwater theme also supports ambient life.
 
 mod launch;
+mod visitors;
 
 use std::time::Duration;
 
@@ -136,32 +137,39 @@ pub(crate) fn finish(
         && app.agent_focus.is_none()
         && app.onboarding == crate::tui::app::OnboardingState::None;
     in_true_inks(app, buf, |buf| {
+        // A space inside a line is part of its text. In a short window
+        // a post or plank can otherwise split a Home action in two.
+        let mut spaces = Vec::new();
+        let width = usize::from(buf.area.width).max(1);
+        for (y, row) in buf.content.chunks(width).enumerate() {
+            let has_ink = |c: &ratatui::buffer::Cell| {
+                let symbol = c.symbol();
+                symbol != " " && !symbol.trim().is_empty()
+            };
+            if let Some(first) = row.iter().position(has_ink)
+                && let Some(last) = row.iter().rposition(has_ink)
+            {
+                spaces.extend(
+                    (first..last)
+                        .filter(|&x| row[x].symbol() == " ")
+                        .map(|x| y * width + x),
+                );
+            }
+        }
+        let visitors = conversation
+            .then(|| visitors::Scene::place(app, look, buf))
+            .flatten();
         if let Some(view) = app.shore.view.filter(|_| conversation) {
-            // A space inside a line is part of its text. In a short window
-            // a post or plank can otherwise split a Home action in two.
-            let mut spaces = Vec::new();
-            let width = usize::from(buf.area.width).max(1);
-            for (y, row) in buf.content.chunks(width).enumerate() {
-                let has_ink = |c: &ratatui::buffer::Cell| {
-                    let symbol = c.symbol();
-                    symbol != " " && !symbol.trim().is_empty()
-                };
-                if let Some(first) = row.iter().position(has_ink)
-                    && let Some(last) = row.iter().rposition(has_ink)
-                {
-                    spaces.extend(
-                        (first..last)
-                            .filter(|&x| row[x].symbol() == " ")
-                            .map(|x| y * width + x),
-                    );
-                }
-            }
-            codewhale_ratatui::Pier::new(look, &app.shore.water, view).finish(light, buf);
-            for index in spaces {
-                buf.content[index].set_symbol(" ");
-            }
+            codewhale_ratatui::Pier::new(look, &app.shore.water, view.open_water())
+                .finish(light, buf);
         } else {
             look.finish(&light, buf);
+        }
+        for index in spaces {
+            buf.content[index].set_symbol(" ");
+        }
+        if let Some(scene) = visitors {
+            scene.draw(look, buf);
         }
     });
 }

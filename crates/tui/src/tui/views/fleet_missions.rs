@@ -62,6 +62,7 @@ impl FleetBoardTab {
 }
 
 struct Mission {
+    comparison: bool,
     id: String,
     name: String,
     status: FleetRunStatus,
@@ -140,6 +141,7 @@ fn missions(
         .map(|run| {
             let (summary, tasks) = crate::fleet_results::task_rows(&state, run, locale);
             Mission {
+                comparison: crate::fleet_results::comparison(run),
                 id: run.id.0.clone(),
                 name: label(&run.name),
                 status: status(run),
@@ -1267,7 +1269,17 @@ impl ModalView for FleetMissionsView {
                 ));
             }
             hints_missions.extend([
-                ActionHint::new("Enter", tr(self.locale, MessageId::CtxInspActionSelect)),
+                ActionHint::new(
+                    "Enter",
+                    tr(
+                        self.locale,
+                        if mission.comparison && self.task.is_none() {
+                            MessageId::AskSeveralCompare
+                        } else {
+                            MessageId::CtxInspActionSelect
+                        },
+                    ),
+                ),
                 ActionHint::new("d", tr(self.locale, MessageId::FleetResultChanges)),
                 ActionHint::new("v", tr(self.locale, MessageId::FleetResultChecks)),
                 ActionHint::new("b", "Board"),
@@ -1573,6 +1585,7 @@ mod tests {
         );
         view.pending = None;
         view.missions = vec![Mission {
+            comparison: false,
             id: "fleet-1234abcd".into(),
             name: "Settings".into(),
             status: FleetRunStatus::Completed,

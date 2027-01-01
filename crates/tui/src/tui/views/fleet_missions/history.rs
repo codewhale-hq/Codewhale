@@ -378,6 +378,7 @@ mod tests {
         view.pending = None;
         view.missions = (1..=2)
             .map(|i| Mission {
+                comparison: false,
                 id: format!("mission-{i}"),
                 name: format!("Mission {i}"),
                 status: FleetRunStatus::Completed,

@@ -70,6 +70,7 @@ fn recovery_badge_and_ctrl_r_toggle_respect_search_and_rename_modes() {
         None,
         None,
         &view.recovery_sessions,
+        &HashMap::new(),
         Locale::En,
     );
     let recovery_row = lines

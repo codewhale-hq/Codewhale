@@ -40,11 +40,18 @@ The picker shows the saved choice and the model it resolves to on this computer.
 Use the arrows and Enter to save a preference. Enter in the regular list still
 changes just the current conversation. Resuming a session keeps its model.
 
-- **Recommended** follows the provider default. For ChatGPT this follows the
-  connected account’s roster. This is the initial choice for new connections.
-- **Latest in family** follows new versions within the highlighted family.
-  If the family is unavailable, choose another family or model.
-- **Specific model** keeps that model until you change it.
+- **Recommended — model** follows the provider default. For ChatGPT this follows
+  the connected account’s roster. Other providers stay on their default until
+  their own listing drops it, then use the newest listed model of that family.
+  If that family has no listed model, Codewhale asks you to choose another one.
+  This is the initial choice for new connections.
+- **Follow family updates** moves to newer versions within the highlighted
+  family. If the family is unavailable, choose another family or model.
+- **Use this exact model** keeps that model until you change it.
+
+A check mark shows the saved choice. The line under the list names the provider
+that serves the model, the maker and whether the provider currently lists it.
+When you switch provider and remember it, a saved recommendation stays automatic.
 
 You can also inspect or change the startup provider and its preference from
 the command line. These commands use the local catalog without sending a prompt.
@@ -78,6 +85,10 @@ A Codewhale account is optional. With [settings sync](ACCOUNT.md#settings-sync)
 enabled, each device resolves shared preferences against its own catalog.
 
 ### Connecting from the terminal model picker
+
+On first connection, choose **ChatGPT / Codex** or **xAI / Grok** to see
+sign-in options. **Show more providers** opens the searchable catalog.
+Choose **Other agents** for an installed command-line agent.
 
 In `/provider`, type a provider name and press Enter to browse its models.
 Ctrl+U switches directly to a connected provider. When adding a key, type
@@ -556,6 +567,13 @@ provider-specific model env var, top-level `default_text_model`, or
 provider-specific base URL env var, or `[providers.<table>].base_url`. Set auth
 with `codewhale auth set --provider <id>`, `[providers.<table>].api_key`, or
 the listed provider env vars.
+
+An HTTP connection closing by itself does not complete a streamed answer.
+Once an answer starts, invalid JSON in a data event interrupts the stream
+even if a completion event follows. Anthropic Messages, Gemini Generate
+Content and Responses profiles with `skip_with_diagnostic` can skip malformed
+data before the first content block. Strict ChatGPT Responses requires valid
+events from the start.
 
 | Provider ID | TOML table | Wire protocol | Auth env vars |
 | --- | --- | --- | --- |

@@ -72,8 +72,10 @@ pub(super) fn submit(app: &App, area: Rect) -> Option<Rect> {
 
 pub(crate) fn permission_room(app: &App, area: Rect) -> Option<Rect> {
     let foot = chrome::foot(app, area)?;
-    let right = active_composer_submit_rect(app, area)
-        .map_or(foot.right(), |rect| rect.x.saturating_sub(1).max(foot.x));
+    let right = active_composer_submit_rect(app, area).map_or(foot.right(), |rect| {
+        let gap = u16::from(rect.width > SEND_KEY);
+        rect.x.saturating_sub(gap).max(foot.x)
+    });
     let room = right - foot.x;
     (room >= 8 || room == foot.width).then(|| Rect::new(foot.x, foot.y, room, 1))
 }
@@ -109,9 +111,28 @@ impl ComposerWidget<'_> {
         !self.slash_menu_entries.is_empty() && !self.app.is_history_search_active()
     }
 
+    fn paint_ghost(&self, plan: &NativeComposerPlan, buf: &mut Buffer) {
+        if self.app.input.is_empty() || self.active_menu_row_count() > 0 {
+            return;
+        }
+        let (Some(ghost), Some(caret)) = (self.app.ghost(), plan.cursor) else {
+            return;
+        };
+        let room = plan.geometry.text.right().saturating_sub(caret.x);
+        let ghost = codewhale_tui_kit::ui_text::semantic_truncate(ghost, room.into());
+        let style = Style::default().fg(self.app.ui_theme.text_soft);
+        buf.set_stringn(caret.x, caret.y, &ghost, room.into(), style);
+    }
+
     fn message_keys(&self) -> KeyHints {
         if self.picks_a_command() {
             return KeyHints::new(command_keys(self.app).into_iter().skip(1).collect());
+        }
+        if self.owns_focus() && self.active_menu_row_count() == 0 && self.app.teaches_ghost() {
+            return KeyHints::new(vec![KeyHint::new(
+                "Tab",
+                self.app.tr(MessageId::ComposerHintAcceptSuggestion),
+            )]);
         }
         let mut items = Vec::new();
         let new_here = !self
@@ -160,6 +181,7 @@ impl ComposerWidget<'_> {
         let frame = self.frame(false);
         let mut plan = frame.editor_plan(area, water.text);
         plan.paint_editor(buf);
+        self.paint_ghost(&plan, buf);
         if self.active_menu_row_count() > 0 {
             let picked = menu_style::selected_row_bg_style().bg;
             for row in water.pool.rows() {
@@ -177,7 +199,7 @@ impl ComposerWidget<'_> {
         let muted = theme.fg(codewhale_ratatui::Role::Muted);
         let mode = chrome::permission_words(app);
         let after = permission_room(app, area).map_or(foot.x, |room| {
-            let words = codewhale_tui_kit::ui_text::semantic_truncate(&mode, room.width.into());
+            let words = chrome::fit_permission_words(&mode, room.width.into());
             buf.set_string(room.x, room.y, &words, muted);
             room.x + words.width() as u16
         });
