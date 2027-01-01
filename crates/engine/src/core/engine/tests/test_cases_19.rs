@@ -899,11 +899,8 @@ async fn task_shell_wait_suppresses_duplicate_background_shell_completion_event(
 /// Providers cache on the longest common prefix of the request, so anything
 /// that rewrites an *already-sent* message — or the system prompt — between
 /// turns invalidates every cached token after it and silently raises cost.
-/// The turn-meta diet removed the per-turn telemetry (session totals, pressure
-/// counts, goal rates) that used to make `<turn_meta>` drift every turn; it
-/// now varies only on genuinely new signal (date boundary, working-set
-/// changes, threshold crossings). Freezing a message once it enters the
-/// session keeps every earlier message byte-identical regardless.
+/// Session spend changes between turns. Freezing each message when it enters
+/// the session keeps every earlier message byte-identical.
 ///
 /// The test pins both halves of that contract:
 ///   1. `<turn_meta>` is the *last* content block of a user message, so the
@@ -938,6 +935,8 @@ async fn cacheable_prefix_is_byte_stable_across_unchanged_turns() {
         meta.starts_with("<turn_meta>"),
         "turn_meta must be the trailing block so leading bytes stay stable: {meta}"
     );
+    assert!(!meta.contains("Estimated conversation input:"));
+    assert!(!meta.contains("Input budget:"));
     let ContentBlock::Text { text: lead, .. } = &first.content[0] else {
         panic!("expected leading text block");
     };
@@ -965,7 +964,8 @@ async fn cacheable_prefix_is_byte_stable_across_unchanged_turns() {
         panic!("expected metadata");
     };
     assert!(text.contains("150 reported tokens, estimated cost unknown"));
-    assert!(text.contains("Input budget:"));
+    assert!(!text.contains("Estimated conversation input:"));
+    assert!(!text.contains("Input budget:"));
     engine.session.add_message(second);
 
     let after = serialize(&engine.session.messages.iter().cloned().collect::<Vec<_>>());
