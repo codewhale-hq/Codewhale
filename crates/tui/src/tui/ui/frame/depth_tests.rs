@@ -424,7 +424,8 @@ fn prompt_has_room_for_a_caret_and_light_without_moving_the_footer() {
     app.fancy_animations = true;
     app.composer_border = true;
     app.composer_density = crate::tui::app::ComposerDensity::Comfortable;
-    for (width, height) in [(80, 24), (116, 48)] {
+    for (width, height, launch) in [(80, 24, true), (80, 24, false), (116, 48, false)] {
+        app.launch.visible = launch;
         app.input.clear();
         app.cursor_position = 0;
         let before = draw(&mut app, width, height);
