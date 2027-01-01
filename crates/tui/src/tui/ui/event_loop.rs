@@ -7916,16 +7916,14 @@ pub(crate) async fn run_event_loop(
                 KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     app.clear_input_with_receipt();
                 }
-                // Deleting the last word is newer than a previously cleared
-                // draft. Explicit clears reset the edit history themselves.
-                KeyCode::Char('z')
-                    if key.modifiers == KeyModifiers::CONTROL && app.undo_composer_edit() => {}
                 KeyCode::Char('z')
                     if key.modifiers.contains(KeyModifiers::CONTROL)
                         && app.restore_last_cleared_input_if_empty() =>
                 {
                     app.show_draft_hint("Restored cleared draft");
                 }
+                KeyCode::Char('z')
+                    if key.modifiers == KeyModifiers::CONTROL && app.undo_composer_edit() => {}
                 KeyCode::Char('w') | KeyCode::Char('W')
                     if key.modifiers.contains(KeyModifiers::CONTROL) =>
                 {
