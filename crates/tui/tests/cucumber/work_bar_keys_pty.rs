@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::qa_harness::{
+    Frame,
     harness::{Harness, make_sealed_workspace},
     keys,
 };
@@ -12,9 +13,22 @@ const WAIT: Duration = Duration::from_secs(5);
 const EMPTY_TASKS: &str = "Nothing planned yet";
 const EMPTY_FLEET: &str = "No agents in this session.";
 
+fn panel_column(frame: &Frame, panel: &str) -> Option<u16> {
+    frame.find_text_in_row(0, panel).or_else(|| {
+        let compact = match (frame.cols(), panel) {
+            (40, "Fleet") => "Fle…",
+            (40, "Tasks") => "Tas…",
+            (40, "Terminal") => "Ter…",
+            (40, "Files") => "Fil…",
+            _ => return None,
+        };
+        frame.find_text_in_row(0, compact)
+    })
+}
+
 fn wait_for_panel(tui: &mut Harness, panel: &str, body: &str) {
     tui.wait_for(
-        |frame| frame.find_text_in_row(0, panel).is_some() && frame.contains(body),
+        |frame| panel_column(frame, panel).is_some() && frame.contains(body),
         WAIT,
     )
     .unwrap_or_else(|error| panic!("{panel} did not open: {error}\n{}", tui.diagnostics()));
@@ -58,13 +72,10 @@ fn work_bar_opens_from_launch_with_legacy_and_enhanced_keys() {
         tui.send(b"\x1b[9;6u").unwrap();
         wait_for_panel(&mut tui, "Tasks", EMPTY_TASKS);
         super::launch_card_pty::capture(&mut tui, "workbar-tasks");
-        let tasks = tui
-            .frame()
-            .find_text_in_row(0, "Tasks")
-            .expect("active Tasks fact");
+        let tasks = panel_column(tui.frame(), "Tasks").expect("active Tasks fact");
         tui.send(keys::mouse::click(0, tasks)).unwrap();
         tui.wait_for(
-            |frame| frame.find_text_in_row(0, "Tasks").is_none() && !frame.contains(EMPTY_TASKS),
+            |frame| panel_column(frame, "Tasks").is_none() && !frame.contains(EMPTY_TASKS),
             WAIT,
         )
         .unwrap();
@@ -85,7 +96,7 @@ fn work_bar_opens_from_launch_with_legacy_and_enhanced_keys() {
         assert!(tui.frame().contains("draft ]5"));
         tui.send(keys::key::esc()).unwrap();
         tui.wait_for(
-            |frame| frame.find_text_in_row(0, "Files").is_none() && frame.contains("draft ]5"),
+            |frame| panel_column(frame, "Files").is_none() && frame.contains("draft ]5"),
             WAIT,
         )
         .unwrap();
