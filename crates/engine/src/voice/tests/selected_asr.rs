@@ -76,7 +76,7 @@ async fn failed_local_whisper_never_uploads_to_the_configured_provider() {
     let result = transcribe_selected(&config, "local-whisper", &[0; 16], None).await;
 
     assert!(
-        matches!(&result, Err(DictateError::MissingDependency(msg)) if msg.contains("local whisper")),
+        matches!(&result, Err(DictateError::MissingDependency(msg)) if msg.contains("codewhale voice setup")),
         "{result:?}"
     );
     let requests = server.received_requests().await.expect("request log");

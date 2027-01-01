@@ -347,6 +347,9 @@
   "crates/engine/src/voice.rs": {
     "std_fs": 2
   },
+  "crates/engine/src/voice/packs.rs": {
+    "std_fs": 7
+  },
   "crates/engine/src/whale_soul.rs": {
     "std_fs": 1
   },

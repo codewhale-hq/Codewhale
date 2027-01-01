@@ -489,6 +489,12 @@ show_whats_new = true
 # enabled = true            # turn the feature on (default: false)
 # Override the env-var equivalent: `DEEPSEEK_MEMORY=on`
 
+# [voice]
+# Dictation and read aloud. `codewhale voice setup` writes this table.
+# asr = "auto"        # auto | local-tiny | local-whisper | groq | deepseek | xiaomi-mimo
+# language = "auto"   # language you dictate in, used by local-tiny; auto follows the interface
+# tts = "auto"        # auto | deepseek | xiaomi-mimo | os
+
 # Xiaomi MiMo speech/TTS defaults. Also configurable with
 # XIAOMI_MIMO_SPEECH_OUTPUT_DIR / MIMO_SPEECH_OUTPUT_DIR.
 [speech]

@@ -12,6 +12,14 @@
 //! 16kHz mono 16-bit PCM audio. Records until a silence gap is detected or
 //! the maximum duration is reached (default 10 s).
 
+mod pack_index;
+pub mod packs;
+mod tiny;
+
+pub use tiny::{
+    SUPPORTED as LOCAL_SPEECH_SUPPORTED, check_pack, dictation_language, normalize_language,
+};
+
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -30,9 +38,10 @@ const ASR_MODEL: &str = "mimo-v2.5-asr";
 const MIMO_TTS_MODEL: &str = "mimo-v2.5-tts";
 const GROQ_ASR_MODEL: &str = "whisper-large-v3-turbo";
 pub const UPLOAD_AUDIO_MAX_BYTES: usize = crate::deepseek_media::DEEPSEEK_ASR_MAX_BYTES;
+const SAMPLE_RATE: usize = 16_000;
 const LOCAL_WHISPER_BINS: &[&str] = &["whisper-cli", "whisper.cpp", "whisper-cpp"];
 const DETECT_ONLY_WHISPER_BINS: &[&str] = &["whisper", "faster-whisper"];
-pub const LOCAL_ASR_DEPENDENCY: &str = "local whisper is missing: install whisper.cpp in a trusted system location and place ggml-tiny.bin in the Codewhale models directory or set CODEWHALE_WHISPER_MODEL to an absolute model path. To send the recording to a cloud service instead, set asr under [voice] to groq, deepseek or xiaomi-mimo";
+pub const LOCAL_ASR_DEPENDENCY: &str = "the whisper.cpp program or its model is missing: install whisper-cli and put the model at models/ggml-tiny.bin in the Codewhale home or set CODEWHALE_WHISPER_MODEL to its path, or run codewhale voice setup --asr local-tiny in a shell to download local speech recognition instead";
 /// Model used for the AI-assisted voice-control pipeline.
 const VOICE_CONTROL_MODEL: &str = "mimo-v2.5";
 
@@ -595,10 +604,12 @@ fn configured_asr_model(config: &Config, kind: &str, default: &str) -> String {
         .as_ref()
         .and_then(|voice| {
             let model = voice.asr_model.as_deref()?.trim();
-            let local_model = voice.selected_asr() == AsrBackend::LocalWhisper
-                || (voice.selected_asr() == AsrBackend::Auto
-                    && Path::new(model).is_absolute()
-                    && (kind != "provider" || Path::new(model).is_file()));
+            let local_model = matches!(
+                voice.selected_asr(),
+                AsrBackend::LocalWhisper | AsrBackend::LocalTiny
+            ) || (voice.selected_asr() == AsrBackend::Auto
+                && Path::new(model).is_absolute()
+                && (kind != "provider" || Path::new(model).is_file()));
             (!local_model && !model.is_empty() && model != "auto").then_some(model)
         })
         .unwrap_or(default)
@@ -640,9 +651,14 @@ pub fn resolve_asr_choice(config: &Config) -> (String, String) {
                 AsrBackend::Deepseek => ("deepseek", crate::deepseek_media::DEEPSEEK_ASR_MODEL),
                 AsrBackend::XiaomiMimo => ("xiaomi-mimo", ASR_MODEL),
                 AsrBackend::Groq => ("groq", GROQ_ASR_MODEL),
+                AsrBackend::LocalTiny => ("local-tiny", ""),
                 AsrBackend::LocalWhisper => ("local-whisper", "ggml-tiny.bin"),
-                AsrBackend::Auto if local_whisper(config).is_some() || whisper_on_path() => {
+                AsrBackend::Auto if tiny::installed(config).is_some() => ("local-tiny", ""),
+                AsrBackend::Auto if local_whisper(config).is_some() => {
                     ("local-whisper", "ggml-tiny.bin")
+                }
+                AsrBackend::Auto if whisper_on_path() || !packs::installed_packs().is_empty() => {
+                    ("local-tiny", "")
                 }
                 AsrBackend::Auto if groq_key().is_some() => ("groq", GROQ_ASR_MODEL),
                 AsrBackend::Auto if local_or_custom_route(config) => {
@@ -665,11 +681,12 @@ pub fn resolve_asr_choice(config: &Config) -> (String, String) {
                 {
                     ("xiaomi-mimo", ASR_MODEL)
                 }
-                AsrBackend::Auto => ("local-whisper", "ggml-tiny.bin"),
+                AsrBackend::Auto => ("local-tiny", ""),
             }
         };
         let model = match kind {
             "provider" | "xiaomi-mimo" | "groq" => configured_asr_model(config, kind, model),
+            "local-tiny" => local_tiny_model(config),
             "local-whisper" => local_whisper(config)
                 .and_then(|(_, path)| Some(path.file_name()?.to_string_lossy().into_owned()))
                 .unwrap_or_else(|| model.into()),
@@ -687,8 +704,20 @@ pub fn resolve_asr_choice(config: &Config) -> (String, String) {
     }
 }
 
+fn local_tiny_model(config: &Config) -> String {
+    tiny::installed(config).map_or_else(
+        || {
+            packs::pack_for_language(&dictation_language(config))
+                .map_or("", |pack| pack.name)
+                .to_owned()
+        },
+        |installed| installed.pack.name.to_owned(),
+    )
+}
+
 fn explicit_asr_choice(value: &str) -> Option<(&'static str, &'static str)> {
     match value.trim().to_ascii_lowercase().as_str() {
+        "local-tiny" | "local_tiny" | "tinyasr" => Some(("local-tiny", "")),
         "local" | "local-whisper" | "local_whisper" | "whisper.cpp" | "whisper-cpp"
         | "faster-whisper" => Some(("local-whisper", "tiny")),
         "groq" | "whisper" | GROQ_ASR_MODEL => Some(("groq", GROQ_ASR_MODEL)),
@@ -725,6 +754,13 @@ pub enum DictateError {
     NoSpeech,
     NoProviderAuth,
     MissingDependency(&'static str),
+    LocalPackMissing(String),
+    LocalPackDamaged {
+        pack: &'static str,
+        language: String,
+    },
+    LocalProcessorUnsupported,
+    LocalLanguageUnavailable(String),
     InvalidInput(String),
     Transcription(String),
 }
@@ -735,7 +771,11 @@ impl DictateError {
             Self::NoRecorder => "no_recorder",
             Self::NoSpeech => "no_speech",
             Self::NoProviderAuth => "no_provider_auth",
-            Self::MissingDependency(_) => "missing_dependency",
+            Self::MissingDependency(_)
+            | Self::LocalPackMissing(_)
+            | Self::LocalPackDamaged { .. }
+            | Self::LocalProcessorUnsupported
+            | Self::LocalLanguageUnavailable(_) => "missing_dependency",
             Self::InvalidInput(_) => "invalid_input",
             Self::Transcription(_) => "transcription_failed",
         }
@@ -751,6 +791,22 @@ impl std::fmt::Display for DictateError {
                 write!(f, "provider ASR requires a configured API key")
             }
             Self::MissingDependency(message) => write!(f, "{message}"),
+            Self::LocalPackMissing(language) => write!(
+                f,
+                "local speech recognition for {language} is not installed: run codewhale voice setup --asr local-tiny --language {language} in a shell to download it, or set asr under [voice] to a cloud service"
+            ),
+            Self::LocalPackDamaged { pack, language } => write!(
+                f,
+                "the local speech pack {pack} is damaged or incomplete: run codewhale voice setup --asr local-tiny --language {language} in a shell to repair it"
+            ),
+            Self::LocalProcessorUnsupported => write!(
+                f,
+                "local speech recognition does not run on this processor: set asr under [voice] to another backend"
+            ),
+            Self::LocalLanguageUnavailable(language) => write!(
+                f,
+                "local speech recognition is not available for {language}: set language under [voice] to another language you speak, or set asr to another backend"
+            ),
             Self::InvalidInput(e) | Self::Transcription(e) => write!(f, "{e}"),
         }
     }
@@ -857,6 +913,7 @@ pub fn composer_assisted(kind: &str) -> bool {
 
 pub fn check_asr(config: &Config, kind: &str) -> Result<(), DictateError> {
     match kind {
+        "local-tiny" => tiny::ready(config),
         "local-whisper" if local_whisper(config).is_some() => Ok(()),
         "local-whisper" => Err(DictateError::MissingDependency(LOCAL_ASR_DEPENDENCY)),
         "groq" if groq_key().is_some() => Ok(()),
@@ -911,6 +968,7 @@ pub async fn transcribe_selected(
     composer: Option<&str>,
 ) -> Result<String, DictateError> {
     let text = match kind {
+        "local-tiny" => return tiny::transcribe(config, samples).await,
         "local-whisper" => return transcribe_local_whisper(config, samples).await,
         "groq" => {
             transcribe_groq(samples, &configured_asr_model(config, kind, GROQ_ASR_MODEL)).await
@@ -1422,13 +1480,23 @@ pub async fn play_voice_wav(audio: &[u8]) -> Result<(), VoiceTtsError> {
     run_audio_helper(&mut command, None).await.map(|_| ())
 }
 
+fn with_language<'a>(config: &'a Config, language: Option<&str>) -> Cow<'a, Config> {
+    let Some(language) = language.and_then(normalize_language) else {
+        return Cow::Borrowed(config);
+    };
+    let mut scoped = config.clone();
+    scoped.voice.get_or_insert_with(Default::default).language = Some(language);
+    Cow::Owned(scoped)
+}
+
 pub async fn transcribe_uploaded_audio(
     config: &Config,
     audio_bytes: &[u8],
     mime_type: &str,
     mode: DictateMode,
-    _language: Option<&str>,
+    language: Option<&str>,
 ) -> Result<DictationOutcome, DictateError> {
+    let config = &with_language(config, language);
     if audio_bytes.is_empty() {
         return Err(DictateError::InvalidInput(
             "audio payload cannot be empty".to_string(),
@@ -1732,6 +1800,13 @@ mod tests {
                 "{hosted}"
             );
         }
+        for tiny in ["local-tiny", "LOCAL_TINY", "tinyasr"] {
+            assert_eq!(
+                explicit_asr_choice(tiny),
+                Some(("local-tiny", "")),
+                "{tiny}"
+            );
+        }
         assert_eq!(explicit_asr_choice("mimo"), Some(("provider", ASR_MODEL)));
         assert_eq!(explicit_asr_choice("something-else"), None);
     }
@@ -1979,7 +2054,7 @@ mod tests {
                 .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
             std::fs::write(&program, b"").unwrap();
             let (kind, _) = asr_choice(&config);
-            assert_eq!(kind, "local-whisper", "{name}");
+            assert_eq!(kind, "local-tiny", "{name}");
             assert_eq!(
                 check_asr(&config, &kind).unwrap_err().reason(),
                 "missing_dependency",

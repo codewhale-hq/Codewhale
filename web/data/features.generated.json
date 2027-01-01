@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "94b101f406a7d1125cad9cb87241d88f0a303001bee117abdfc1d0c49e401bd6"
+    "sha256": "9461d7f750c7c8fc33cad71c69b176273b22310af16e0e0f371743d9aa2cabae"
   },
   "features": [
     {
@@ -1293,7 +1293,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 languages cover setup, goals, models, Fleet, session storage, unsaved drafts and recovery notices.",
+      "summary": "All 15 languages cover setup, goals, Fleet, session storage, local dictation, unsaved drafts and recovery notices.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1306,7 +1306,7 @@
     {
       "id": "voice",
       "name": "Voice input",
-      "summary": "/voice, /voicecontrol and /voicesend use the selected ASR backend and never switch your chat provider.",
+      "summary": "/voice, /voicecontrol and /voicesend keep your chat provider. TinyASR runs locally with an installed pack.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1320,7 +1320,7 @@
     {
       "id": "voice-setup-read-aloud",
       "name": "Voice setup and read aloud",
-      "summary": "Run codewhale voice setup for dictation and speech. Right-click a finished reply to hear it read aloud.",
+      "summary": "Run codewhale voice setup for speech and dictation, including local ASR. Right-click a finished reply to hear it.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

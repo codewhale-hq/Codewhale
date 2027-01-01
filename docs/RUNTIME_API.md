@@ -3782,12 +3782,13 @@ missing file a 404.
   with `send: true` means submit the client's current draft)
 - `POST /v1/voice/control` `{ "composer": "draft text" }` — assisted
   dictation that shows the model the composer text; `assisted: false` in the
-  response means local whisper, Groq, or DeepSeek ASR handled the audio and the
+  response means local, Groq, or DeepSeek ASR handled the audio and the
   composer context was never seen
 - `POST /v1/voice/transcribe` `{ "audio_base64", "mime_type", "mode",
   "composer", "language" }` — transcribe client-uploaded WAV/OGG audio without
   requiring a host microphone (`CODEWHALE_DISABLE_VOICE=1` does not block
-  uploaded audio)
+  uploaded audio). `language` sets the language for `local-tiny`; other
+  backends ignore it
 - `POST /v1/voice/tts` `{ "text", "voice", "voice_id", "format",
   "filter_markdown" }` — synthesize speech with the shared Engine voice
   backend (Xiaomi MiMo, DeepSeek Tools, or host OS WAV) and answer JSON `{ ok: true, mime_type,
@@ -3800,13 +3801,13 @@ The runtime owns the host microphone, uploaded audio decoding, TTS synthesis,
 and ASR dispatch — the same implementation the TUI's `/voice` commands run,
 headless. Recording is one blocking capture per host (requests serialize; the
 loser gets `ok:false`/`no_speech`, not a fought-over device). Provider ASR
-resolves its key lazily so local-whisper and Groq paths work without provider
+resolves its key lazily so `local-tiny`, `local-whisper` and Groq paths work without provider
 auth; uploaded audio and TTS support DeepSeek `/v1/tools/asr` and
 `/v1/tools/tts` when configured. Interim and final transcription use the
-selected ASR backend. If local whisper or Groq fails, the error stays on that
+selected ASR backend. If a local backend or Groq fails, the error stays on that
 backend: the runtime never retries the recording or composer text with the
 active model provider. Automatic selection uses that route only when it is local
-or a custom endpoint, after local whisper and Groq; otherwise select provider
+or a custom endpoint, after the local backends and Groq; otherwise select provider
 ASR explicitly.
 Failure is data: `no_recorder`, `no_speech`, `no_provider_auth`, `missing_dependency`,
 `invalid_input`, `transcription_failed`, `synthesis_failed`.

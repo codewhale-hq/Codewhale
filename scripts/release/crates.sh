@@ -55,6 +55,8 @@ release_crates=(
   codewhale-plugins
   codewhale-skills
   codewhale-tui-kit
+  # Vendored speech recognition; no dependencies. Published before the Engine.
+  codewhale-tinyasr
   codewhale-engine
   codewhale-tui-persistence
   codewhale-tui-clipboard

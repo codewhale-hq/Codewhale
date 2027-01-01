@@ -220,6 +220,9 @@ libc = "0.2"
 windows-sys = { version = "0.101.0", features = ["Wdk_Storage_FileSystem", "Win32_System_IO", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_System_WindowsProgramming"] }
 
 
+[target.'cfg(not(target_arch = "arm"))'.dependencies]
+codewhale-tinyasr = { path = "../../vendor/tinyasr", version = "0.10.6" }
+
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
 portable-pty = "0.9"
 

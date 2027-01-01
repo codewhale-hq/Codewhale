@@ -1,10 +1,11 @@
 use std::io::{self, IsTerminal, Write};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand};
 use codewhale_config::ConfigStore;
 use codewhale_config::voice::{AsrBackend, TtsBackend};
 use codewhale_engine::voice as voice_core;
+use codewhale_engine::voice::packs;
 use codewhale_runtime::config::{Config, ConfigEnvironmentPolicy, PreferenceConfigSource};
 use serde::de::DeserializeOwned;
 use serde::de::value::{Error, StrDeserializer};
@@ -21,12 +22,28 @@ enum VoiceCommand {
     Setup {
         #[arg(long, value_parser = parse_backend::<TtsBackend>, help = "auto, deepseek, xiaomi-mimo, or os")]
         tts: Option<TtsBackend>,
-        #[arg(long, value_parser = parse_backend::<AsrBackend>, help = "auto, deepseek, xiaomi-mimo, groq, or local-whisper")]
+        #[arg(long, value_parser = parse_backend::<AsrBackend>, help = "auto, local-tiny, deepseek, xiaomi-mimo, groq, or local-whisper")]
         asr: Option<AsrBackend>,
-        #[arg(long, conflicts_with = "print_only", help = "Save without prompting")]
+        #[arg(
+            long,
+            help = "Language you dictate in, such as en or es; auto uses the interface language"
+        )]
+        language: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "print_only",
+            help = "Save without prompting; with --asr local-tiny, also download its pack"
+        )]
         yes: bool,
         #[arg(long, help = "Print the detected selections without saving")]
         print_only: bool,
+    },
+    #[command(about = "List the local speech recognition packs and which are installed.")]
+    Packs,
+    #[command(about = "Remove a downloaded speech recognition pack.")]
+    Remove {
+        #[arg(help = "Pack name, as listed by codewhale voice packs")]
+        pack: String,
     },
 }
 
@@ -55,15 +72,52 @@ fn bridge_per_run_overrides(
 }
 
 pub(crate) fn run(store: &mut ConfigStore, profile: Option<&str>, args: VoiceArgs) -> Result<()> {
-    let VoiceCommand::Setup {
+    match args.command {
+        VoiceCommand::Setup {
+            tts,
+            asr,
+            language,
+            yes,
+            print_only,
+        } => setup(
+            store,
+            profile,
+            SetupChoices {
+                tts,
+                asr,
+                language,
+                yes,
+                print_only,
+            },
+        ),
+        VoiceCommand::Packs => {
+            list_packs();
+            Ok(())
+        }
+        VoiceCommand::Remove { pack } => remove_pack(&pack),
+    }
+}
+
+struct SetupChoices {
+    tts: Option<TtsBackend>,
+    asr: Option<AsrBackend>,
+    language: Option<String>,
+    yes: bool,
+    print_only: bool,
+}
+
+fn setup(store: &mut ConfigStore, profile: Option<&str>, choices: SetupChoices) -> Result<()> {
+    let SetupChoices {
         tts,
         asr,
+        language,
         yes,
         print_only,
-    } = args.command;
+    } = choices;
     let mut config = load_setup_config(store, profile)?;
-    let can_save =
-        !print_only && (yes || (io::stdin().is_terminal() && io::stdout().is_terminal()));
+    let interactive =
+        !yes && !print_only && io::stdin().is_terminal() && io::stdout().is_terminal();
+    let can_save = !print_only && (yes || interactive);
     if can_save {
         ensure!(
             !matches!(
@@ -87,41 +141,196 @@ pub(crate) fn run(store: &mut ConfigStore, profile: Option<&str>, args: VoiceArg
         voice.asr = Some(asr);
         voice.asr_model = None;
     }
+    if let Some(language) = language {
+        voice.language = voice_core::normalize_language(&language);
+        if let Some(language) = &voice.language {
+            ensure!(
+                packs::pack_for_language(language).is_some(),
+                "no speech pack covers {language}; codewhale voice packs lists the languages"
+            );
+        }
+    }
     config.voice = Some(voice.clone());
-    let (tts_kind, tts_model) = voice_core::tts_choice(&config);
-    let (asr_kind, asr_model) = voice_core::asr_choice(&config);
-    let tts_status = voice_core::check_tts(&config).map_or_else(
+    print_selection(&config);
+    if can_save {
+        ensure!(
+            profile.is_none(),
+            "voice setup saves the shared root [voice] table; run without a named profile to save it"
+        );
+    }
+    if offer_local_pack(&config, asr, yes, interactive)? {
+        print_selection(&config);
+    }
+
+    if !can_save {
+        return Ok(());
+    }
+    if !yes
+        && !confirm(&format!(
+            "Save voice preferences to {}?",
+            store.path().display()
+        ))?
+    {
+        return Ok(());
+    }
+    store.save_voice_preferences(voice)?;
+    println!("Saved voice preferences to {}", store.path().display());
+    Ok(())
+}
+
+fn print_selection(config: &Config) {
+    let (tts_kind, tts_model) = voice_core::tts_choice(config);
+    let (asr_kind, asr_model) = voice_core::asr_choice(config);
+    let tts_status = voice_core::check_tts(config).map_or_else(
         |error| format!("{}: {error}", error.reason()),
         |()| "ready".into(),
     );
-    let asr_status = voice_core::check_asr(&config, &asr_kind).map_or_else(
+    let asr_status = voice_core::check_asr(config, &asr_kind).map_or_else(
         |error| format!("{}: {error}", error.reason()),
         |()| "ready".into(),
     );
     println!("TTS: {tts_kind} ({tts_model}) — {tts_status}");
     println!("ASR: {asr_kind} ({asr_model}) — {asr_status}");
+}
 
-    if !can_save {
-        return Ok(());
+fn confirm(question: &str) -> Result<bool> {
+    print!("{question} [y/N] ");
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Consent {
+    Given,
+    Ask,
+    Missing,
+}
+
+fn download_consent(asr: Option<AsrBackend>, yes: bool, interactive: bool) -> Consent {
+    match asr {
+        _ if interactive => Consent::Ask,
+        Some(AsrBackend::LocalTiny) if yes => Consent::Given,
+        _ => Consent::Missing,
     }
-    ensure!(
-        profile.is_none(),
-        "voice setup saves the shared root [voice] table; run without a named profile to save it"
-    );
-    if !yes {
-        print!(
-            "Save voice preferences to {}? [y/N] ",
-            store.path().display()
+}
+
+fn wants_local_pack(config: &Config) -> bool {
+    match config
+        .voice
+        .as_ref()
+        .map(codewhale_config::voice::VoiceConfig::selected_asr)
+        .unwrap_or_default()
+    {
+        AsrBackend::LocalTiny => true,
+        AsrBackend::Auto => voice_core::asr_choice(config).0 != "local-whisper",
+        _ => false,
+    }
+}
+
+fn offer_local_pack(
+    config: &Config,
+    asr: Option<AsrBackend>,
+    yes: bool,
+    interactive: bool,
+) -> Result<bool> {
+    let language = voice_core::dictation_language(config);
+    let Some(pack) = packs::pack_for_language(&language) else {
+        return Ok(false);
+    };
+    if !voice_core::LOCAL_SPEECH_SUPPORTED || !wants_local_pack(config) {
+        return Ok(false);
+    }
+    let installed = packs::installed_pack_for(&language);
+    if let Some(installed) = &installed {
+        if voice_core::check_pack(installed).is_ok() {
+            return Ok(false);
+        }
+        println!(
+            "Speech pack {} is damaged or incomplete. Setup can download the missing or damaged files again.",
+            installed.pack.name
         );
-        io::stdout().flush()?;
-        let mut answer = String::new();
-        io::stdin().read_line(&mut answer)?;
-        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-            return Ok(());
+    }
+    println!(
+        "Local speech recognition for {language}: pack {} plus the Silero voice detector, {}{} from {} (revision {}). Recordings stay on this machine.",
+        pack.name,
+        if installed.is_some() { "at most " } else { "" },
+        mebibytes(packs::download_bytes(pack)),
+        packs::PACK_SOURCE,
+        &packs::pack_revision()[..12],
+    );
+    if !pack.tested_locally() {
+        println!("Codewhale checks this pack's size and SHA-256 but has not tested its accuracy.");
+    }
+    match download_consent(asr, yes, interactive) {
+        Consent::Given => {}
+        Consent::Ask if confirm("Download it now?")? => {}
+        Consent::Ask => {
+            println!("Nothing was downloaded.");
+            return Ok(false);
+        }
+        Consent::Missing => {
+            println!(
+                "To download it: codewhale voice setup --asr local-tiny --language {language} --yes"
+            );
+            return Ok(false);
         }
     }
-    store.save_voice_preferences(voice)?;
-    println!("Saved voice preferences to {}", store.path().display());
+    let terminal = io::stderr().is_terminal();
+    let mut shown = None;
+    let result = packs::install_pack(config, pack, &mut |done, total| {
+        let percent = done * 100 / total.max(1);
+        if terminal && shown != Some(percent) {
+            shown = Some(percent);
+            eprint!("\rDownloading {percent}% of {}", mebibytes(total));
+        }
+    });
+    if shown.is_some() {
+        eprintln!();
+    }
+    let installed = result?;
+    println!("Installed {}", installed.path.display());
+    Ok(true)
+}
+
+fn mebibytes(bytes: u64) -> String {
+    format!("{:.1} MiB", bytes as f64 / f64::from(1 << 20))
+}
+
+fn list_packs() {
+    let installed = packs::installed_packs();
+    for pack in packs::all_packs() {
+        let state = match installed.iter().find(|entry| entry.pack.name == pack.name) {
+            Some(entry) if voice_core::check_pack(entry).is_ok() => "installed",
+            Some(_) if voice_core::LOCAL_SPEECH_SUPPORTED => "damaged",
+            _ => "",
+        };
+        println!(
+            "{:<20} {:>9}  {state}",
+            pack.name,
+            mebibytes(pack.file.bytes)
+        );
+    }
+    if let Some(entry) = installed.first()
+        && let Some(directory) = entry.path.parent()
+    {
+        println!("Installed in {}", directory.display());
+    }
+}
+
+fn remove_pack(name: &str) -> Result<()> {
+    let pack = packs::pack_named(name).with_context(|| {
+        format!("there is no speech pack named {name}; run codewhale voice packs to list them")
+    })?;
+    if packs::remove_pack(pack)? {
+        println!("Removed speech pack {name}");
+    } else {
+        println!("Speech pack {name} is not installed");
+    }
     Ok(())
 }
 
@@ -152,6 +361,7 @@ mod tests {
             command: VoiceCommand::Setup {
                 tts: Some(TtsBackend::Deepseek),
                 asr: None,
+                language: None,
                 yes: true,
                 print_only: false,
             },
@@ -211,6 +421,19 @@ mod tests {
         assert_eq!(saved.len(), 1);
         assert!(saved.contains_key("voice"));
         Ok(())
+    }
+
+    #[test]
+    fn a_pack_download_needs_an_answer_or_an_explicit_asr_choice() {
+        let tiny = Some(AsrBackend::LocalTiny);
+        for asr in [None, tiny, Some(AsrBackend::Auto)] {
+            assert_eq!(download_consent(asr, false, true), Consent::Ask);
+            assert_eq!(download_consent(asr, false, false), Consent::Missing);
+        }
+        assert_eq!(download_consent(tiny, true, false), Consent::Given);
+        for asr in [None, Some(AsrBackend::Auto)] {
+            assert_eq!(download_consent(asr, true, false), Consent::Missing);
+        }
     }
 
     #[test]
