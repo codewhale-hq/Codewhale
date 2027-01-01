@@ -188,7 +188,7 @@ jobs:
         env:
           RUSTC_WRAPPER: ${{ inputs.os != 'windows-latest' && env.RUSTC_WRAPPER || '' }}
       - name: Retain the canonical executable for the smokes and native pairing
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: native-engine-${{ inputs.os }}
           overwrite: true
@@ -202,7 +202,7 @@ jobs:
         run: node scripts/release/windows-terminal-clipboard.mjs target/debug/codewhale.exe "${{ runner.temp }}/windows-clipboard"
       - name: Retain Windows Terminal clipboard-to-draft evidence
         if: ${{ !cancelled() && inputs.os == 'windows-latest' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-clipboard-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/windows-clipboard/
@@ -253,7 +253,7 @@ jobs:
         shell: bash
         run: rm -f "$RUNNER_TEMP/cw-build-lock.hold"
       - name: Retain test archive for the shards
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-archive-${{ inputs.os }}
           overwrite: true
@@ -262,7 +262,7 @@ jobs:
           retention-days: 1
           compression-level: 0
       - name: Retain expected test count
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-expected-${{ inputs.os }}
           overwrite: true
@@ -429,7 +429,7 @@ jobs:
           cat "$RUNNER_TEMP/test-count/shard-${{ inputs.os }}-${{ matrix.shard }}.json"
       - name: Retain sealed terminal failure diagnostics
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: terminal-failures-${{ runner.os }}-${{ matrix.shard }}-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pty-failures/
@@ -438,7 +438,7 @@ jobs:
           retention-days: 7
       - name: Retain shard JUnit report on failure
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: shard-junit-${{ inputs.os }}-${{ matrix.shard }}-${{ github.sha }}-${{ github.run_attempt }}
           path: target/nextest/ci/junit.xml
@@ -468,7 +468,7 @@ jobs:
             --output "$RUNNER_TEMP/native-compiled-host"
       - name: Retain exact compiled image and Native receipt
         if: matrix.shard == 1
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: native-compiled-host-${{ runner.os }}-${{ runner.arch }}
           overwrite: true
@@ -478,7 +478,7 @@ jobs:
       - name: Lockfile drift guard
         run: git diff --exit-code -- Cargo.lock
       - name: Retain shard test count
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-count-${{ inputs.os }}-${{ matrix.shard }}
           overwrite: true

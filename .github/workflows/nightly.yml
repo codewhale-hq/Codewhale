@@ -92,7 +92,7 @@ jobs:
             echo
             head -c 200000 "${RUNNER_TEMP}/nightly/NIGHTLY.md"
           } >> "${GITHUB_STEP_SUMMARY}"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nightly-plan
           overwrite: true
@@ -252,7 +252,7 @@ jobs:
         run: |
           python scripts/release/check-windows-imports.py --expected-machine '${{ matrix.platform }}' --output '${{ runner.temp }}/windows-imports' 'staged/${{ matrix.artifact }}'
           if ($LASTEXITCODE -ne 0) { throw 'Windows static import qualification failed' }
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nightly-binary-${{ matrix.platform }}
           path: staged/${{ matrix.artifact }}
@@ -299,7 +299,7 @@ jobs:
             --qualification "${QUALIFICATION}" --run "${RUN_URL}"
           chmod +x nightly/codewhale-linux-x64
           python3 scripts/release/nightly.py verify --dir nightly --binary-version "$(nightly/codewhale-linux-x64 --version)"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ needs.plan.outputs.set }}
           path: nightly/
