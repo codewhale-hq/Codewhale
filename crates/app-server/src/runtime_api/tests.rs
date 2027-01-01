@@ -40,6 +40,7 @@ mod native_runtime;
 #[cfg(unix)]
 mod owner_bootstrap;
 mod patch_undo_batch;
+mod thread_search;
 use patch_undo_batch::span_receipt;
 mod plugin_audit;
 mod plugin_expectation;

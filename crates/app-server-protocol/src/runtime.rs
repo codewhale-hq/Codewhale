@@ -679,6 +679,14 @@ mod tests {
         let value = serde_json::to_value(&caps).unwrap();
         let obj = value.as_object().unwrap();
         assert_eq!(obj.get("client_token_intents"), Some(&json!(true)));
+        let mut legacy_consent = value.clone();
+        let legacy = legacy_consent.as_object_mut().unwrap();
+        assert_eq!(legacy.remove("search_explicit_ask"), Some(json!(true)));
+        assert_eq!(legacy.remove("thread_search_provider"), Some(json!(true)));
+        let legacy = serde_json::from_value::<RuntimeCapabilities>(legacy_consent).unwrap();
+        assert!(legacy.search_consent);
+        assert!(!legacy.search_explicit_ask);
+        assert!(!legacy.thread_search_provider);
         let mut legacy_intents = value.clone();
         legacy_intents
             .as_object_mut()
