@@ -118,7 +118,6 @@ export interface FleetTaskWorkerProfile {
   loadout?: string | null;
   model_class?: string | null;
   model?: string | null;
-  provider?: string | null;
   tool_profile?: string | null;
   tools?: string[];
   capabilities?: string[];
