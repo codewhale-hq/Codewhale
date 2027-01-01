@@ -481,6 +481,64 @@ mod tests {
         Instant::now() + Duration::from_secs(secs)
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn admitted_retry_sleeps_defer_only_their_own_watchdog_until_the_timer_expires() {
+        use crate::llm_client::rate_limit;
+
+        let heartbeat = TurnHeartbeat::new();
+        let unrelated = TurnHeartbeat::new();
+        let bound = Duration::from_secs(41);
+        for target in [&heartbeat, &unrelated] {
+            target.enter(TurnPhase::AwaitingModel, None, Some(bound));
+        }
+        let recovery = rate_limit::observe_waits(heartbeat.clone(), async {
+            for seconds in [17, 17, 17, 50] {
+                rate_limit::wait(Duration::from_secs(seconds)).await;
+            }
+        });
+        tokio::pin!(recovery);
+        for _ in 0..2 {
+            tokio::select! {
+                () = &mut recovery => panic!("retry sleeps finished early"),
+                () = tokio::time::sleep(Duration::from_secs(45)) => {}
+            }
+            let now = Instant::now();
+            assert!(heartbeat.detect_slow_at(now).is_none());
+            assert!(heartbeat.detect_stall_at(now).is_none());
+            let snapshot = heartbeat.snapshot();
+            assert_eq!(snapshot.bound, Some(bound));
+            assert_eq!(snapshot.since_progress, Duration::ZERO);
+            assert!(snapshot.engine_owns_live_wait());
+        }
+        assert!(unrelated.detect_stall_at(Instant::now()).is_some());
+        recovery.await;
+        assert!(heartbeat.detect_stall_at(later(40)).is_none());
+        assert!(heartbeat.detect_stall_at(later(42)).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_observation_leaves_cancellation_and_unannounced_stalls_active() {
+        use crate::llm_client::rate_limit;
+
+        let heartbeat = TurnHeartbeat::new();
+        let bound = Duration::from_secs(41);
+        heartbeat.enter(TurnPhase::AwaitingModel, None, Some(bound));
+        let waiting =
+            rate_limit::observe_waits(heartbeat.clone(), rate_limit::wait(Duration::from_secs(50)));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), waiting)
+                .await
+                .is_err()
+        );
+        heartbeat.enter(TurnPhase::AwaitingModel, None, Some(bound));
+        rate_limit::observe_waits(
+            heartbeat.clone(),
+            tokio::time::sleep(Duration::from_secs(42)),
+        )
+        .await;
+        assert!(heartbeat.detect_stall_at(Instant::now()).is_some());
+    }
+
     #[test]
     fn stall_bounded_phase_reports_once_per_episode() {
         let heartbeat = TurnHeartbeat::new();
