@@ -244,6 +244,61 @@ impl WorktreeManagerView {
     }
 }
 
+pub(crate) fn comparison_base(workspace: &Path) -> anyhow::Result<String> {
+    let output = Git::review_command(workspace)?
+        .args(["rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}"])
+        .output()?;
+    let result = std::str::from_utf8(&output.stdout)?;
+    let mut lines = result.lines();
+    let top = Path::new(lines.next().unwrap_or_default());
+    let head = lines.next().unwrap_or_default();
+    anyhow::ensure!(
+        output.status.success()
+            && same_path(top, workspace)
+            && matches!(head.len(), 40 | 64)
+            && head.bytes().all(|c| c.is_ascii_hexdigit()),
+        "Open a Git project root with a commit to compare agents"
+    );
+    Ok(head.to_owned())
+}
+
+pub(crate) fn comparison_checkout(
+    workspace: &Path,
+    base: &str,
+    name: &str,
+) -> anyhow::Result<PathBuf> {
+    anyhow::ensure!(
+        name.starts_with("ask-")
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            && comparison_base(workspace)? == base,
+        "Review the current base again"
+    );
+    let directory = workspace.join(".cw-worktrees");
+    if let Err(error) = std::fs::create_dir(&directory)
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(error.into());
+    }
+    anyhow::ensure!(
+        directory.symlink_metadata()?.is_dir()
+            && directory.canonicalize()? == workspace.canonicalize()?.join(".cw-worktrees"),
+        "Use a local .cw-worktrees directory"
+    );
+    let path = directory.join(name);
+    anyhow::ensure!(!path.try_exists()?, "A checkout already exists here");
+    let output = Git::review_command(workspace)?
+        .args(["worktree", "add", "-b", name, "--"])
+        .arg(&path)
+        .arg(base)
+        .output()?;
+    anyhow::ensure!(
+        output.status.success() && comparison_base(&path)? == base,
+        "Could not create worktree {name}"
+    );
+    git_status::force_refresh(workspace);
+    Ok(Path::new(".cw-worktrees").join(name))
+}
+
 fn same_path(a: &Path, b: &Path) -> bool {
     let a = a.canonicalize().unwrap_or_else(|_| a.to_path_buf());
     let b = b.canonicalize().unwrap_or_else(|_| b.to_path_buf());
@@ -1303,6 +1358,30 @@ mod tests {
         std::fs::write(dir.path().join("new.txt"), "x").unwrap();
         assert_eq!(working_tree_is_clean(dir.path(), true), Ok(false));
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn comparison_checkouts_use_the_reviewed_commit_and_keep_local_edits_out() {
+        let tmp = tempdir().unwrap();
+        let workspace = tmp.path().canonicalize().unwrap();
+        init_repo(&workspace);
+        let base = comparison_base(&workspace).unwrap();
+        std::fs::write(workspace.join("base.txt"), "uncommitted").unwrap();
+        assert!(!workspace.join(".cw-worktrees").exists());
+        for name in ["ask-red", "ask-blue"] {
+            let path = comparison_checkout(&workspace, &base, name).unwrap();
+            let path = workspace.join(path);
+            assert_eq!(comparison_base(&path).unwrap(), base);
+            assert_eq!(
+                std::fs::read_to_string(path.join("base.txt")).unwrap(),
+                "base\n"
+            );
+        }
+        assert!(comparison_checkout(&workspace, &base, "ask-red").is_err());
+        assert!(comparison_checkout(&workspace, &base, "ask-../outside").is_err());
+        run_git(&workspace, &["commit", "-am", "changed"]);
+        assert!(comparison_checkout(&workspace, &base, "ask-stale").is_err());
+        assert!(!workspace.join(".cw-worktrees/ask-stale").exists());
     }
 
     #[test]

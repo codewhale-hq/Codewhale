@@ -66,6 +66,15 @@ impl ModelPickerView {
                 push(shift, KeyCode::Char('D'), "Shift+D", what, now);
             }
         }
+        if self.can_compare() {
+            push(
+                ctrl,
+                KeyCode::Char('g'),
+                "Ctrl+G",
+                words(MessageId::AskSeveral),
+                String::new(),
+            );
+        }
         if session && route.is_some() {
             let what = words(MessageId::ModelPickerKeysFleet);
             if searching {

@@ -13,6 +13,31 @@ fleet-backed workers converge on one runtime. In product language, a user may
 still "open a sub-agent"; in architecture language, durable nested work uses a
 fleet member identity with delegated runtime execution.
 
+## Ask several agents
+
+To compare responses to the same question, open a trusted Git project at
+its root and type a plain text draft in the composer. Click the current model
+to open the model picker. Choose **Ask several agents** or press Ctrl+G.
+
+1. Select at least two available models or installed command-line agents.
+   Type to filter and press Space to toggle a choice.
+2. Press Enter to review the recipients, draft and base commit. Each agent
+   gets a separate Git worktree at the same committed HEAD. Uncommitted edits
+   and attachments stay out of the request.
+3. Read through the preview and press Ctrl+Y or click **Send** to confirm.
+   Each agent may incur charges on its own account. Escape returns to the
+   selection or cancels it before sending.
+
+Fleet tracks each result. Press Enter on the comparison to see the recorded
+answer excerpts together. Select a task with **t** and open its saved session
+with **s** when available. Each task gets one attempt. A partial failure keeps
+your draft available. Check which agents completed before sending again.
+
+This one-off choice leaves your saved team and current model unchanged.
+Workspace-selected teams and existing permission restrictions still apply.
+The initial comparison uses read-only workers. Review the individual checkouts
+in `/worktree` when you finish.
+
 ## Coordinate the current conversation
 
 Type `/fleet` and continue talking to the agent you already selected. You can also start with a task, for example `/fleet Investigate the failing import, fix it, and have a second worker verify the result.` Your current agent receives the prompt with the conversation history. It decides who should investigate, implement, and verify the work, then brings the results back to you. Send corrections and follow-up questions in the same chat.

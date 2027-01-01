@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "12ee5e9560e04dae1aefb14dd3f7bc0fe736074e3aabb6ef9f2ce02a7a28a59f"
+    "sha256": "f469d3dbebd155c1794801985130fad80c7f1aec0c8cb015f4dfa136e4c7df57"
   },
   "features": [
     {
@@ -608,7 +608,7 @@
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Follow mentions, page through mail, match review replies and edit selected Fleet routes across paired clients.",
+      "summary": "Compare replies from one-off agents in separate worktrees or track tasks and mentions for a saved Fleet.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1239,7 +1239,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 locales explain model choices, workbar controls, context estimates, project search and blocked conversation switches, offer compact trust choices, show Fleet mail status and warn about edits lost on restore.",
+      "summary": "All 15 locales cover first connections, model choices, agent comparisons, workbar controls, context estimates, project search, blocked session switches, trust choices, Fleet mail and edits lost on restore.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

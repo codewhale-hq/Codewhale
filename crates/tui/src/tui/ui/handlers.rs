@@ -3403,6 +3403,8 @@ pub(crate) async fn handle_view_events(
                 refresh_parked_fleet_roster(app, config);
             }
             ViewEvent::ModelPickerRefresh => model_list::refresh_from_picker(app, config),
+            ViewEvent::AskSeveral => ask_several::open(app, config),
+            ViewEvent::ConfirmComparison => ask_several::confirm(app, config, engine_handle),
             ViewEvent::ModelPickerToggleFleet {
                 provider,
                 provider_id,

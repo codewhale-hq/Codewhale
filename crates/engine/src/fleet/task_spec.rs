@@ -340,6 +340,7 @@ pub fn validate_task_spec_document(doc: &FleetTaskSpecDocument) -> Result<()> {
         for key in [
             super::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY,
             super::worker_runtime::selected_route::BINDING_KEY,
+            super::worker_runtime::selected_route::ONE_OFF_KEY,
         ] {
             if task.metadata.contains_key(key) {
                 bail!(
