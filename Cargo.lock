@@ -1196,6 +1196,7 @@ dependencies = [
  "codewhale-skills",
  "codewhale-snapshot",
  "codewhale-telemetry",
+ "codewhale-tinyasr",
  "codewhale-tools",
  "codewhale-util",
  "codewhale-workflow",
@@ -1803,6 +1804,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "codewhale-tinyasr"
+version = "0.10.6"
 
 [[package]]
 name = "codewhale-tools"
