@@ -588,8 +588,10 @@ impl SetupWindow {
         self
     }
 
-    pub(crate) fn custom_table(&mut self) {
+    pub(crate) fn custom_table(&mut self, area: Rect) -> u16 {
         self.custom_table = true;
+        let width = self.width_in(area);
+        Self::content_width(width) + Self::side(width)
     }
 
     pub(crate) fn shelf(&mut self, height: u16) {
@@ -1140,7 +1142,7 @@ impl SetupWindow {
     fn list_rect(rect: Rect, side: u16) -> Rect {
         Rect {
             x: rect.x - 1,
-            width: rect.width + if side == 3 { 3 } else { 2 },
+            width: rect.width + side,
             ..rect
         }
     }

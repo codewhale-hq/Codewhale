@@ -295,7 +295,7 @@ impl ModelPickerView {
             empty: self.nothing_found(),
         });
         if self.model_row_count() != 0 {
-            window.custom_table();
+            self.resize_doors(window.custom_table(area));
         }
         window.space();
         let is_auto = self.resolved_model() == "auto";
