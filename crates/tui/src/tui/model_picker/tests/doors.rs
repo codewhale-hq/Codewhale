@@ -240,3 +240,35 @@ fn provider_and_maker_links_keep_the_missing_key_reason_without_the_setup_shortc
         assert_eq!(picker.highlighted_words(false), Some(setup));
     }
 }
+
+#[test]
+fn resizing_returns_enter_to_the_model_only_when_the_focused_link_disappears() {
+    for column in 0..2 {
+        let mut picker = model_with_doors();
+        picker.model_rows[0].selectable = false;
+        picker.model_rows[0].need = Some(RowNeed::Key);
+        render_text(&picker, 80, 24);
+        for _ in 0..=column {
+            picker.handle_key(plain(KeyCode::Right));
+        }
+        let label = picker.door_label().expect("focused link");
+        let visible = render_text(&picker, 30, 24);
+        assert!(picker.door_hitbox(0, column).is_some(), "{visible}");
+        assert!(visible.contains(&format!("Enter {label}")), "{visible}");
+        let narrow = render_text(&picker, 29, 24);
+        assert!(picker.door_hitbox(0, column).is_none(), "{narrow}");
+        assert!(narrow.contains("Enter set up"), "{narrow}");
+        assert!(narrow.contains("Press Enter to set it up."), "{narrow}");
+        let action = if column == 0 {
+            picker.handle_key(plain(KeyCode::Enter))
+        } else {
+            let wide = render_text(&picker, 80, 24);
+            assert!(wide.contains("Enter set up"), "{wide}");
+            let enter = offered(&picker, KeyCode::Enter).expect("restored model action");
+            picker.handle_mouse(click(enter))
+        };
+        assert!(
+            matches!(action, ViewAction::Emit(ViewEvent::ModelPickerNeedsAuth { model, .. }) if model == "kimi-k3")
+        );
+    }
+}
