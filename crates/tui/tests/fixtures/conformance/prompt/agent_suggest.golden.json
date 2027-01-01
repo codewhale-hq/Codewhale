@@ -2,8 +2,8 @@
   "system_sha256": "36f489cde7ef5571fc064e2e1135cdd308ed1ae2627790c587424583dac92d1d",
   "system_bytes": 6743,
   "system_blocks": 4,
-  "tools_sha256": "ab0a80709624bf0d0bc8f511efad40098ee2494e463a8745c1a561d3e14d6202",
-  "tools_bytes": 18556,
+  "tools_sha256": "89722664237fce75882815169a1fa9ab80bbbe4340c37c8fcdaecbd11f5b1caa",
+  "tools_bytes": 18259,
   "tool_count": 14,
   "tool_names": [
     "bash",
@@ -21,7 +21,7 @@
     "write",
     "tool_search"
   ],
-  "prefix_sha256": "a99d0fa5c5d169e995a4a32cf69ad337a508463095ed37dc9a20dabf8daee496",
+  "prefix_sha256": "35b3561758626bed8cf33366134c912f0feca904db2bc01b1a1b1771d2b0e18a",
   "masks": [
     "<WORKSPACE>",
     "<HOME>",
