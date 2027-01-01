@@ -222,6 +222,25 @@ impl UnreadDiagnostics {
         self.bytes -= publication.bytes;
         Some((path, publication.version, publication.items))
     }
+
+    fn take_for_paths(&mut self, paths: &HashMap<&Path, i64>) -> Vec<DiagnosticMessage> {
+        let mut taken = Vec::new();
+        let mut removed_any = false;
+        for &path in paths.keys() {
+            if let Some(unread) = self.by_path.remove(path) {
+                removed_any = true;
+                for publication in unread {
+                    self.bytes -= publication.bytes;
+                    taken.push((path.to_path_buf(), publication.version, publication.items));
+                }
+            }
+        }
+        if removed_any {
+            self.order
+                .retain(|queued| !paths.contains_key(queued.as_path()));
+        }
+        taken
+    }
 }
 
 struct DiagnosticsChannel {
@@ -267,6 +286,10 @@ impl DiagnosticsReceiver {
         self.0.unread().pop()
     }
 
+    fn take_queued_for(&mut self, paths: &HashMap<&Path, i64>) -> Vec<DiagnosticMessage> {
+        self.0.unread().take_for_paths(paths)
+    }
+
     async fn recv(&mut self) -> Option<DiagnosticMessage> {
         loop {
             tokio::task::coop::consume_budget().await;
@@ -310,6 +333,13 @@ impl OpenDocument {
         if !(self.text_since..=self.version).contains(&published) {
             return;
         }
+        if self
+            .last_publication
+            .as_ref()
+            .is_some_and(|(kept, _)| published < *kept)
+        {
+            return;
+        }
         self.last_publication = Some((published, items.to_vec()));
         if self
             .rebuild_requested
@@ -332,6 +362,13 @@ fn accept_publication(
     let Some(&version) = sent.get(file.as_path()) else {
         return;
     };
+    if diagnostic_version.is_none()
+        && published
+            .get(&file)
+            .is_some_and(|kept| kept.diagnostic_version.is_some())
+    {
+        return;
+    }
     if diagnostic_version.is_none_or(|published| published == version) {
         published.insert(
             file,
@@ -695,6 +732,9 @@ impl LspTransport for StdioLspTransport {
                 }
                 Err(_) => break,
             }
+        }
+        for message in rx.take_queued_for(&sent) {
+            accept_publication(&mut opened, &sent, &mut published, message);
         }
         documents
             .iter()
@@ -1807,6 +1847,136 @@ while True:
         let current = current.unwrap();
         assert_eq!(current.items, vec![diagnostic(5)]);
         assert_eq!(current.freshness(), "verified");
+    }
+
+    #[tokio::test]
+    async fn out_of_order_version_does_not_regress_cached_publication_and_unversioned_does_not_overwrite_verified()
+     {
+        let (transport, mut outbound, diag) = diagnostic_fixture();
+        let path_a = fixture_path("ordered_a.rs");
+        let path_b = fixture_path("ordered_b.rs");
+        let path_c = fixture_path("unrelated_c.rs");
+
+        let (v1, _) = exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&path_a, "same text"),
+            vec![(path_a.clone(), Some(1), vec![diagnostic(1)])],
+        )
+        .await;
+        assert_eq!(v1.unwrap().diagnostic_version, Some(1));
+
+        let (v2, _) = exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&path_a, "same text"),
+            vec![(path_a.clone(), Some(2), vec![diagnostic(20)])],
+        )
+        .await;
+        let v2 = v2.unwrap();
+        assert_eq!(v2.items, vec![diagnostic(20)]);
+        assert_eq!(v2.diagnostic_version, Some(2));
+
+        let stale_poll = transport.diagnostics_for(&path_a, "same text", Duration::from_millis(40));
+        let stale_reply = async {
+            let msg = next_document(&mut outbound).await;
+            assert_eq!(msg["params"]["textDocument"]["version"], 3);
+            diag.send((path_a.clone(), Some(1), vec![diagnostic(10)]))
+                .unwrap();
+        };
+        let (silent_after_stale, ()) = tokio::join!(stale_poll, stale_reply);
+        let silent_after_stale = silent_after_stale.unwrap();
+        assert_eq!(silent_after_stale.items, vec![diagnostic(20)]);
+        assert_eq!(silent_after_stale.diagnostic_version, Some(2));
+        assert_eq!(silent_after_stale.document_version, Some(3));
+
+        let refine_poll =
+            transport.diagnostics_for(&path_a, "same text", Duration::from_millis(40));
+        let refine_reply = async {
+            let msg = next_document(&mut outbound).await;
+            assert_eq!(msg["params"]["textDocument"]["version"], 4);
+            diag.send((path_a.clone(), Some(2), vec![diagnostic(22)]))
+                .unwrap();
+        };
+        let (refined_same_version, ()) = tokio::join!(refine_poll, refine_reply);
+        let refined_same_version = refined_same_version.unwrap();
+        assert_eq!(refined_same_version.items, vec![diagnostic(22)]);
+        assert_eq!(refined_same_version.diagnostic_version, Some(2));
+
+        let documents = [
+            (path_a.as_path(), "same text"),
+            (path_b.as_path(), "other text"),
+        ];
+        let poll = transport.diagnostics_for_documents(&documents, Duration::from_millis(500));
+        let responder = async {
+            let msg_a = next_document(&mut outbound).await;
+            let ver_a = msg_a["params"]["textDocument"]["version"].as_i64().unwrap();
+            let msg_b = next_document(&mut outbound).await;
+            let ver_b = msg_b["params"]["textDocument"]["version"].as_i64().unwrap();
+            diag.send((path_a.clone(), Some(ver_a), vec![diagnostic(50)]))
+                .unwrap();
+            diag.send((path_a.clone(), None, vec![diagnostic(99)]))
+                .unwrap();
+            diag.send((path_b.clone(), None, vec![diagnostic(77)]))
+                .unwrap();
+            diag.send((path_b.clone(), Some(ver_b), vec![diagnostic(88)]))
+                .unwrap();
+            diag.send((path_c.clone(), None, vec![diagnostic(33)]))
+                .unwrap();
+            (ver_a, ver_b)
+        };
+        let (results, (ver_a, ver_b)) = tokio::join!(poll, responder);
+        let pub_a = results[0].as_ref().unwrap();
+        assert_eq!(pub_a.diagnostic_version, Some(ver_a));
+        assert_eq!(pub_a.items, vec![diagnostic(50)]);
+        assert_eq!(pub_a.freshness(), "verified");
+        let pub_b = results[1].as_ref().unwrap();
+        assert_eq!(pub_b.diagnostic_version, Some(ver_b));
+        assert_eq!(pub_b.items, vec![diagnostic(88)]);
+        assert_eq!(pub_b.freshness(), "verified");
+
+        let (preserved_c, _) = exchange(
+            &transport,
+            &mut outbound,
+            &diag,
+            (&path_c, "unrelated"),
+            vec![],
+        )
+        .await;
+        let preserved_c = preserved_c.unwrap();
+        assert_eq!(preserved_c.items, vec![diagnostic(33)]);
+        assert_eq!(preserved_c.diagnostic_version, None);
+
+        let mut opened = HashMap::new();
+        opened.insert(
+            path_a.clone(),
+            OpenDocument {
+                version: 6,
+                text_hash: String::new(),
+                text_since: 1,
+                last_publication: None,
+                rebuild_requested: None,
+            },
+        );
+        let sent = HashMap::from([(path_a.as_path(), 6)]);
+        let mut published = HashMap::new();
+        accept_publication(
+            &mut opened,
+            &sent,
+            &mut published,
+            (path_a.clone(), Some(6), vec![diagnostic(60)]),
+        );
+        accept_publication(
+            &mut opened,
+            &sent,
+            &mut published,
+            (path_a.clone(), None, vec![diagnostic(61)]),
+        );
+        let kept = published.get(&path_a).unwrap();
+        assert_eq!(kept.diagnostic_version, Some(6));
+        assert_eq!(kept.items, vec![diagnostic(60)]);
     }
 
     #[cfg(unix)]
