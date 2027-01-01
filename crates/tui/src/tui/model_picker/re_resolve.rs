@@ -6,7 +6,7 @@ impl ModelPickerView {
         picker.agents_only = true;
         picker.initial_identity = None;
         picker.view = ModelListView::Catalog;
-        picker.checking_list = false;
+        picker.checking_list = app.external_agents_rx.is_some();
         picker.selected_model_idx = 0;
         picker.model_rows.retain(|row| row.external_agent.is_some());
         picker.invalidate_rows();
@@ -49,7 +49,7 @@ impl ModelPickerView {
         self.model_rows = picker_model_rows_for_app(app, config);
         if self.agents_only {
             self.model_rows.retain(|row| row.external_agent.is_some());
-            self.checking_list = false;
+            self.checking_list = app.external_agents_rx.is_some();
         }
         self.apply_fleet_route_rows(app, config);
         let current_is_listed = self.model_rows.iter().any(|row| {
