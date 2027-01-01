@@ -1,13 +1,27 @@
-pub(crate) struct StartupCleanup(Option<Box<dyn FnOnce() + Send + Sync>>);
+use codewhale_engine::housekeeping::Housekeeping;
+
+pub(crate) struct StartupCleanup {
+    cleanup: Option<Box<dyn FnOnce() + Send + Sync>>,
+    housekeeping: Housekeeping,
+}
 
 impl StartupCleanup {
-    pub(crate) fn new(cleanup: impl FnOnce() + Send + Sync + 'static) -> Self {
-        Self(Some(Box::new(cleanup)))
+    pub(crate) fn new(cleanup: impl FnOnce(&Housekeeping) + Send + Sync + 'static) -> Self {
+        let housekeeping = Housekeeping::default();
+        let signal = housekeeping.clone();
+        Self {
+            cleanup: Some(Box::new(move || cleanup(&signal))),
+            housekeeping,
+        }
+    }
+
+    pub(crate) fn housekeeping(&self) -> Housekeeping {
+        self.housekeeping.clone()
     }
 
     pub(crate) fn after_draw(&mut self, result: anyhow::Result<()>) -> anyhow::Result<()> {
         result?;
-        if let Some(cleanup) = self.0.take() {
+        if let Some(cleanup) = self.cleanup.take() {
             tokio::task::spawn_blocking(cleanup);
         }
         Ok(())
@@ -24,7 +38,7 @@ mod tests {
         let ui = std::thread::current().id();
         let (tx, mut rx) = oneshot::channel();
         let mut cleanup =
-            StartupCleanup::new(move || tx.send(std::thread::current().id()).unwrap());
+            StartupCleanup::new(move |_| tx.send(std::thread::current().id()).unwrap());
         assert!(
             cleanup
                 .after_draw(Err(anyhow::anyhow!("draw failed")))
@@ -32,7 +46,7 @@ mod tests {
         );
         assert_eq!(rx.try_recv(), Err(oneshot::error::TryRecvError::Empty));
         cleanup.after_draw(Ok(())).unwrap();
-        assert!(cleanup.0.is_none());
+        assert!(cleanup.cleanup.is_none());
         cleanup.after_draw(Ok(())).unwrap();
         assert_ne!(ui, rx.await.unwrap());
     }
@@ -40,7 +54,7 @@ mod tests {
     #[test]
     fn exit_before_a_draw_does_not_start_cleanup() {
         let (tx, mut rx) = oneshot::channel();
-        let cleanup = StartupCleanup::new(move || tx.send(()).unwrap());
+        let cleanup = StartupCleanup::new(move |_| tx.send(()).unwrap());
         drop(cleanup);
         assert_eq!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed));
     }

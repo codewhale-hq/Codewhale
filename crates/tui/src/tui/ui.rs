@@ -1044,6 +1044,7 @@ pub(crate) mod frame;
 mod overlays;
 mod provider_routes;
 mod read_aloud;
+mod session_shutdown;
 mod session_state;
 mod setup_backdrop;
 mod trust_step;

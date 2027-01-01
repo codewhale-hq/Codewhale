@@ -29,6 +29,7 @@ pub mod external_agents;
 pub mod fleet;
 pub mod git_status;
 pub mod hooks;
+pub mod housekeeping;
 pub mod image_attach;
 pub mod install_info;
 pub mod keybinding_table;

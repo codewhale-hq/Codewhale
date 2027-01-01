@@ -764,6 +764,13 @@ pub(crate) fn persist_full_reset_snapshot(app: &mut App) {
             return;
         }
     };
+    if SessionManager::default_location().is_ok_and(|manager| {
+        super::session_shutdown::is_unsaved_empty_session(app, &manager, &session)
+    }) {
+        app.set_current_session_id(Some(session.metadata.id));
+        app.retire_work_projection_pending();
+        return;
+    }
     let projection = saved_work_projection(app, &session);
     app.set_current_session_id(Some(session.metadata.id.clone()));
     match persist_with_pending_work_boundary(
@@ -2255,7 +2262,7 @@ mod launch_resume_tests {
         let manager = SessionManager::new(dir.path().join("sessions")).unwrap();
         let (handle, actor) = persistence_actor::spawn_persistence_actor(manager);
         assert!(
-            !super::super::event_loop::persist_settled_session_on_shutdown(&mut app, &handle)
+            !super::super::session_shutdown::persist_settled_session_on_shutdown(&mut app, &handle)
                 .unwrap()
         );
         assert!(handle.try_send(PersistRequest::Shutdown));

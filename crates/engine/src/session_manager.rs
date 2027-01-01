@@ -7,6 +7,7 @@
 //! - Managing session lifecycle
 
 use crate::approval_log::{ApprovalReceipt, ApprovalReceiptStore, ApprovalReplay};
+use crate::housekeeping::Housekeeping;
 use crate::model_routing::AutoRouteReceipt;
 use crate::project_context::find_git_root;
 use crate::route_runtime::ContextWindowResolution;
@@ -52,6 +53,8 @@ const MAX_SESSIONS: usize = 50;
 /// The product writes one per boot; they are junk that must never occupy a
 /// transcript's slot in the cap (#6137).
 const MAX_EMPTY_SESSION_STUBS: usize = 10;
+const RETENTION_PER_LAUNCH: usize = 64;
+const RETENTION_PER_SAVE: usize = 8;
 /// Maximum session title length, in `char`s. Matches the bound the session
 /// picker's rename prompt has always enforced.
 pub const MAX_SESSION_TITLE_CHARS: usize = 100;
@@ -2797,6 +2800,7 @@ pub struct SessionManager {
     /// cleanup per archived transcript instead of draining in one pass.
     retention_in_progress: AtomicBool,
     defer_automatic_retention: bool,
+    housekeeping: Housekeeping,
 }
 
 /// One interactive editor owns a session's unsent text until its last queued
@@ -3052,7 +3056,18 @@ impl SessionManager {
             sessions_dir,
             retention_in_progress: AtomicBool::new(false),
             defer_automatic_retention: false,
+            housekeeping: Housekeeping::default(),
         })
+    }
+
+    #[must_use]
+    pub fn with_housekeeping(mut self, housekeeping: Housekeeping) -> Self {
+        self.housekeeping = housekeeping;
+        self
+    }
+
+    pub(crate) fn housekeeping(&self) -> &Housekeeping {
+        &self.housekeeping
     }
 
     #[must_use]
@@ -3068,6 +3083,7 @@ impl SessionManager {
                 sessions_dir,
                 retention_in_progress: AtomicBool::new(false),
                 defer_automatic_retention: false,
+                housekeeping: Housekeeping::default(),
             })),
             Ok(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -4510,16 +4526,7 @@ impl SessionManager {
                 let checkpoint_receipt = Self::publication_receipt(&session)?;
                 let metadata =
                     self.write_session_admitted(session, prune, preserve_lifecycle, &persisted)?;
-                let exec = metadata.mode.as_deref() == Some("exec");
-                let same_window = persisted.saved.as_ref().is_some_and(|prior| {
-                    !prior.archived
-                        && (prior.mode.as_deref() == Some("exec")) == exec
-                        && is_empty_auto_created_session(prior)
-                            == is_empty_auto_created_session(&metadata)
-                });
-                if !metadata.archived && !same_window {
-                    retention_mode = Some(exec);
-                }
+                retention_mode = Self::entered_retention_window(&metadata, &persisted);
                 Ok(SessionPublication {
                     path: self.validated_session_path(&id)?,
                     metadata,
@@ -4537,6 +4544,19 @@ impl SessionManager {
             tracing::warn!(session_id = %id, %error, "session published but retention could not be inspected");
         }
         result
+    }
+
+    fn entered_retention_window(
+        metadata: &SessionMetadata,
+        persisted: &SessionWriteMetadata,
+    ) -> Option<bool> {
+        let exec = metadata.mode.as_deref() == Some("exec");
+        let same_window = persisted.saved.as_ref().is_some_and(|prior| {
+            !prior.archived
+                && (prior.mode.as_deref() == Some("exec")) == exec
+                && is_empty_auto_created_session(prior) == is_empty_auto_created_session(metadata)
+        });
+        (!metadata.archived && !same_window).then_some(exec)
     }
 
     pub fn publish_checkpoint_owned(
@@ -4617,7 +4637,7 @@ impl SessionManager {
                 )
             })?;
         let id = session.metadata.id.clone();
-        let exec_mode = session.metadata.mode.as_deref() == Some("exec");
+        let mut retention_mode = None;
         let result = self
             .with_session_write_admission(&id, || {
                 let base = self.validate_publication_admitted(&session, &receipt)?;
@@ -4644,6 +4664,7 @@ impl SessionManager {
                 let checkpoint_receipt = Self::publication_receipt(&session)?;
                 let metadata =
                     self.write_session_admitted(session, JournalPrune::Excess, true, &persisted)?;
+                retention_mode = Self::entered_retention_window(&metadata, &persisted);
                 let mut observation = self.observe_session_admitted(&id)?;
                 let clear = self.clear_session_checkpoint_admitted(&id);
                 if clear.is_ok() {
@@ -4668,6 +4689,7 @@ impl SessionManager {
                 .map_err(|error| io::Error::new(error.kind(), error.to_string())),
         );
         if result.is_ok()
+            && let Some(exec_mode) = retention_mode
             && let Err(error) = self.cleanup_old_sessions_for_mode(None, Some(exec_mode))
         {
             tracing::warn!(session_id = %id, %error, "completion published but retention could not be inspected");
@@ -7976,7 +7998,7 @@ impl SessionManager {
         keep: Option<&str>,
         exec_mode: Option<bool>,
     ) -> std::io::Result<()> {
-        if self.defer_automatic_retention && exec_mode.is_some() {
+        if self.housekeeping.stopped() || self.defer_automatic_retention && exec_mode.is_some() {
             return Ok(());
         }
         // Archiving saves the record, and every save runs retention again.
@@ -7999,7 +8021,15 @@ impl SessionManager {
         keep: Option<&str>,
         exec_mode: Option<bool>,
     ) -> std::io::Result<()> {
-        let catalog = self.scan_session_records()?;
+        let catalog = self.scan_session_records_named(|_| !self.housekeeping.stopped())?;
+        if self.housekeeping.stopped() {
+            return Ok(());
+        }
+        let mut allowance = if exec_mode.is_some() {
+            RETENTION_PER_SAVE
+        } else {
+            RETENTION_PER_LAUNCH
+        };
         if let Some(warning) = catalog.warning() {
             tracing::warn!(target: "session", %warning, "retention left sessions untouched because the catalog is incomplete");
             return Ok(());
@@ -8033,6 +8063,9 @@ impl SessionManager {
             if keep.is_some_and(|id| id == session.id) {
                 continue;
             }
+            if allowance == 0 || self.housekeeping.stopped() {
+                return Ok(());
+            }
             // `External` keeps the live-session guard honest: a record
             // another process is driving is not ours to retire.
             if let Err(err) = self.set_session_archived(&session.id, true, SessionMutator::External)
@@ -8043,6 +8076,8 @@ impl SessionManager {
                     ?err,
                     "retention could not archive a transcript past the cap; it stays active"
                 );
+            } else {
+                allowance -= 1;
             }
         }
 
@@ -8053,6 +8088,9 @@ impl SessionManager {
             if keep.is_some_and(|id| id == session.id) {
                 continue;
             }
+            if allowance == 0 || self.housekeeping.stopped() {
+                return Ok(());
+            }
             if let Err(err) = self.retire_empty_stub(listed_path, &session.id) {
                 tracing::warn!(
                     target: "session",
@@ -8060,6 +8098,8 @@ impl SessionManager {
                     ?err,
                     "retention could not remove an empty session stub"
                 );
+            } else {
+                allowance -= 1;
             }
         }
 
@@ -10010,6 +10050,8 @@ mod tests {
     include!("session_manager/test_cases_03.rs");
 
     include!("session_manager/test_cases_04.rs");
+
+    include!("session_manager/test_cases_05.rs");
 }
 
 #[cfg(test)]

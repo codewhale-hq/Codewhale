@@ -10863,7 +10863,6 @@ async fn run_interactive_prepared(
     // hygiene. On a large ~/.codewhale they were the dominant startup cost
     // (a git object walk plus thousands of stat/read calls), so they run on
     // a blocking worker after the first frame reaches the terminal (#3757).
-    // All three were already documented as non-fatal.
     let snapshots = config.snapshots_config();
     let janitor_snapshots_enabled = snapshots.enabled;
     let janitor_max_age = snapshots.max_age();
@@ -10874,8 +10873,8 @@ async fn run_interactive_prepared(
     // clean launch. When we do run it, exclude the explicit resume id too.
     let janitor_resume_id = resume_session_id.clone();
     let janitor_skip_session_cleanup = resume_session_id.is_some() || cli.continue_session;
-    let startup_cleanup = startup_cleanup::StartupCleanup::new(move || {
-        if janitor_snapshots_enabled {
+    let startup_cleanup = startup_cleanup::StartupCleanup::new(move |housekeeping| {
+        if janitor_snapshots_enabled && !housekeeping.stopped() {
             session_manager::prune_workspace_snapshots(&janitor_workspace, janitor_max_age);
         }
 
@@ -10897,6 +10896,7 @@ async fn run_interactive_prepared(
         if !janitor_skip_session_cleanup
             && let Ok(manager) = session_manager::SessionManager::default_location()
         {
+            let manager = manager.with_housekeeping(housekeeping.clone());
             let _ = manager.cleanup_old_sessions_keeping(janitor_resume_id.as_deref());
         }
     });
