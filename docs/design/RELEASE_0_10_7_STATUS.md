@@ -34,19 +34,25 @@ Changes made while combining them:
 
 ## Open work
 
-- [ ] Full CI on the exact candidate commit.
-- [ ] #8099 and #8078 test failures: updated in `188f57a28`, awaiting CI. The
-      #8099 tests still expected folder trust, forks, pairing and retries to
-      carry machine file access, which that change removes on purpose.
-- [ ] Review the prompt and tool goldens in `crates/tui/tests/fixtures/conformance`.
+- [ ] Full CI on the exact candidate commit. Run 53170347093 on `b8ae458f2`
+      passed lint. Every test failure it had reported on Windows and Linux by
+      17:55 UTC was an outdated expectation, updated by `5583b8352`. The updated
+      tests still need a passing run. Linux part 1 and macOS were unfinished.
+- [x] Prompt and event goldens re-recorded in `e33222a48` and compared field by
+      field. #8100 removes the per-turn context estimate the model used to
+      see, on purpose. Tool definitions shrink by 319 bytes (#8094, #8078).
+      That commit's message mentions only the tool definitions.
+- [ ] Independent review of the combined changes.
 - [ ] Remaining milestone issues, version bump and release candidate run.
 
 ## Needs a person
 
 - `main` requires `Lint`, `Test (windows-latest)` and `zh-hans-review`.
-- Chinese review by @SparkofSpike: #8072, #7996, #8078, #8087, #8089, #8092,
-  #8094, #8098, #8099, #8100. #7743 is approved. The gate workflow fails to start on
-  pull request events, so dispatch `zh-hans-review.yml` with `pull_number`.
+- Chinese review by @SparkofSpike, requested on #8103 for all 32 files. Earlier
+  change requests on #8072 and #7996 are addressed there, except the workbar
+  naming they plan to unify separately. #7743 is approved. The gate workflow
+  fails to start on pull request events, so dispatch `zh-hans-review.yml` with
+  `pull_number`.
 - #8097 passed full CI and GitHub still reports it blocked. Auto-merge is on.
 - #8025 gained commits after its approval at `9f34e4187`.
 - Live provider, terminal and Windows sign-in checks listed in #8009.
