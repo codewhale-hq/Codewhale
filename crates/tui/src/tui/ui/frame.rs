@@ -3213,7 +3213,7 @@ mod tests {
 
         let mut app = app_with_context_percent(10);
         assert!(
-            metrics_row(&app, 160).contains("context 10%"),
+            metrics_row(&app, 160).contains("context ~10%"),
             "the reading starts on the row"
         );
 
@@ -3392,7 +3392,7 @@ mod tests {
             "a route change invents nothing: {row:?}"
         );
         assert!(
-            row.contains("context 10%"),
+            row.contains("context ~10%"),
             "and nothing else moves: {row:?}"
         );
 
