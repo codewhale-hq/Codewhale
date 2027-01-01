@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "cc8085a55faee9c7b1c46d55880388559789cac142dec8da6e359fb8518be35a"
+    "sha256": "12ee5e9560e04dae1aefb14dd3f7bc0fe736074e3aabb6ef9f2ce02a7a28a59f"
   },
   "features": [
     {
@@ -1304,6 +1304,19 @@
       "registryLine": 970
     },
     {
+      "id": "session-switcher",
+      "name": "Open session switcher",
+      "summary": "Press F7 to switch between open sessions. Pin, reorder, close and reopen them; each session keeps its unsent text.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": null,
+      "flag": null,
+      "docs": "docs/KEYBINDINGS.md#session-picker-ctrl-r-or-sessions",
+      "registryLine": 980
+    },
+    {
       "id": "overview",
       "name": "Home dashboard",
       "summary": "/overview shows the home dashboard.",
@@ -1314,7 +1327,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 980
+      "registryLine": 989
     },
     {
       "id": "home-question-resume",
@@ -1327,7 +1340,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/GUIDE.md",
-      "registryLine": 989
+      "registryLine": 998
     },
     {
       "id": "answer-message",
@@ -1340,7 +1353,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/GUIDE.md",
-      "registryLine": 999
+      "registryLine": 1008
     },
     {
       "id": "account-login",
@@ -1353,7 +1366,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 1009
+      "registryLine": 1018
     },
     {
       "id": "claude-org-billing",
@@ -1367,7 +1380,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 1017
+      "registryLine": 1026
     },
     {
       "id": "account-computer-files",
@@ -1380,7 +1393,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 1026
+      "registryLine": 1035
     },
     {
       "id": "account-workspace-handoff",
@@ -1393,7 +1406,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 1035
+      "registryLine": 1044
     },
     {
       "id": "context-anchors",
@@ -1406,7 +1419,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 1043
+      "registryLine": 1052
     },
     {
       "id": "window-pin",
@@ -1419,7 +1432,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 1051
+      "registryLine": 1060
     },
     {
       "id": "structured-copy",
@@ -1432,7 +1445,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 1059
+      "registryLine": 1068
     },
     {
       "id": "conversation-export",
@@ -1445,7 +1458,7 @@
       "since": "0.3.31",
       "flag": null,
       "docs": "docs/GUIDE.md#exporting-a-conversation",
-      "registryLine": 1067
+      "registryLine": 1076
     },
     {
       "id": "live-thinking",
@@ -1458,7 +1471,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 1077
+      "registryLine": 1086
     },
     {
       "id": "local-model-reasoning",
@@ -1473,7 +1486,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/LOCAL_MODEL_REASONING.md",
-      "registryLine": 1085
+      "registryLine": 1094
     },
     {
       "id": "workbar",
@@ -1486,7 +1499,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 1095
+      "registryLine": 1104
     },
     {
       "id": "terminal-dock",
@@ -1499,7 +1512,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 1103
+      "registryLine": 1112
     },
     {
       "id": "telemetry",
@@ -1512,7 +1525,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/TELEMETRY.md",
-      "registryLine": 1114
+      "registryLine": 1123
     },
     {
       "id": "docker",
@@ -1525,7 +1538,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/DOCKER.md",
-      "registryLine": 1123
+      "registryLine": 1132
     },
     {
       "id": "termux",
@@ -1538,7 +1551,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/TERMUX.md",
-      "registryLine": 1132
+      "registryLine": 1141
     },
     {
       "id": "harmonyos-native",
@@ -1551,7 +1564,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/HarmonyOS.md",
-      "registryLine": 1141
+      "registryLine": 1150
     },
     {
       "id": "mistral-vibe-sign-in",
@@ -1564,7 +1577,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/MISTRAL_VIBE.md",
-      "registryLine": 1150
+      "registryLine": 1159
     },
     {
       "id": "chatgpt-plan-sign-in",
@@ -1579,7 +1592,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PROVIDERS.md#sign-in-with-chatgpt",
-      "registryLine": 1160
+      "registryLine": 1169
     },
     {
       "id": "plugin-oauth-providers",
@@ -1594,7 +1607,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PLUGIN_PROVIDERS.md",
-      "registryLine": 1170
+      "registryLine": 1179
     },
     {
       "id": "orcarouter-sign-in",
@@ -1609,7 +1622,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 1180
+      "registryLine": 1189
     },
     {
       "id": "merch-interest",
@@ -1624,7 +1637,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "web/lib/merch/README.md",
-      "registryLine": 1191
+      "registryLine": 1200
     },
     {
       "id": "local-whale-voice",
@@ -1638,7 +1651,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#local-whale-voice",
-      "registryLine": 1201
+      "registryLine": 1210
     },
     {
       "id": "profile-constitution",
@@ -1652,7 +1665,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#profile-constitution",
-      "registryLine": 1211
+      "registryLine": 1220
     },
     {
       "id": "plugin-shell-install",
@@ -1665,7 +1678,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/PLUGINS.md",
-      "registryLine": 1221
+      "registryLine": 1230
     },
     {
       "id": "herdr-agent-state",
@@ -1678,7 +1691,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 1231
+      "registryLine": 1240
     },
     {
       "id": "instruction-budgets",
@@ -1691,7 +1704,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#instruction-budget-instruction_budget-6526",
-      "registryLine": 1240
+      "registryLine": 1249
     },
     {
       "id": "github-action-review",
@@ -1704,7 +1717,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/GITHUB_ACTION.md",
-      "registryLine": 1250
+      "registryLine": 1259
     },
     {
       "id": "telegram-agent",
@@ -1717,7 +1730,7 @@
       "since": "0.8.53",
       "flag": null,
       "docs": "integrations/telegram-bridge/README.md",
-      "registryLine": 1260
+      "registryLine": 1269
     },
     {
       "id": "dingtalk-agent",
@@ -1730,7 +1743,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "integrations/dingtalk-bridge/README.md",
-      "registryLine": 1270
+      "registryLine": 1279
     },
     {
       "id": "compaction-archive-recall",
@@ -1743,7 +1756,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": null,
-      "registryLine": 1280
+      "registryLine": 1289
     },
     {
       "id": "usage-statistics",
@@ -1756,7 +1769,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#usage-and-execution-statistics",
-      "registryLine": 1289
+      "registryLine": 1298
     },
     {
       "id": "cache-call-receipts",
@@ -1769,7 +1782,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#usage-and-execution-statistics",
-      "registryLine": 1299
+      "registryLine": 1308
     },
     {
       "id": "local-proxy-fallback",
@@ -1783,7 +1796,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/INSTALL.md#a-local-proxy-that-closed-after-the-session-started",
-      "registryLine": 1309
+      "registryLine": 1318
     },
     {
       "id": "rate-limit-recovery",
@@ -1798,7 +1811,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/rate-limit-retries.md",
-      "registryLine": 1319
+      "registryLine": 1328
     },
     {
       "id": "custom-responses-profile",
@@ -1811,7 +1824,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md",
-      "registryLine": 1328
+      "registryLine": 1337
     },
     {
       "id": "native-runtime-attachment",
@@ -1824,7 +1837,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/NATIVE_RUNTIME.md",
-      "registryLine": 1338
+      "registryLine": 1347
     },
     {
       "id": "workspace-customizations",
@@ -1837,7 +1850,7 @@
       "since": "0.10.5",
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 1348
+      "registryLine": 1357
     },
     {
       "id": "session-roles",
@@ -1851,7 +1864,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/SESSION_ROLES.md",
-      "registryLine": 1358
+      "registryLine": 1367
     },
     {
       "id": "account-settings-sync",
@@ -1864,7 +1877,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/ACCOUNT.md#settings-sync",
-      "registryLine": 1368
+      "registryLine": 1377
     },
     {
       "id": "thread-remote-control",
@@ -1877,7 +1890,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#remote-control-for-one-conversation",
-      "registryLine": 1378
+      "registryLine": 1387
     },
     {
       "id": "computer-remote-control",
@@ -1890,7 +1903,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#remote-control-for-the-whole-computer",
-      "registryLine": 1388
+      "registryLine": 1397
     },
     {
       "id": "cloud-session-view",
@@ -1903,7 +1916,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/INSTALL.md",
-      "registryLine": 1398
+      "registryLine": 1407
     },
     {
       "id": "session-coordination",
@@ -1916,7 +1929,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/TOOL_SURFACE.md#independent-session-coordination",
-      "registryLine": 1408
+      "registryLine": 1417
     },
     {
       "id": "compaction-fold",
@@ -1929,7 +1942,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#compaction-strategy",
-      "registryLine": 1418
+      "registryLine": 1427
     },
     {
       "id": "model-self-compact",
@@ -1943,7 +1956,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#model-invoked-self-compact",
-      "registryLine": 1428
+      "registryLine": 1437
     },
     {
       "id": "website-model-list",
@@ -1958,7 +1971,7 @@
       "since": "unreleased",
       "flag": null,
       "docs": "docs/CATALOG_REFRESH.md#the-codewhalenet-model-list",
-      "registryLine": 1438
+      "registryLine": 1447
     },
     {
       "id": "provider-model-preferences",
@@ -1973,7 +1986,7 @@
       "since": "unreleased",
       "flag": null,
       "docs": "docs/PROVIDERS.md#model-preferences-for-new-conversations",
-      "registryLine": 1448
+      "registryLine": 1457
     }
   ]
 }
