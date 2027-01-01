@@ -39,7 +39,7 @@
 [[feature]]
 id = "undo-range"
 name = "Request range undo"
-summary = "/undo select checks for intervening edits before rewinding a chosen request and all later requests."
+summary = "/undo select checks for edits before rewinding a request and everything after it, including in a restored session."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.3"
@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Page through Fleet routes and check provider, model, tool support, image input and readiness before delegation."
+summary = "Browse Fleet routes before delegating. Check the provider, model, supported tools, image input and availability."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -697,7 +697,7 @@ owner = "crates/config/src/ephemeral_sessions.rs"
 [[feature]]
 id = "sessions-migrate"
 name = "Workspace session migration"
-summary = "Move sessions, checkpoints and thread references after a workspace rename. Session search ignores case."
+summary = "Move session history, checkpoints and thread references after a folder rename. Search sessions regardless of case."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.3"
@@ -828,7 +828,7 @@ owner = "crates/app-server/src/runtime_api/secrets.rs"
 [[feature]]
 id = "headless-exec"
 name = "Headless exec"
-summary = "Run codewhale exec unattended. One-shot runs omit tools such as create_goal that need a person to respond."
+summary = "Run codewhale exec unattended. Use --ephemeral to leave no saved session, transcript or checkpoint."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -924,7 +924,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn."
+summary = "All 15 languages explain temporary runs, how to compress archived sessions and how to restore them."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
@@ -1278,7 +1278,7 @@ owner = "crates/engine/src/tools/context_archive.rs"
 [[feature]]
 id = "usage-statistics"
 name = "Usage statistics"
-summary = "Inspect request token estimates, tool retry recovery, model cache, Fleet role usage and compaction costs offline."
+summary = "Review usage offline, including compressed sessions, tool retries, model cache, Fleet roles and compaction costs."
 status = "experimental"
 surfaces = { tui = "partial" }
 since = "0.10.3"
