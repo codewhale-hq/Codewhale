@@ -4,7 +4,6 @@
 //! owns terminal setup and teardown; `run_event_loop` is the frame, input, and
 //! engine-event pump it drives.
 
-use super::clamp_event_poll_timeout;
 use super::observer_hooks::{
     execute_session_error_hook, execute_session_state_transition_hooks,
     execute_turn_end_observer_hook, surface_observer_hook_submission_failure,
@@ -6118,7 +6117,7 @@ pub(crate) async fn run_event_loop(
         {
             poll_timeout = poll_timeout.min(Duration::from_millis(100));
         }
-        poll_timeout = clamp_event_poll_timeout(poll_timeout);
+        poll_timeout = session_picker_poll_timeout(&mut app.view_stack, poll_timeout);
 
         // #549/#3216: give the engine task a scheduler turn before waiting on
         // the terminal-input channel. Crossterm's blocking poll/read runs on
