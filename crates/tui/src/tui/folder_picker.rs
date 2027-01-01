@@ -973,7 +973,9 @@ impl ModalView for FolderPickerView {
             let capacity = if self.projects.is_some() {
                 switch
             } else {
-                switch.max(lines(MessageId::WorkspacePickerProjectsNote))
+                switch
+                    .max(lines(MessageId::WorkspacePickerProjectsNote))
+                    .max(lines(MessageId::WorkspacePickerThreadsNote))
             };
             bottom -= capacity.min(usize::from(content.height - 4)) as u16;
             for (y, (note, warning)) in (bottom..content.bottom()).zip(self.notes(width)) {

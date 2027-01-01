@@ -309,3 +309,70 @@ fn symbolic_links_in_history_are_never_followed() {
     let read = found.threads[0].read(&AtomicBool::new(false));
     assert!(read.unreadable && read.messages.is_empty());
 }
+
+#[test]
+fn opening_a_listed_conversation_rechecks_its_folder_and_title_but_allows_appends() {
+    let (root, project) = setup();
+    let path = codex_path(root.path(), "same");
+    let first = [meta(&project), event("user_message", "Original")];
+    write(&path, &first, 1);
+    let listed = find(root.path(), &project);
+    let thread = &listed.threads[0];
+    let cancel = AtomicBool::new(false);
+    let elsewhere = root.path().join("elsewhere");
+    write(
+        &path,
+        &[meta(&elsewhere), event("user_message", "Original")],
+        1,
+    );
+    let changed = thread.read(&cancel);
+    assert!(changed.unreadable);
+    assert!(changed.messages.is_empty());
+    write(
+        &path,
+        &[meta(&project), event("user_message", "Different")],
+        1,
+    );
+    let changed = thread.read(&cancel);
+    assert!(changed.unreadable);
+    assert!(changed.messages.is_empty());
+    let mut continued = first.to_vec();
+    continued.push(event("agent_message", "Later reply"));
+    write(&path, &continued, 0);
+    let text = thread.read(&cancel);
+    assert!(!text.unreadable);
+    assert_eq!(
+        texts(&text),
+        [
+            (Speaker::User, "Original"),
+            (Speaker::Assistant, "Later reply")
+        ]
+    );
+}
+
+#[test]
+fn preview_work_limits_cover_multiple_history_roots() {
+    let (root, project) = setup();
+    let cancel = AtomicBool::new(false);
+    let mut scan = Scan {
+        cancel: &cancel,
+        entries_left: 4,
+        files_left: 1,
+    };
+    let mut files = Vec::new();
+    let mut found = FoundThreads::default();
+    for name in ["sessions", "archived_sessions"] {
+        let path = Path::new(name);
+        write(
+            &root.path().join(path).join("rollout.jsonl"),
+            &[meta(&project)],
+            1,
+        );
+        list(root.path(), path, 0, &mut scan, &mut files, &mut found);
+    }
+    assert_eq!(files.len(), 1);
+    assert_eq!(scan.files_left, 0);
+    assert_eq!(scan.entries_left, 3);
+    assert!(found.partial);
+    assert!(!found.unreadable);
+}
