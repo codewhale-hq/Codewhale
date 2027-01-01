@@ -26,6 +26,7 @@ pub mod diagnostics_messages;
 pub mod exec_events;
 pub mod extension_host;
 pub mod external_agents;
+pub mod file_scope;
 pub mod fleet;
 pub mod git_status;
 pub mod hooks;

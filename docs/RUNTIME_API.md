@@ -1053,6 +1053,14 @@ bounded `-32603` error, with a null ID if echoing the original ID would also
 exceed the limit. Oversized notifications refuse before writing and use the
 existing operation cleanup; they do not report truncated success.
 
+A host start that finds its Runtime store already held looks for the owner's
+authenticated receipt at each private endpoint the same environment can select
+for that store, and attaches only to a receipt naming exactly that store and
+config. It waits at most five seconds for an owner that is still starting, then
+refuses without taking the lease. An attach that gets no answer is never sent
+again. An owner of another version or `--config` is refused with its reason. An
+explicit `--socket-path` uses only that endpoint.
+
 When no process owns the Runtime store, ACP claims its own exclusive canonical
 Runtime owner. When a non-ACP Runtime host already owns it (the desktop app,
 `codewhale app-server --http` or `codewhale serve --http`), ACP attaches to that
@@ -2013,6 +2021,97 @@ restarting the thread, adds a completed `status` item to that turn, and publishe
 a `thread.plugin_changed` event (`plugin`, `action`, `content_hash`,
 `decided_by`, `services`, `tools_added`, `tools_removed`).
 
+#### Thread file scope
+
+Full Access and the other permission postures decide which calls need approval.
+They never decide which files the file tools can reach. That is the file scope,
+`project` (the default) or `machine`, stored as the thread's existing
+`trust_mode`. Capability: `thread_file_scope`.
+
+- `GET /v1/threads/{id}/file-scope` reports it.
+- `PUT /v1/threads/{id}/file-scope` with `{"scope": "project"}` narrows it, and
+  with `{"scope": "machine", "confirm_machine": true}` widens it. Both answer the
+  same body as `GET`. Send `confirm_machine` only after a person has confirmed.
+
+```json
+{
+  "thread_id": "thr_…",
+  "selected": "machine",
+  "effective": "project",
+  "limited_by": "plan",
+  "active_turn": "project",
+  "machine_refused": "workspace_untrusted",
+  "added_paths": []
+}
+```
+
+`selected` is the saved choice. `effective` is what file tools get now, after
+every limit, and `limited_by` names the limit when the two differ:
+`delegated_worker`, `managed_policy`, `workspace_untrusted`, `plan` or `remote_session`. A
+`remote_session` limit ends when the owner sends the next message.
+`active_turn` is present only while a turn runs and is the scope that turn holds.
+`machine_refused` is present when `machine` cannot be chosen now, with the same
+code the `PUT` would answer. `added_paths` are folders outside the workspace that
+file tools can also reach under `project`. The scope does not describe shell
+commands or MCP servers.
+
+`machine` answers `403` with `owner_required` for every caller except the Runtime
+token, `workspace_untrusted` until the thread's folder is trusted,
+`managed_policy` when an organization policy lowers the thread's permission, and
+`delegated_worker` when the parent session does not hold it. It answers `400`
+`confirmation_required` without `confirm_machine`. Threads run by an external
+agent answer `409` `external_agent` on both methods, because Codewhale does not
+control that agent's file access.
+
+Thread creation, generic updates, history overrides and turn requests cannot
+grant machine access. One that carries `trust_mode: true` is refused as a whole:
+none of its other fields is saved. For the owner, creation, `PATCH` and turn
+requests answer `403` `confirmation_required`. That includes
+`PATCH /v1/threads/{id}` with
+`{"mode": "agent", "permission_posture": "full_access", "trust_mode": true}`, and
+`{"permission_posture": "ask", "trust_mode": true}`, which leaves the saved
+permission and file scope as they were. Send the permission change without
+`trust_mode: true`. Narrowing with `trust_mode: false` remains supported.
+
+Clients should check for `thread_file_scope` and confirm the choice with the
+user. Then the owner, holding the Runtime token, uses the dedicated route on a
+thread whose folder is already trusted:
+
+```http
+PUT /v1/threads/thr_…/file-scope
+Authorization: Bearer <runtime token>
+Content-Type: application/json
+
+{"scope": "machine", "confirm_machine": true}
+```
+
+Read the scope back and check `effective`, not only `selected`:
+
+```http
+GET /v1/threads/thr_…/file-scope
+Authorization: Bearer <runtime token>
+```
+
+```json
+{
+  "thread_id": "thr_…",
+  "selected": "machine",
+  "effective": "machine",
+  "added_paths": []
+}
+```
+
+Choosing `ask` with `PATCH /v1/threads/{id}` and `{"permission_posture": "ask"}`
+resets file scope to `project`, so the next `GET` reports `project` for both
+`selected` and `effective`. Switching back to Full Access leaves it there until
+the owner sends the confirmed `PUT` again. Moving a thread to another
+`workspace` also returns it to `project`. A fork starts in the project. Removing
+folder trust limits the next turn to the project.
+
+Machine access does not enable unsandboxed retries. Automatic runtime retries
+require a separately configured `danger-full-access` sandbox and Full Access
+approval, subject to managed policy.
+
 **Turns** (within a thread)
 - `POST /v1/threads/{id}/turns`
 - `POST /v1/threads/{id}/turns/{turn_id}/steer` - inject guidance into the running turn. The response is a receipt for what actually happened, not for what was attempted; see [Steer delivery](#steer-delivery).
@@ -2837,7 +2936,7 @@ The handler reuses `config::set_workspace_trust`, the writer behind `/trust on|o
 
 Project skills and commands consult trust at their existing load or turn boundaries. Project hooks and project MCP servers (when `.codewhale/mcp.json` is already approved) also need their separate digest approval and recheck authority before execution; once approved, restart the engine or reload the pool to rebuild project MCP connections, as this request does not disconnect an existing pool or interrupt a running turn. Project instruction files such as `AGENTS.md` and project rules are loaded by the existing context loader independently of this flag, so revoking workspace trust does not remove those instructions or their persisted history.
 
-This persisted project decision is separate from a thread’s `trust_mode` / Full Access and from `/trust add <path>` external-path grants. `/trust on|off --save` changes session file-tool trust and the persisted project record. This HTTP route changes only the persisted project record. Its POST requires the same Runtime write authority as other state-changing routes; watch device tokens can read status but cannot write trust.
+This persisted project decision is separate from a thread’s `trust_mode` ([file scope](#thread-file-scope)), from its permission posture and from `/trust add <path>` external-path grants. `/trust on|off --save` changes session file-tool trust and the persisted project record. This HTTP route changes only the persisted project record. Its POST requires the same Runtime write authority as other state-changing routes; watch device tokens can read status but cannot write trust.
 
 **Introspection**
 - `GET /v1/workspace/status`
@@ -3092,12 +3191,12 @@ wrapper yet — the raw routes are the contract for now.
   thread's projected sandbox policy. `tty: true` merges stderr into stdout
   and gives the command a terminal (required for interactive programs);
   background jobs are never killed at `timeout_ms`. A relative `cwd`
-  resolves against the thread workspace. Outside trust mode `cwd` must stay
-  inside it after symlinks resolve (`403` otherwise): unlike the shell tool,
-  this route does not follow `workspace_follow_symlinks` or `/trust add`
-  roots, so a symlink leading out of the workspace is refused. The job runs
-  in the resolved directory that was checked (a later symlink retarget does
-  not move it); a `cwd` that resolves to a non-UTF-8 path is a `400`
+  resolves against the thread workspace. A directory outside it requires
+  effective `machine` file scope on the thread and on any active turn.
+  Otherwise `cwd` must stay inside the workspace after symlinks resolve
+  (`403` if it leaves). Neither `workspace_follow_symlinks` nor `/trust add`
+  extends this boundary. The job runs in the checked directory even if the
+  symlink changes later. A `cwd` that resolves to a non-UTF-8 path is a `400`
 - `GET /v1/threads/{id}/jobs/{job_id}` — one job's status + metadata
 - `GET /v1/threads/{id}/jobs/{job_id}/output?stream=<stdout|stderr>&cursor=
   <bytes>&max_bytes=<1-512KiB>&wait_ms=<0-30s>&format=<base64|text>` — the
@@ -4395,6 +4494,11 @@ takes effect after `POST /v1/config/reload`.
 it before reading the fields below, sending `search_provider` on an approval
 answer, or rendering the consent card.
 
+Check `capabilities.search_explicit_ask` before saving an explicit `ask`
+preference. Older servers can expose `search_consent` and still remove the
+preference on `ask`, which lets a saved provider or key imply consent.
+When the new capability is absent, hide the explicit Ask and Reset controls.
+
 `GET /v1/config` reports:
 
 - `search_third_party`: the effective `[search] third_party` value, `ask`, `on`
@@ -4431,6 +4535,28 @@ matches the automatic selection. A passive round trip preserves automatic
 selection. Higher-priority settings still apply.
 Running threads also use a newly saved provider from their next web search, and
 `GET /v1/config` reports it without a reload.
+
+When `capabilities.thread_search_provider` is true,
+`GET /v1/threads/{id}/search-provider` returns
+`{"session_search_provider":null}` for a thread that follows the saved choice.
+An owner authenticated with the Runtime token can use
+`PUT /v1/threads/{id}/search-provider` with `{"provider":"bing"}` to select
+a ready service for that thread. Choose an id from `search_providers`.
+The response includes the selected id as `session_search_provider`.
+Selecting `any` uses automatic selection for the thread, even with a saved
+pin. `DELETE` on the same route resumes following the saved choice and
+returns a null selection. The selection survives Engine eviction until the
+thread is deleted or the Runtime restarts. A higher-priority setting takes
+precedence.
+
+These operations leave the config file, other threads and consent decisions
+unchanged. A dry run of `POST /v1/config` does not change the selection.
+A missing thread returns 404. A write without owner authority or with a
+higher-priority setting returns 403. An unavailable or unknown provider
+returns 400. A busy thread, archived thread, external executor or isolated
+chat returns 409 on selection. The setup catalogs describe locally configured
+credentials only. Do not send credentials to the selection route, the generic
+config route, or a model provider key route to set up search.
 
 With `ask`, an interactive turn whose web search would go to a third-party
 service (every backend except the route's provider-native search and a

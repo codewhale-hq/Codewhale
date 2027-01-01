@@ -283,6 +283,10 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub search_consent: bool,
     #[serde(default)]
+    pub search_explicit_ask: bool,
+    #[serde(default)]
+    pub thread_search_provider: bool,
+    #[serde(default)]
     pub worker_wake_and_revive: bool,
     #[serde(default)]
     pub fleet_worker_model_hotswitch: bool,
@@ -292,6 +296,8 @@ pub struct RuntimeCapabilities {
     pub fleet_worker_expected_assignment: bool,
     #[serde(default)]
     pub plugin_expected_installation: bool,
+    #[serde(default)]
+    pub thread_file_scope: bool,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -664,15 +670,26 @@ mod tests {
             approval_remember_workspace: true,
             approval_grants_list: true,
             search_consent: true,
+            search_explicit_ask: true,
+            thread_search_provider: true,
             worker_wake_and_revive: true,
             fleet_worker_model_hotswitch: true,
             fleet_saved_whale_revision_check: true,
             fleet_worker_expected_assignment: true,
             plugin_expected_installation: true,
+            thread_file_scope: true,
         };
         let value = serde_json::to_value(&caps).unwrap();
         let obj = value.as_object().unwrap();
         assert_eq!(obj.get("client_token_intents"), Some(&json!(true)));
+        let mut legacy_consent = value.clone();
+        let legacy = legacy_consent.as_object_mut().unwrap();
+        assert_eq!(legacy.remove("search_explicit_ask"), Some(json!(true)));
+        assert_eq!(legacy.remove("thread_search_provider"), Some(json!(true)));
+        let legacy = serde_json::from_value::<RuntimeCapabilities>(legacy_consent).unwrap();
+        assert!(legacy.search_consent);
+        assert!(!legacy.search_explicit_ask);
+        assert!(!legacy.thread_search_provider);
         let mut legacy_intents = value.clone();
         legacy_intents
             .as_object_mut()

@@ -3787,6 +3787,18 @@ impl Engine {
         }
     }
 
+    async fn reset_session_file_scope(&mut self) {
+        let prior = self.applied_runtime_authority();
+        self.session.trust_mode = false;
+        self.config.trust_mode = false;
+        self.live_runtime_authority
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .authority
+            .trust_mode = false;
+        self.discard_kernels_if_policy_changed(&prior).await;
+    }
+
     async fn discard_kernels_if_policy_changed(&mut self, prior: &LiveRuntimeAuthority) {
         let current = self.applied_runtime_authority();
         if current.narrows(prior)
@@ -5234,6 +5246,9 @@ impl Engine {
                                 let (route, compaction) = *target;
                                 self.install_validated_runtime_route(route);
                                 self.config.compaction = compaction;
+                            }
+                            if closed_session_id.is_some() || self.session.workspace != workspace {
+                                self.reset_session_file_scope().await;
                             }
                             let _ = self.install_synced_session_id(next_session_id);
                             if closed_session_id.is_some() {

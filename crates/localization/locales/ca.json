@@ -1052,7 +1052,7 @@
   "OnboardApiKeyRejectedEnv": "La clau d'API de {provider} de {env} ha estat rebutjada. Enganxa una clau vàlida per desar-la a {path}, o actualitza la variable d'entorn.",
   "OnboardTrustTitle": "Voleu confiar en aquesta carpeta?",
   "OnboardTrustRiskHint": "Els fitxers d'una carpeta poden intentar enganyar Codewhale. Confieu només en carpetes que conegueu. Els hooks i els servidors MCP encara necessiten la vostra aprovació.",
-  "OnboardTrustEffectHint": "Confiar-hi activa les seves habilitats, ordres i claus .env. AGENTS.md es llegeix sempre. La confiança es desa. Només en aquesta sessió, les eines també poden accedir a fitxers de fora.",
+  "OnboardTrustEffectHint": "Confiar-hi activa les seves habilitats, ordres i claus .env. AGENTS.md es llegeix sempre. La confiança es desa.",
   "OnboardTrustEnterHint": "Prem 1 per confiar-hi, 2 per continuar sense confiar-hi, o 3 o Esc per sortir de Codewhale.",
   "OnboardTrustUntrustedNotice": "S'ha continuat sense confiança a l'espai de treball — les claus .env, Fleet, les habilitats, les ordres, el context, els hooks i els servidors MCP d'aquesta carpeta continuen desactivats, i les eines de fitxers no surten d'aquesta carpeta.",
   "TrustFolderOn": "Confiança desada de la carpeta: activada. Es poden fer servir les claus .env, Fleet i les habilitats, ordres i context del projecte. Els hooks i els servidors MCP del projecte encara necessiten `/hooks approve` i `/mcp approve`.",
@@ -1060,6 +1060,12 @@
   "TrustParentEnvOn": "Les claus .env de la carpeta de confiança que la conté es continuen fent servir.",
   "TrustFilesOn": "Accés a fitxers en aquesta sessió: les eines de fitxers poden arribar a fitxers fora d'aquesta carpeta. `/trust off` ho atura.",
   "TrustFilesOff": "Accés a fitxers en aquesta sessió: les eines de fitxers no surten d'aquesta carpeta, excepte als camins afegits amb `/trust add`.",
+  "FileScopeConfirmTitle": "Accés a tot l’ordinador?",
+  "FileScopeConfirmBody": "Les eines de fitxers podran llegir i canviar fitxers de tot l'ordinador fins que tanquis la sessió o executis `/trust off`. El teu nivell de permisos es manté.",
+  "FileScopeChoiceProject": "Limita-ho a aquesta carpeta",
+  "FileScopeChoiceMachine": "Permet tot l'ordinador",
+  "TrustFilesHeldPlan": "Accés a fitxers en aquesta sessió: has permès tot l'ordinador, però Plan manté les eines de fitxers en aquesta carpeta i als camins afegits amb `/trust add`.",
+  "TrustFilesHeldPolicy": "Accés a fitxers en aquesta sessió: has permès tot l'ordinador, però la política de la teva organització manté les eines de fitxers en aquesta carpeta i als camins afegits amb `/trust add`.",
   "TrustStartupKeys": "Codewhale no ha fet servir les claus d'API de {path} ({keys}) perquè aquesta carpeta no és de confiança. També pots desar una clau amb codewhale auth set.",
   "TrustStartupEnv": "Codewhale no ha fet servir {path} perquè aquesta carpeta no és de confiança.",
   "TrustStartupFleet": "Codewhale no ha fet servir el Fleet '{name}' d'aquesta carpeta perquè la carpeta no és de confiança.",
@@ -3776,5 +3782,9 @@
   "ChatgptSignOutKeep": "Mantén la sessió",
   "ChatgptSignOutAction": "Tanca la sessió",
   "ProviderActionSwitchAccount": "canvia de compte",
-  "ChatgptAuthChoiceUseOption": "Utilitza aquesta sessió de ChatGPT — tria un model en aquesta ruta"
+  "ChatgptAuthChoiceUseOption": "Utilitza aquesta sessió de ChatGPT — tria un model en aquesta ruta",
+  "RuntimeHostNoReachableOwner": "Un altre procés de Codewhale fa servir {store}, però no s'hi pot connectar. Si encara s'està iniciant, torna-ho a provar. Si no, tanca aquella sessió de Codewhale o defineix CODEWHALE_RUNTIME_DIR amb un altre directori.",
+  "RuntimeHostConfigMismatch": "El runtime de Codewhale d'aquí es va iniciar amb un --config diferent. Inicia'l amb el mateix --config, o tanca aquella sessió de Codewhale i torna-ho a provar.",
+  "RuntimeHostVersionMismatch": "Codewhale {running} ja s'està executant, i aquesta versió és la {version}. Tanca aquella sessió de Codewhale i torna-ho a provar, o fes servir la mateixa versió.",
+  "RuntimeHostUnanswered": "El procés de Codewhale que fa servir {store} no ha respost a temps. Pot ser que hagi rebut la sol·licitud, i no s'ha tornat a enviar. Comprova aquella sessió de Codewhale i torna-ho a provar."
 }

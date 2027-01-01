@@ -2,13 +2,13 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "9461d7f750c7c8fc33cad71c69b176273b22310af16e0e0f371743d9aa2cabae"
+    "sha256": "40f0e1f86588f4e55f6cd556d165422289e7b61103331d56b14182b455b96dd7"
   },
   "features": [
     {
       "id": "undo-range",
       "name": "Request range undo",
-      "summary": "/undo select checks for edits before rewinding a request and everything after it, including in a restored session.",
+      "summary": "Use /undo select to check for edits and rewind from a request, including after you resume a session.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -459,7 +459,7 @@
     {
       "id": "permission-postures",
       "name": "Permission postures",
-      "summary": "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. Auto-Review checks calls from unverified MCP servers.",
+      "summary": "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. Confirm access outside the project separately.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1109,7 +1109,7 @@
     {
       "id": "runtime-api",
       "name": "Runtime API",
-      "summary": "Page through sessions and triggers, check Fleet assignments and routes, and read profile notification settings.",
+      "summary": "Page through sessions and triggers, select search for one thread, and check Fleet routes and effective file scope.",
       "status": "stable",
       "surfaces": {
         "api": "stable"
@@ -1122,7 +1122,7 @@
     {
       "id": "runtime-watch-events",
       "name": "Attested watch events",
-      "summary": "Replay preserves each watch event’s origin. Only the dedicated endpoint can start a watch turn with a master token.",
+      "summary": "Replayed watch events retain their origin. Starting a watch turn requires the dedicated endpoint and a master token.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
@@ -1293,7 +1293,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 languages cover setup, goals, Fleet, session storage, local dictation, unsaved drafts and recovery notices.",
+      "summary": "All 15 languages cover setup, goals, Fleet, file access, session storage, local dictation and recovery notices.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1883,7 +1883,7 @@
     {
       "id": "native-runtime-attachment",
       "name": "Native Runtime attachment",
-      "summary": "Attach-only native clients select an authenticated existing owner and a fixed workspace.",
+      "summary": "Native clients can attach to the authenticated owner of the selected store even when its endpoint changes.",
       "status": "experimental",
       "surfaces": {
         "api": "partial"

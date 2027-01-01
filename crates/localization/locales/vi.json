@@ -1071,7 +1071,7 @@
   "OnboardApiKeyRejectedEnv": "Khóa API {provider} từ {env} đã bị từ chối. Hãy dán khóa hợp lệ để lưu vào {path}, hoặc cập nhật biến môi trường.",
   "OnboardTrustTitle": "Tin cậy thư mục này?",
   "OnboardTrustRiskHint": "Tệp trong thư mục có thể tìm cách đánh lừa Codewhale. Chỉ tin cậy thư mục bạn biết. Hook và máy chủ MCP vẫn cần bạn phê duyệt.",
-  "OnboardTrustEffectHint": "Tin cậy sẽ bật kỹ năng, lệnh và khóa .env của thư mục. AGENTS.md luôn được đọc. Codewhale sẽ ghi nhớ. Chỉ trong phiên này, công cụ cũng có thể truy cập tệp bên ngoài.",
+  "OnboardTrustEffectHint": "Tin cậy sẽ bật kỹ năng, lệnh và khóa .env của thư mục. AGENTS.md luôn được đọc. Codewhale sẽ ghi nhớ.",
   "OnboardTrustEnterHint": "Nhấn 1 để tin cậy, 2 để tiếp tục mà không tin cậy, hoặc 3 hay Esc để thoát Codewhale.",
   "OnboardTrustUntrustedNotice": "Tiếp tục mà không tin cậy workspace — khóa .env, Fleet, kỹ năng, lệnh, ngữ cảnh, hook và máy chủ MCP của thư mục này vẫn tắt, và công cụ tệp chỉ hoạt động trong thư mục này.",
   "TrustFolderOn": "Độ tin cậy đã lưu cho thư mục: bật. Có thể dùng khóa .env, Fleet, cùng kỹ năng, lệnh và ngữ cảnh của dự án. Hook và máy chủ MCP của dự án vẫn cần `/hooks approve` và `/mcp approve`.",
@@ -1079,6 +1079,12 @@
   "TrustParentEnvOn": "Khóa .env của thư mục tin cậy phía trên vẫn được dùng.",
   "TrustFilesOn": "Quyền truy cập tệp trong phiên này: công cụ tệp có thể truy cập tệp ngoài thư mục này. `/trust off` sẽ dừng việc này.",
   "TrustFilesOff": "Quyền truy cập tệp trong phiên này: công cụ tệp chỉ hoạt động trong thư mục này, trừ các đường dẫn đã thêm bằng `/trust add`.",
+  "FileScopeConfirmTitle": "Cho phép toàn bộ máy tính?",
+  "FileScopeConfirmBody": "Công cụ tệp sẽ có thể đọc và sửa tệp ở mọi nơi trên máy tính này cho đến khi bạn đóng phiên hoặc chạy `/trust off`. Cài đặt quyền của bạn vẫn áp dụng.",
+  "FileScopeChoiceProject": "Chỉ trong thư mục này",
+  "FileScopeChoiceMachine": "Cho phép toàn bộ máy tính",
+  "TrustFilesHeldPlan": "Quyền truy cập tệp trong phiên này: bạn đã cho phép toàn bộ máy tính, nhưng Plan giữ công cụ tệp trong thư mục này và các đường dẫn đã thêm bằng `/trust add`.",
+  "TrustFilesHeldPolicy": "Quyền truy cập tệp trong phiên này: bạn đã cho phép toàn bộ máy tính, nhưng chính sách của tổ chức giữ công cụ tệp trong thư mục này và các đường dẫn đã thêm bằng `/trust add`.",
   "TrustStartupKeys": "Codewhale không dùng khóa API trong {path} ({keys}) vì thư mục này chưa được tin cậy. Bạn cũng có thể lưu khóa bằng codewhale auth set.",
   "TrustStartupEnv": "Codewhale không dùng {path} vì thư mục này chưa được tin cậy.",
   "TrustStartupFleet": "Codewhale không dùng Fleet '{name}' của thư mục này vì thư mục chưa được tin cậy.",
@@ -3776,5 +3782,9 @@
   "ChatgptSignOutKeep": "Giữ đăng nhập",
   "ChatgptSignOutAction": "Đăng xuất",
   "ProviderActionSwitchAccount": "đổi tài khoản",
-  "ChatgptAuthChoiceUseOption": "Dùng đăng nhập ChatGPT này — chọn mô hình trên tuyến này"
+  "ChatgptAuthChoiceUseOption": "Dùng đăng nhập ChatGPT này — chọn mô hình trên tuyến này",
+  "RuntimeHostNoReachableOwner": "Một tiến trình Codewhale khác đang dùng {store} nhưng không thể liên lạc được. Nếu tiến trình đó vẫn đang khởi động, hãy thử lại. Nếu không, hãy đóng phiên Codewhale đó hoặc đặt CODEWHALE_RUNTIME_DIR thành thư mục khác.",
+  "RuntimeHostConfigMismatch": "Runtime Codewhale ở đây đã được khởi động với --config khác. Hãy khởi động với cùng --config, hoặc đóng phiên Codewhale đó rồi thử lại.",
+  "RuntimeHostVersionMismatch": "Codewhale {running} đang chạy, còn đây là phiên bản {version}. Hãy đóng phiên Codewhale đó rồi thử lại, hoặc dùng cùng phiên bản.",
+  "RuntimeHostUnanswered": "Tiến trình Codewhale đang dùng {store} không trả lời kịp thời. Yêu cầu có thể đã đến nơi và không được gửi lại. Hãy kiểm tra phiên Codewhale đó rồi thử lại."
 }

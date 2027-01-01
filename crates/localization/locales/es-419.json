@@ -1071,7 +1071,7 @@
   "OnboardApiKeyRejectedEnv": "Se rechazó la clave de API de {provider} obtenida de {env}. Pega una clave válida para guardarla en {path} o actualiza la variable de entorno.",
   "OnboardTrustTitle": "¿Confiar en esta carpeta?",
   "OnboardTrustRiskHint": "Los archivos de una carpeta pueden intentar engañar a Codewhale. Confía solo en carpetas que conozcas. Los hooks y servidores MCP aún necesitan tu aprobación.",
-  "OnboardTrustEffectHint": "Confiar activa sus habilidades, comandos y claves .env. AGENTS.md se lee siempre. La confianza se guarda. Solo en esta sesión, las herramientas también pueden acceder a archivos de fuera.",
+  "OnboardTrustEffectHint": "Confiar activa sus habilidades, comandos y claves .env. AGENTS.md se lee siempre. La confianza se guarda.",
   "OnboardTrustEnterHint": "Pulsa 1 para confiar, 2 para continuar sin confiar, o 3 o Esc para salir de Codewhale.",
   "OnboardTrustUntrustedNotice": "Continuando sin confiar en el workspace: las claves .env, Fleet, las habilidades, los comandos, el contexto, los hooks y los servidores MCP de esta carpeta siguen desactivados, y las herramientas de archivos no salen de esta carpeta.",
   "TrustFolderOn": "Confianza guardada de la carpeta: activada. Se pueden usar sus claves .env, Fleet y las habilidades, los comandos y el contexto del proyecto. Los hooks y los servidores MCP del proyecto aún necesitan `/hooks approve` y `/mcp approve`.",
@@ -1079,6 +1079,12 @@
   "TrustParentEnvOn": "Las claves .env de la carpeta de confianza que la contiene se siguen usando.",
   "TrustFilesOn": "Acceso a archivos en esta sesión: las herramientas de archivos pueden llegar a archivos fuera de esta carpeta. `/trust off` lo detiene.",
   "TrustFilesOff": "Acceso a archivos en esta sesión: las herramientas de archivos no salen de esta carpeta, salvo a las rutas agregadas con `/trust add`.",
+  "FileScopeConfirmTitle": "¿Permitir todo el equipo?",
+  "FileScopeConfirmBody": "Las herramientas de archivos podrán leer y cambiar archivos de todo el equipo hasta que cierres la sesión o ejecutes `/trust off`. Tu permiso actual se mantiene.",
+  "FileScopeChoiceProject": "Limitar a esta carpeta",
+  "FileScopeChoiceMachine": "Permitir todo el equipo",
+  "TrustFilesHeldPlan": "Acceso a archivos en esta sesión: permitiste todo el equipo, pero Plan mantiene las herramientas de archivos en esta carpeta y en las rutas agregadas con `/trust add`.",
+  "TrustFilesHeldPolicy": "Acceso a archivos en esta sesión: permitiste todo el equipo, pero la política de tu organización mantiene las herramientas de archivos en esta carpeta y en las rutas agregadas con `/trust add`.",
   "TrustStartupKeys": "Codewhale no usó las claves de API de {path} ({keys}) porque esta carpeta no es de confianza. También puedes guardar una clave con codewhale auth set.",
   "TrustStartupEnv": "Codewhale no usó {path} porque esta carpeta no es de confianza.",
   "TrustStartupFleet": "Codewhale no usó el Fleet '{name}' de esta carpeta porque la carpeta no es de confianza.",
@@ -3776,5 +3782,9 @@
   "ChatgptSignOutKeep": "Mantener la sesión",
   "ChatgptSignOutAction": "Cerrar sesión",
   "ProviderActionSwitchAccount": "cambiar de cuenta",
-  "ChatgptAuthChoiceUseOption": "Usar esta sesión de ChatGPT — elige un modelo en esta ruta"
+  "ChatgptAuthChoiceUseOption": "Usar esta sesión de ChatGPT — elige un modelo en esta ruta",
+  "RuntimeHostNoReachableOwner": "Otro proceso de Codewhale está usando {store}, pero no se puede establecer contacto con él. Si todavía se está iniciando, inténtalo de nuevo. Si no, cierra esa sesión de Codewhale o define CODEWHALE_RUNTIME_DIR con otro directorio.",
+  "RuntimeHostConfigMismatch": "El runtime de Codewhale de aquí se inició con otro --config. Inícialo con el mismo --config, o cierra esa sesión de Codewhale e inténtalo de nuevo.",
+  "RuntimeHostVersionMismatch": "Codewhale {running} ya se está ejecutando, y esta versión es la {version}. Cierra esa sesión de Codewhale e inténtalo de nuevo, o usa la misma versión.",
+  "RuntimeHostUnanswered": "El proceso de Codewhale que usa {store} no respondió a tiempo. Es posible que haya recibido la solicitud, y no se volvió a enviar. Revisa esa sesión de Codewhale y luego inténtalo de nuevo."
 }

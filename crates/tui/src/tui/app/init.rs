@@ -592,7 +592,7 @@ impl App {
         // here keeps the Agent baseline identical regardless of launch mode, so
         // a YOLO -> Agent downshift exposes shell (approval-gated) exactly as
         // documented, while an explicit `allow_shell = false` still hides it.
-        // Trust is never part of the Agent baseline (it is YOLO-only authority).
+        // File scope starts at the project and never follows the permission.
         // Approval mirrors the configured policy.
         let explicit_approval_mode = (!legacy_yolo_full_access)
             .then_some(config.approval_policy.as_deref())
@@ -660,14 +660,13 @@ impl App {
             } else {
                 ApprovalMode::AcceptEdits
             });
-        let configured_trust_mode = configured_approval_mode == ApprovalMode::Bypass;
         let mode_prefs = ModeSessionPrefs {
             agent_allow_shell: if yolo_compat {
                 config.interactive_allow_shell()
             } else {
                 allow_shell
             },
-            agent_trust_mode: configured_trust_mode,
+            agent_trust_mode: false,
             // The YOLO-compat launch elevates the *live* approval mirror to
             // Bypass below; the durable Agent baseline keeps the configured
             // policy so a YOLO -> Agent downshift restores it.
@@ -1189,7 +1188,7 @@ impl App {
             current_session_metadata: None,
             session_artifacts: Vec::new(),
             session_turn_outcomes: Vec::new(),
-            trust_mode: yolo_compat || configured_trust_mode,
+            trust_mode: false,
             translation_enabled: false,
             mini_window: config.mini_window.clone().unwrap_or_default(),
             status_items: config

@@ -61,6 +61,7 @@ mod child_approvals;
 mod connect_question;
 mod conversation_mode;
 mod conversation_undo;
+mod file_scope;
 mod held_posture;
 mod mcp_account_switch;
 mod model_picker_actions;
@@ -9474,7 +9475,7 @@ fn setup_high_trust_persists_full_access_without_legacy_yolo_mode() {
     assert_eq!(app.mode, AppMode::Agent);
     assert_eq!(app.approval_mode, ApprovalMode::Bypass);
     assert!(app.allow_shell);
-    assert!(app.trust_mode);
+    assert!(!app.trust_mode);
     assert_eq!(
         app.configured_sandbox_mode.as_deref(),
         Some("danger-full-access")
@@ -9485,7 +9486,7 @@ fn setup_high_trust_persists_full_access_without_legacy_yolo_mode() {
     assert_eq!(app.approval_mode, ApprovalMode::Suggest);
     app.set_mode(AppMode::Agent);
     assert!(app.allow_shell, "High Trust shell must survive Plan → Act");
-    assert!(app.trust_mode, "High Trust trust must survive Plan → Act");
+    assert!(!app.trust_mode, "High Trust does not choose a file scope");
     assert_eq!(app.approval_mode, ApprovalMode::Bypass);
 
     let body = std::fs::read_to_string(&config_path).expect("read saved config");
@@ -23861,7 +23862,11 @@ fn trust_directory_completion_advances_to_ready() {
     complete_trust_directory_onboarding(&mut app, &Config::default())
         .expect("trust completion should succeed");
 
-    assert!(app.trust_mode);
+    assert!(!app.trust_mode);
+    assert!(!app.agent_trust_baseline());
+    assert!(codewhale_runtime::config::is_workspace_trusted(
+        &app.workspace
+    ));
     assert_eq!(app.onboarding, OnboardingState::Ready);
     assert!(app.runtime_services.hook_executor.is_some());
     assert!(app.setup_notice().is_none());

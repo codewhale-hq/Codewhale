@@ -559,6 +559,33 @@ fn shipped_complete_packs_have_raw_key_parity_with_english() {
 /// `{account}` substitution, so a pack that drops a placeholder or ships the
 /// English sentence would silently name no account or stay untranslated.
 #[test]
+fn runtime_host_refusals_are_translated_and_keep_their_placeholders() {
+    let english = raw_locale_messages(Locale::En);
+    for locale in Locale::shipped() {
+        if *locale == Locale::En {
+            continue;
+        }
+        let pack = raw_locale_messages(*locale);
+        for key in [
+            "RuntimeHostNoReachableOwner",
+            "RuntimeHostConfigMismatch",
+            "RuntimeHostVersionMismatch",
+            "RuntimeHostUnanswered",
+        ] {
+            let source = english[key].as_str().expect("English copy");
+            let value = pack[key].as_str().expect("translated copy");
+            assert_ne!(value, source, "{key} in {}", locale.tag());
+            assert_eq!(
+                message_placeholders(value),
+                message_placeholders(source),
+                "{key} in {}",
+                locale.tag()
+            );
+        }
+    }
+}
+
+#[test]
 fn auth_sign_in_copy_is_translated_and_keeps_its_placeholders() {
     let english = raw_locale_messages(Locale::En);
     let auth_keys = [

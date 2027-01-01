@@ -1071,7 +1071,7 @@
   "OnboardApiKeyRejectedEnv": "A chave de API de {provider} obtida de {env} foi rejeitada. Cole uma chave válida para salvá-la em {path} ou atualize a variável de ambiente.",
   "OnboardTrustTitle": "Confiar nesta pasta?",
   "OnboardTrustRiskHint": "Arquivos de uma pasta podem tentar enganar o Codewhale. Confie só em pastas que você conhece. Hooks e servidores MCP ainda precisam da sua aprovação.",
-  "OnboardTrustEffectHint": "Confiar ativa as habilidades, comandos e chaves .env dela. O AGENTS.md é sempre lido. A confiança fica salva. Somente nesta sessão, as ferramentas também podem acessar arquivos fora dela.",
+  "OnboardTrustEffectHint": "Confiar ativa as habilidades, comandos e chaves .env dela. O AGENTS.md é sempre lido. A confiança fica salva.",
   "OnboardTrustEnterHint": "Pressione 1 para confiar, 2 para continuar sem confiar, ou 3 ou Esc para sair do Codewhale.",
   "OnboardTrustUntrustedNotice": "Continuando sem confiar no workspace — as chaves .env, o Fleet, as habilidades, os comandos, o contexto, os hooks e os servidores MCP desta pasta continuam desativados, e as ferramentas de arquivos ficam nesta pasta.",
   "TrustFolderOn": "Confiança salva da pasta: ativada. As chaves .env, o Fleet e as habilidades, os comandos e o contexto do projeto podem ser usados. Os hooks e servidores MCP do projeto ainda precisam de `/hooks approve` e `/mcp approve`.",
@@ -1079,6 +1079,12 @@
   "TrustParentEnvOn": "As chaves .env da pasta confiável que a contém continuam em uso.",
   "TrustFilesOn": "Acesso a arquivos nesta sessão: as ferramentas de arquivos podem acessar arquivos fora desta pasta. `/trust off` interrompe isso.",
   "TrustFilesOff": "Acesso a arquivos nesta sessão: as ferramentas de arquivos ficam nesta pasta, exceto nos caminhos adicionados com `/trust add`.",
+  "FileScopeConfirmTitle": "Permitir todo o computador?",
+  "FileScopeConfirmBody": "As ferramentas de arquivos poderão ler e alterar arquivos em todo o computador até você fechar a sessão ou executar `/trust off`. Sua permissão atual continua valendo.",
+  "FileScopeChoiceProject": "Limitar a esta pasta",
+  "FileScopeChoiceMachine": "Permitir todo o computador",
+  "TrustFilesHeldPlan": "Acesso a arquivos nesta sessão: você permitiu todo o computador, mas o Plan mantém as ferramentas de arquivos nesta pasta e nos caminhos adicionados com `/trust add`.",
+  "TrustFilesHeldPolicy": "Acesso a arquivos nesta sessão: você permitiu todo o computador, mas a política da sua organização mantém as ferramentas de arquivos nesta pasta e nos caminhos adicionados com `/trust add`.",
   "TrustStartupKeys": "O Codewhale não usou as chaves de API em {path} ({keys}) porque esta pasta não é confiável. Você também pode salvar uma chave com codewhale auth set.",
   "TrustStartupEnv": "O Codewhale não usou {path} porque esta pasta não é confiável.",
   "TrustStartupFleet": "O Codewhale não usou o Fleet '{name}' desta pasta porque ela não é confiável.",
@@ -3776,5 +3782,9 @@
   "ChatgptSignOutKeep": "Manter login",
   "ChatgptSignOutAction": "Sair",
   "ProviderActionSwitchAccount": "trocar de conta",
-  "ChatgptAuthChoiceUseOption": "Usar este login do ChatGPT — escolher um modelo nesta rota"
+  "ChatgptAuthChoiceUseOption": "Usar este login do ChatGPT — escolher um modelo nesta rota",
+  "RuntimeHostNoReachableOwner": "Outro processo do Codewhale está usando {store}, mas não é possível contatá-lo. Se ele ainda estiver iniciando, tente novamente. Caso contrário, feche essa sessão do Codewhale ou defina CODEWHALE_RUNTIME_DIR com outro diretório.",
+  "RuntimeHostConfigMismatch": "O runtime do Codewhale daqui foi iniciado com outro --config. Inicie com o mesmo --config, ou feche essa sessão do Codewhale e tente novamente.",
+  "RuntimeHostVersionMismatch": "O Codewhale {running} já está em execução, e esta versão é a {version}. Feche essa sessão do Codewhale e tente novamente, ou use a mesma versão.",
+  "RuntimeHostUnanswered": "O processo do Codewhale que usa {store} não respondeu a tempo. A solicitação pode ter chegado a ele e não foi reenviada. Verifique essa sessão do Codewhale e tente novamente."
 }

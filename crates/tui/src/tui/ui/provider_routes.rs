@@ -5,6 +5,7 @@
 //! Moved verbatim out of `ui.rs`.
 
 use super::*;
+use codewhale_engine::file_scope::FileScope;
 
 pub(crate) use crate::tui::provider_choice::{chosen_provider, switch_failed_receipt};
 
@@ -13,7 +14,7 @@ pub(crate) fn complete_trust_directory_onboarding(
     config: &Config,
 ) -> Result<(), String> {
     onboarding::mark_trusted(&app.workspace).map_err(|err| err.to_string())?;
-    app.trust_mode = true;
+    app.set_file_scope(FileScope::Project);
     // `rebind`, not `new`: trusting the directory can add project hooks, but
     // it does not start a new session. Hooks that already fired this session
     // reported a `DEEPSEEK_SESSION_ID`, and it has to keep meaning the same
@@ -37,7 +38,7 @@ pub(crate) fn complete_trust_directory_onboarding(
 /// Tools and hooks stay restricted for this session; the next launch will
 /// re-prompt until the user trusts (or uses an explicit trust command).
 pub(crate) fn continue_without_trusting_directory(app: &mut App) {
-    app.trust_mode = false;
+    app.set_file_scope(FileScope::Project);
     app.show_onboarding_notice(
         commands::trust_note::untrusted_notice(app),
         StatusToastLevel::Warning,

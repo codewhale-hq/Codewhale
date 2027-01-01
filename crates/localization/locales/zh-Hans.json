@@ -1071,7 +1071,7 @@
   "OnboardApiKeyRejectedEnv": "来自 {env} 的 {provider} API 密钥被拒绝。请粘贴有效密钥并保存到 {path}，或更新该环境变量。",
   "OnboardTrustTitle": "信任此文件夹？",
   "OnboardTrustRiskHint": "文件夹中的文件可能会试图误导 Codewhale。请只信任你了解的文件夹。钩子和 MCP 服务器仍需要你批准。",
-  "OnboardTrustEffectHint": "信任后会启用其中的技能、命令和 .env 密钥。无论是否信任，都会读取 AGENTS.md。Codewhale 会记住你的选择。仅在本次会话中，工具还可以访问此文件夹之外的文件。",
+  "OnboardTrustEffectHint": "信任后会启用其中的技能、命令和 .env 密钥。无论是否信任，都会读取 AGENTS.md。Codewhale 会记住你的选择。",
   "OnboardTrustEnterHint": "按 1 信任，按 2 在不信任的情况下继续，按 3 或 Esc 退出 Codewhale。",
   "OnboardTrustUntrustedNotice": "在未信任工作区的情况下继续 — 此文件夹的 .env 密钥、Fleet、技能、命令、上下文、钩子和 MCP 服务器保持关闭，文件工具只能在此文件夹内使用。",
   "TrustFolderOn": "已保存的文件夹信任：开启。可以使用此文件夹的 .env 密钥、Fleet，以及项目技能、命令和上下文。项目钩子和 MCP 服务器仍需要 `/hooks approve` 和 `/mcp approve`。",
@@ -1079,6 +1079,12 @@
   "TrustParentEnvOn": "上级受信任文件夹的 .env 密钥仍会使用。",
   "TrustFilesOn": "本会话的文件访问：文件工具可以访问此文件夹之外的文件。`/trust off` 可停止。",
   "TrustFilesOff": "本会话的文件访问：文件工具只能访问此文件夹，以及用 `/trust add` 添加的路径。",
+  "FileScopeConfirmTitle": "允许访问整台电脑的文件？",
+  "FileScopeConfirmBody": "之后，文件工具可以读取和更改这台电脑上任何位置的文件，直到你关闭此会话或运行 `/trust off`。你的权限设置仍然有效。",
+  "FileScopeChoiceProject": "仅限此文件夹",
+  "FileScopeChoiceMachine": "允许整台电脑",
+  "TrustFilesHeldPlan": "本会话的文件访问：你已允许整台电脑，但 Plan 将文件工具限制在此文件夹，以及用 `/trust add` 添加的路径。",
+  "TrustFilesHeldPolicy": "本会话的文件访问：你已允许整台电脑，但你的组织策略将文件工具限制在此文件夹，以及用 `/trust add` 添加的路径。",
   "TrustStartupKeys": "由于此文件夹未受信任，Codewhale 没有使用 {path} 中的 API 密钥（{keys}）。你也可以用 codewhale auth set 保存密钥。",
   "TrustStartupEnv": "由于此文件夹未受信任，Codewhale 没有使用 {path}。",
   "TrustStartupFleet": "由于此文件夹未受信任，Codewhale 没有使用此文件夹的 Fleet '{name}'。",
@@ -3776,5 +3782,9 @@
   "ChatgptSignOutKeep": "保留登录",
   "ChatgptSignOutAction": "退出登录",
   "ProviderActionSwitchAccount": "切换账号",
-  "ChatgptAuthChoiceUseOption": "使用此 ChatGPT 登录 — 在此路由上选择模型"
+  "ChatgptAuthChoiceUseOption": "使用此 ChatGPT 登录 — 在此路由上选择模型",
+  "RuntimeHostNoReachableOwner": "另一个 Codewhale 进程正在使用 {store}，但无法连接到它。如果它仍在启动，请重试；否则请关闭那个 Codewhale 会话，或将 CODEWHALE_RUNTIME_DIR 设为其他目录。",
+  "RuntimeHostConfigMismatch": "此处的 Codewhale 运行时是用不同的 --config 启动的。请使用相同的 --config 启动，或关闭那个 Codewhale 会话后重试。",
+  "RuntimeHostVersionMismatch": "Codewhale {running} 已在运行，而当前版本是 {version}。请关闭那个 Codewhale 会话后重试，或使用相同版本。",
+  "RuntimeHostUnanswered": "正在使用 {store} 的 Codewhale 进程未及时响应。请求可能已送达，且没有重新发送。请检查那个 Codewhale 会话，然后重试。"
 }

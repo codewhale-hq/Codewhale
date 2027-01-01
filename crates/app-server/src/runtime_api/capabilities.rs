@@ -76,10 +76,13 @@ pub(super) fn default_runtime_capabilities() -> RuntimeCapabilities {
         approval_remember_workspace: true,
         approval_grants_list: true,
         search_consent: true,
+        search_explicit_ask: true,
+        thread_search_provider: true,
         worker_wake_and_revive: true,
         fleet_worker_model_hotswitch: true,
         fleet_saved_whale_revision_check: true,
         fleet_worker_expected_assignment: true,
         plugin_expected_installation: true,
+        thread_file_scope: true,
     }
 }

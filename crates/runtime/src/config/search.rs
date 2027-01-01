@@ -245,7 +245,7 @@ pub struct SearchProviderResolution {
 }
 
 /// Web search provider configuration (`[search]` table in config.toml).
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
 pub struct SearchConfig {
     /// Search provider. Default: keyless `firecrawl`.
     #[serde(default)]

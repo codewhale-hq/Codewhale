@@ -29,6 +29,7 @@ impl TaskExecutor for HeldExecutor {
 }
 
 struct Rig {
+    threads: SharedRuntimeThreadManager,
     origin: String,
     client: reqwest::Client,
     automations: SharedAutomationManager,
@@ -69,7 +70,7 @@ impl Rig {
             .map_err(|error| anyhow::anyhow!("web session: {error:?}"))?;
         let (mobile, _nonce) = mobile::RuntimeMobileState::new();
         let phone = mobile.issue_session();
-        let Some((addr, _threads, server)) =
+        let Some((addr, threads, server)) =
             spawn_test_server_with_root_token_mobile_workspace_and_overrides(
                 root.path().to_path_buf(),
                 root.path().join("sessions"),
@@ -137,6 +138,7 @@ impl Rig {
             None => callers.push(("unauthenticated", Vec::new())),
         }
         Ok(Some(Self {
+            threads,
             origin,
             client,
             automations,
@@ -204,6 +206,11 @@ impl Rig {
     }
 
     async fn thread(&self, settings: Value) -> Result<String> {
+        if settings["trust_mode"] == true {
+            let mut request: CreateThreadRequest = serde_json::from_value(settings)?;
+            request.workspace = Some(self._root.path().join("workspace"));
+            return Ok(self.threads.create_thread(request).await?.id);
+        }
         let (status, thread) = self
             .call(&self.host, "POST", "/v1/threads", settings.clone())
             .await?;
@@ -609,7 +616,7 @@ async fn assert_only_the_owner_raises(rig: &Rig, thread: &str) -> Result<()> {
     assert_eq!(stored["thread"]["permission_posture"], "accept_edits");
     assert_eq!(stored["thread"]["trust_mode"], false);
     if !rig.host.is_empty() {
-        let body = json!({"permission_posture": "full_access", "trust_mode": true});
+        let body = json!({"permission_posture": "full_access"});
         let (status, answer) = rig.call(&rig.host, "PATCH", &path, body).await?;
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(answer["permission_posture"], "full_access");
@@ -698,7 +705,7 @@ async fn sessions_may_lower_rename_and_archive_a_thread_with_scheduled_work() ->
                     headers,
                     "PATCH",
                     &format!("/v1/threads/{free}"),
-                    json!({"permission_posture": "full_access", "trust_mode": true}),
+                    json!({"permission_posture": "full_access"}),
                 )
                 .await?;
             assert_eq!(status, StatusCode::OK, "{label}: {answer}");
@@ -1115,6 +1122,225 @@ async fn unauthenticated_runtime_rejects_owner_surface_claims() -> Result<()> {
         ] {
             rig.refused(surface, &[], "POST", path, body).await?;
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_owner_opens_the_machine_and_only_after_confirming() -> Result<()> {
+    let machine = json!({"scope": "machine", "confirm_machine": true});
+    for token in [Some(OWNER), None] {
+        let Some(rig) = Rig::new(token).await? else {
+            return Ok(());
+        };
+        let path = format!(
+            "/v1/threads/{}/file-scope",
+            rig.thread(full_access_thread()).await?
+        );
+        let (status, report) = rig.call(&rig.host, "GET", &path, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(report["selected"], "project");
+        assert_eq!(report["effective"], "project");
+
+        for (label, headers) in &rig.callers {
+            rig.refused(label, headers, "PUT", &path, machine.clone())
+                .await?;
+        }
+        if token.is_none() {
+            rig.refused("no token", &rig.host, "PUT", &path, machine.clone())
+                .await?;
+            continue;
+        }
+
+        let (status, answer) = rig
+            .call(&rig.host, "PUT", &path, json!({"scope": "machine"}))
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(answer["error"]["code"], "confirmation_required");
+
+        let (status, answer) = rig.call(&rig.host, "PUT", &path, machine.clone()).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(answer["error"]["code"], "workspace_untrusted");
+
+        let (status, answer) = rig
+            .call(
+                &rig.host,
+                "POST",
+                "/v1/workspace/trust",
+                json!({"trusted": true}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let (status, report) = rig.call(&rig.host, "PUT", &path, machine.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(report["selected"], "machine");
+        assert_eq!(report["effective"], "machine");
+        assert!(report.get("limited_by").is_none(), "{report}");
+
+        let (status, report) = rig
+            .call(&rig.host, "PUT", &path, json!({"scope": "project"}))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(report["effective"], "project");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn generic_requests_cannot_grant_machine_file_scope() -> Result<()> {
+    let Some(rig) = Rig::new(Some(OWNER)).await? else {
+        return Ok(());
+    };
+    let id = rig.thread(full_access_thread()).await?;
+    let path = format!("/v1/threads/{id}");
+    let turn = format!("{path}/turns");
+    for headers in std::iter::once(&rig.host).chain(rig.callers.iter().map(|(_, headers)| headers))
+    {
+        for (method, route, body) in [
+            ("POST", "/v1/threads", json!({"trust_mode":true})),
+            ("PATCH", path.as_str(), json!({"trust_mode":true})),
+            (
+                "POST",
+                turn.as_str(),
+                json!({"prompt":"hello","trust_mode":true}),
+            ),
+            (
+                "POST",
+                "/v1/stream",
+                json!({"prompt":"hello","trust_mode":true}),
+            ),
+        ] {
+            let (status, reply) = rig.call(headers, method, route, body).await?;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{route} {reply}");
+            assert_eq!(
+                reply["error"]["code"], "confirmation_required",
+                "{route} {reply}"
+            );
+        }
+    }
+    let (_, reply) = rig
+        .call(&rig.host, "GET", &format!("{path}/file-scope"), Value::Null)
+        .await?;
+    assert_eq!(reply["selected"], "project");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_patch_that_asks_for_machine_scope_saves_none_of_its_fields() -> Result<()> {
+    let Some(rig) = Rig::new(Some(OWNER)).await? else {
+        return Ok(());
+    };
+    let legacy = json!({
+        "mode": "agent", "permission_posture": "full_access", "trust_mode": true
+    });
+    let mixed_ask = json!({"permission_posture": "ask", "trust_mode": true});
+    let (status, answer) = rig
+        .call(
+            &rig.host,
+            "POST",
+            "/v1/workspace/trust",
+            json!({"trusted": true}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    for (settings, body, scope) in [
+        (
+            json!({"mode": "plan", "permission_posture": "ask"}),
+            &legacy,
+            "project",
+        ),
+        (full_access_thread(), &mixed_ask, "project"),
+        (full_access_thread(), &mixed_ask, "machine"),
+    ] {
+        let path = format!("/v1/threads/{}", rig.thread(settings).await?);
+        let scope_path = format!("{path}/file-scope");
+        if scope == "machine" {
+            let (status, report) = rig
+                .call(
+                    &rig.host,
+                    "PUT",
+                    &scope_path,
+                    json!({"scope": "machine", "confirm_machine": true}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{report}");
+        }
+        let (status, before) = rig.call(&rig.host, "GET", &path, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{before}");
+        assert_eq!(before["thread"]["trust_mode"], scope == "machine");
+
+        for headers in
+            std::iter::once(&rig.host).chain(rig.callers.iter().map(|(_, headers)| headers))
+        {
+            let (status, answer) = rig.call(headers, "PATCH", &path, body.clone()).await?;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body} {answer}");
+            assert_eq!(
+                answer["error"]["code"], "confirmation_required",
+                "{body} {answer}"
+            );
+        }
+
+        let (status, after) = rig.call(&rig.host, "GET", &path, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{after}");
+        assert_eq!(after["thread"], before["thread"], "{body}");
+        let (status, report) = rig.call(&rig.host, "GET", &scope_path, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(report["selected"], scope, "{report}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn choosing_ask_over_http_clears_confirmed_machine_access() -> Result<()> {
+    let Some(rig) = Rig::new(Some(OWNER)).await? else {
+        return Ok(());
+    };
+    let path = format!("/v1/threads/{}", rig.thread(full_access_thread()).await?);
+    let scope_path = format!("{path}/file-scope");
+    let (status, answer) = rig
+        .call(
+            &rig.host,
+            "POST",
+            "/v1/workspace/trust",
+            json!({"trusted": true}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, report) = rig
+        .call(
+            &rig.host,
+            "PUT",
+            &scope_path,
+            json!({"scope": "machine", "confirm_machine": true}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let (status, report) = rig.call(&rig.host, "GET", &scope_path, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["selected"], "machine", "{report}");
+    assert_eq!(report["effective"], "machine", "{report}");
+
+    for posture in ["ask", "full_access"] {
+        let (status, thread) = rig
+            .call(
+                &rig.host,
+                "PATCH",
+                &path,
+                json!({"permission_posture": posture}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{thread}");
+        assert_eq!(thread["permission_posture"], posture);
+        assert_eq!(thread["trust_mode"], false, "{posture}");
+        let (status, report) = rig.call(&rig.host, "GET", &scope_path, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(report["selected"], "project", "{posture} {report}");
+        assert_eq!(report["effective"], "project", "{posture} {report}");
+        assert!(
+            report.get("machine_refused").is_none(),
+            "{posture} {report}"
+        );
     }
     Ok(())
 }

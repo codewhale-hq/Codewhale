@@ -104,6 +104,7 @@ pub enum ModalKind {
     Automations,
     /// "Resume this session?" over the launch card; resuming replaces the context.
     LaunchResumeConfirm,
+    FileScopeConfirm,
     /// Router setup (`/router`, `/model router`): presets for `[auto.router]`.
     RouterSetup,
     AgentBoard,
@@ -1592,6 +1593,9 @@ pub enum ViewEvent {
         session_id: String,
     },
     AccountSyncAnswered(bool),
+    MachineFileScopeConfirmed {
+        save: bool,
+    },
     /// A slash command an Extensions row activated in place: the panel stays
     /// open, the host runs the command through the normal command path, then
     /// hands the panel a fresh snapshot so every row re-reads live state.
@@ -1816,6 +1820,13 @@ impl ViewStack {
                 )
             })
         })
+    }
+
+    pub(crate) fn remove_file_scope_confirmation(&mut self) {
+        let top = self.top_identity();
+        self.views
+            .retain(|view| view.kind() != ModalKind::FileScopeConfirm);
+        self.note_top_change(top);
     }
 
     pub(crate) fn remove_owned_evidence_pagers(&mut self) {

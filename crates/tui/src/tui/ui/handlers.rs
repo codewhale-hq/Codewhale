@@ -3606,6 +3606,9 @@ pub(crate) async fn handle_view_events(
                 }
             }
             ViewEvent::AccountSyncAnswered(yes) => account_sync::answer(app, config, yes),
+            ViewEvent::MachineFileScopeConfirmed { save } => {
+                file_scope::apply_workspace_trust(app, engine_handle, true, save).await;
+            }
             ViewEvent::BacktrackConfirm => {
                 let undo = std::mem::take(&mut app.undo_selection);
                 if let Some(depth) = app.backtrack.confirm() {
