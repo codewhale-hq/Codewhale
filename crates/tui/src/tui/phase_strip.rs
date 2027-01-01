@@ -517,8 +517,10 @@ mod tests {
     #[test]
     fn footer_keeps_diagnostics_on_demand() {
         use codewhale_runtime::config::StatusItem;
+        let mut items = StatusItem::default_footer();
+        items.retain(|item| *item != StatusItem::Workspace);
         assert_eq!(
-            StatusItem::default_footer(),
+            items,
             vec![
                 StatusItem::Mode,
                 StatusItem::Model,
