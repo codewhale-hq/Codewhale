@@ -6975,6 +6975,11 @@ impl Engine {
                     content_block,
                 } => match content_block {
                     ContentBlockStart::Text { text } => {
+                        if let Some((prior_index, pending)) = continuation.finish_block() {
+                            let _ = self
+                                .send_stream_event(visible_delta(prior_index, pending))
+                                .await;
+                        }
                         if last_text_index.is_some_and(|last| last != index as usize) {
                             if !current_text_raw.is_empty() {
                                 current_text_raw.push_str("\n\n");
@@ -7007,12 +7012,12 @@ impl Engine {
                                 index: index as usize,
                             })
                             .await;
-                        if !filtered.is_empty() {
-                            if let Some(content) = continuation.visible(index as usize, filtered) {
-                                let _ = self
-                                    .send_stream_event(visible_delta(index as usize, content))
-                                    .await;
-                            }
+                        if !filtered.is_empty()
+                            && let Some(content) = continuation.visible(index as usize, filtered)
+                        {
+                            let _ = self
+                                .send_stream_event(visible_delta(index as usize, content))
+                                .await;
                         }
                     }
                     ContentBlockStart::Thinking { thinking } => {
@@ -7368,6 +7373,11 @@ impl Engine {
                                         .await;
                                 }
                             }
+                            if let Some((prior_index, pending)) = continuation.finish_block() {
+                                let _ = self
+                                    .send_stream_event(visible_delta(prior_index, pending))
+                                    .await;
+                            }
                             pending_message_complete = true;
                             last_text_index = Some(index as usize);
                         }
@@ -7493,7 +7503,7 @@ impl Engine {
             }
         }
         if !self.cancel_token.is_cancelled()
-            && let Some((index, text)) = continuation.pending()
+            && let Some((index, text)) = continuation.finish_block()
         {
             let _ = self.send_stream_event(visible_delta(index, text)).await;
         }

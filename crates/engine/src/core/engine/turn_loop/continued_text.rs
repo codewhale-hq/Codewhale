@@ -21,6 +21,8 @@ impl ContinuedText {
             for block in &message.content {
                 if let ContentBlock::Text { text, .. } = block {
                     prior.push_str(text);
+                } else {
+                    return Self::default();
                 }
             }
         }
@@ -53,13 +55,23 @@ impl ContinuedText {
         Some(text)
     }
 
-    pub(super) fn pending(&self) -> Option<(usize, String)> {
-        (self.matched > 0).then(|| {
-            (
-                self.first.unwrap_or_default(),
-                self.prior[..self.matched].to_owned(),
-            )
-        })
+    pub(super) fn finish_block(&mut self) -> Option<(usize, String)> {
+        if self.repeated {
+            return None;
+        }
+        let index = self.first.take()?;
+        let pending = self.prior[..self.matched].to_owned();
+        self.prior.clear();
+        self.matched = 0;
+        (!pending.is_empty()).then_some((index, pending))
+    }
+
+    pub(super) fn suffix<'a>(&self, text: &'a str) -> &'a str {
+        if self.repeated {
+            text.strip_prefix(&self.prior).unwrap_or(text)
+        } else {
+            text
+        }
     }
 
     pub(super) fn remove_from_answer(&self, text: &mut String) -> bool {
