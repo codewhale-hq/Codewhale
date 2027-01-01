@@ -6442,7 +6442,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn active_progress_keeps_idle_alive_until_wall_timeout() -> Result<()> {
         let root = crate::test_support::test_scratch_dir("deepseek-task-test");
         let mut config = short_test_config(root);

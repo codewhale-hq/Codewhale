@@ -15,6 +15,7 @@ describes the channel.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import datetime as dt
 import hashlib
 import importlib.util
@@ -145,13 +146,51 @@ def fragments_since(since: str, commit: str) -> list:
                 entries[path] = meta.split()[2]
         return entries
 
-    before, after = tree(since), tree(commit)
+    def released_entries(ref: str) -> Counter:
+        entries = Counter()
+        if not git("ls-tree", ref, "CHANGELOG.md"):
+            return entries
+        section = None
+        released = False
+        for line in git("show", f"{ref}:CHANGELOG.md").splitlines():
+            if line.startswith("## "):
+                released = bool(re.match(r"## \[\d+\.\d+\.\d+", line))
+                section = None
+            elif released and line.startswith("### "):
+                section = line[4:].strip()
+            elif section in changelog.SECTIONS and line.startswith("- "):
+                entries[section, line] += 1
+        return entries
+
+    before = tree(since)
+    folded = {}
+    releases = git(
+        "log", "--first-parent", "--reverse", "--format=%H", "--diff-filter=D",
+        f"{since}..{commit}", "--", "changes/",
+    )
+    for release in releases.splitlines():
+        additions = released_entries(release) - released_entries(f"{release}^")
+        if not additions:
+            continue
+        previous, remaining = tree(f"{release}^"), tree(release)
+        for path, blob in previous.items():
+            if path not in remaining and before.get(path) != blob:
+                folded.setdefault((path, blob), set()).update(additions)
+    pending = {(path, blob) for path, blob in tree(commit).items() if before.get(path) != blob}
     fragments = []
     with tempfile.TemporaryDirectory() as temp:
-        for path in sorted(name for name, blob in after.items() if before.get(name) != blob):
+        for key in sorted(pending | folded.keys()):
+            path, blob = key
             copy = Path(temp) / Path(path).name
-            copy.write_text(git("show", f"{commit}:{path}"), encoding="utf-8")
-            fragments.append(changelog.parse_fragment(copy))
+            copy.write_text(git("cat-file", "blob", blob), encoding="utf-8")
+            try:
+                fragment = changelog.parse_fragment(copy)
+            except changelog.FragmentError:
+                if key in pending:
+                    raise
+                continue
+            if key in pending or (fragment.section, fragment.render()) in folded[key]:
+                fragments.append(fragment)
     return fragments
 
 
