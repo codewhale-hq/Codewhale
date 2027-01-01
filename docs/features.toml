@@ -856,7 +856,7 @@ owner = "crates/engine/src/keybinding_table.rs"
 [[feature]]
 id = "settings"
 name = "Settings"
-summary = "A saved bottom workbar moves to the top once. Settings keeps your next choice and reports invalid configuration."
+summary = "A saved bottom workbar moves to the top once. Settings keeps your next placement and the compact workbar preference and reports invalid configuration."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md"
@@ -894,7 +894,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn."
+summary = "All 15 locales explain workbar controls, context estimates and blocked conversation switches. They also show Fleet mail status and warn about edits lost on restore."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
@@ -1357,7 +1357,7 @@ owner = "crates/app-server/src/remote_control/computer.rs"
 [[feature]]
 id = "cloud-session-view"
 name = "Cloud conversation in the terminal"
-summary = "Start work on your account’s cloud computer with codewhale --cloud. Reopen the conversation with codewhale resume."
+summary = "Start work on your account’s cloud computer with codewhale --cloud. Reopen the conversation with codewhale resume. Starting another cloud conversation with the workbar keeps your draft."
 status = "experimental"
 surfaces = { tui = "preview" }
 since = "0.10.6"

@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "6f94bf25f6ef3b5f63e12dcc8c123a4e8cfebb3fe31c8b5e8f44f6a924dcded8"
+    "sha256": "489d61ada7ed80fd20761a04b6a15d6e21c362e7c10580c5d1d6c6172da98ac7"
   },
   "features": [
     {
@@ -1134,7 +1134,7 @@
     {
       "id": "settings",
       "name": "Settings",
-      "summary": "A saved bottom workbar moves to the top once. Settings keeps your next choice and reports invalid configuration.",
+      "summary": "A saved bottom workbar moves to the top once. Settings keeps your next placement and the compact workbar preference and reports invalid configuration.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1187,7 +1187,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn.",
+      "summary": "All 15 locales explain workbar controls, context estimates and blocked conversation switches. They also show Fleet mail status and warn about edits lost on restore.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1843,7 +1843,7 @@
     {
       "id": "cloud-session-view",
       "name": "Cloud conversation in the terminal",
-      "summary": "Start work on your account’s cloud computer with codewhale --cloud. Reopen the conversation with codewhale resume.",
+      "summary": "Start work on your account’s cloud computer with codewhale --cloud. Reopen the conversation with codewhale resume. Starting another cloud conversation with the workbar keeps your draft.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
