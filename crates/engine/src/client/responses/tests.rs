@@ -308,6 +308,7 @@ async fn responses_stream_retains_flat_and_nested_rejection_codes() {
     use crate::llm_error_envelope::ProviderFailureCause;
 
     let failed = |error: Value| json!({"type":"response.failed","response":{"error":error}});
+    let mixed = |code: &str, error: Value| json!({"type":"response.failed","code":code,"response":{"error":error}});
     let complete = json!({"type":"response.completed","response":{"status":"completed"}});
     for (frame, code) in [
         (
@@ -317,6 +318,43 @@ async fn responses_stream_retains_flat_and_nested_rejection_codes() {
         (
             json!({"type":"error","error":{"type":"rate_limit_error","message":"Fixture refusal"}}),
             "llm_rate_limited",
+        ),
+        (
+            mixed("invalid_api_key", json!({"message":"Fixture refusal"})),
+            "llm_auth_error",
+        ),
+        (
+            mixed("invalid_api_key", json!({"type":"insufficient_quota"})),
+            "llm_auth_error",
+        ),
+        (
+            mixed(
+                "rate_limit_error",
+                json!({"error_code":"authentication_error"}),
+            ),
+            "llm_auth_error",
+        ),
+        (
+            mixed("rate_limit_error", json!({"message":"Fixture refusal"})),
+            "llm_rate_limited",
+        ),
+        (
+            mixed("insufficient_quota", json!({"type":"rate_limit_error"})),
+            "llm_rate_limited",
+        ),
+        (
+            mixed(
+                "billing_hard_limit_reached",
+                json!({"type":"rate_limit_error"}),
+            ),
+            "llm_quota_exhausted",
+        ),
+        (
+            mixed(
+                "rate_limit_error",
+                json!({"code":"billing_hard_limit_reached"}),
+            ),
+            "llm_quota_exhausted",
         ),
         (
             failed(json!({"code":"insufficient_quota","message":"Fixture refusal"})),
