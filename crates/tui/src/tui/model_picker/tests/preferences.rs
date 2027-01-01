@@ -25,6 +25,11 @@ fn a_preference_shows_all_three_modes_and_clicking_specific_emits_the_exact_id()
     );
     picker.handle_key(plain(KeyCode::Char('D')));
     let screen = render_text(&picker, 120, 32);
+    let content = screen
+        .replace('│', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     for text in [
         "Recommended — ",
         "Follow DeepSeek Pro updates",
@@ -34,7 +39,7 @@ fn a_preference_shows_all_three_modes_and_clicking_specific_emits_the_exact_id()
         "Made by DeepSeek",
         "Open conversations keep their model.",
     ] {
-        assert!(screen.contains(text), "{text}: {screen}");
+        assert!(content.contains(text), "{text}: {screen}");
     }
     assert!(!screen.contains("family"), "{screen}");
     let row = picker

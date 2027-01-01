@@ -477,7 +477,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
         live::reset_cache_for_test();
-        let (mut app, config) = open_picker(root.path());
+        let config = Config::default().with_legacy_root(Some("configured".into()), None);
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(root.path()),
+            &config,
+        );
+        app.ui_locale = Locale::En;
+        app.view_stack
+            .push(crate::tui::model_picker::ModelPickerView::new(
+                &app, &config,
+            ));
         let identity = config.active_provider_identity().unwrap();
         app.view_stack
             .handle_key(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::NONE));
@@ -521,6 +530,7 @@ mod tests {
         live::reset_cache_for_test();
         let config = codewhale_runtime::config::parse_config_base(body).unwrap();
         let identity = config.active_provider_identity().unwrap();
+        live::inventory_scope(&config, &identity).unwrap();
         let old = codewhale_engine::model_preference::launch_model(&config);
         let mut early = App::new(
             crate::tui::test_support::test_tui_options(root.path()),
@@ -547,7 +557,11 @@ mod tests {
             &config,
         );
         app.ui_locale = Locale::En;
-        let notice = app.setup_notice().map(|notice| notice.text.clone());
+        let notice = app
+            .status_toasts
+            .iter()
+            .find(|notice| notice.text.contains(&old))
+            .map(|notice| notice.text.clone());
         assert!(
             notice
                 .as_deref()
@@ -564,6 +578,10 @@ mod tests {
             assert!(!fresh.provider_models.contains_key("deepseek"));
             assert!(fresh.api_messages.is_empty());
         }
+        let mut picker = crate::tui::model_picker::ModelPickerView::new(&app, &config);
+        assert!(picker.offer_migration());
+        app.view_stack.push(picker);
+        let text = screen(&app);
         let mut options = crate::tui::test_support::test_tui_options(root.path());
         options.resume_session_id = Some("prior".into());
         options.model = old.clone();
@@ -578,10 +596,6 @@ mod tests {
             crate::launch_resume::interactive_launch_model(&pinned).unwrap(),
             Some(old.clone())
         );
-        let mut picker = crate::tui::model_picker::ModelPickerView::new(&app, &config);
-        assert!(picker.offer_migration());
-        app.view_stack.push(picker);
-        let text = screen(&app);
         app.set_model_selection("deepseek-v9.1-pro".into());
         assert_eq!(send(&mut app).unwrap().app_model, "deepseek-v9.1-pro");
         live::record_success(cat::ProviderCatalogDelta {
