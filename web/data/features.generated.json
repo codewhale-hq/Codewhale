@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "3cbef38b8fbf7ad447406e9a2a34900d6f3c87aa6c1e280f53312f2c130d997f"
+    "sha256": "cc8085a55faee9c7b1c46d55880388559789cac142dec8da6e359fb8518be35a"
   },
   "features": [
     {
@@ -917,7 +917,7 @@
     {
       "id": "folder-picker",
       "name": "Folder picker",
-      "summary": "/cd changes folder from recent folders, browsing or a typed path. The conversation and draft come along; running work blocks the switch.",
+      "summary": "/cd opens recent, nearby or typed folders. Find projects lists Codex and Claude Code folders on request.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1239,7 +1239,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 locales explain model choices, workbar controls, context estimates and blocked conversation switches, offer compact trust choices, show Fleet mail status and warn about edits lost on restore.",
+      "summary": "All 15 locales explain model choices, workbar controls, context estimates, project search and blocked conversation switches, offer compact trust choices, show Fleet mail status and warn about edits lost on restore.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
