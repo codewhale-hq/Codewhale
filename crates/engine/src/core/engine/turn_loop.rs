@@ -9303,6 +9303,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stream_failure_class_tracks_the_body_after_headers() {
+        use crate::llm_client::{LlmError, mock::canned};
+        use codewhale_telemetry::FailureClass;
+        for (error, class) in [
+            (
+                anyhow::anyhow!("Chat Completions stream closed before [DONE] or finish_reason"),
+                Some(FailureClass::Network),
+            ),
+            (
+                LlmError::authentication_error("fixture refusal").into(),
+                Some(FailureClass::Auth),
+            ),
+            (
+                LlmError::RateLimited {
+                    retry_after: None,
+                    message: "fixture throttle".into(),
+                }
+                .into(),
+                Some(FailureClass::Provider),
+            ),
+            (anyhow::anyhow!("fixture internal error"), None),
+        ] {
+            let tmp = tempdir().unwrap();
+            let (mut engine, model, _rx) = stream_backpressure_fixture(tmp.path(), 16);
+            let stream =
+                futures_util::stream::iter(vec![Ok(canned::message_start("fixture")), Err(error)]);
+            let request = stream_backpressure_request();
+            let outcome = engine
+                .process_stream(Box::pin(stream), &request, Instant::now(), None)
+                .await;
+            assert_eq!(outcome.stream_failure, class);
+            assert_eq!(outcome.stream_errors, 1);
+            assert!(!outcome.pending_message_complete);
+            assert_eq!(model.call_count(), 0);
+        }
+    }
+
+    #[tokio::test]
     async fn typed_terminal_stream_failure_never_replays_or_consumes_suffix() {
         use crate::llm_client::{LlmError, mock::canned};
         for code in [
