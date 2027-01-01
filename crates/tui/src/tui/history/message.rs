@@ -226,7 +226,7 @@ pub(super) fn hard_break_copy_lines(lines: Vec<Line<'static>>) -> Vec<RenderedTr
 /// Render a plain-text user message: split on newlines, word-wrap each line,
 /// preserve leading whitespace. No markdown interpretation (headings, lists,
 /// code blocks, etc. are rendered as literal text).
-pub(super) fn render_plain_message(
+fn render_plain_message(
     prefix: &str,
     label_style: Style,
     body_style: Style,
@@ -364,11 +364,11 @@ fn render_prompt_rows(
         .collect()
 }
 
-pub(super) fn user_label_style() -> Style {
+fn user_label_style() -> Style {
     Style::default().fg(palette::WHALE_ACTION)
 }
 
-pub(super) fn user_body_style() -> Style {
+fn user_body_style() -> Style {
     message_body_style()
 }
 
