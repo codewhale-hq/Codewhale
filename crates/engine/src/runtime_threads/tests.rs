@@ -23437,7 +23437,14 @@ async fn notices_raise_from_engine_events_and_clear_on_settle_or_ack() -> Result
     use codewhale_agent_contract::role::FleetRole;
     use codewhale_agent_contract::worker_profile::WorkerRuntimeProfile;
 
-    let manager = test_manager(test_runtime_dir())?;
+    let manager = RuntimeThreadManager::open(
+        Config {
+            sandbox_mode: Some("danger-full-access".into()),
+            ..Config::default()
+        },
+        PathBuf::from("."),
+        test_manager_config(test_runtime_dir()),
+    )?;
     let thread = manager
         .create_thread(CreateThreadRequest {
             model: None,

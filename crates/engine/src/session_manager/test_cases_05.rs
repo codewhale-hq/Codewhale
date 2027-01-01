@@ -27,9 +27,17 @@
         backlog(&manager, MAX_SESSIONS + RETENTION_PER_LAUNCH + 20);
 
         assert_eq!(archived(&manager), 0);
+        let scan_checks = std::sync::atomic::AtomicUsize::new(0);
+        manager
+            .scan_session_records_until(|_| true, catalog::CatalogRead::Headers, &|| {
+                scan_checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                false
+            })
+            .unwrap();
+        let before_archiving = 1 + scan_checks.into_inner() + 1;
         let stopped = SessionManager::new(tmp.path().join("sessions"))
             .unwrap()
-            .with_housekeeping(Housekeeping::stopping_after(MAX_SESSIONS + RETENTION_PER_LAUNCH + 27));
+            .with_housekeeping(Housekeeping::stopping_after(before_archiving + 3));
         stopped.cleanup_old_sessions().unwrap();
         assert_eq!(archived(&manager), 3);
 
