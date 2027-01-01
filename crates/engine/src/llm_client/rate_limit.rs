@@ -463,16 +463,10 @@ pub fn provider_error(
     // This code means billing on OpenAI, but RPM/TPM on other surfaces.
     // An unknown relay must not turn that ambiguous code alone into a
     // permanent account failure. Independent billing evidence still wins.
-    let raw_lower = raw.to_ascii_lowercase();
-    let marked = raw_lower
-        .split_once("provider error code:")
-        .map(|(_, tail)| {
-            tail.trim_start()
-                .split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')))
-                .next()
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
+    let marked_quota = super::explicit_quota_code_marker(raw);
+    let ambiguous_marker = marked_quota
+        .as_deref()
+        .is_some_and(|code| normalized_error_code(code) == "insufficientquota");
     let ambiguous_quota = status == 429
         && !matches!(
             provider.as_str(),
@@ -489,8 +483,13 @@ pub fn provider_error(
         .into_iter()
         .filter_map(|p| body.pointer(p).and_then(serde_json::Value::as_str))
         .any(|code| normalized_error_code(code) == "insufficientquota")
-            || normalized_error_code(marked) == "insufficientquota");
-    if ambiguous_quota && independent_billing_evidence(body, raw, hint.is_some()) {
+            || ambiguous_marker);
+    // Some gateways wrap an explicit upstream account refusal inside an
+    // ambiguous outer code. Respect the same marker as the HTTP classifier.
+    if ambiguous_quota
+        && ((marked_quota.is_some() && !ambiguous_marker)
+            || independent_billing_evidence(body, raw, hint.is_some()))
+    {
         return Some(LlmError::QuotaExhausted(
             super::QuotaExhaustionError::from_http_message(safe.to_owned()),
         ));
