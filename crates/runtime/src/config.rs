@@ -6270,6 +6270,10 @@ impl Config {
         self.active_route_api_key_with_secret_store_mode(false)
     }
 
+    pub fn active_route_api_key_with_owner(&self) -> Result<(ResolvedApiKey, Option<String>)> {
+        self.active_route_api_key_for_admission(&mut None)
+    }
+
     pub fn active_route_api_key_for_admission(
         &self,
         admission: &mut Option<SessionProviderKeyAdmission>,
