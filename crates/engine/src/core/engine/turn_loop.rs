@@ -208,6 +208,7 @@ struct StreamOutcome {
     first_visible_at: Option<Instant>,
     request_dispatched_at: Instant,
     stream_error: Option<String>,
+    stream_failure: Option<codewhale_telemetry::FailureClass>,
     deferred_partial_error: Option<ErrorEnvelope>,
     deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)>,
 }
@@ -7567,6 +7568,9 @@ impl Engine {
             first_visible_at,
             request_dispatched_at,
             stream_error,
+            stream_failure: stream_cause
+                .as_ref()
+                .and_then(turn_telemetry::stream_failure_class),
             deferred_partial_error,
             deferred_unknown_outcome_error,
         }

@@ -715,6 +715,7 @@ impl Engine {
             first_visible_at,
             request_dispatched_at,
             mut stream_error,
+            stream_failure,
             deferred_partial_error,
             deferred_unknown_outcome_error,
         } = self
@@ -726,6 +727,9 @@ impl Engine {
                 request_receipt,
             )
             .await;
+        if stream_error.is_some() || stream_errors > 0 {
+            turn.request_failure = stream_failure;
+        }
         self.session.total_usage.record_spend(accounting.as_ref());
         if turn.first_output.is_none() {
             turn.first_output = first_visible_at
