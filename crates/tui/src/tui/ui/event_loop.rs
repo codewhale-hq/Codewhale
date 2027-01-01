@@ -3866,6 +3866,11 @@ pub(crate) async fn run_event_loop(
                         // provider's credentials while deciding that.
                         let suggestion_launch = completed_turn
                             .as_ref()
+                            .filter(|_| {
+                                !newer_dispatch_owns_turn_state
+                                    && !was_locally_cancelled
+                                    && queued_to_send.is_none()
+                            })
                             .and_then(|turn| {
                                 let route = turn.route.as_ref()?;
                                 let authority = turn.suggestion_authority.as_ref()?;

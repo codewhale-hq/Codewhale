@@ -273,3 +273,41 @@ fn the_accept_key_is_taught_twice() {
     app.prediction.offer("Run the tests");
     assert!(!app.teaches_ghost());
 }
+
+#[tokio::test]
+async fn paid_suggestions_retire_before_tab_or_dispatch_on_a_worker_or_queued_follow_up() {
+    use crate::tui::{agent_focus::AgentFocus, app::QueuedMessage};
+    let changes: [fn(&mut App); 3] = [
+        |app| app.agent_focus = Some(AgentFocus::new("a".into(), "worker".into())),
+        |app| {
+            app.queued_messages
+                .push_back(QueuedMessage::new("next".into(), None))
+        },
+        |app| app.queued_draft = Some(QueuedMessage::new("editing".into(), None)),
+    ];
+    for change in changes {
+        let mut app = app();
+        answered(&mut app, "Run the tests");
+        app.tick_prediction();
+        assert!(app.ghost().is_some());
+        let task = tokio::spawn(std::future::pending::<()>());
+        app.prediction.request = Some(Request {
+            origin: Origin::of(&app),
+            reply: oneshot::channel().1,
+            task: task.abort_handle(),
+        });
+        change(&mut app);
+        assert!(!app.accept_ghost(Instant::now()));
+        app.tick_prediction();
+        assert!(app.input.is_empty());
+        assert!(app.prediction.offered().is_none());
+        assert!(task.await.unwrap_err().is_cancelled());
+        app.request_prediction(SuggestionLaunch {
+            api_key: "fixture".into(),
+            base_url: "http://127.0.0.1:9".into(),
+            model: "fixture".into(),
+            openrouter_vendor: None,
+        });
+        assert!(app.prediction.request.is_none());
+    }
+}
