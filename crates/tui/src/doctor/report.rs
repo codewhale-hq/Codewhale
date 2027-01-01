@@ -60,6 +60,7 @@ pub(crate) fn doctor_should_probe_auth(config: &Config) -> bool {
 pub(crate) async fn run_doctor(
     config: &Config,
     cli: &Cli,
+    (runtime, effective_config): (crate::doctor::effective::EffectiveRuntime, Config),
     probes: crate::doctor::DoctorProbeRequest,
     plugins: &codewhale_plugins::PluginRegistry,
     detail: crate::doctor::DoctorDetail,
@@ -79,8 +80,6 @@ pub(crate) async fn run_doctor(
                 path: None,
                 others: Vec::new(),
             });
-    let (runtime, effective_config) =
-        crate::doctor::effective::effective_runtime(&cli.options, profile, config, workspace);
     let runtime_lines = crate::doctor::effective::effective_runtime_lines(&runtime);
 
     let (accent_r, accent_g, accent_b) = palette::WHALE_HUMAN_RGB;

@@ -175,11 +175,14 @@ fn permission_row(
 fn saved_config(path: Option<&Path>, profile: Option<&str>, settings: &Settings) -> Option<Config> {
     let resolved =
         codewhale_runtime::config::resolve_load_config_path(path.map(Path::to_path_buf)).ok()?;
-    let mut saved = match resolved.filter(|path| path.exists()) {
-        Some(path) => {
-            let contents = std::fs::read_to_string(path).ok()?;
-            Config::from_saved_document(&contents, profile).ok()?
-        }
+    let mut saved = match resolved
+        .as_deref()
+        .map(read_user_config_file)
+        .transpose()
+        .ok()?
+        .flatten()
+    {
+        Some(contents) => Config::from_saved_document(&contents, profile).ok()?,
         None => Config::default(),
     };
     if profile.is_none() && path.is_none() {
@@ -233,39 +236,49 @@ pub(crate) fn apply_max_subagents(config: &mut Config, options: &RuntimeOptions)
     }
 }
 
-fn diagnostic_project_path(workspace: &Path) -> PathBuf {
-    let primary = workspace.join(".codewhale").join("config.toml");
-    let legacy = workspace.join(".deepseek");
-    if std::fs::symlink_metadata(workspace.join(".codewhale")).is_ok_and(|meta| meta.is_symlink())
-        || !std::fs::symlink_metadata(&primary)
-            .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
-        || !std::fs::symlink_metadata(&legacy).is_ok_and(|meta| meta.is_dir())
-    {
-        return primary;
-    }
-    legacy.join("config.toml")
-}
-
-pub(crate) fn effective_runtime(
+pub(crate) async fn effective_runtime(
     options: &RuntimeOptions,
-    profile: Option<&str>,
+    profile: Option<String>,
     config: &Config,
     workspace: &Path,
-) -> (EffectiveRuntime, Config) {
-    let settings = Settings::load_persisted_read_only().unwrap_or_default();
+) -> Result<(EffectiveRuntime, Config)> {
+    let config_path = options.config.clone();
+    let no_project_config = options.no_project_config;
+    let workspace = workspace.to_owned();
     let mut effective = config.clone();
-    merge_user_workspace_config(&mut effective, options.config.clone(), workspace);
-    let mut launch_conflict = None;
-    if !options.no_project_config
-        && let Err(error) = merge_project_config_from(
-            &mut effective,
-            workspace,
-            settings.permission_posture.as_deref(),
-            || diagnostic_project_path(workspace),
-        )
-    {
-        launch_conflict = Some(error.to_string());
-    }
+    let (mut effective, saved, settings, launch_conflict) =
+        tokio::task::spawn_blocking(move || {
+            let settings = Settings::load_persisted_read_only().unwrap_or_default();
+            let saved = saved_config(config_path.as_deref(), profile.as_deref(), &settings)
+                .unwrap_or_default();
+            merge_user_workspace_config(&mut effective, config_path, &workspace);
+            let resolve_path = || {
+                let root = workspace.join(".codewhale");
+                let primary = root.join("config.toml");
+                let legacy = workspace.join(".deepseek");
+                if std::fs::symlink_metadata(&root).is_ok_and(|meta| meta.is_symlink())
+                    || !std::fs::symlink_metadata(&primary)
+                        .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+                    || !std::fs::symlink_metadata(&legacy).is_ok_and(|meta| meta.is_dir())
+                {
+                    return primary;
+                }
+                legacy.join("config.toml")
+            };
+            let mut conflict = None;
+            if !no_project_config
+                && let Err(error) = merge_project_config_from(
+                    &mut effective,
+                    &workspace,
+                    settings.permission_posture.as_deref(),
+                    resolve_path,
+                )
+            {
+                conflict = Some(error.to_string());
+            }
+            (effective, saved, settings, conflict)
+        })
+        .await?;
     apply_max_subagents(&mut effective, options);
     let project = [
         (
@@ -286,7 +299,6 @@ pub(crate) fn effective_runtime(
         ),
     ];
     let config = &effective;
-    let saved = saved_config(options.config.as_deref(), profile, &settings).unwrap_or_default();
     let layers = Layers {
         flags: &options.launch_flags,
         project: &project,
@@ -447,7 +459,7 @@ pub(crate) fn effective_runtime(
         launch_flags: options.launch_flags.clone(),
         launch_conflict,
     };
-    (runtime, effective)
+    Ok((runtime, effective))
 }
 
 pub(crate) fn effective_runtime_lines(runtime: &EffectiveRuntime) -> Vec<String> {
