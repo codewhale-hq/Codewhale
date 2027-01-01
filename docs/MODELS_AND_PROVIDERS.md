@@ -40,9 +40,7 @@ resolution:
 
 ## 1. Where bundled data lives today
 
-Until the Platform database cutover ([Section 6](#6-planned-not-shipped-yet))
-completes, the Engine repository's checked-in assets are the offline and
-build-time authority:
+The Engine builds from these checked-in assets and uses them offline.
 
 | Asset / script | Role | Compiled / checked by |
 | --- | --- | --- |
@@ -358,13 +356,3 @@ authentication mechanism (such as OAuth PKCE or device-code sign-in), or
 provider-specific billing/time-of-day calculation — and key that behavior off a
 descriptor or catalog field rather than scattering provider-name matches across
 crates.
-
----
-
-## 6. Planned, not shipped yet
-
-The Platform registry cutover (`CW-8249`, `CW-8253`, `CW-8255`) described a
-signed-provider feed and is retired by #8008. The Engine keeps the single
-resolver, the unified configured-model chain and route-derived facts; models
-continue to come from the public model list and bundled assets, and provider
-routes stay compiled into the release.

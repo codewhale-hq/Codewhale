@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { REPO_ROOT, deriveLatestPublishedRelease } from "./facts-lib.mjs";
-import { readDocTopics } from "./docs-sources-lib.mjs";
+import { parseDocTopics, readDocTopics } from "./docs-sources-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const RELEASE_DOCS_PATH = resolve(here, "..", "data", "agent-docs.release.json");
@@ -23,11 +23,18 @@ function tagResolves(tag) {
 
 export { tagResolves };
 
+export function releaseTopics(current, taggedRegistry) {
+  const published = new Map(parseDocTopics(taggedRegistry).map((topic) => [topic.slug, topic]));
+  return current.map((topic) => published.get(topic.slug) ?? topic);
+}
+
 export function deriveReleaseDocs(webDir, release) {
   if (!release || !tagResolves(release.tag)) return null;
   const topics = [];
   const omitted = [];
-  for (const topic of readDocTopics(webDir)) {
+  const registry = gitShow(release.tag, "web/lib/docs-map.ts");
+  if (registry === null) throw new Error(`cannot read the docs registry at ${release.tag}`);
+  for (const topic of releaseTopics(readDocTopics(webDir), registry)) {
     const sources = [];
     const missing = [];
     for (const path of topic.repoSource) {

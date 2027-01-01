@@ -73,7 +73,7 @@ curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION="${tag}" sh
 For Windows, use the matching installer or archive below. For an existing
 direct install, run \`codewhale update\`; it prints the executable path and
 keeps newer builds. If the install directory is occupied by a different build,
-use the fresh-directory migration in [the installation guide](https://github.com/codewhale-hq/Codewhale/blob/main/docs/INSTALL.md).
+use the fresh-directory migration in [the installation guide](https://github.com/codewhale-hq/Codewhale/blob/${tag}/docs/INSTALL.md).
 
 ### Secondary packaging — npm and Cargo
 
@@ -83,8 +83,10 @@ npm install -g codewhale
 cargo install codewhale-cli --locked
 \`\`\`
 
-The wrapper downloads the matched \`codewhale\` and \`codew\` command assets
-from this Release. Both contain the same compiled runtime.
+The npm wrapper downloads matched \`codewhale\` and \`codew\` command assets
+for the package version. Both contain the same compiled runtime. Cargo
+installs \`codewhale\`. To use the shorter spelling with a Cargo install,
+add a \`codew\` symlink to the installed executable.
 
 ### Docker / GHCR
 
@@ -98,21 +100,10 @@ docker run --rm -it \\
 The image exposes the same runtime as both \`codewhale\` and \`codew\`. The
 \`latest\` tag is also updated on release.
 
-### Cargo (Linux / macOS)
-
-\`\`\`bash
-cargo install codewhale-cli --locked
-\`\`\`
-
-The Cargo package installs \`codewhale\`. Cargo cannot create a second command
-alias from one binary target; users who want the shorter spelling can add a
-\`codew\` symlink to that installed executable. The npm, Homebrew, archive,
-shell-installer, and container channels install both command names directly.
-
 ### Manual download — platform archives (recommended)
 
 Each archive below contains the same runtime under the \`codewhale\` and
-\`codew\` command names, plus an install script:
+\`codew\` command names, with the installation options shown below.
 
 | Platform | Archive | Install script |
 |---|---|---|
@@ -145,17 +136,16 @@ cd codewhale-<platform>
   \`codewhale-windows-arm64.zip\`
 - Double-click \`codewhale.bat\` (not the raw \`.exe\`) to launch
 - Run \`install.bat\` to copy the binaries and launcher to \`%USERPROFILE%\\bin\`
-- Add \`%USERPROFILE%\\bin\` to your PATH
+- Open a new terminal. The installer adds \`%USERPROFILE%\\bin\` to your user
+  PATH when needed unless you opt out with \`-NoModifyPath\`.
 
 The **portable** Windows archive skips the install script — extract and run \`codewhale.bat\` from any directory. The NSIS installer is currently unsigned and may trigger Windows SmartScreen until a signing certificate is wired into the release pipeline.
 
-Each platform also has **bare, unarchived** \`codewhale-<platform>\` and
-\`codew-<platform>\` assets. The seven \`codewhale-tui-<platform>\` filenames
-attached to v0.9.5 are byte-identical compatibility copies used only to let
-already-installed v0.9.4 clients discover and cross this single-binary
-transition; current installers do not expose a third runtime. The legacy npm
-package \`deepseek-tui\` is deprecated and is not republished. For migration
-from v0.8.x legacy binary names, see \`docs/REBRAND.md\`.
+The bare \`codewhale-<platform>\` and \`codew-<platform>\` downloads contain
+the same runtime. The \`codewhale-tui-<platform>\` downloads are byte-identical
+compatibility copies for older updaters. Installers expose only \`codewhale\`
+and \`codew\`. For legacy commands and the deprecated \`deepseek-tui\` npm
+package, see the [migration guide](https://github.com/codewhale-hq/Codewhale/blob/${tag}/docs/REBRAND.md).
 
 ### Verify (recommended)
 
@@ -193,7 +183,7 @@ fi
 
 cat <<EOF
 
-See [CHANGELOG.md](https://github.com/codewhale-hq/Codewhale/blob/main/CHANGELOG.md) for full notes and [docs/CHANGELOG_ARCHIVE.md](https://github.com/codewhale-hq/Codewhale/blob/main/docs/CHANGELOG_ARCHIVE.md) for older releases.
+See [CHANGELOG.md](https://github.com/codewhale-hq/Codewhale/blob/${tag}/CHANGELOG.md) for full notes and [docs/CHANGELOG_ARCHIVE.md](https://github.com/codewhale-hq/Codewhale/blob/${tag}/docs/CHANGELOG_ARCHIVE.md) for older releases.
 EOF
 }
 

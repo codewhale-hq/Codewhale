@@ -6,8 +6,8 @@ Reads every tracked Markdown file and checks each relative link, each
 `#anchor` against the tracked tree and the headings of the target page.
 External URLs are not fetched.
 
-It is WARN-ONLY: it prints findings and exits 0. Pass --strict to exit 1 on
-any finding, and --orphans to also list docs pages no Markdown file links.
+Pass --strict to fail on broken links or missing anchors. The --orphans
+report is advisory.
 
     python3 scripts/docs/check-links.py
     python3 scripts/docs/check-links.py --strict
@@ -39,9 +39,9 @@ EXTERNAL = re.compile(r"^(https?:|mailto:|<|data:)")
 
 def tracked_files() -> set[str]:
     out = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "ls-files"], capture_output=True, text=True, check=True
+        ["git", "-C", str(REPO_ROOT), "ls-files", "-z"], capture_output=True, encoding="utf-8", check=True
     ).stdout
-    return {line for line in out.split("\n") if line}
+    return {name for name in out.split("\0") if name and (REPO_ROOT / name).exists()}
 
 
 def slugify(heading: str) -> str:
@@ -80,7 +80,7 @@ def anchors_of(path: str, cache: dict[str, set[str]]) -> set[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--strict", action="store_true", help="exit 1 on any finding")
+    parser.add_argument("--strict", action="store_true", help="fail on a broken link or missing anchor")
     parser.add_argument("--orphans", action="store_true", help="list docs pages with no inbound link")
     args = parser.parse_args()
 
@@ -120,7 +120,7 @@ def main() -> int:
             if EXTERNAL.match(target):
                 repo_match = REPO_URL.match(target)
                 if repo_match:
-                    path = repo_match.group(1).rstrip("/")
+                    path = urllib.parse.unquote(repo_match.group(1)).rstrip("/")
                     fragment = target.partition("#")[2]
                     if path in tracked:
                         inbound[path].add(page)
@@ -130,7 +130,7 @@ def main() -> int:
                         broken.append((page, target))
                 continue
             path, _, fragment = target.partition("#")
-            path = path.split("?")[0]
+            path = urllib.parse.unquote(path.split("?")[0])
             if not path:
                 continue
             # Tracked paths are git paths: always forward slashes. Building the
