@@ -238,7 +238,7 @@ Returns trigger_id and resolved fire_at."
         }
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(SendLaterTool, self, input, context, {
         let action = self.resolve_action(&input)?;
 
         match action {
@@ -250,7 +250,7 @@ Returns trigger_id and resolved fire_at."
                 "send_later: unhandled action `{action}`"
             ))),
         }
-    }
+    });
 }
 
 // ── Action handlers ────────────────────────────────────────────────────────

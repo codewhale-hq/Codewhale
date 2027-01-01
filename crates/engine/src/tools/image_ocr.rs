@@ -54,7 +54,7 @@ impl ToolSpec for ImageOcrTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(ImageOcrTool, self, input, context, {
         let path_str = required_str(&input, "path")?;
         let plan =
             crate::tools::file::resolve_read_open_plan(context, path_str, "image_ocr", true, true)
@@ -65,7 +65,7 @@ impl ToolSpec for ImageOcrTool {
         let captured = CapturedOcr::capture_from_plan(plan, context, deadline).await?;
         let text = ocr_captured(captured, context, deadline).await?;
         Ok(ToolResult::success(text))
-    }
+    });
 }
 
 fn local_ocr_disabled() -> bool {

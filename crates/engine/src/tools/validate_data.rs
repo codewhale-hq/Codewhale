@@ -90,7 +90,7 @@ impl ToolSpec for ValidateDataTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(ValidateDataTool, self, input, context, {
         let path = optional_str(&input, "path")?;
         let content = optional_str(&input, "content")?;
         let requested_format = DataFormat::from_input(optional_str(&input, "format")?)?;
@@ -115,7 +115,7 @@ impl ToolSpec for ValidateDataTool {
             DataFormat::Toml => validate_toml(&raw_content, &source_name),
             DataFormat::Auto => validate_auto(&raw_content, &source_name, extension.as_deref()),
         }
-    }
+    });
 }
 
 async fn load_input_source(

@@ -1621,7 +1621,7 @@ async fn build_test_server(
     if let Some(manager) = overrides.lsp_manager {
         let _ = workspace_scope.lsp.set(manager);
     }
-    let state = RuntimeApiState {
+    let state = RuntimeApiState(Arc::new(RuntimeApiContext {
         config,
         workspace,
         plugin_discovery: overrides
@@ -1662,7 +1662,7 @@ async fn build_test_server(
         remote_computer: Default::default(),
         compat_stream_test_hook: overrides.compat_stream_test_hook,
         automation_admission_test_hook: Default::default(),
-    };
+    }));
     if let Some(sender) = overrides.state_handle {
         let _ = sender.send(state.clone());
     }

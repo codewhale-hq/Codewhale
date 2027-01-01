@@ -15063,7 +15063,7 @@ impl ToolSpec for AgentTool {
         )
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(AgentTool, self, input, context, {
         let action = parse_agent_tool_action(&input)?;
         action_keys::validate_agent_action_input(action, &input)?;
         match action {
@@ -15885,7 +15885,7 @@ impl ToolSpec for AgentTool {
         });
         tool_result.metadata = Some(metadata);
         Ok(tool_result)
-    }
+    });
 }
 
 /// A spawn receipt is an acknowledgement, not an archive: the full projection

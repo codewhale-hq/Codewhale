@@ -340,7 +340,7 @@ impl ToolSpec for HandleReadTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(HandleReadTool, self, input, context, {
         let handle = parse_handle(
             input
                 .get("handle")
@@ -381,7 +381,7 @@ impl ToolSpec for HandleReadTool {
         };
 
         ToolResult::json(&output).map_err(|e| ToolError::execution_failed(e.to_string()))
-    }
+    });
 }
 
 #[derive(Debug, Clone, Copy)]

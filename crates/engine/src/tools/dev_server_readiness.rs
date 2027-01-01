@@ -106,11 +106,11 @@ impl ToolSpec for WaitForDevServerTool {
         ApprovalRequirement::Auto
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(WaitForDevServerTool, self, input, context, {
         let request = parse_request(&input)?;
         let output = wait_for_readiness(request, context).await?;
         readiness_result(output)
-    }
+    });
 }
 
 fn parse_request(input: &Value) -> Result<ReadinessRequest, ToolError> {
