@@ -20,7 +20,10 @@ impl ModelListWatch {
             && !config.environment_model_applied
             && config.project_model.is_none()
             && config.active_provider_identity().is_ok_and(|identity| {
-                preference(config, &identity) == ModelPreference::Recommended
+                matches!(
+                    preference(config, &identity),
+                    ModelPreference::Recommended | ModelPreference::LatestFamily(_)
+                )
             });
         Self {
             startup_recommendation: watch.then(codewhale_engine::provider_lake::catalog_revision),
@@ -515,6 +518,53 @@ mod tests {
         }] if resolved == "deepseek-v9.1-flash"),
             "{events:?}"
         );
+    }
+
+    #[test]
+    fn a_followed_family_waits_for_a_listed_model_before_sending() {
+        use codewhale_config::catalog as cat;
+        use codewhale_engine::provider_catalog_live as live;
+        let _lock = crate::test_support::lock_test_env();
+        let _snapshot = codewhale_engine::provider_lake::lock_live_snapshot();
+        let root = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        live::reset_cache_for_test();
+        let body = "provider = 'deepseek'\n[providers.deepseek]\nmodel_policy = 'latest_family'\nmodel_family = 'deepseek-pro'\n";
+        let config = codewhale_runtime::config::parse_config_base(body).unwrap();
+        let identity = config.active_provider_identity().unwrap();
+        live::inventory_scope(&config, &identity).unwrap();
+        let list = |id: &str| {
+            live::record_success(cat::ProviderCatalogDelta {
+                provider: "deepseek".into(),
+                base_url_fingerprint: cat::base_url_fingerprint(
+                    &config.base_url_for_route(&identity),
+                ),
+                fetched_at: cat::now_unix(),
+                offerings: vec![cat::CatalogOffering {
+                    provider: "deepseek".into(),
+                    wire_model_id: id.into(),
+                    endpoint_key: "chat".into(),
+                    ..Default::default()
+                }],
+            });
+        };
+        list("deepseek-v9.1-flash");
+        assert_eq!(
+            crate::launch_resume::interactive_launch_model(&config).unwrap(),
+            None
+        );
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(root.path()),
+            &config,
+        );
+        let send = |app: &mut App| {
+            prepare_user_dispatch(app, &config, QueuedMessage::new("hello".to_owned(), None))
+        };
+        assert!(send(&mut app).unwrap_err().to_string().contains("/model"));
+        assert!(app.model.is_empty());
+        list("deepseek-v9.1-pro");
+        assert_eq!(send(&mut app).unwrap().app_model, "deepseek-v9.1-pro");
+        live::reset_cache_for_test();
     }
 
     #[test]

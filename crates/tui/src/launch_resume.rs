@@ -156,6 +156,17 @@ pub(crate) fn initial_model(config: &Config, resuming: bool) -> Result<String> {
         .unwrap_or_default())
 }
 
+pub(crate) fn follows_family(config: &Config) -> bool {
+    use codewhale_engine::model_preference::{ModelPreference, preference, uses_policy};
+    config.active_provider_identity().is_ok_and(|identity| {
+        uses_policy(config, &identity)
+            && matches!(
+                preference(config, &identity),
+                ModelPreference::LatestFamily(family) if !family.trim().is_empty()
+            )
+    })
+}
+
 pub(crate) fn interactive_launch_model(config: &Config) -> Result<Option<String>, String> {
     use codewhale_engine::local_ollama::{NO_CHAT_MODEL, NOT_ANSWERING};
 
@@ -171,7 +182,10 @@ pub(crate) fn interactive_launch_model(config: &Config) -> Result<Option<String>
             ))
         }
         Err(_)
-            if codewhale_engine::model_preference::unavailable_launch_recommendation(config)
+            if follows_family(config)
+                || codewhale_engine::model_preference::unavailable_launch_recommendation(
+                    config,
+                )
                 .is_some() =>
         {
             Ok(None)
