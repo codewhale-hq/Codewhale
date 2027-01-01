@@ -634,6 +634,9 @@
   "crates/tui/src/tui/folder_picker.rs": {
     "std_fs": 1
   },
+  "crates/tui/src/tui/folder_picker/threads.rs": {
+    "path_canonicalize": 3
+  },
   "crates/tui/src/tui/history.rs": {
     "path_canonicalize": 2,
     "std_fs": 1

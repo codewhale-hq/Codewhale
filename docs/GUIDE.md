@@ -874,6 +874,16 @@ folder. Select a folder, then press Enter or click it again to switch. Esc stops
 the search and goes back. Finding projects does not trust a folder or import
 conversations; `/import-claude` remains the way to bring over settings.
 
+Choose Preview conversations to look at the Codex and Claude Code conversations
+recorded for the folder you are browsing. To preview a project from Find
+projects, press Tab on it first. Enter opens a conversation, the arrow, Page and
+Home/End keys scroll, and Esc goes back. Codewhale reads the history only when
+you choose this row. It lists up to 200 conversations and shows at most the last
+4 MB and 200 messages of one. Recognized secrets are masked, terminal controls
+are removed, and tool calls, thinking and attachments are left out. The preview
+is read-only: nothing is saved, sent to a model, trusted or imported, and
+symbolic links inside the history folders, or in place of them, are not followed.
+
 The conversation and your draft come with you, and the session is then saved
 under the new folder. A switch is refused while a turn, task or agent is
 running. A folder you have not trusted keeps its own settings, skills and hooks

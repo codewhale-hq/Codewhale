@@ -8,20 +8,20 @@ use std::time::SystemTime;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-const MAX_TRANSCRIPTS: usize = 10_000;
-const MAX_HEAD_BYTES: u64 = 1024 * 1024;
+pub(super) const MAX_TRANSCRIPTS: usize = 10_000;
+pub(super) const MAX_HEAD_BYTES: u64 = 1024 * 1024;
 const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_HEAD_LINES: usize = 64;
-const CODEX_DEPTH: usize = 3;
-const CLAUDE_DEPTH: usize = 1;
+pub(super) const MAX_HEAD_LINES: usize = 64;
+pub(super) const CODEX_DEPTH: usize = 3;
+pub(super) const CLAUDE_DEPTH: usize = 1;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct HistorySources {
     home: Option<PathBuf>,
-    codex: Option<PathBuf>,
-    claude: Option<PathBuf>,
+    pub(super) codex: Option<PathBuf>,
+    pub(super) claude: Option<PathBuf>,
     claude_state: Option<PathBuf>,
-    invalid: bool,
+    pub(super) invalid: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -30,10 +30,31 @@ pub(super) struct FoundProjects {
     pub(super) unreadable: bool,
 }
 
-#[derive(Clone, Copy)]
-enum Tool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tool {
     Codex,
     Claude,
+}
+
+impl Tool {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+        }
+    }
+
+    pub(super) fn recorded_folder(self, line: &[u8]) -> Option<PathBuf> {
+        match self {
+            Self::Codex => serde_json::from_slice::<CodexLine>(line)
+                .ok()
+                .filter(|line| matches!(line.kind.as_str(), "session_meta" | "turn_context"))
+                .map(|line| line.payload.cwd),
+            Self::Claude => serde_json::from_slice::<ClaudeLine>(line)
+                .ok()
+                .and_then(|line| line.cwd),
+        }
+    }
 }
 
 struct Transcript {
@@ -223,15 +244,7 @@ fn recorded_folder(transcript: &Transcript) -> std::io::Result<Option<PathBuf>> 
         if reader.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        let folder = match transcript.tool {
-            Tool::Codex => serde_json::from_slice::<CodexLine>(&line)
-                .ok()
-                .filter(|line| matches!(line.kind.as_str(), "session_meta" | "turn_context"))
-                .map(|line| line.payload.cwd),
-            Tool::Claude => serde_json::from_slice::<ClaudeLine>(&line)
-                .ok()
-                .and_then(|line| line.cwd),
-        };
+        let folder = transcript.tool.recorded_folder(&line);
         if folder.is_some() {
             return Ok(folder);
         }
