@@ -135,13 +135,6 @@ pub struct SessionPickerView {
 }
 
 impl SessionPickerView {
-    /// Construct a picker scoped to `workspace`. Sessions belonging to
-    /// other workspaces are hidden by default — press `a` inside the
-    /// picker to expand to all workspaces (#1395).
-    pub fn new(workspace: &Path, locale: Locale) -> Self {
-        Self::load(workspace, locale, None, None)
-    }
-
     /// Open over the session store. Listing it is blocking disk I/O that
     /// grows with the store, so inside a runtime it runs on the blocking pool
     /// and lands through `tick`; outside one (unit tests, headless callers)
@@ -3912,7 +3905,7 @@ mod tests {
         // A regular file where the store directory belongs cannot be listed.
         std::fs::write(tmp.path().join("sessions"), b"not a directory").expect("file");
         let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", tmp.path());
-        let view = SessionPickerView::new(tmp.path(), Locale::En);
+        let view = SessionPickerView::load(tmp.path(), Locale::En, None, None);
         assert!(view.load_error.is_some(), "the listing failure was dropped");
         let lines = build_list_lines(
             &view.filtered,
