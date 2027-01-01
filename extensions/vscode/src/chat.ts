@@ -50,6 +50,7 @@ interface SyncMessage {
   connection?: ConnectionInfo;
   threads: ThreadSummary[];
   activeThreadId?: string;
+  preserveSendId?: string;
   model?: string;
   streaming: boolean;
   streamingTurnId?: string;
@@ -66,7 +67,7 @@ type OutboundMessage =
   | { type: "delta"; itemId: string; text: string }
   | { type: "focusComposer" }
   /** Tells the composer whether the send was accepted; it only clears on `ok`. */
-  | { type: "composerResult"; ok: boolean }
+  | { type: "composerResult"; ok: boolean; sendId: string }
   | { type: "steerResult"; threadId: string; turnId: string; text: string; ok: boolean };
 
 export class ChatView implements vscode.WebviewViewProvider {
@@ -88,6 +89,9 @@ export class ChatView implements vscode.WebviewViewProvider {
   private connection?: ConnectionInfo;
   private threads: ThreadSummary[] = [];
   private activeThreadId?: string;
+  private selection = 0;
+  private selectionReady: Promise<void> = Promise.resolve();
+  private streamGeneration = 0;
   private activeDetail?: ThreadDetail;
   private items = new Map<string, ItemView>();
   private itemOrder: string[] = [];
@@ -96,11 +100,11 @@ export class ChatView implements vscode.WebviewViewProvider {
   private streamingTurnId?: string;
   private interruptRequested = false;
   /**
-   * The in-flight send. Its `operationKey` is reused when the same prompt is
+   * Pending sends. The `operationKey` is reused when the same prompt is
    * retried after a timeout so the runtime dedupes instead of starting a
    * second turn.
    */
-  private pendingSend?: { threadId: string; prompt: string; operationKey: string };
+  private pendingSends = new Map<string, { prompt: string; operationKey: string }>();
   private reconnectAttempt = 0;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private chips: ContextChip[] = [];
@@ -180,43 +184,55 @@ export class ChatView implements vscode.WebviewViewProvider {
     this.postSync();
   }
 
-  async newThread(): Promise<void> {
+  async newThread(sendId?: string): Promise<string | undefined> {
+    const selection = this.selection;
     try {
       const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       const thread = await createThread(await this.configProvider(), workspace ? { workspace } : {});
+      if (this.selection !== selection) { return undefined; }
       this.output.appendLine(`Created thread ${thread.id}`);
-      await this.selectThread(thread.id);
+      await this.selectThread(thread.id, sendId);
       await this.refreshThreads();
+      return this.selection === selection + 1 ? thread.id : undefined;
     } catch (error) {
       this.logError("Create thread failed", error);
       void vscode.window.showErrorMessage(errorMessage(error));
     }
   }
 
-  async selectThread(threadId: string): Promise<void> {
+  async selectThread(threadId: string, preserveSendId?: string): Promise<void> {
+    const selection = ++this.selection;
+    let settle!: () => void;
+    this.selectionReady = new Promise<void>((resolve) => { settle = resolve; });
     this.closeStream();
     this.streamingTurnId = undefined;
     this.interruptRequested = false;
     this.items.clear();
     this.itemOrder = [];
     this.activeThreadId = threadId;
-    this.postSync();
+    this.activeDetail = undefined;
+    this.lastSeq = 0;
+    this.postSync(preserveSendId);
     try {
       const detail = await getThreadDetail(await this.configProvider(), threadId);
-      if (this.activeThreadId !== threadId) {
+      if (this.selection !== selection) {
         return; // user switched away while loading
       }
       this.activeDetail = detail;
       this.lastSeq = detail.latestSeq;
+      this.streamingTurnId = [...detail.turns].reverse().find((turn) => turn.status === "in_progress" || turn.status === "queued")?.id;
       for (const item of detail.items) {
         this.ingestItem(item);
       }
-      this.openStream(threadId, detail.latestSeq).catch((error) => this.logError("Stream failed", error));
+      this.openStream(threadId, detail.latestSeq, selection).catch((error) => this.logError("Stream failed", error));
       this.postSync();
       this.scheduleThreadListRefresh();
     } catch (error) {
+      if (this.selection !== selection) { return; }
       this.logError("Load thread failed", error);
       void vscode.window.showErrorMessage(errorMessage(error));
+    } finally {
+      settle();
     }
   }
 
@@ -253,7 +269,7 @@ export class ChatView implements vscode.WebviewViewProvider {
         await this.refreshThreads();
         break;
       case "sendPrompt":
-        await this.sendPrompt(String(message.text ?? ""));
+        await this.sendPrompt(String(message.text ?? ""), String(message.sendId ?? ""));
         break;
       case "steer":
         await this.steer(String(message.threadId ?? ""), String(message.turnId ?? ""), String(message.text ?? ""));
@@ -296,46 +312,64 @@ export class ChatView implements vscode.WebviewViewProvider {
     }
   }
 
-  private async sendPrompt(text: string): Promise<void> {
+  private async sendPrompt(text: string, sendId: string): Promise<void> {
     const prompt = text.trim();
     if (!prompt) {
-      this.post({ type: "composerResult", ok: false });
+      this.post({ type: "composerResult", ok: false, sendId });
       return;
     }
     if (!this.activeThreadId) {
-      await this.newThread();
-      if (!this.activeThreadId) {
-        this.post({ type: "composerResult", ok: false });
+      const created = await this.newThread(sendId);
+      if (!created || this.activeThreadId !== created) {
+        this.post({ type: "composerResult", ok: false, sendId });
         return;
       }
     }
     const threadId = this.activeThreadId;
+    const selection = this.selection;
+    const sentChips = this.chips.slice();
     const assembled = assemblePrompt(prompt, this.chips);
+    await this.selectionReady;
     // A resend of the same pending prompt must carry the same operation key,
     // or a timeout-then-retry lands as two turns.
+    const pending = this.pendingSends.get(threadId);
     const operationKey =
-      this.pendingSend && this.pendingSend.threadId === threadId && this.pendingSend.prompt === assembled
-        ? this.pendingSend.operationKey
+      pending && pending.prompt === assembled
+        ? pending.operationKey
         : crypto.randomUUID();
-    this.pendingSend = { threadId, prompt: assembled, operationKey };
+    this.pendingSends.set(threadId, { prompt: assembled, operationKey });
     try {
       const result = await startTurn(await this.configProvider(), threadId, {
         prompt: assembled,
         operationKey,
       });
       // Accepted: only now is it safe to drop the composer text and chips.
-      this.pendingSend = undefined;
-      this.chips = [];
+      if (this.pendingSends.get(threadId)?.operationKey === operationKey) {
+        this.pendingSends.delete(threadId);
+      }
+      this.post({ type: "composerResult", ok: true, sendId });
+      const sentIds = new Set(sentChips.map((chip) => chip.id));
+      this.chips = this.chips.filter((chip) => !sentIds.has(chip.id));
+      if (this.selection !== selection) {
+        if (this.activeThreadId === threadId) { void this.selectThread(threadId); }
+        else { this.postSync(); }
+        return;
+      }
+      this.activeDetail ??= { thread: result.thread, turns: [], items: [], latestSeq: this.lastSeq,
+        pendingApprovals: [], pendingUserInputs: [] };
       this.streamingTurnId = result.turn.id;
       this.interruptRequested = false;
       this.addLocalUserMessage(prompt);
-      this.post({ type: "composerResult", ok: true });
-      void this.openStream(threadId, this.lastSeq);
+      void this.openStream(threadId, this.lastSeq, selection);
       this.postSync();
     } catch (error) {
-      // Keep `pendingSend` so the retry reuses the key, and give the text back.
-      this.post({ type: "composerResult", ok: false });
-      this.handleError("Send failed", error);
+      // Keep the operation key for a retry and give the text back.
+      this.post({ type: "composerResult", ok: false, sendId });
+      if (this.selection === selection) { this.handleError("Send failed", error); }
+      else {
+        this.logError("Send failed", error);
+        void vscode.window.showErrorMessage(`CodeWhale send to thread ${threadId} failed: ${errorMessage(error)}`);
+      }
     }
   }
 
@@ -469,26 +503,34 @@ export class ChatView implements vscode.WebviewViewProvider {
 
   // ---- SSE event ingestion ----
 
-  private async openStream(threadId: string, sinceSeq: number): Promise<void> {
+  private async openStream(threadId: string, sinceSeq: number, selection: number): Promise<void> {
+    if (this.selection !== selection || this.activeThreadId !== threadId) { return; }
     this.closeStream();
+    const generation = this.streamGeneration;
     this.reconnectAttempt = 0;
     const config = await this.configProvider();
-    if (this.activeThreadId !== threadId) {
+    if (this.selection !== selection || this.streamGeneration !== generation) {
       return;
     }
     const stream = openEventStream(config, threadId, sinceSeq, new SseParser());
-    stream.onEvent = (event) => this.handleStreamEvent(event);
-    stream.onError = (error) => this.handleStreamError(threadId, error);
+    stream.onEvent = (event) => {
+      if (this.selection === selection && this.streamGeneration === generation && this.stream === stream) { this.handleStreamEvent(event); }
+    };
+    stream.onError = (error) => {
+      if (this.selection === selection && this.streamGeneration === generation && this.stream === stream) { this.handleStreamError(threadId, selection, error); }
+    };
     this.stream = stream;
   }
 
   private closeStream(): void {
+    this.streamGeneration++;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = undefined;
     }
-    this.stream?.close();
+    const stream = this.stream;
     this.stream = undefined;
+    stream?.close();
   }
 
   private handleStreamEvent(event: RuntimeEvent): void {
@@ -614,8 +656,8 @@ export class ChatView implements vscode.WebviewViewProvider {
     }
   }
 
-  private handleStreamError(threadId: string, error: Error): void {
-    if (this.activeThreadId !== threadId) {
+  private handleStreamError(threadId: string, selection: number, error: Error): void {
+    if (this.selection !== selection) {
       return;
     }
     if (error instanceof Error && "statusCode" in error && (error as { statusCode?: number }).statusCode === 401) {
@@ -625,15 +667,16 @@ export class ChatView implements vscode.WebviewViewProvider {
     }
     // The stream is dead; drop it, or the `!this.stream` guard below never
     // passes and the reconnect silently never happens.
-    this.stream?.close();
+    const stream = this.stream;
     this.stream = undefined;
+    stream?.close();
     const attempt = ++this.reconnectAttempt;
     const delay = Math.min(1000 * attempt, 5000);
     this.output.appendLine(`Event stream for ${threadId} dropped (${error.message}); retrying in ${delay}ms`);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
-      if (this.activeThreadId === threadId && !this.stream) {
-        void this.openStream(threadId, this.lastSeq).catch((error) =>
+      if (this.selection === selection && !this.stream) {
+        void this.openStream(threadId, this.lastSeq, selection).catch((error) =>
           this.logError("Stream reconnect failed", error),
         );
       }
@@ -676,12 +719,13 @@ export class ChatView implements vscode.WebviewViewProvider {
     void this.view.webview.postMessage(message);
   }
 
-  private postSync(): void {
+  private postSync(preserveSendId?: string): void {
     this.post({
       type: "sync",
       connection: this.connection,
       threads: this.threads,
       activeThreadId: this.activeThreadId,
+      preserveSendId,
       model: this.activeDetail?.thread.model ?? this.threads.find((t) => t.id === this.activeThreadId)?.model,
       streaming: this.streamingTurnId !== undefined,
       streamingTurnId: this.streamingTurnId,
@@ -1070,6 +1114,7 @@ function chatScript(): string {
 
     let sending = false;
     let sentText = "";
+    let activeSendId = "";
     function sendPrompt() {
       const text = promptBox.value.trim();
       if (!text || sending) { return; }
@@ -1077,11 +1122,13 @@ function chatScript(): string {
       // Do NOT clear here: the turn can still be refused and the text is the
       // user's. It is cleared only when the extension confirms acceptance.
       sending = true;
+      activeSendId = crypto.randomUUID();
       promptBox.setAttribute("aria-busy", "true");
-      vscode.postMessage({ command: "sendPrompt", text });
+      vscode.postMessage({ command: "sendPrompt", text, sendId: activeSendId });
     }
 
-    function composerResult(ok) {
+    function composerResult(ok, sendId) {
+      if (sendId !== activeSendId) { return; }
       sending = false;
       promptBox.removeAttribute("aria-busy");
       // Only clear what was actually sent: the user may have kept typing.
@@ -1129,7 +1176,7 @@ function chatScript(): string {
       if (msg.type === "sync") { renderSync(msg); }
       else if (msg.type === "delta") { appendDelta(msg.itemId, msg.text); }
       else if (msg.type === "focusComposer") { promptBox.focus(); }
-      else if (msg.type === "composerResult") { composerResult(msg.ok === true); }
+      else if (msg.type === "composerResult") { composerResult(msg.ok === true, msg.sendId); }
       else if (msg.type === "steerResult") { steerResult(msg); }
     });
     vscode.postMessage({ command: "ready" });
@@ -1137,6 +1184,11 @@ function chatScript(): string {
     function renderSync(msg) {
       if (state.activeThreadId !== msg.activeThreadId) {
         steerBox.value = steerDrafts.get(msg.activeThreadId) || "";
+      }
+      if (state.activeThreadId !== msg.activeThreadId && msg.preserveSendId !== activeSendId) {
+        sending = false;
+        activeSendId = "";
+        promptBox.removeAttribute("aria-busy");
       }
       state = msg;
       renderConnection(msg);
