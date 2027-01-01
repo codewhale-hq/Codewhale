@@ -7747,13 +7747,13 @@ impl RuntimeThreadManager {
         let _emit_order = self.event_emit.lock().await;
         let store = self.store.clone();
         let thread_id = turn.thread_id.clone();
-        let expected = RuntimeEventMatch::TurnCompleted {
-            turn_id: turn.id.clone(),
-        };
-        let already_emitted =
-            tokio::task::spawn_blocking(move || store.contains_event(&thread_id, &expected))
-                .await
-                .context("Runtime turn-completion dedupe scan failed")??;
+        let turn_id = turn.id.clone();
+        let turn_created_at = turn.created_at;
+        let already_emitted = tokio::task::spawn_blocking(move || {
+            store.contains_turn_completed(&thread_id, &turn_id, turn_created_at)
+        })
+        .await
+        .context("Runtime turn-completion dedupe scan failed")??;
         if already_emitted {
             return Ok(false);
         }
