@@ -1141,7 +1141,7 @@ impl ToolSpec for CreateGoalTool {
         ApprovalRequirement::Required
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(CreateGoalTool, self, input, context, {
         require_root_goal_mutation(context)?;
         let objective = required_str(&input, "objective")?.trim().to_string();
         if objective.is_empty() {
@@ -1165,7 +1165,7 @@ impl ToolSpec for CreateGoalTool {
             state.snapshot()
         };
         json_result(&snapshot)
-    }
+    });
 }
 
 pub struct GetGoalTool {
@@ -1518,7 +1518,7 @@ impl ToolSpec for UpdateGoalTool {
         ApprovalRequirement::Auto
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(UpdateGoalTool, self, input, context, {
         require_root_goal_mutation(context)?;
         // #5123-class: `objective` used to be accepted and silently ignored
         // with a success receipt. The objective is immutable after
@@ -1925,7 +1925,7 @@ impl ToolSpec for UpdateGoalTool {
             .map_err(|err| ToolError::execution_failed(err.to_string())),
             (None, None) => json_result(&snapshot),
         }
-    }
+    });
 }
 
 #[cfg(test)]

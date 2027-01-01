@@ -1999,6 +1999,43 @@ pub fn resolve_home_path_with(
     }
 }
 
+macro_rules! builtin_execute {
+    ($tool:ty, $receiver:ident, $input:ident, $context:ident, $body:block) => {
+        fn execute<'this: 'call, 'ctx: 'call, 'call>(
+            &'this self,
+            input: ::serde_json::Value,
+            context: &'ctx ToolContext,
+        ) -> ::futures_util::future::BoxFuture<'call, Result<ToolResult, ToolError>>
+        where
+            Self: 'call,
+        {
+            trait Invoke {
+                fn invoke<'a>(
+                    &'a self,
+                    input: ::serde_json::Value,
+                    context: &'a ToolContext,
+                ) -> ::futures_util::future::BoxFuture<'a, Result<ToolResult, ToolError>>;
+            }
+
+            impl Invoke for $tool {
+                fn invoke<'a>(
+                    &'a $receiver,
+                    $input: ::serde_json::Value,
+                    $context: &'a ToolContext,
+                ) -> ::futures_util::future::BoxFuture<'a, Result<ToolResult, ToolError>> {
+                    Box::pin(async move {
+                        let _ = (&$receiver, &$input, &$context);
+                        $body
+                    })
+                }
+            }
+
+            Invoke::invoke(self, input, context)
+        }
+    };
+}
+pub(crate) use builtin_execute;
+
 /// The core trait that all tools must implement.
 #[async_trait]
 pub trait ToolSpec: Send + Sync {

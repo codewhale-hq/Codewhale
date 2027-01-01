@@ -1548,7 +1548,7 @@ impl ToolSpec for ReviewTool {
         }
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(ReviewTool, self, input, context, {
         let Some(client) = self.client.clone() else {
             return Err(ToolError::not_available(REVIEW_CLIENT_UNAVAILABLE));
         };
@@ -1848,7 +1848,7 @@ impl ToolSpec for ReviewTool {
             }
         };
         Ok(result.with_metadata(metadata))
-    }
+    });
 }
 
 pub fn leaked_tool_call_message(pass: usize, passes: usize) -> String {

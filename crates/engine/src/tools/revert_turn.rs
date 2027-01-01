@@ -70,7 +70,7 @@ impl ToolSpec for RevertTurnTool {
         ApprovalRequirement::Required
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(RevertTurnTool, self, input, context, {
         let offset = optional_u64(&input, "turn_offset", DEFAULT_OFFSET)?;
         if offset == 0 || offset > MAX_OFFSET {
             return Err(ToolError::invalid_input(format!(
@@ -138,7 +138,7 @@ impl ToolSpec for RevertTurnTool {
             Ok(msg) => Ok(ToolResult::success(msg)),
             Err(e) => Ok(ToolResult::error(e)),
         }
-    }
+    });
 }
 
 fn short_sha(sha: &str) -> &str {
