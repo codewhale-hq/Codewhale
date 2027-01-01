@@ -187,12 +187,12 @@ jobs:
         run: sh scripts/with-hermetic-test-home.sh cargo test --workspace --all-features --locked --no-run --test help_dispatch
         env:
           RUSTC_WRAPPER: ${{ inputs.os != 'windows-latest' && env.RUSTC_WRAPPER || '' }}
-      - name: Retain Apple Silicon executable for native pairing
-        if: inputs.os == 'macos-latest'
+      - name: Retain the canonical executable for the smokes and native pairing
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: native-engine-macos-latest
-          path: ${{ env.CARGO_TARGET_DIR || 'target' }}/debug/codewhale
+          name: native-engine-${{ inputs.os }}
+          overwrite: true
+          path: ${{ env.CARGO_TARGET_DIR || 'target' }}/debug/codewhale${{ inputs.os == 'windows-latest' && '.exe' || '' }}
           if-no-files-found: error
           retention-days: 1
       - name: Windows Terminal clipboard-to-draft acceptance
@@ -256,6 +256,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: test-archive-${{ inputs.os }}
+          overwrite: true
           path: ${{ runner.temp }}/test-archive/
           if-no-files-found: error
           retention-days: 1
@@ -264,6 +265,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: test-expected-${{ inputs.os }}
+          overwrite: true
           path: ${{ runner.temp }}/test-expected/
           if-no-files-found: error
           retention-days: 7
@@ -469,6 +471,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: native-compiled-host-${{ runner.os }}-${{ runner.arch }}
+          overwrite: true
           path: ${{ runner.temp }}/native-compiled-host/
           if-no-files-found: error
           retention-days: 30
@@ -478,6 +481,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: test-count-${{ inputs.os }}-${{ matrix.shard }}
+          overwrite: true
           path: ${{ runner.temp }}/test-count/
           if-no-files-found: error
           retention-days: 7

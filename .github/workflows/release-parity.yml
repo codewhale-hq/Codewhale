@@ -7,11 +7,18 @@ name: Release parity
 # was re-pointed to 1be1a703b, which docs/RELEASE_RUNBOOK.md forbids.
 #
 # Checks out the caller's GITHUB_SHA. Callers must verify that SHA first.
+#
+# A green full ci.yml run for that exact SHA already ran the same fmt, clippy,
+# workspace nextest and doctest commands, so those steps are skipped when
+# scripts/release/require-full-ci-receipt.sh finds one. The default-feature
+# check and the protocol, state, OpenHarmony and lockfile checks always run.
+# Without a receipt, or if it cannot be read, everything runs.
 on:
   workflow_call:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -32,6 +39,19 @@ jobs:
       # CodeQL treats a *sha* ref as an untrusted checkout on workflow_dispatch
       # (default-branch cache write).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Look for a green full CI run of this exact commit
+        id: receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if receipt="$(bash scripts/release/require-full-ci-receipt.sh "${GITHUB_REPOSITORY}" "${GITHUB_SHA}" 2>&1)"; then
+            echo "verified=true" >> "${GITHUB_OUTPUT}"
+            echo "Reusing format, clippy, workspace tests and doctests. ${receipt}" | tee -a "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "verified=false" >> "${GITHUB_OUTPUT}"
+            echo "Running the whole gate. ${receipt//$'\n'/ }" | tee -a "${GITHUB_STEP_SUMMARY}"
+          fi
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-07-18
         with:
           toolchain: 1.100.0
@@ -71,12 +91,14 @@ jobs:
         with:
           tool: cargo-nextest@0.9.151
       - name: Format check
+        if: steps.receipt.outputs.verified != 'true'
         run: cargo fmt --all -- --check
       - name: Compile check
         run: cargo check --workspace --all-targets --locked
       - name: OHOS dependency graph
         run: ./scripts/release/check-ohos-deps.sh
       - name: Clippy
+        if: steps.receipt.outputs.verified != 'true'
         # Same lint set as ci.yml's "Run clippy": collapsible_if and
         # assertions_on_constants were removed there on purpose, so allowing
         # them here made the release gate weaker than the merge gate.
@@ -87,13 +109,16 @@ jobs:
             -A clippy::too_many_arguments \
             -A clippy::unnecessary_map_or
       - name: Build headroom
+        if: steps.receipt.outputs.verified != 'true'
         # Same fixed ephemeral-runner provisioning as CI Safety, Lint, and Test.
         # Resource headroom is preventive; a shutdown alone does not prove OOM.
         shell: bash
         run: bash scripts/ci/prepare-ubuntu-build-headroom.sh
       - name: Build canonical executable for acceptance tests
+        if: steps.receipt.outputs.verified != 'true'
         run: cargo build -p codewhale-cli --bin codewhale --all-features --locked
       - name: Workspace tests
+        if: steps.receipt.outputs.verified != 'true'
         # Same test binaries as `cargo test`, run by cargo-nextest: one process
         # per test. This gate used libtest, where every test shares one process,
         # so a test that mutates process-global state leaks into its neighbours.
@@ -125,6 +150,7 @@ jobs:
           # engine/runtime futures on a stack that never ships.
           RUST_MIN_STACK: '16777216'
       - name: Workspace doctests
+        if: steps.receipt.outputs.verified != 'true'
         run: sh scripts/with-hermetic-test-home.sh cargo test --workspace --all-features --locked --doc
         env:
           RUST_MIN_STACK: '16777216'

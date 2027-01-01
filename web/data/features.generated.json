@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "938a9cc268d78c60527adac6db96eeb5fb6e1f55c5cd6ba0bcee0efd4111f995"
+    "sha256": "65bdf46427e7612d20e6e6802a48a35148ac498bb81d4589beaf7a0e254539c9"
   },
   "features": [
     {
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Browse Fleet routes before delegating. Check the provider, model, supported tools, image input and availability.",
+      "summary": "Check Fleet routes, model tools and image support before delegating. Click a Board post to open it in the pager.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -126,7 +126,7 @@
     {
       "id": "search-provider",
       "name": "Search provider setup",
-      "summary": "Use /search-provider to compare and test web search providers and choose a separate image search service.",
+      "summary": "/search-provider shows when Automatic uses the model’s own search and which fallback services your settings allow.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -582,7 +582,7 @@
     {
       "id": "terminal-discovery",
       "name": "What Codewhale can do",
-      "summary": "Help fills the prompt with /provider, /view, /role or /rc. Review permissions below the message box.",
+      "summary": "Home loads recent sessions in the background and waits for the count before offering starter tasks.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1044,7 +1044,7 @@
     {
       "id": "runtime-api",
       "name": "Runtime API",
-      "summary": "Paired clients can check Fleet assignments, edit model shortlists by revision and verify plugin installations.",
+      "summary": "Paired clients can inspect search settings and distinguish the saved provider from the service used at runtime.",
       "status": "stable",
       "surfaces": {
         "api": "stable"
@@ -1057,7 +1057,7 @@
     {
       "id": "runtime-watch-events",
       "name": "Attested watch events",
-      "summary": "Verify the origin of replayed watch events. Only the dedicated endpoint with a master token starts a watch turn.",
+      "summary": "Check where replayed events came from. Starting a watch turn requires the dedicated endpoint and a master token.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
@@ -1308,7 +1308,7 @@
     {
       "id": "home-question-resume",
       "name": "Answer-required row on Home",
-      "summary": "When a question is waiting, choose it on Home to reopen the original question and answer it.",
+      "summary": "Choose a waiting question on Home to reopen its conversation and answer the original question.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1910,7 +1910,7 @@
     {
       "id": "compaction-fold",
       "name": "Incremental cache-stable fold",
-      "summary": "Set [compaction] strategy to fold to append summaries while preserving the earlier prefix. The default is legacy.",
+      "summary": "Choose fold under [compaction] to keep prior summaries after reopening a session. The default remains legacy.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"

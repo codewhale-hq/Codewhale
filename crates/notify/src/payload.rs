@@ -296,6 +296,15 @@ pub fn sanitize_field(text: &str) -> String {
             .replace('\r', "\n"),
     );
     let structured = redact_structured(&stripped);
+    let structured = if structured.contains(['{', '[']) {
+        structured
+            .lines()
+            .map(redact_structured_line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        structured
+    };
     let redacted = redact_credentials(&structured);
     codewhale_sanitize::sanitize::sanitize_text(&redacted)
         .lines()
@@ -552,8 +561,10 @@ fn redact_structured(text: &str) -> String {
                 let structured = if frame.close_byte == b'}' {
                     frame.has_key_colon
                 } else {
-                    matches!(frame.array_state, ArrayState::ExpectCommaOrClose)
-                        && frame.has_quoted_or_obj
+                    matches!(
+                        frame.array_state,
+                        ArrayState::ExpectCommaOrClose | ArrayState::ExpectValue
+                    ) && frame.has_quoted_or_obj
                 };
                 if structured {
                     record_structured_span(&mut spans, frame.open_pos, i + 1);
@@ -621,6 +632,29 @@ fn redact_structured(text: &str) -> String {
         cursor = end;
     }
     out.push_str(&text[cursor..]);
+    out
+}
+
+fn redact_structured_line(text: &str) -> String {
+    if !text.contains(['{', '[']) {
+        return text.to_string();
+    }
+    static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
+    let res = regex_cache(
+        &PATTERNS,
+        [
+            r#"\{[^{}]*"[^"]*"\s*:[^{}]*\}"#,
+            r#"\[\s*(?:\{[^\[\]]*\}|"[^"]*"(?:\s*,\s*"[^"]*")*)\s*\]"#,
+        ],
+    );
+    let mut out = text.to_string();
+    for re in res {
+        out = re.replace_all(&out, HIDDEN_DETAILS).into_owned();
+    }
+    let trimmed = out.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') && trimmed.contains('"') {
+        return HIDDEN_DETAILS.to_string();
+    }
     out
 }
 
@@ -965,6 +999,24 @@ mod tests {
     }
 
     #[test]
+    fn notification_arrays_allow_a_trailing_comma_without_showing_values() {
+        for array in [
+            r#"["sample phrase",]"#,
+            r#"[{"action":"sample phrase"}, ]"#,
+            r#"[["sample phrase",],]"#,
+            "[\n  \"sample phrase\",\n]",
+        ] {
+            let preview = format!("done {array} ok");
+            assert_eq!(
+                NotificationPayload::model_notify("Ran tool", Some(&preview)).body(),
+                "done [details hidden] ok"
+            );
+        }
+        assert_eq!(sanitize_field("done [draft] ok"), "done [draft] ok");
+        assert_eq!(sanitize_field("done [] ok"), "done [] ok");
+    }
+
+    #[test]
     fn multiline_and_nested_json_and_quoted_secrets_are_redacted() {
         let pretty = concat!(
             "called tool\n",
@@ -985,6 +1037,12 @@ mod tests {
             NotificationPayload::model_notify("Ran tool", Some(whole_pretty)).body(),
             HIDDEN_DETAILS
         );
+
+        assert_eq!(
+            sanitize_field(r#"sent {\"color\":\"blue\"} ok"#),
+            "sent [details hidden] ok"
+        );
+        assert_eq!(sanitize_field(r#"{color: "blue"}"#), HIDDEN_DETAILS);
 
         let nested_inline = r#"ran {"outer":{"inner":"x"},"command":"cat /etc/shadow"} done"#;
         assert_eq!(
