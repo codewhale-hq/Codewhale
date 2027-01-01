@@ -333,7 +333,7 @@ jobs:
       - name: Install Linux system dependencies
         if: inputs.os == 'ubuntu-latest'
         run: |
-          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles zsh
           sh scripts/ci/prepare-linux-test-sandbox.sh
       - uses: taiki-e/install-action@b6620ca104fb7b50dafa1109be9622abc1fdd381
         with:
@@ -427,6 +427,12 @@ jobs:
           printf '{"os": "%s", "shard": %s, "tests": %s}\n' "${{ inputs.os }}" "${{ matrix.shard }}" "$tests" \
             > "$RUNNER_TEMP/test-count/shard-${{ inputs.os }}-${{ matrix.shard }}.json"
           cat "$RUNNER_TEMP/test-count/shard-${{ inputs.os }}-${{ matrix.shard }}.json"
+      - name: Exercise the Linux terminal against the archived executable
+        if: inputs.os == 'ubuntu-latest' && matrix.shard == 1
+        shell: bash
+        run: |
+          python3 scripts/e2e/terminal-acceptance.py fast --bin "$QA_TUI_BIN" --threads 3 \
+            --results "$RUNNER_TEMP/pty-failures/fast.json" --diagnostics "$QA_PTY_DIAGNOSTICS_DIR"
       - name: Retain sealed terminal failure diagnostics
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

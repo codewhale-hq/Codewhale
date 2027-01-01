@@ -75,8 +75,9 @@ impl FirstRun {
 
     fn open_key_screen(&mut self, search: &str) {
         self.press(keys::key::down());
+        self.press(keys::key::down());
         self.press(keys::key::enter());
-        self.wait("Suggested");
+        self.wait("Choose your model provider");
         self.press(keys::key::text(&format!("/{search}")));
         self.wait(&format!("/ {search}"));
         self.press(keys::key::enter());
@@ -125,7 +126,10 @@ fn a_new_profile_keeps_the_message_and_returns_to_the_first_screen() {
     run.send_first_message();
     for choice in [
         "Sign in to Codewhale",
-        "Use an account or API key you already have",
+        "Sign in to ChatGPT / Codex",
+        "Sign in to xAI / Grok",
+        "Show more providers",
+        "Other agents",
         "Use a model on this computer",
     ] {
         run.wait(choice);
@@ -209,7 +213,7 @@ fn a_first_run_without_a_network_says_so_and_stays_usable() {
     for _ in 0..4 {
         let frame = run.tui.frame();
         if super::launch_card_pty::home_is_painted(&frame.text())
-            && ![QUESTION, "Suggested", "Step 1 of 2"]
+            && ![QUESTION, "Choose your model provider", "Step 1 of 2"]
                 .iter()
                 .any(|setup| frame.contains(setup))
         {
@@ -229,7 +233,8 @@ fn a_first_run_fits_a_small_window() {
         let mut run = FirstRun::start("", &[], (rows, cols));
         run.assert_fits();
         run.tui.type_line(MESSAGE).expect("send first message");
-        run.wait("Sign in to Codewhale");
+        run.wait("ChatGPT");
+        run.wait("Grok");
         run.assert_fits();
         run.tui.shutdown();
     }
@@ -240,7 +245,8 @@ fn a_first_run_fits_a_small_window() {
     run.tui
         .wait_for_idle(Duration::from_millis(300), WAIT)
         .expect("settle after shrinking");
-    run.wait("Sign in to Codewhale");
+    run.wait("ChatGPT");
+    run.wait("Grok");
     run.assert_fits();
     run.press(keys::key::esc());
     run.wait(MESSAGE);

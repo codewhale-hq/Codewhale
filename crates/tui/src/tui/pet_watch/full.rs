@@ -180,7 +180,7 @@ pub(super) fn motion(app: &App) -> MotionMode {
     // The habitat owns the viewport through the modal stack. The ordinary
     // shell's ambient helper intentionally stops under every modal, so using
     // it here would freeze the pet simply because its own view is open.
-    if app.pet_watch.still() {
+    if app.pet_watch.still() || app.shore.away {
         return MotionMode::Still;
     }
     match app.motion_policy().mode() {

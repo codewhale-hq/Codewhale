@@ -163,31 +163,6 @@ pub(crate) fn apply_coordination_detail_projection(
     app.coordination_detail = Some(projection);
 }
 
-pub(crate) fn apply_alt_4_shortcut(app: &mut App, _modifiers: KeyModifiers) {
-    rail_panel_shortcut(app, crate::tui::work_surface::RailPanel::Files);
-}
-
-pub(crate) fn apply_alt_0_shortcut(app: &mut App, modifiers: KeyModifiers) {
-    if modifiers.contains(KeyModifiers::CONTROL) {
-        toggle_workbar(app);
-    }
-}
-
-pub(crate) fn toggle_workbar(app: &mut App) {
-    use crate::tui::work_surface::WorkSurfacePlacement;
-    app.work_surface.placement = if app.work_surface.placement == WorkSurfacePlacement::Off {
-        WorkSurfacePlacement::default()
-    } else {
-        crate::tui::work_surface::release_focus(app);
-        let message = app
-            .tr(codewhale_localization::MessageId::OneSeaBarOff)
-            .replace("{command}", "/workbar top");
-        app.show_command_result(message, StatusToastLevel::Info);
-        WorkSurfacePlacement::Off
-    };
-    app.needs_redraw = true;
-}
-
 pub(crate) fn apply_picker_session_rename_to_active_app(
     app: &mut App,
     metadata: codewhale_engine::session_manager::SessionMetadata,
@@ -1736,7 +1711,7 @@ async fn apply_command_result_inner(
     if let Some(action) = result.action {
         match action {
             AppAction::Quit => {
-                let _ = engine_handle.send(Op::Shutdown).await;
+                shutdown_tui_engine(app, engine_handle).await;
                 return Ok(true);
             }
             AppAction::LoadSession(path) => {
@@ -2731,6 +2706,9 @@ async fn apply_command_result_inner(
             }
             AppAction::UpdatePromptSuggestion { enabled } => {
                 config.prompt_suggestion = Some(enabled);
+                if !enabled {
+                    app.prediction.withdraw_model_suggestion();
+                }
             }
             AppAction::SetAutoReviewReviewerModel { reviewer_model } => {
                 app.auto_review_reviewer_model = reviewer_model.clone();
@@ -2776,6 +2754,7 @@ async fn apply_command_result_inner(
                     crate::tui::worktree_manager::open_from_app(app);
                 }
             }
+            AppAction::OpenFolderPicker => crate::tui::folder_picker::open_from_app(app),
             AppAction::OpenAgentBoard => crate::tui::agent_board::open_from_app(app),
             AppAction::OpenAgentView => crate::tui::agent_view::open_from_app(app),
             AppAction::OpenPlanArtifact { arg } => {
@@ -3377,7 +3356,8 @@ async fn apply_command_result_inner(
                 handle_mcp_ui_action(app, engine_handle, config, action).await;
             }
             AppAction::SwitchWorkspace { workspace } => {
-                switch_workspace(app, engine_handle, config, workspace).await;
+                super::workspace_switch::switch_workspace(app, engine_handle, config, workspace)
+                    .await;
             }
             AppAction::SwitchProfile { profile } => {
                 switch_profile(app, engine_handle, config, profile).await;
@@ -4746,7 +4726,7 @@ pub(crate) fn apply_loaded_session_with_goal(
         &session.metadata.workspace,
         session.work_state.as_ref(),
     )?;
-    install_offline_queue_transition(app, queue_transition);
+    let restored_skill = install_queue_transition_parking_draft(app, queue_transition);
     // All fallible preflight is complete. Retire the old session's background
     // accounting atomically before mutating live state; any late old-scope
     // provider response is rejected by `cost_status::report`.
@@ -4879,6 +4859,10 @@ pub(crate) fn apply_loaded_session_with_goal(
     );
     app.update_model_compaction_budget();
     apply_workspace_runtime_state(app, config, session.metadata.workspace.clone());
+    if let Some((skill, provenance)) = restored_skill {
+        app.active_skill = Some(skill);
+        app.active_skill_provenance = provenance;
+    }
     if let Some(mode) = session.metadata.mode.as_deref().and_then(AppMode::parse) {
         app.set_mode(mode);
     }

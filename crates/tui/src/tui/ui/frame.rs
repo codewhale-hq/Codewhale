@@ -13,6 +13,7 @@ use ratatui::buffer::{Buffer, CellDiffOption};
 /// Context window percentage for the metrics line's reading — the same
 /// snapshot the posture bar's ≥80% microcopy reads, so the two can never
 /// disagree.
+#[cfg(test)]
 pub(crate) fn info_context_percent(app: &App) -> u8 {
     crate::tui::phase_strip::context_percent_from_app(app)
 }
@@ -97,17 +98,20 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
             && (!quiet
                 || match item {
                     StatusItem::Model | StatusItem::ContextPercent => true,
-                    StatusItem::Cost => width >= 72,
+                    StatusItem::Cost | StatusItem::Workspace => width >= 72,
                     StatusItem::Ttft | StatusItem::OutputRate | StatusItem::SessionMetrics => {
                         width >= 90 && app.turn_started_at.is_some()
                     }
                     _ => false,
                 })
     };
-    let pct = info_context_percent(app);
+    let reading = crate::tui::context_meter::ContextReading::from_app(app);
+    let pct = reading.map_or(0, |reading| reading.percent);
     let context_label = app.tr(MessageId::InfoLineContext);
     let context_value = format_context_percent_with_drop(
-        pct,
+        &reading
+            .filter(|_| pct > 0)
+            .map_or_else(|| "0%".to_string(), |reading| reading.short()),
         app.context_drop_notice,
         crate::tui::color_compat::ascii_safe_enabled(),
     );
@@ -120,7 +124,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     // lead the row: identity of place before identity of route. The branch
     // chip degrades to absent outside a repository rather than printing a
     // permanent dash.
-    if shows(StatusItem::Workspace) {
+    if shows(StatusItem::Workspace) && !app.launch.visible {
         let name = crate::tui::workspace_context::status_workspace_name(
             &app.workspace,
             app.workspace_is_linked_worktree,
@@ -192,7 +196,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
                     text: crate::tui::phase_strip::bare_model_reading(
                         model,
                         width,
-                        shows_context.then_some((context_label.as_ref(), pct)),
+                        shows_context.then_some((context_label.as_ref(), context_value.as_str())),
                     ),
                 }]
             });
@@ -203,9 +207,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
         }
     }
 
-    // The context reading: painted here and nowhere else, from 1% up, so the
-    // number is seen climbing (#5950). At the 80% cap the whole reading turns
-    // to the attention token.
+    // The metrics line owns the reading when the bar is hidden (#5950).
     if shows_context {
         segments.push(InfoSegment::new(
             InfoSegmentId::Context,
@@ -398,6 +400,7 @@ struct InfoLineInteractionHitboxes {
     /// always adjacent and `/model` owns both.
     model: Option<Rect>,
     update: Option<Rect>,
+    folder: Option<Rect>,
 }
 
 /// Split the route segment's rect back into its fields.
@@ -483,7 +486,10 @@ fn render_info_row(
             .find(|hb| {
                 matches!(
                     hb.id,
-                    InfoSegmentId::Model | InfoSegmentId::Context | InfoSegmentId::Update
+                    InfoSegmentId::Model
+                        | InfoSegmentId::Context
+                        | InfoSegmentId::Update
+                        | InfoSegmentId::Workspace
                 ) && hb.area.x <= mx
                     && mx < hb.area.right()
                     && hb.area.y == my
@@ -541,6 +547,10 @@ fn render_info_row(
             .iter()
             .find(|hitbox| hitbox.id == InfoSegmentId::Update)
             .map(|hitbox| hitbox.area),
+        folder: hitboxes
+            .iter()
+            .find(|hitbox| hitbox.id == InfoSegmentId::Workspace)
+            .map(|hitbox| hitbox.area),
     };
     // Keep the row's quiet background under the widget itself.
     let buf = f.buffer_mut();
@@ -558,6 +568,7 @@ fn render_info_row(
             route_area.is_some_and(|route| route.x <= x && x < route.right() && route.y == y)
         })
         && app.motion_policy().should_request_animation_frames()
+        && !app.shore.away
         && matches!(
             crate::tui::underwater::ShellPhase::from_app(app),
             crate::tui::underwater::ShellPhase::Working
@@ -770,6 +781,19 @@ fn register_info_interaction_targets(app: &mut App, hitboxes: InfoLineInteractio
                 keyboard_action: None,
                 mouse_action: Some(crate::tui::tideline::InteractionAction::OpenUpdate),
                 inspect_detail: crate::tui::tideline::InspectDetail::Update,
+            });
+    }
+
+    if let Some(hitbox) = hitboxes.folder {
+        app.viewport
+            .interaction_targets
+            .register(crate::tui::tideline::InteractionTarget {
+                id: crate::tui::tideline::InteractionTargetId::FOOTER_FOLDER,
+                area: hitbox,
+                focus: crate::tui::tideline::InteractionFocus::Direct,
+                keyboard_action: None,
+                mouse_action: Some(crate::tui::tideline::InteractionAction::OpenFolderPicker),
+                inspect_detail: crate::tui::tideline::InspectDetail::Folder,
             });
     }
 
@@ -1439,8 +1463,10 @@ pub(crate) fn build_session_snapshot(
         session.metadata.runtime_store = Some(binding);
     }
     if !session.metadata.title_is_custom
-        && session.metadata.title == codewhale_engine::session_manager::DEFAULT_SESSION_TITLE
-        && computed_title != codewhale_engine::session_manager::DEFAULT_SESSION_TITLE
+        && codewhale_engine::session_title::title_should_refine(
+            &session.metadata.title,
+            &computed_title,
+        )
     {
         session.metadata.title = computed_title;
     }
@@ -1842,16 +1868,15 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     } else {
         info_height
     };
-    let body_height = initial.content.height;
-    let density_rows = crate::tui::widgets::composer_max_height(app.composer_density);
-    let composer_max_height = body_height
-        .saturating_sub(
-            MIN_CHAT_HEIGHT
-                .saturating_add(footer_height)
-                .saturating_add(info_height),
-        )
-        .max(MIN_COMPOSER_HEIGHT)
-        .min((body_height / 2).max(density_rows));
+    let rows = crate::tui::small_window::share(
+        app,
+        (!pet_main && !mini).then_some(size.height),
+        initial.content.as_size(),
+        footer_height,
+        info_height,
+        (&slash_menu_entries, &mention_menu_entries),
+    );
+    let (composer_max_height, info_height) = (rows.composer, rows.info);
     let composer_height = if !pet_main && mini && !mini_cfg.keep_input {
         0
     } else {
@@ -1952,7 +1977,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
         .direction(Direction::Vertical)
         .flex(ratatui::layout::Flex::Start)
         .constraints([
-            Constraint::Min(1),                            // Chat area
+            Constraint::Min(rows.chat),                    // Chat area
             Constraint::Length(preview_height),            // Pending input preview (0 if empty)
             Constraint::Length(attachment_preview_height), // Image thumbnail (0 if none)
             Constraint::Length(plugin_cta_height),         // Live plugin CTA (0 unless matched)
@@ -2173,7 +2198,8 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     };
     let cursor_pos = composer_plan.cursor.map(|pos| (pos.x, pos.y));
     crate::tui::shore::register(app, water.shore);
-    app.shore.pool = (look.sea.is_some() && !water.shore.is_empty()).then_some(water.pool);
+    let paints_pool = look.sea.is_some() && crate::tui::composer_chrome::paints_water(app);
+    app.shore.pool = paints_pool.then_some(water.pool);
     app.viewport.last_composer_area = Some(composer_area);
     app.view_stack.set_composer_top(Some(composer_area.y));
     app.viewport.last_composer_content = Some(composer_plan.geometry.inner);
@@ -2219,7 +2245,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
                         started.elapsed(),
                         codewhale_ratatui::MotionMode::from_settings(
                             app.low_motion,
-                            app.fancy_animations,
+                            app.fancy_animations && !app.shore.away,
                         ),
                     )
                 })
@@ -2308,6 +2334,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     if !pet_main {
         let light = crate::tui::work_surface::frame_light(app, size, bar_layout, tip);
         crate::tui::ocean::finish(app, &look, light, f.buffer_mut());
+        crate::tui::shore::illuminate(app, &look, water, cursor_pos, f.buffer_mut());
     }
     if app.view_stack.is_empty() {
         cursor_pos
@@ -2423,6 +2450,7 @@ pub(crate) fn draw_app_frame_inner(
     config: &Config,
     repaint: FrameRepaint,
 ) -> Result<()> {
+    let _whole_frame = io::stdout().lock();
     terminal.backend_mut().set_palette_mode(app.ui_theme.mode);
     terminal.backend_mut().set_theme(app.theme_id, app.ui_theme);
     app.viewport.ocean_caps = Some(terminal.backend().native_ocean_caps());
@@ -2521,26 +2549,6 @@ pub(crate) fn find_user_cell_index_from_tail(app: &App, depth: usize) -> Option<
     None
 }
 
-/// Truncate `text` to at most `max_chars` characters, cutting at the last
-/// natural phrase boundary (`.`, `,`, `:`, `;`, `—`, `-`, or whitespace)
-/// so words are never split. Appends `…` only when text was actually cut.
-pub(crate) fn short_title_truncate(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    // Find the boundary as a character index. `str::rfind` returns a byte
-    // offset, which mis-counts multi-byte UTF-8 text when fed back into
-    // `chars().take()`, so operate on `Vec<char>` instead.
-    let candidate: Vec<char> = text.chars().take(max_chars).collect();
-    let boundary = candidate
-        .iter()
-        .rposition(|&c| matches!(c, '.' | ',' | ':' | ';' | '—' | '-'))
-        .or_else(|| candidate.iter().rposition(|&c| c == ' '))
-        .unwrap_or(max_chars.min(candidate.len()).saturating_sub(1));
-    let cut: String = text.chars().take(boundary.max(1)).collect();
-    format!("{cut}…")
-}
-
 pub(crate) fn compact_user_context_display(content: &str) -> String {
     content
         .split("\n\n---\n\nLocal context from @mentions:")
@@ -2578,7 +2586,7 @@ fn format_compact_token_drop(tokens: u64) -> String {
 }
 
 fn format_context_percent_with_drop(
-    pct: u8,
+    reading: &str,
     drop_notice: Option<(u64, std::time::Instant)>,
     ascii_safe: bool,
 ) -> String {
@@ -2588,11 +2596,11 @@ fn format_context_percent_with_drop(
     {
         let compact = format_compact_token_drop(dropped);
         if ascii_safe {
-            return format!("{pct}% -{compact}");
+            return format!("{reading} -{compact}");
         }
-        return format!("{pct}% ↓{compact}");
+        return format!("{reading} ↓{compact}");
     }
-    format!("{pct}%")
+    reading.to_owned()
 }
 
 pub(crate) fn estimated_context_tokens(app: &App) -> Option<i64> {
@@ -2696,7 +2704,7 @@ mod tests {
 
     use super::{
         drain_text_block, estimate_output_tokens_from_text, register_info_interaction_targets,
-        render_info_row, short_title_truncate,
+        render_info_row,
     };
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -3033,41 +3041,6 @@ mod tests {
         );
     }
 
-    /// "Where did the github info go?" — the workspace segment names the
-    /// repository when `origin` resolves to a forge slug, and only falls back
-    /// to the folder basename when it does not. The basename rides along as
-    /// the segment's shorter form so a long slug never costs the row a whole
-    /// fact.
-    #[test]
-    fn truncates_at_ascii_word_boundary() {
-        assert_eq!(short_title_truncate("hello world foo", 10), "hello…");
-    }
-
-    #[test]
-    fn truncates_non_ascii_titles_by_char_count_not_bytes() {
-        // `str::rfind` returns a byte offset; using it as a char count used to
-        // cut past the limit and mid-word on multi-byte input.
-        assert_eq!(
-            short_title_truncate("你好 world and more", 10),
-            "你好 world…"
-        );
-    }
-
-    #[test]
-    fn truncates_at_punctuation_boundary() {
-        assert_eq!(short_title_truncate("hello, world", 8), "hello…");
-    }
-
-    #[test]
-    fn truncates_mid_word_when_no_boundary_exists() {
-        assert_eq!(short_title_truncate("abcdefghij", 5), "abcd…");
-    }
-
-    #[test]
-    fn leaves_short_titles_untouched() {
-        assert_eq!(short_title_truncate("short", 10), "short");
-    }
-
     // ── #5950: the bottom chrome is the user's to compose ─────────────
 
     use crate::tui::app::App;
@@ -3175,7 +3148,7 @@ mod tests {
                 .into_iter()
                 .find(|segment| segment.id == InfoSegmentId::Context)
                 .unwrap_or_else(|| panic!("{pct}%: the context reading must be on the row"));
-            assert_eq!(segment.value, format!("{pct}%"));
+            assert_eq!(segment.value, format!("~{pct}%"));
             assert_eq!(
                 segment.ink,
                 codewhale_palette::ChromeInk::Info,
@@ -3186,7 +3159,7 @@ mod tests {
             for width in [40u16, 80, 160] {
                 let row = metrics_row(&app, width);
                 assert!(
-                    row.contains(&format!("context {pct}%")),
+                    row.contains(&format!("context ~{pct}%")),
                     "{pct}% at {width} columns: {row:?}"
                 );
             }
@@ -3204,7 +3177,7 @@ mod tests {
         for width in [40, 45] {
             let row = metrics_row(&app, width);
             assert!(
-                row.contains("/model") && row.contains("context 84%"),
+                row.contains("/model") && row.contains("context ~84%"),
                 "{row}"
             );
         }
@@ -3241,7 +3214,7 @@ mod tests {
 
         let mut app = app_with_context_percent(10);
         assert!(
-            metrics_row(&app, 160).contains("context 10%"),
+            metrics_row(&app, 160).contains("context ~10%"),
             "the reading starts on the row"
         );
 
@@ -3420,7 +3393,7 @@ mod tests {
             "a route change invents nothing: {row:?}"
         );
         assert!(
-            row.contains("context 10%"),
+            row.contains("context ~10%"),
             "and nothing else moves: {row:?}"
         );
 
@@ -3482,6 +3455,9 @@ mod tests {
         let mut app = app_with_context_percent(60);
         app.ui_locale = codewhale_localization::Locale::En;
         app.status_items = StatusItem::default_footer();
+        if !app.status_items.contains(&StatusItem::Workspace) {
+            app.status_items.push(StatusItem::Workspace);
+        }
         app.metrics_line = codewhale_runtime::config::ChromeRowPreset::Compact;
         app.session_metrics
             .record_model_call(120, 4_800, Some(1_000), Some(5_000));
@@ -3726,7 +3702,7 @@ mod tests {
             .find(|segment| segment.id == InfoSegmentId::GitBranch)
             .unwrap();
         assert_eq!(linked.value, "detached:abc1234 (wt)");
-        assert!(!StatusItem::default_footer().contains(&StatusItem::Workspace));
+        assert!(StatusItem::default_footer().contains(&StatusItem::Workspace));
         assert!(!StatusItem::default_footer().contains(&StatusItem::GitBranch));
 
         // Off means off.
@@ -3988,11 +3964,11 @@ mod pet_main_tests {
     fn context_drop_notice_formats_unicode_ascii_and_expires_after_ttl() {
         let now = std::time::Instant::now();
         assert_eq!(
-            format_context_percent_with_drop(42, Some((18_400, now)), false),
+            format_context_percent_with_drop("42%", Some((18_400, now)), false),
             "42% ↓18k"
         );
         assert_eq!(
-            format_context_percent_with_drop(42, Some((18_400, now)), true),
+            format_context_percent_with_drop("42%", Some((18_400, now)), true),
             "42% -18k"
         );
         let expired = now
@@ -4000,7 +3976,7 @@ mod pet_main_tests {
             .unwrap_or(now);
         if expired != now {
             assert_eq!(
-                format_context_percent_with_drop(42, Some((18_400, expired)), false),
+                format_context_percent_with_drop("42%", Some((18_400, expired)), false),
                 "42%"
             );
         }

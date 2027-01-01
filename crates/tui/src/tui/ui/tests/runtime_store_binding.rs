@@ -81,7 +81,7 @@ async fn runtime_store_binding_persists_on_exit_without_a_model_turn_body() -> a
     // been queued by this host before its TaskManager stops.
     tasks.shutdown_and_wait().await?;
     assert!(
-        super::super::event_loop::persist_settled_session_on_shutdown(&mut app, &handle)
+        super::super::session_shutdown::persist_settled_session_on_shutdown(&mut app, &handle)
             .map_err(anyhow::Error::msg)?
     );
     assert!(handle.try_send(PersistRequest::Shutdown));
@@ -153,7 +153,7 @@ async fn runtime_store_binding_exit_preserves_inflight_recovery() -> anyhow::Res
         let (handle, actor) =
             persistence_actor::spawn_persistence_actor(SessionManager::default_location()?);
         assert!(
-            !super::super::event_loop::persist_settled_session_on_shutdown(&mut app, &handle)
+            !super::super::session_shutdown::persist_settled_session_on_shutdown(&mut app, &handle)
                 .map_err(anyhow::Error::msg)?
         );
         assert!(handle.try_send(PersistRequest::Shutdown));

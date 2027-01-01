@@ -22,6 +22,7 @@ Global key chords are not yet user-configurable — tracked for a future release
 | `Ctrl-T`             | Cycle reasoning effort for the active model. Walks the same ladder as `/model` and `/effort` (catalog or documented route dialect). Always-thinking models omit `off`; Grok 4.6 includes `xhigh`. |
 | `Ctrl-Shift-T`       | Toggle live transcript overlay (sticky-tail auto-scroll)                       |
 | `Ctrl-R`             | Open the resume-session picker                                 |
+| `F7`                 | Switch between open sessions; press again to list every session |
 | `Ctrl-\`             | Open or toggle the Agent Board (`/dashboard`, alias `/board`)  |
 | `F6`                 | Open or close Agent View (`/view`): every conversation and Fleet worker beside the selected conversation |
 | `Ctrl-L`             | Compact the conversation context (status line shows progress; no-op while a compaction is already running) |
@@ -53,8 +54,8 @@ Editing the message you're about to send.
 | `Ctrl-Z`                    | Restore the cleared draft (only while the composer is empty) |
 | `Ctrl-C`                    | Clear the whole draft when no turn is running (recoverable — see `Ctrl-Z`) |
 | `Ctrl-W` / `Ctrl-Backspace` / `Alt-Backspace` | Delete previous word        |
-| `Ctrl-A` / `Home`           | Move to start of input / start of line (readline convention) |
-| `Ctrl-E` / `End`            | Move to end of input / end of line                      |
+| `Home` / `End`              | Move to the start / end of the line                     |
+| `Ctrl-A` / `Ctrl-E`         | Move to the start / end of the line; press again there for the start / end of the draft |
 | `Ctrl-←` / `Alt-←`          | Move backward one word                                  |
 | `Ctrl-→` / `Alt-→`          | Move forward one word                                   |
 | `Shift-←` / `Shift-→`       | Extend the selection one grapheme at a time             |
@@ -68,12 +69,12 @@ Editing the message you're about to send.
 | `Ctrl-V`                    | Direct graphical clipboard paste; rich composer content becomes Markdown |
 | `Ctrl-Y`                    | Yank (paste) from kill buffer                           |
 | `Ctrl-X`                    | Cut the selection. The text is deleted only when a native clipboard confirmed the copy; over SSH or tmux, where only the terminal clipboard (OSC 52) takes it and never confirms, the text is copied and kept |
-| `↑` / `↓`                   | Cycle composer history (also selects popup/attachment items) |
+| `↑` / `↓`                   | Move between the rows of the draft, wrapped or not, keeping the column. Past the first or last row, a one-line draft recalls sent messages and a longer draft scrolls the conversation. `Esc` while recalling returns to your draft. An open menu or attachment row takes the keys first |
 | `Shift-↑` / `Shift-↓`       | Browse conversation history                              |
 | `Ctrl-P` / `Ctrl-N`         | Navigate slash-command menu entries; `Ctrl-P` opens the file picker when the menu is empty |
 | `Ctrl-G` / `Ctrl-S`         | Stash current draft (`/stash pop` restores it); never sends or queues |
 | `Alt-R`                    | Search prompt history (Alt-R to exit)                  |
-| `Tab`                       | Slash-command / `@`-mention completion (popup-aware)    |
+| `Tab`                       | Complete a slash command or `@` mention, else accept the grey suggestion into the draft. It never sends. `Esc` dismisses the suggestion |
 | `Ctrl-Shift-O` / `F4`       | Open the composer draft in `$VISUAL` / `$EDITOR`; F4 works when the terminal cannot distinguish Ctrl-Shift-O from Ctrl-O |
 | `! command`                 | Run a shell command through normal approval, sandbox, and output surfaces |
 
@@ -119,8 +120,8 @@ cluster — never half of one. CJK text moves and deletes per character as
 expected.
 
 **Why select-all is not `Ctrl-A`:** the composer follows the readline
-convention, where `Ctrl-A` jumps to the start of the input (paired with
-`Ctrl-E`). Select-all is `Ctrl-Shift-A` on every platform (like
+convention, where `Ctrl-A` jumps to the start of the line, and to the start of
+the draft when pressed again (paired with `Ctrl-E`). Select-all is `Ctrl-Shift-A` on every platform (like
 `Ctrl-Shift-O` / `Ctrl-Shift-E`, it needs a terminal with an enhanced keyboard
 protocol). On macOS terminals that forward the Command key (kitty, WezTerm,
 iTerm2 with Command remapping), native `Cmd-A` also selects all; `Cmd-Shift-A`
@@ -252,6 +253,11 @@ panel and placement. `Alt-!`/`Alt-@`/`Alt-#`/`Alt-$` switch panels.
 
 ## Session Picker (`Ctrl-R` or `/sessions`)
 
+On Home, **Continue** opens a confirmation for the newest saved conversation
+in this folder when the card has room. Titles stay hidden until you ask for
+details. **Recent** shows the list. If you came from a conversation, go back
+to it or answer its pending question first.
+
 | Chord                | Action                                              |
 |----------------------|-----------------------------------------------------|
 | `↑` / `↓` / `j` / `k`| Move selection in the session list                 |
@@ -264,12 +270,40 @@ panel and placement. `Alt-!`/`Alt-@`/`Alt-#`/`Alt-$` switch panels.
 | `e`                  | Archive / restore the selected session             |
 | `x`                  | Show or hide archived sessions                     |
 | `d`                  | Delete selected session after confirmation         |
+| `p`                  | Pin or unpin (shared with the Agent Board and Agent View) |
+| `o`                  | Close the selected open session, or keep a closed one open |
+| `u`                  | Reopen the last closed session                     |
+| `Shift+↑` / `Shift+↓` / `[` / `]` | Move the selected open session        |
+| `F7`                 | Show only open sessions, or every session          |
 | `Esc` / `q`          | Close the picker                                   |
+
+Recent history groups conversations by your local calendar day. After Today
+and Yesterday, look under Last 7 days, Last 30 days, then by month. Older
+years appear beside the month. Numbers select conversations and skip the
+headings. Search and manual ordering keep their own order.
+
+Open sessions lead the list, pinned ones first. A session joins them when you
+open it. `F7` opens this picker on the open sessions of every workspace, with
+the previous one selected, so `F7` `Enter` goes back to it. Closing a session
+only takes it out of the open group: its history stays and running work
+continues. Rows say **Needs you**, **Working** or **Unread** when that applies.
+
+With the mouse, click a row to select it and click it again to open it.
+Middle-click closes or keeps open, right-click pins, and dragging an open
+session moves it.
+
+Each session keeps its own unsent text, cursor and text selection when you
+switch. A window runs one session at a time, so switching waits until the
+current turn and background tasks finish.
 
 Archive (`e`) is undestructive and needs no confirmation: the session stays on
 disk and stays loadable, it just leaves the default list and stops being an
 auto-resume candidate. Press `e` again to bring it back. Delete (`d`) is the
 destructive one and keeps its confirmation.
+
+To archive idle sessions automatically, choose a day count in **Settings →
+Work**. This is off by default. Opening the picker checks read, closed sessions
+in this workspace. See [archive settings](CONFIGURATION.md) for the exclusions.
 
 ## Agent Board (`Ctrl-\` or `/dashboard`, alias `/board`)
 
@@ -280,6 +314,8 @@ destructive one and keeps its confirmation.
 | `w` / `Ctrl-W`       | Toggle isolated git worktree posture for new-agent launches     |
 | `n`                  | Insert a new `/agent` launch into the composer (honors worktree)|
 | `p`                  | Pin or unpin the selected entry (persisted across sessions)     |
+| `o` / `u`            | Close or keep open the selected session / reopen the last closed one |
+| `Shift+↑` / `Shift+↓` / `[` / `]` | Move the selected open session within its state group |
 | `/`                  | Filter entries by text (supports clipboard paste)               |
 | `c`                  | Copy a Markdown catch-up digest of the board to the clipboard   |
 | `Esc` / `q` / `Ctrl-\`| Close the board                                                |
@@ -287,8 +323,9 @@ destructive one and keeps its confirmation.
 ## Agent View (`F6` or `/view`)
 
 Agent View lists every conversation, sub-agent, Fleet run and Fleet worker in
-groups (Pinned, Needs you, Working, Unread, Recent, Older) beside the selected
-conversation. Decisions waiting on you can be answered from the list.
+groups beside the selected conversation. Pinned, Needs you, Working and
+Unread come first. The remaining conversations follow the same local dates
+as the session picker. Decisions waiting on you can be answered from the list.
 
 | Chord                | Action                                                          |
 |----------------------|-----------------------------------------------------------------|

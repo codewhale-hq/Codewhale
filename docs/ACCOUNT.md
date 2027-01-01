@@ -72,7 +72,7 @@ terminal.
 | --- | --- |
 | Account session | The private Codewhale secrets file (mode `0600`), scoped to the profile and the account service address. It is not written to `config.toml` and does not use the operating-system keychain. |
 | Provider keys you set locally | Your local configuration and secret store. Sign-in never uploads them. |
-| Conversations, memory | Local, unless you start a conversation on a cloud computer. |
+| Conversations, memory | Local. The service stores conversations you start on a cloud computer. If you turn on [Remote Control](RUNTIME_API.md#remote-control-for-one-conversation) for a local conversation, the service also stores its recent messages, including some from before you turned it on, and the new messages and replies. Turning it off does not delete them. |
 | Settings | Local. Five choices can follow your account if you turn on [settings sync](#settings-sync). |
 
 ## Settings sync

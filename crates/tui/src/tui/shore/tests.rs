@@ -64,7 +64,7 @@ fn each_kind_of_work_is_named_with_what_it_is_done_to() {
             shell_task_id: None,
             owner_agent_id: None,
             owner_agent_name: None,
-            started_at: None,
+            started_at: Some(Instant::now()),
             duration_ms: None,
             stale_elapsed_since_output_ms: None,
             waiting: None,
@@ -93,7 +93,27 @@ fn each_kind_of_work_is_named_with_what_it_is_done_to() {
     runs(&mut app, exec("ls -la", Some("See what is here\nand why")));
     assert_eq!(
         said(&mut app),
-        (WorkKind::Running, "See what is here".into(), String::new())
+        (
+            WorkKind::Running,
+            "Running a command".into(),
+            "See what is here".into()
+        )
+    );
+    app.turn_started_at = Some(Instant::now() - Duration::from_secs(2411));
+    runs(
+        &mut app,
+        exec("sleep 440; echo ready", Some("Wait for workers")),
+    );
+    tick(&mut app, Size::new(80, 23), false);
+    let rows = drawn(&app, 80, 3).join("\n");
+    assert!(rows.contains("Running a command  sleep 440s  0s"), "{rows}");
+    assert!(!rows.contains("Wait for workers") && !rows.contains("40m"));
+    assert_eq!(leading_sleep("sleep 10m"), None);
+    assert_eq!(leading_sleep("sleep 20.5"), None);
+    assert_eq!(leading_sleep("sleeping 20"), None);
+    assert_eq!(
+        leading_sleep("sleep 2s && echo ready"),
+        Some("sleep 2s".into())
     );
     let looks = |label: String, search| {
         ToolCell::Exploring(ExploringCell {
@@ -269,7 +289,7 @@ fn the_water_holds_still_while_the_page_is_scrolled_away_or_motion_is_off() {
 fn the_rows_over_the_water_give_way_to_a_short_window() {
     let mut app = app();
     works(&mut app);
-    for (height, rows) in [(9, 0), (12, 1), (27, 1), (28, 4), (60, 4)] {
+    for (height, rows) in [(9, 0), (12, 1), (14, 2), (18, 3), (27, 3), (28, 4), (60, 4)] {
         tick(&mut app, Size::new(100, height), false);
         assert_eq!(app.shore.rows(), rows, "{height}");
         assert_eq!(app.shore.says_work(), rows > 0, "{height}");
@@ -547,6 +567,71 @@ fn an_idle_conversation_stops_asking_for_frames() {
 }
 
 #[test]
+fn an_unfocused_turn_counts_seconds_and_holds_the_sea_still() {
+    use crate::tui::ui::motion::{
+        activity_sweep_allowed, shore_moves, should_tick_status_animation,
+        status_animation_interval_ms,
+    };
+    let mut app = app();
+    app.low_motion = false;
+    app.fancy_animations = true;
+    works(&mut app);
+    let size = Size::new(100, 30);
+    tick(&mut app, size, false);
+    app.shore.view = Some(PierView::new(Rect::new(0, 0, 100, 30), 4));
+    app.shore.water.settle();
+    assert!(shore_moves(&app) && activity_sweep_allowed(&app));
+    assert!(status_animation_interval_ms(&app) < 100);
+
+    app.shore.away = true;
+    assert!(!shore_moves(&app) && !activity_sweep_allowed(&app));
+    assert!(should_tick_status_animation(
+        &app, false, false, false, false
+    ));
+    assert_eq!(status_animation_interval_ms(&app), 1_000);
+    tick(&mut app, size, false);
+    let held = app.shore.clock;
+    std::thread::sleep(Duration::from_millis(20));
+    tick(&mut app, size, false);
+    assert_eq!(
+        app.shore.clock, held,
+        "a streamed frame does not jerk the sea"
+    );
+    let sampled = app.sample_ambient_clock_ms();
+    std::thread::sleep(Duration::from_millis(5));
+    assert_eq!(app.sample_ambient_clock_ms(), sampled);
+
+    app.shore.away = false;
+    assert!(shore_moves(&app), "motion is back with the focus");
+    assert!(status_animation_interval_ms(&app) < 100);
+    std::thread::sleep(Duration::from_millis(5));
+    tick(&mut app, size, false);
+    assert!(app.shore.clock > held && app.shore.clock < held + Duration::from_secs(1));
+}
+
+#[test]
+fn a_dive_under_way_finishes_before_an_unfocused_sea_rests() {
+    use crate::tui::ui::motion::shore_moves;
+    let mut app = app();
+    app.low_motion = false;
+    app.fancy_animations = true;
+    let size = Size::new(100, 30);
+    app.shore.view = Some(PierView::new(Rect::new(0, 0, 100, 30), 4));
+    tick(&mut app, size, false);
+    works(&mut app);
+    tick(&mut app, size, false);
+    assert!(app.shore.water.diving());
+    app.shore.away = true;
+    assert!(shore_moves(&app));
+    for _ in 0..4 {
+        app.shore.born = app.shore.born.map(|born| born - Duration::from_secs(4));
+        tick(&mut app, size, false);
+    }
+    assert!(!app.shore.water.diving());
+    assert!(!shore_moves(&app));
+}
+
+#[test]
 fn the_first_screen_settles_when_nobody_types() {
     use crate::tui::underwater::launch_light_drifts;
     let mut app = app();
@@ -662,4 +747,29 @@ fn journal_depths_survive_saving_and_resuming_a_conversation() {
     tick(&mut resumed, Size::new(40, 12), false);
     assert_eq!(resumed.shore.readings.len(), 1);
     assert!((resumed.shore.readings[0].depth - 0.5).abs() < 0.01);
+}
+
+#[test]
+fn compact_activity_has_its_own_row_above_the_reply_field() {
+    for (width, height) in [(80, 23), (64, 20), (46, 34), (35, 18)] {
+        let mut app = app();
+        let size = Size::new(width, height);
+        tick(&mut app, size, false);
+        assert_eq!(app.shore.rows(), 3);
+        works(&mut app);
+        tick(&mut app, size, false);
+        app.shore.view = Some(PierView::new(Rect::new(0, 0, width, height), 6));
+        let rows = app.shore.rows();
+        assert_eq!(rows, 3);
+        let shore = Rect::new(0, height - 6 - rows, width, rows + 1);
+        let live = live_rect(&app, shore);
+        assert_eq!(live, Rect::new(2, shore.y + 1, width - 4, 1));
+        let lines = drawn(&app, width, rows);
+        assert!(lines[0].trim().is_empty(), "{lines:?}");
+        assert!(
+            lines[1].starts_with("  ") && !lines[1].trim().is_empty(),
+            "{lines:?}"
+        );
+        assert!(lines[2].trim().is_empty(), "{lines:?}");
+    }
 }

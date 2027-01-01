@@ -7,14 +7,27 @@ use crate::*;
 /// normal doctor report because its route/capability facts would be misleading.
 /// `codewhale doctor --repair-sessions [--dry-run]` (#6144).
 pub(crate) fn run_doctor_repair_sessions(dry_run: bool) -> Result<()> {
-    let manager = session_manager::SessionManager::default_location()?;
-    let summary = codewhale_engine::session_reconcile::reconcile(
-        &manager,
-        &codewhale_engine::session_reconcile::ReconcileOptions {
+    let manager = if dry_run {
+        session_manager::SessionManager::open_read_only(codewhale_config::resolve_state_dir(
+            "sessions",
+        )?)?
+    } else {
+        Some(session_manager::SessionManager::default_location()?)
+    };
+    let summary = if let Some(manager) = manager {
+        codewhale_engine::session_reconcile::reconcile(
+            &manager,
+            &codewhale_engine::session_reconcile::ReconcileOptions {
+                dry_run,
+                ..Default::default()
+            },
+        )?
+    } else {
+        codewhale_engine::session_reconcile::ReconcileSummary {
             dry_run,
             ..Default::default()
-        },
-    )?;
+        }
+    };
     let report = serde_json::to_string_pretty(&summary)?;
     if summary.skipped_concurrent {
         println!("Another Codewhale process is repairing the session store; try again shortly.");
@@ -70,12 +83,14 @@ pub(crate) fn run_doctor_json_config_error(error: &anyhow::Error) -> Result<()> 
 /// structural and offline; live probe flags conflict with `--json`.
 pub(crate) fn run_doctor_json(
     config: &Config,
-    workspace: &Path,
-    config_path_override: Option<&Path>,
+    cli: &Cli,
+    (effective_runtime, effective_config): (crate::doctor::effective::EffectiveRuntime, Config),
     plugins: &codewhale_plugins::PluginRegistry,
 ) -> Result<()> {
     use serde_json::json;
 
+    let workspace = &resolve_workspace(cli);
+    let config_path_override = cli.config.as_deref();
     let doctor_paths = crate::doctor::DoctorPathReport::resolve(config_path_override)?;
     let config_path = &doctor_paths.config;
     let secret_backend = codewhale_secrets::diagnose_secret_backend();
@@ -208,6 +223,8 @@ pub(crate) fn run_doctor_json(
     let permissions = crate::doctor::DoctorPermissionsReport::inspect(config_path);
     let report = json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "executable": crate::doctor::executable::DoctorExecutable::inspect().json(),
+        "effective_runtime": effective_runtime,
         "config_path": config_path.display().to_string(),
         "config_present": config_path.exists(),
         "env_overrides": env_overrides,
@@ -228,7 +245,7 @@ pub(crate) fn run_doctor_json(
             &legacy_state_report,
             &session_recovery,
         ),
-        "setup": doctor_setup_report_json(config, workspace),
+        "setup": doctor_setup_report_json(&effective_config, workspace),
         "api_key": {
             "source": doctor_api_key_source_label(credential.source),
             "availability": credential.availability.label(),

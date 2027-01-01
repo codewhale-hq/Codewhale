@@ -59,46 +59,8 @@ fn classify_composer_click(
     }
 }
 
-/// Char-index bounds of the word (or CJK run) containing char `pos`.
-///
-/// Takes and returns char indices, the unit of `App::cursor_position` and
-/// `App::selection_anchor`, so a multi-byte composer never mixes the two.
-fn composer_word_bounds(text: &str, pos: usize) -> (usize, usize) {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
-        return (0, 0);
-    }
-    let is_word = |ch: char| ch.is_alphanumeric() || (ch as u32) >= 0x80;
-    let idx = pos.min(chars.len() - 1);
-    if !is_word(chars[idx]) {
-        return (idx, idx + 1);
-    }
-    let mut start = idx;
-    while start > 0 && is_word(chars[start - 1]) {
-        start -= 1;
-    }
-    let mut end = idx + 1;
-    while end < chars.len() && is_word(chars[end]) {
-        end += 1;
-    }
-    (start, end)
-}
-
-/// Char-index bounds of the logical line containing char `pos` (excluding
-/// the newline).
-fn composer_line_bounds(text: &str, pos: usize) -> (usize, usize) {
-    let chars: Vec<char> = text.chars().collect();
-    let pos = pos.min(chars.len());
-    let start = chars[..pos]
-        .iter()
-        .rposition(|&ch| ch == '\n')
-        .map_or(0, |i| i + 1);
-    let end = chars[pos..]
-        .iter()
-        .position(|&ch| ch == '\n')
-        .map_or(chars.len(), |offset| pos + offset);
-    (start, end)
-}
+mod composer_selection;
+use composer_selection::{composer_line_bounds, composer_word_bounds};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
@@ -176,6 +138,7 @@ fn move_composer_cursor_by_wrapped_rows(app: &mut App, text_area: Rect, rows: is
         return false;
     };
     app.clear_selection();
+    app.preferred_column = None;
     app.cursor_position = cursor;
     app.needs_redraw = true;
     true
@@ -354,6 +317,7 @@ pub(crate) fn handle_composer_mouse(app: &mut App, mouse: MouseEvent, now: Insta
                 return true;
             }
             if let Some(pos) = mouse_pos_to_char_index(app, mouse.column, mouse.row, text_area) {
+                app.preferred_column = None;
                 match classify_composer_click(
                     &mut app.viewport.composer_click_trace,
                     mouse.column,
@@ -380,6 +344,7 @@ pub(crate) fn handle_composer_mouse(app: &mut App, mouse: MouseEvent, now: Insta
         }
         MouseEventKind::Drag(MouseButton::Left) => {
             if let Some(pos) = mouse_pos_to_char_index(app, mouse.column, mouse.row, text_area) {
+                app.preferred_column = None;
                 if app.selection_anchor.is_none() {
                     app.selection_anchor = Some(app.cursor_position);
                 }
@@ -538,6 +503,10 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
                 }
                 InteractionAction::OpenUpdate => {
                     apply_sidebar_row_action(app, SidebarRowAction::Command("/update".to_string()))
+                }
+                InteractionAction::OpenFolderPicker => {
+                    crate::tui::folder_picker::open_from_app(app);
+                    Vec::new()
                 }
                 InteractionAction::ShowDockPanel(_) | InteractionAction::DismissDock => {
                     unreachable!("dock targets defer to the strip")
@@ -745,11 +714,9 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
             }
 
             if let Some(point) = selection_point_from_mouse(app, mouse) {
-                let gesture = classify_composer_click(
-                    &mut app.viewport.transcript_click_trace,
-                    mouse.column,
-                    mouse.row,
-                );
+                let trace = &mut app.viewport.transcript_click_trace;
+                *trace = trace.filter(|last| last.row == mouse.row);
+                let gesture = classify_composer_click(trace, mouse.column, mouse.row);
                 match gesture {
                     ComposerClickGesture::Word => {
                         if let Some((start_col, end_col)) = transcript_double_click_span(app, point)
@@ -858,9 +825,11 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
                 && let Some(point) = app.viewport.transcript_selection.anchor
                 && app.viewport.transcript_selection.head == Some(point)
                 && selection_point_from_mouse(app, mouse) == Some(point)
-                && let Some(link) = transcript_link_at_point(app, point)
             {
-                return activate_transcript_link(app, &link);
+                if let Some(link) = transcript_link_at_point(app, point) {
+                    return activate_transcript_link(app, &link);
+                }
+                reasoning::toggle_reasoning_header(app, point, mouse.row);
             }
         }
         MouseEventKind::Down(MouseButton::Right) => {
@@ -1404,6 +1373,8 @@ pub(crate) fn push_context_menu(
     ));
     app.needs_redraw = true;
 }
+
+mod reasoning;
 
 fn transcript_link_at_point(
     app: &App,

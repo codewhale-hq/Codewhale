@@ -682,6 +682,7 @@ pub enum LaunchRowId {
     ShowRecent,
     /// Open the MCP manager from the status summary, including healthy servers.
     McpManager,
+    ChangeFolder,
     /// What Codewhale can do: opens Help.
     Capabilities,
     Example(crate::tui::discovery::Example),
@@ -938,6 +939,7 @@ pub struct ComposerState {
     pub clear_undo_buffer: Option<String>,
     pub history_index: Option<usize>,
     pub(crate) history_navigation_draft: Option<InputHistoryDraft>,
+    pub(crate) preferred_column: Option<crate::tui::composer_ui::PreferredColumn>,
     pub composer_history_search: Option<ComposerHistorySearch>,
     pub selected_attachment_index: Option<usize>,
     pub slash_menu_selected: usize,
@@ -995,6 +997,7 @@ impl Default for ComposerState {
             clear_undo_buffer: None,
             history_index: None,
             history_navigation_draft: None,
+            preferred_column: None,
             composer_history_search: None,
             selected_attachment_index: None,
             slash_menu_selected: 0,
@@ -1549,6 +1552,7 @@ pub struct PendingRouteSave {
     pub provider_identity: String,
     /// Exact model id the session is now on.
     pub model: String,
+    pub automatic: bool,
     /// The selected Fleet at change time, when one exists.
     pub fleet: Option<(String, codewhale_engine::fleet::store::FleetScope)>,
 }
@@ -1558,29 +1562,15 @@ fn persist_route_as_startup_default(
     locale: Locale,
     identity: &codewhale_runtime::config::ProviderIdentity,
     model: &str,
+    automatic: bool,
 ) -> String {
-    let route = format!("{}/{model}", identity.key);
-    let saved = crate::tui::account_sync::remember_pick(try_persist_route_as_startup_default(
-        selected, identity, model,
+    let saved = crate::tui::account_sync::remember_pick(crate::tui::startup_defaults::save_route(
+        selected, locale, identity, model, automatic,
     ));
     match saved {
-        Ok(()) => tr(locale, MessageId::RouteSaveRememberedDefault).replace("{route}", &route),
+        Ok(words) => words,
         Err(err) => tr(locale, MessageId::RouteSaveFailed).replace("{error}", &err.to_string()),
     }
-}
-
-fn try_persist_route_as_startup_default(
-    selected: Option<&std::path::Path>,
-    identity: &codewhale_runtime::config::ProviderIdentity,
-    model: &str,
-) -> anyhow::Result<()> {
-    let path = codewhale_engine::model_preference::preference_path(selected)?;
-    codewhale_engine::route_preferences::persist_provider_selection(
-        Some(&path),
-        identity,
-        Some(model),
-    )
-    .map(|_| ())
 }
 
 /// Caller scope captured by a background catalog scan; results never install
@@ -1699,15 +1689,9 @@ pub struct App {
     /// Whether the once-per-turn provider-wait incident (#3095) has already
     /// been logged for the current turn.
     pub provider_wait_incident_logged: bool,
-    /// Ghost-text follow-up suggestion shown in the composer when empty.
-    /// Generated asynchronously after each completed turn; cleared on new input.
-    pub prompt_suggestion: Option<String>,
+    pub prediction: crate::tui::prompt_prediction::Prediction,
     /// Read-only view of the current Config, refreshed by its notification delta owner.
     pub notification_settings: codewhale_config::notifications::NotificationsConfig,
-    /// Monotonic turn counter for stale-suggestion protection. Incremented on
-    /// each TurnStarted; background suggestion tasks capture the token and
-    /// discard their result if the token no longer matches.
-    pub prompt_suggestion_gen: std::sync::atomic::AtomicU64,
     /// Queue new submissions while browsing offline or recovering provider setup.
     pub offline_mode: bool,
     /// Whether an `EngineEvent::Error` has already been posted for the
@@ -2593,8 +2577,6 @@ pub struct App {
     /// Server whose OAuth login just stored credentials; the event loop
     /// retries that one server instead of asking for a full reload.
     pub(crate) mcp_login_reconnect: Option<String>,
-    /// Shared cell for async prompt suggestion delivery from background task.
-    pub prompt_suggestion_cell: std::sync::Arc<std::sync::Mutex<Option<(u64, String)>>>,
     /// Tracks whether the initial balance fetch has been attempted for this session.
     pub balance_initiated: bool,
     /// Timestamp of the last balance fetch, used to debounce rapid requests.
@@ -3163,6 +3145,7 @@ impl App {
                     locale,
                     identity,
                     &pending.model,
+                    pending.automatic,
                 )
             }
         }
@@ -3171,24 +3154,30 @@ impl App {
     /// Persist the live route with a typed failure for onboarding, whose next
     /// transition depends on knowing that the restart route actually landed.
     pub(crate) fn try_save_live_route_as_startup_default(&mut self) -> anyhow::Result<String> {
-        let provider_identity = self.provider_identity_for_persistence().to_string();
         let model = if self.auto_model {
             "auto".to_string()
         } else {
             self.model.clone()
         };
-        try_persist_route_as_startup_default(
+        let automatic = self.pending_route_save.as_ref().is_some_and(|pending| {
+            pending.automatic
+                && pending.model == model
+                && (pending.provider_identity == self.provider_identity_for_persistence()
+                    || Some(pending.provider_identity.as_str())
+                        == self.provider_id_for_persistence())
+        });
+        let words = crate::tui::startup_defaults::save_route(
             self.config_path.as_deref(),
+            self.ui_locale,
             self.admitted_provider_identity()
                 .map_err(anyhow::Error::msg)?,
             &model,
+            automatic,
         )?;
         // Resolve the prompt only after the write lands. If persistence fails,
         // keep the retry available instead of discarding the operator's route.
         self.pending_route_save = None;
-        Ok(self
-            .tr(MessageId::RouteSaveRememberedDefault)
-            .replace("{route}", &format!("{provider_identity}/{model}")))
+        Ok(words)
     }
 
     /// Record that the live session route changed to `provider_identity` /
@@ -3200,6 +3189,7 @@ impl App {
         self.pending_route_save = Some(PendingRouteSave {
             provider_identity: provider_identity.to_string(),
             model: model.to_string(),
+            automatic: false,
             fleet,
         });
     }
@@ -5779,6 +5769,9 @@ impl App {
 
     pub(crate) fn set_current_session_id(&mut self, session_id: Option<String>) {
         if self.current_session_id != session_id {
+            if self.current_session_id.is_some() && self.launch.workspace == self.workspace {
+                self.launch.refresh_recent();
+            }
             self.session_search_provider = None;
             self.settled_compaction = None;
             self.view_stack.remove_owned_evidence_pagers();
@@ -7207,6 +7200,7 @@ impl App {
                     .as_millis()
                     .min(Self::AMBIENT_MAX_STEP_MS)
             })
+            .filter(|_| !self.shore.away || self.launch.dissolve_started_ms.is_some())
             .unwrap_or(0);
         self.ambient_clock_sampled_at = Some(now);
         self.ambient_clock_ms = self.ambient_clock_ms.saturating_add(step);
@@ -7918,6 +7912,7 @@ impl App {
     }
 
     pub fn set_model_selection(&mut self, model: String) {
+        self.model_list.startup_recommendation = None;
         let auto_model = !self.uses_literal_auto() && model.trim().eq_ignore_ascii_case("auto");
         let model_changed = self.model != model || self.auto_model != auto_model;
         self.model = if auto_model {

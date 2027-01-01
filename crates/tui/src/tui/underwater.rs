@@ -60,6 +60,7 @@ pub enum LaunchAction {
     ShowRecent,
     /// Inspect and manage the servers counted by the MCP summary.
     McpManager,
+    ChangeFolder,
     /// Put one worked example in the composer without sending it.
     Example(crate::tui::discovery::Example),
     Help,
@@ -192,6 +193,13 @@ fn home_card_rows(
 ) -> Vec<LaunchCardRow> {
     let mut rows = launch_card_rows(app.ui_locale, recent, has_more);
     if !app.launch.recent_expanded
+        && let Some(row) = rows
+            .iter_mut()
+            .find(|row| matches!(row.id, crate::tui::app::LaunchRowId::Recent(_)))
+    {
+        row.label = tr(app.ui_locale, MessageId::CloudContinue).into_owned();
+    }
+    if !app.launch.recent_expanded
         && has_more
         && !app.launch.recent.is_empty()
         && let Some(row) = rows
@@ -199,11 +207,7 @@ fn home_card_rows(
             .find(|r| r.id == crate::tui::app::LaunchRowId::SeeAll)
     {
         row.id = crate::tui::app::LaunchRowId::ShowRecent;
-        row.label = format!(
-            "{}  {}",
-            tr(app.ui_locale, MessageId::LaunchRecentHeading),
-            app.launch.total_workspace_sessions
-        );
+        row.label = tr(app.ui_locale, MessageId::LaunchRecentHeading).into_owned();
         row.detail = if crate::tui::color_compat::ascii_safe_enabled() {
             "Up"
         } else {
@@ -310,6 +314,16 @@ fn launch_extension_rows(app: &App) -> Vec<LaunchCardRow> {
     rows
 }
 
+fn launch_folder_row(locale: Locale) -> LaunchCardRow {
+    LaunchCardRow {
+        id: crate::tui::app::LaunchRowId::ChangeFolder,
+        label: tr(locale, MessageId::WorkspacePickerTitle).into_owned(),
+        detail: "/cd".into(),
+        prominent: false,
+        warning: false,
+    }
+}
+
 /// The way into the list of what Codewhale can do.
 fn launch_guide_row(locale: Locale) -> LaunchCardRow {
     LaunchCardRow {
@@ -354,7 +368,7 @@ pub fn launch_rows_for_app(app: &App) -> Vec<LaunchCardRow> {
     let recent = if app.launch.recent_expanded {
         recent.as_slice()
     } else {
-        &[]
+        &recent[..recent.len().min(1)]
     };
     let mut superset = home_card_rows(
         app,
@@ -363,6 +377,7 @@ pub fn launch_rows_for_app(app: &App) -> Vec<LaunchCardRow> {
         app.onboarding_needs_api_key && !app.launch.return_to_session,
     );
     superset.extend(launch_extension_rows(app));
+    superset.push(launch_folder_row(app.ui_locale));
     superset.push(launch_guide_row(app.ui_locale));
     superset.extend(launch_example_rows(
         crate::tui::discovery::launch_examples(app),
@@ -383,6 +398,7 @@ pub fn launch_rows_for_app(app: &App) -> Vec<LaunchCardRow> {
 /// transcript did not draw.
 pub fn refresh_launch_row_hitboxes(app: &mut App, area: Rect) {
     let state = launch_empty_state(app, area);
+    let previous = std::mem::take(&mut app.launch.row_hitboxes);
     app.launch.row_hitboxes = state
         .rows
         .into_iter()
@@ -397,15 +413,16 @@ pub fn refresh_launch_row_hitboxes(app: &mut App, area: Rect) {
     // A pane that shrank can leave the highlight past the last painted row.
     // Clear it rather than clamping: clamping would silently move the
     // selection onto a different session.
-    let painted = app.launch.row_hitboxes.len();
-    if app
-        .launch
-        .menu_selected
-        .is_some_and(|index| index >= painted)
-    {
+    let changed = |index: usize| {
+        app.launch
+            .row_hitboxes
+            .get(index)
+            .is_none_or(|(id, _)| previous.get(index).is_some_and(|(old, _)| id != old))
+    };
+    if app.launch.menu_selected.is_some_and(changed) {
         app.launch.menu_selected = None;
     }
-    if app.launch.hovered_row.is_some_and(|index| index >= painted) {
+    if app.launch.hovered_row.is_some_and(changed) {
         app.launch.hovered_row = None;
     }
 }
@@ -426,6 +443,7 @@ pub fn launch_row_click_action(id: &crate::tui::app::LaunchRowId) -> LaunchActio
         crate::tui::app::LaunchRowId::SeeAll => LaunchAction::BrowseSessions,
         crate::tui::app::LaunchRowId::ShowRecent => LaunchAction::ShowRecent,
         crate::tui::app::LaunchRowId::McpManager => LaunchAction::McpManager,
+        crate::tui::app::LaunchRowId::ChangeFolder => LaunchAction::ChangeFolder,
         crate::tui::app::LaunchRowId::Capabilities => LaunchAction::Help,
         crate::tui::app::LaunchRowId::Example(example) => LaunchAction::Example(*example),
     }
@@ -563,6 +581,18 @@ pub enum LaunchComposerKey {
     MenuRun,
 }
 
+pub(crate) fn leave_card_for_draft(app: &mut App) {
+    if !app.launch.visible || app.input.is_empty() {
+        return;
+    }
+    app.launch.menu_selected = None;
+    if app.launch.return_to_session {
+        app.launch.dismiss();
+    } else {
+        app.launch.dissolve_card(app.ambient_clock_ms);
+    }
+}
+
 /// Admit one key for the pre-session composer.
 ///
 /// Editing keys are never handled here — they fall through to the
@@ -576,6 +606,7 @@ pub fn handle_launch_composer_key(app: &mut App, key: KeyEvent) -> LaunchCompose
     }
     let multiline = app.composer_multiline_mode;
     let card_up = app.launch.dissolve_started_ms.is_none();
+    let arrows_move_rows = card_up && (app.launch.return_to_session || app.input.is_empty());
     match key.code {
         KeyCode::Enter
             if app.use_paste_burst_detection
@@ -615,8 +646,8 @@ pub fn handle_launch_composer_key(app: &mut App, key: KeyEvent) -> LaunchCompose
                 LaunchComposerKey::Consumed
             }
         }
-        KeyCode::Up if card_up => LaunchComposerKey::MenuNavigate(-1),
-        KeyCode::Down if card_up => LaunchComposerKey::MenuNavigate(1),
+        KeyCode::Up if arrows_move_rows => LaunchComposerKey::MenuNavigate(-1),
+        KeyCode::Down if arrows_move_rows => LaunchComposerKey::MenuNavigate(1),
         // Esc walks back one step: a highlighted row is unhighlighted;
         // an empty composer with the card gone brings the card back. A draft
         // in the composer keeps Esc's composer meaning.
@@ -732,7 +763,7 @@ impl LiveActivity {
             LiveActivityKind::Compacting
         } else if tools.verifying {
             LiveActivityKind::Verifying
-        } else if app_has_unfinished_subagents(app) {
+        } else if super::subagent_routing::running_agent_count(app) > 0 {
             LiveActivityKind::UsingSubagents
         } else if tools.count > 0 && tools.all_reading {
             LiveActivityKind::Reading
@@ -779,19 +810,6 @@ struct RunningToolFacts {
     count: usize,
     all_reading: bool,
     verifying: bool,
-}
-
-/// True when any sub-agent spawned by this session is still running: live
-/// progress rows win over the cache, whose Running entries are the persisted
-/// view of the same actors.
-fn app_has_unfinished_subagents(app: &App) -> bool {
-    !app.agent_progress.is_empty()
-        || app.subagent_cache.iter().any(|agent| {
-            matches!(
-                agent.status,
-                codewhale_engine::tools::subagent::SubAgentStatus::Running
-            )
-        })
 }
 
 impl Default for RunningToolFacts {
@@ -1401,8 +1419,6 @@ const LAUNCH_BLOCK_INDENT: usize = 2;
 const LAUNCH_CARD_MEASURE: usize = 72;
 /// Gap between a row's title and its right-aligned detail.
 const LAUNCH_ROW_GAP: usize = 3;
-/// Below this the row spends its whole lane on the title and sheds the detail.
-const LAUNCH_ROW_MIN_TITLE: usize = 28;
 /// Labels align with their heading; the action cue has its own gutter.
 /// Blank rows the card spends on rhythm when the pane is tall enough.
 const LAUNCH_SEPARATORS: usize = 3;
@@ -1539,6 +1555,7 @@ struct LaunchFit {
     shown: usize,
     see_all: bool,
     extensions: usize,
+    folder: bool,
     guide: bool,
     examples: usize,
     /// The blank row and heading above the examples.
@@ -1566,6 +1583,7 @@ impl LaunchFit {
             + self.shown
             + (self.see_all as usize)
             + self.extensions
+            + (self.folder as usize)
             + (self.guide as usize)
             + self.examples
             + 2 * (self.examples_heading as usize)
@@ -1613,6 +1631,7 @@ fn launch_fit(
         shown: recent,
         see_all: has_more,
         extensions,
+        folder: true,
         guide: true,
         examples,
         examples_heading: examples_heading && examples > 0,
@@ -1633,6 +1652,9 @@ fn launch_fit(
             4 => fit.blanks = 0,
             5 => {
                 fit.extensions = fit.extensions.min(1);
+                if first_run && fit.examples > 0 && fit.rows() > height {
+                    fit.brand = false;
+                }
                 if fit.rows() > height {
                     fit.notice = false;
                 }
@@ -1648,7 +1670,10 @@ fn launch_fit(
             11 => fit.brand = false,
             // F1 still opens the guide. Keep the actual recent session and
             // connector controls clickable for as long as they fit.
-            12 => fit.guide = false,
+            12 => {
+                fit.guide = false;
+                fit.folder = fit.rows() <= height;
+            }
             13 => {
                 while fit.shown > 0 && fit.rows() > height {
                     fit.shown -= 1;
@@ -1783,7 +1808,22 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
     let ascii = crate::tui::color_compat::ascii_safe_enabled();
     let header_width = text_width;
     let spacious = fit.blanks == LAUNCH_SEPARATORS;
-    let visible: Vec<LaunchRecentEntry> = entries.into_iter().take(fit.shown).collect();
+    let visible: Vec<LaunchRecentEntry> = if !app.launch.recent_expanded
+        && fit.rows() < height
+        && fit.see_all
+        && !app.launch.recent_loading
+        && !app.launch.return_to_session
+        && app.launch.workspace == app.workspace
+        && app.cloud_thread.is_none()
+        && app.external_agent.is_none()
+        && app.pending_user_input_prompt.is_none()
+        && app.launch.recent.first().is_some_and(|entry| {
+            entry.message_count > 0 && app.current_session_id.as_deref() != Some(&entry.id)
+        }) {
+        launch_recent_entries(app).0.into_iter().take(1).collect()
+    } else {
+        entries.into_iter().take(fit.shown).collect()
+    };
     let mut card_rows = home_card_rows(app, &visible, fit.see_all, fit.setup);
     if !fit.question {
         card_rows.retain(|row| row.id != crate::tui::app::LaunchRowId::AnswerQuestion);
@@ -1807,6 +1847,9 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
         card_rows.extend(see_all);
     }
     card_rows.extend(extensions.into_iter().take(fit.extensions));
+    if fit.folder {
+        card_rows.push(launch_folder_row(locale));
+    }
     if fit.guide {
         card_rows.push(launch_guide_row(locale));
     }
@@ -1936,15 +1979,7 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
                 Style::default().fg(theme.text_soft).bold(),
             ))));
         }
-        // Age is context: when the lane cannot hold a readable title
-        // beside it, drop the age whole
-        // rather than ellipsing the title to a stub. This is also the
-        // fallback for a locale that spends more cells on the same fact.
-        let min_title = if matches!(row.id, crate::tui::app::LaunchRowId::Recent(_)) {
-            row.label.width().min(LAUNCH_ROW_MIN_TITLE)
-        } else {
-            row.label.width()
-        };
+        let min_title = row.label.width();
         let cue = if enter_row == Some(index) {
             Some(("Enter", tr(locale, MessageId::LaunchHintOpen)))
         } else if index == 0 && enter_row.is_none() {
@@ -2472,6 +2507,57 @@ mod launch_card_tests {
     }
 
     #[test]
+    fn continue_uses_only_the_newest_workspace_row_and_never_replaces_a_link() {
+        let mut app = app_with_recent(&["Newest private", "Older private"], 2);
+        app.launch.recent_expanded = false;
+        app.launch.saved_sessions = crate::tui::discovery::EXAMPLE_SESSIONS;
+        app.onboarding_needs_api_key = false;
+        let id = app.launch.recent[0].id.clone();
+        let recent = LaunchRowId::Recent(id.clone());
+        let area = Rect::new(0, 0, 80, 24);
+        refresh_launch_row_hitboxes(&mut app, area);
+        let rows = launch_rows_for_app(&app);
+        let ix = rows
+            .iter()
+            .position(|row| row.id == recent)
+            .expect("continue");
+        assert_eq!(rows[ix].label, "Continue");
+        assert_eq!(
+            run_launch_card_row(&rows, Some(ix)),
+            LaunchAction::ResumeSession(id)
+        );
+        assert!(
+            !painted(&app, 80, 24)
+                .join(
+                    "
+"
+                )
+                .contains("private")
+        );
+        app.launch.menu_selected = Some(ix);
+        app.launch.recent_loading = true;
+        refresh_launch_row_hitboxes(&mut app, area);
+        assert_eq!(app.launch.menu_selected, None);
+        assert!(!row_ids(&app).contains(&recent));
+        app.launch.recent_loading = false;
+        app.launch.return_to_session = true;
+        refresh_launch_row_hitboxes(&mut app, area);
+        assert!(row_ids(&app).contains(&LaunchRowId::ReturnToSession));
+        assert!(!row_ids(&app).contains(&recent));
+        app.launch.return_to_session = false;
+        app.launch.expand_recent();
+        refresh_launch_row_hitboxes(&mut app, area);
+        assert_eq!(
+            row_ids(&app).iter().filter(|row| **row == recent).count(),
+            1
+        );
+        app.launch.recent_expanded = false;
+        app.launch.workspace = app.workspace.join("other-workspace");
+        refresh_launch_row_hitboxes(&mut app, area);
+        assert!(!row_ids(&app).contains(&recent));
+    }
+
+    #[test]
     fn startup_keeps_session_and_connector_details_behind_their_controls() {
         let mut app = with_mcp(app_with_recent(&["Private draft title"], 1));
         app.onboarding_needs_api_key = false;
@@ -2481,15 +2567,17 @@ mod launch_card_tests {
             let area = Rect::new(0, 0, width, height);
             refresh_launch_row_hitboxes(&mut app, area);
             let ids = row_ids(&app);
-            assert_eq!(
-                ids,
-                [
-                    LaunchRowId::NewSession,
-                    LaunchRowId::ShowRecent,
-                    LaunchRowId::McpManager,
-                    LaunchRowId::Capabilities,
-                ]
-            );
+            let mut expected = vec![
+                LaunchRowId::NewSession,
+                LaunchRowId::ShowRecent,
+                LaunchRowId::McpManager,
+                LaunchRowId::ChangeFolder,
+                LaunchRowId::Capabilities,
+            ];
+            if height >= 24 {
+                expected.insert(1, LaunchRowId::Recent(app.launch.recent[0].id.clone()));
+            }
+            assert_eq!(ids, expected);
             assert_eq!(app.launch.menu_selected, None);
             let text = painted(&app, width, height).join("\n");
             assert!(text.contains("Recent") && text.contains("/mcp"), "{text}");
@@ -2498,7 +2586,11 @@ mod launch_card_tests {
                 "{text}"
             );
             assert_eq!(
-                run_launch_card_row(&launch_rows_for_app(&app), Some(3)),
+                run_launch_card_row(&launch_rows_for_app(&app), Some(ids.len() - 2)),
+                LaunchAction::ChangeFolder
+            );
+            assert_eq!(
+                run_launch_card_row(&launch_rows_for_app(&app), Some(ids.len() - 1)),
                 LaunchAction::Help
             );
             for hidden in [
@@ -2741,7 +2833,7 @@ mod launch_card_tests {
                 if keyless {
                     expected.insert(0, LaunchRowId::ConnectModel);
                 }
-                expected.push(LaunchRowId::Capabilities);
+                expected.extend([LaunchRowId::ChangeFolder, LaunchRowId::Capabilities]);
                 assert_eq!(row_ids(&app), expected, "{width}x{height}");
 
                 let state = launch_empty_state(&app, Rect::new(0, 0, width, height));
@@ -2769,7 +2861,7 @@ mod launch_card_tests {
         let area = Rect::new(0, 0, 100, 30);
         refresh_launch_row_hitboxes(&mut app, area);
         let rows = launch_rows_for_app(&app);
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 7);
         let lines = painted(&app, 100, 30);
         for (index, row) in rows.iter().enumerate() {
             let (id, hit) = &app.launch.row_hitboxes[index];
@@ -2780,6 +2872,7 @@ mod launch_card_tests {
                 LaunchRowId::Example(example) => {
                     assert_eq!(action, LaunchAction::Example(*example));
                 }
+                LaunchRowId::ChangeFolder => assert_eq!(action, LaunchAction::ChangeFolder),
                 _ => assert_ne!(action, LaunchAction::None),
             }
         }
@@ -2803,7 +2896,11 @@ mod launch_card_tests {
         refresh_launch_row_hitboxes(&mut app, area);
         assert_eq!(
             row_ids(&app),
-            [LaunchRowId::NewSession, LaunchRowId::Capabilities]
+            [
+                LaunchRowId::NewSession,
+                LaunchRowId::ChangeFolder,
+                LaunchRowId::Capabilities
+            ]
         );
     }
 
@@ -2837,6 +2934,9 @@ mod launch_card_tests {
             let fit = launch_fit(height, None, false, true, 2, 0, true, false, 3, false, true);
             assert_eq!(fit.examples > 0, height >= 7, "{height}: {fit:?}");
             assert_eq!(fit.new_session, fit.examples == 0, "{height}: {fit:?}");
+            if height == 7 {
+                assert!(fit.folder && !fit.brand, "{fit:?}");
+            }
             if fit.examples == 0 {
                 assert_eq!(
                     (fit.blanks, fit.notice, fit.whats_new),
@@ -2884,7 +2984,11 @@ mod launch_card_tests {
         app.launch.has_scoped_sessions = true;
         let mut expected = vec![LaunchRowId::ConnectModel];
         expected.extend(crate::tui::discovery::Example::LAUNCH.map(LaunchRowId::Example));
-        expected.extend([LaunchRowId::SeeAll, LaunchRowId::Capabilities]);
+        expected.extend([
+            LaunchRowId::SeeAll,
+            LaunchRowId::ChangeFolder,
+            LaunchRowId::Capabilities,
+        ]);
         refresh_launch_row_hitboxes(&mut app, Rect::new(0, 0, 100, 30));
         assert_eq!(row_ids(&app), expected);
         let rows = launch_rows_for_app(&app);

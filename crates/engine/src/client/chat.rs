@@ -58,6 +58,9 @@ use super::wire::{extract_sse_data_value, flush_sse_line, push_sse_event_data, t
 use codewhale_config::route::RouteLimits;
 use codewhale_models::{Role, turn_classify};
 mod cache_markers;
+mod inline_reasoning;
+use inline_reasoning::{InlineReasoningTagState, ReasoningSegment, inline_reasoning_segments};
+
 fn apply_provider_token_limit(
     body: &mut Value,
     provider: ProviderKind,
@@ -2057,11 +2060,16 @@ impl CodewhaleClient {
                                 &mut inline_reasoning_tags,
                                 reasoning_stream_style,
                             ) {
-                                SseDataFrame::Done => {
+                                Err(error) => {
+                                    release_stream_buffer(byte_buf);
+                                    yield Err(error);
+                                    return;
+                                }
+                                Ok(SseDataFrame::Done) => {
                                     saw_done = true;
                                     break 'stream;
                                 }
-                                SseDataFrame::Events(events) => {
+                                Ok(SseDataFrame::Events(events)) => {
                                     for mut event in events {
                                         saw_finish_reason |= matches!(
                                             &event,
@@ -2159,8 +2167,13 @@ impl CodewhaleClient {
                         &mut inline_reasoning_tags,
                         reasoning_stream_style,
                     ) {
-                        SseDataFrame::Done => saw_done = true,
-                        SseDataFrame::Events(events) => {
+                        Err(error) => {
+                            release_stream_buffer(byte_buf);
+                            yield Err(error);
+                            return;
+                        }
+                        Ok(SseDataFrame::Done) => saw_done = true,
+                        Ok(SseDataFrame::Events(events)) => {
                             for mut event in events {
                                 saw_finish_reason |= matches!(
                                     &event,
@@ -4677,105 +4690,6 @@ fn parse_chat_message_for_route(
     })
 }
 
-#[derive(Debug, Default)]
-struct InlineReasoningTagState {
-    inside_think: bool,
-    pending: String,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ReasoningSegment {
-    Text(String),
-    Thinking(String),
-}
-
-fn inline_reasoning_segments(
-    content: &str,
-    state: &mut InlineReasoningTagState,
-    flush: bool,
-) -> Vec<ReasoningSegment> {
-    state.pending.push_str(content);
-    let mut segments = Vec::new();
-
-    loop {
-        if state.pending.is_empty() {
-            break;
-        }
-
-        if state.inside_think {
-            if let Some(close_at) = state.pending.find("</think>") {
-                push_reasoning_segment(
-                    &mut segments,
-                    ReasoningSegment::Thinking(state.pending[..close_at].to_string()),
-                );
-                state.pending.drain(..close_at + "</think>".len());
-                state.inside_think = false;
-                continue;
-            }
-
-            let hold_len = if flush {
-                0
-            } else {
-                trailing_tag_prefix_len(&state.pending, "</think>")
-            };
-            let emit_len = state.pending.len().saturating_sub(hold_len);
-            if emit_len > 0 {
-                push_reasoning_segment(
-                    &mut segments,
-                    ReasoningSegment::Thinking(state.pending[..emit_len].to_string()),
-                );
-                state.pending.drain(..emit_len);
-            }
-            break;
-        }
-
-        if let Some(open_at) = state.pending.find("<think>") {
-            push_reasoning_segment(
-                &mut segments,
-                ReasoningSegment::Text(state.pending[..open_at].to_string()),
-            );
-            state.pending.drain(..open_at + "<think>".len());
-            state.inside_think = true;
-            continue;
-        }
-
-        let hold_len = if flush {
-            0
-        } else {
-            trailing_tag_prefix_len(&state.pending, "<think>")
-        };
-        let emit_len = state.pending.len().saturating_sub(hold_len);
-        if emit_len > 0 {
-            push_reasoning_segment(
-                &mut segments,
-                ReasoningSegment::Text(state.pending[..emit_len].to_string()),
-            );
-            state.pending.drain(..emit_len);
-        }
-        break;
-    }
-
-    segments
-}
-
-fn trailing_tag_prefix_len(content: &str, tag: &str) -> usize {
-    let max_len = tag.len().min(content.len());
-    for len in (1..=max_len).rev() {
-        let start = content.len() - len;
-        if content.is_char_boundary(start) && tag.starts_with(&content[start..]) {
-            return len;
-        }
-    }
-    0
-}
-
-fn push_reasoning_segment(segments: &mut Vec<ReasoningSegment>, segment: ReasoningSegment) {
-    match &segment {
-        ReasoningSegment::Text(text) | ReasoningSegment::Thinking(text) if text.is_empty() => {}
-        _ => segments.push(segment),
-    }
-}
-
 fn push_text_delta(
     events: &mut Vec<StreamEvent>,
     content_index: &mut u32,
@@ -4977,26 +4891,30 @@ fn parse_sse_data_frame(
     reasoning_detail_buffers: &mut std::collections::HashMap<u32, String>,
     inline_reasoning_tags: &mut InlineReasoningTagState,
     reasoning_stream_style: ReasoningStreamStyle,
-) -> SseDataFrame {
-    if data.trim() == "[DONE]" {
-        return SseDataFrame::Done;
+) -> Result<SseDataFrame> {
+    match data.trim() {
+        "[DONE]" => return Ok(SseDataFrame::Done),
+        "" => return Ok(SseDataFrame::Events(Vec::new())),
+        _ => {}
     }
-    let events = serde_json::from_str::<Value>(data).map_or_else(
-        |_| Vec::new(),
-        |chunk_json| {
-            parse_sse_chunk_with_reasoning_style(
-                &chunk_json,
-                content_index,
-                text_started,
-                thinking_started,
-                tool_indices,
-                reasoning_detail_buffers,
-                inline_reasoning_tags,
-                reasoning_stream_style,
-            )
-        },
+    // A corrupt frame can hide part of the answer or a tool call. It must
+    // terminate the stream before a later [DONE] can certify a partial reply.
+    let chunk = serde_json::from_str::<Value>(data).map_err(|_| {
+        crate::llm_client::LlmError::ParseError(
+            "Invalid JSON in a Chat Completions stream event".to_string(),
+        )
+    })?;
+    let events = parse_sse_chunk_with_reasoning_style(
+        &chunk,
+        content_index,
+        text_started,
+        thinking_started,
+        tool_indices,
+        reasoning_detail_buffers,
+        inline_reasoning_tags,
+        reasoning_stream_style,
     );
-    SseDataFrame::Events(events)
+    Ok(SseDataFrame::Events(events))
 }
 
 /// Parse a single SSE chunk from the Chat Completions streaming API into

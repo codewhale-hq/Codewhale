@@ -1028,6 +1028,15 @@ fn current_session_row(app: &App, session_id: &str, now_ts: i64) -> Conversation
     }
 }
 
+pub(crate) fn current_session_waits(app: &App) -> bool {
+    app.view_stack.contains_kind(ModalKind::UserInput)
+        || app
+            .view_stack
+            .pending_approval_requests()
+            .iter()
+            .any(|request| request.owner.is_none())
+}
+
 pub(crate) fn needs_you_count(app: &App) -> usize {
     let (parent, children) = decisions_from_app(app);
     let decisions = parent.len() + children.values().map(Vec::len).sum::<usize>();
@@ -1090,9 +1099,19 @@ pub(crate) fn shell_shortcut(app: &App, key: &KeyEvent) -> Option<fn(&mut App)> 
         })
     } else if key_shortcuts::is_agent_board_shortcut(key) && open != Some(ModalKind::AgentBoard) {
         Some(crate::tui::agent_board::open_from_app)
+    } else if key_shortcuts::is_session_switcher_shortcut(key)
+        && open != Some(ModalKind::SessionPicker)
+        && !app.view_stack.top_awaits_answer()
+    {
+        Some(open_session_switcher)
     } else {
         None
     }
+}
+
+fn open_session_switcher(app: &mut App) {
+    let switcher = crate::tui::session_picker::SessionPickerView::switcher_for_app(app);
+    app.view_stack.push(switcher);
 }
 
 pub(crate) fn sync_from_app(app: &mut App) {

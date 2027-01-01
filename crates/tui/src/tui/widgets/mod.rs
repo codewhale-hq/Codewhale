@@ -6,12 +6,16 @@ pub mod pending_input_preview;
 #[cfg(test)]
 mod perf_cache_tests;
 mod permission_changes;
+mod receipt;
 mod renderable;
 mod revisions;
 pub mod tool_card;
 pub(crate) mod workbar;
 pub mod workflow_panel;
 
+use receipt::apply_receipt_settle_cascade;
+#[cfg(test)]
+use receipt::receipt_is_settling;
 pub use renderable::Renderable;
 pub(crate) use revisions::active_entry_revision;
 #[cfg(test)]
@@ -109,7 +113,9 @@ fn resolve_transcript_viewport_after_layout(
     // choice to resume following a streaming tail (v0.8.11).
     let was_explicit_tail = viewport.transcript_scroll.is_at_tail();
     let (scroll_state, top) = viewport.transcript_scroll.resolve_top(line_meta, max_start);
-    viewport.transcript_scroll = scroll_state;
+    if !viewport.transcript_selection.dragging {
+        viewport.transcript_scroll = scroll_state;
+    }
     viewport.last_transcript_top = top;
     viewport.last_transcript_visible = visible_lines;
     viewport.last_transcript_total = total_lines;
@@ -609,6 +615,7 @@ impl ChatWidget {
             );
         }
 
+        crate::tui::transcript::position_expanded_thought(app, visible_lines);
         let (mut total_lines, mut top, mut was_explicit_tail) =
             resolve_transcript_viewport_after_layout(&mut app.viewport, visible_lines);
 
@@ -882,47 +889,6 @@ impl ChatWidget {
     pub(crate) fn ocean_column(&self) -> Option<crate::tui::ocean::OceanColumn> {
         self.ocean_column
     }
-}
-
-fn apply_receipt_settle_cascade(
-    lines: &mut [Line<'static>],
-    top: usize,
-    line_meta: &[TranscriptLineMeta],
-    filtered_to_original: &[usize],
-    history: &[HistoryCell],
-    start: usize,
-    elapsed_ms: u128,
-) {
-    for (visible_index, line) in lines.iter_mut().enumerate() {
-        let Some((filtered_cell, _)) = line_meta
-            .get(top + visible_index)
-            .and_then(TranscriptLineMeta::cell_line)
-        else {
-            continue;
-        };
-        let original_cell = filtered_to_original
-            .get(filtered_cell)
-            .copied()
-            .unwrap_or(filtered_cell);
-        if original_cell < start
-            || !matches!(
-                history.get(original_cell),
-                Some(HistoryCell::Tool(_) | HistoryCell::SubAgent(_))
-            )
-            || !receipt_is_settling(original_cell - start, elapsed_ms)
-        {
-            continue;
-        }
-        for span in &mut line.spans {
-            span.style = span.style.add_modifier(Modifier::DIM);
-        }
-    }
-}
-
-#[must_use]
-fn receipt_is_settling(receipt_order: usize, elapsed_ms: u128) -> bool {
-    let delay = u128::try_from(receipt_order.min(6)).unwrap_or(6) * 70;
-    elapsed_ms < delay + 140
 }
 
 fn tool_run_summary_cell(run: &ToolRun, locale: codewhale_localization::Locale) -> HistoryCell {
@@ -1298,8 +1264,8 @@ impl<'a> ComposerWidget<'a> {
         };
         let history = self.app.is_history_search_active();
         let input = self.app.composer_display_input();
-        let placeholder = if let Some(suggestion) = &self.app.prompt_suggestion
-            && !history
+        let placeholder = if let Some(suggestion) = self.app.ghost()
+            && input.is_empty()
         {
             Line::styled(
                 self.app.suggestion_line(suggestion),
@@ -10564,7 +10530,7 @@ diff --git a/src/b.rs b/src/b.rs\n\
     #[test]
     fn ghost_text_renders_when_suggestion_set_and_input_empty() {
         let mut app = create_test_app();
-        app.prompt_suggestion = Some("What about error handling?".to_string());
+        app.prediction.offer("What about error handling?");
         let slash_menu_entries = Vec::<SlashMenuEntry>::new();
         let mention_menu_entries = Vec::<String>::new();
         let widget = ComposerWidget::new(&app, 5, &slash_menu_entries, &mention_menu_entries);
@@ -10592,9 +10558,26 @@ diff --git a/src/b.rs b/src/b.rs\n\
     }
 
     #[test]
+    fn ghost_text_continues_a_matching_draft_at_the_caret() {
+        let mut app = create_test_app();
+        app.prediction.offer("Run the tests");
+        app.input = "Run the".to_string();
+        app.cursor_position = 7;
+        let area = Rect::new(0, 0, 80, 5);
+        let widget = ComposerWidget::new(&app, 5, &[], &[]);
+        let mut buf = Buffer::empty(area);
+        widget.render(area, &mut buf);
+        let (x, y) = widget.cursor_pos(area).expect("caret");
+        let after: String = (x..x + 6).map(|x| buf[(x, y)].symbol()).collect();
+        assert_eq!(after, " tests");
+        assert_eq!(buf[(x + 1, y)].fg, app.ui_theme.text_soft);
+        assert_eq!(buf[(x - 1, y)].fg, app.ui_theme.text_body);
+    }
+
+    #[test]
     fn ghost_text_hidden_when_input_not_empty() {
         let mut app = create_test_app();
-        app.prompt_suggestion = Some("A suggestion".to_string());
+        app.prediction.offer("A suggestion");
         app.input = "hello".to_string();
         app.cursor_position = 5;
         let slash_menu_entries = Vec::<SlashMenuEntry>::new();
@@ -10622,7 +10605,7 @@ diff --git a/src/b.rs b/src/b.rs\n\
     #[test]
     fn ghost_text_hidden_when_no_suggestion() {
         let mut app = create_test_app();
-        app.prompt_suggestion = None;
+        app.prediction.clear();
         let slash_menu_entries = Vec::<SlashMenuEntry>::new();
         let mention_menu_entries = Vec::<String>::new();
         let widget = ComposerWidget::new(&app, 5, &slash_menu_entries, &mention_menu_entries);

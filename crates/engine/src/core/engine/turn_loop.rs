@@ -39,6 +39,7 @@ const MAX_IMAGE_COUNT_RECOVERIES: u8 = 3;
 // Private bookkeeping for this one outer loop. The existing TurnContext,
 // Engine session, clocks, event queue, prompt and approval owners remain authoritative.
 struct TurnLoopProgress {
+    completed_actions: tool_replay::CompletedActions,
     prune_anchor: Option<UnansweredUserMessage>,
     turn_error: Option<String>,
     /// Set and cleared exactly where `turn_error` is, so the paired source
@@ -122,12 +123,14 @@ struct AcceptedModelStep {
 }
 
 mod continuation;
+mod continued_text;
 mod image_recovery;
 mod inline_repl;
 mod mcp_catalog;
 mod model_step;
 mod preparation;
 mod tool_batch;
+mod tool_replay;
 
 type ExecutionRecord = Option<Box<codewhale_protocol::ToolExecutionRecord>>;
 
@@ -205,6 +208,7 @@ struct StreamOutcome {
     first_visible_at: Option<Instant>,
     request_dispatched_at: Instant,
     stream_error: Option<String>,
+    stream_failure: Option<codewhale_telemetry::FailureClass>,
     deferred_partial_error: Option<ErrorEnvelope>,
     deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)>,
 }
@@ -742,7 +746,9 @@ pub fn usage_has_reported_data(usage: &Usage) -> bool {
         || usage.server_tool_use.is_some()
 }
 
+mod stream_content;
 mod stream_usage;
+use stream_content::{stream_event_content_bytes, stream_event_has_actionable_content};
 use stream_usage::merge_stream_usage;
 
 fn incomplete_tool_result(reason: &str) -> ToolResult {
@@ -1907,6 +1913,7 @@ impl Engine {
         let limits = &self.config.stream_retry_limits;
         let budget = StreamRetryBudget::with_limit;
         let mut progress = TurnLoopProgress {
+            completed_actions: Default::default(),
             prune_anchor: turn.unanswered_user_message.clone(),
             turn_error,
             turn_error_source: None,
@@ -1981,7 +1988,13 @@ impl Engine {
                 }
             };
             let response = match self
-                .run_model_step(turn, &mut progress, &client, prepared)
+                .run_model_step(
+                    turn,
+                    &mut progress,
+                    &client,
+                    prepared,
+                    &tool_policy.registry,
+                )
                 .await
             {
                 PhaseResult::Ready(value) => value,
@@ -6627,8 +6640,27 @@ impl Engine {
         }
         Ok(accounting_record)
     }
+    #[cfg(test)]
     async fn process_stream(
         &mut self,
+        stream: crate::llm_client::StreamEventBox,
+        stream_request: &codewhale_models::MessageRequest,
+        request_dispatched_at: Instant,
+        request_receipt: Option<PendingProviderRequestReceipt>,
+    ) -> StreamOutcome {
+        self.process_continued_stream(
+            &mut continued_text::ContinuedText::default(),
+            stream,
+            stream_request,
+            request_dispatched_at,
+            request_receipt,
+        )
+        .await
+    }
+
+    async fn process_continued_stream(
+        &mut self,
+        continuation: &mut continued_text::ContinuedText,
         stream: crate::llm_client::StreamEventBox,
         stream_request: &codewhale_models::MessageRequest,
         request_dispatched_at: Instant,
@@ -6638,6 +6670,7 @@ impl Engine {
         let mut stream_error: Option<String> = None;
         let mut deferred_partial_error = None;
         let mut deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)> = None;
+        let mut transport_failed = false;
         let mut stream_cause: Option<crate::llm_error_envelope::ProviderFailureCause> = None;
         let mut steer_preempted = false;
         let stream_cancel = self.cancel_token.clone();
@@ -6835,6 +6868,7 @@ impl Engine {
                             super::streaming::unknown_outcome_stream_retry_reason(&e, &message)
                         })
                         .flatten();
+                    transport_failed = transport_drop.is_some();
                     let user_message =
                         stream_read_error_user_message(&message, any_content_received);
                     stream_cause.get_or_insert_with(|| {
@@ -6955,6 +6989,11 @@ impl Engine {
                     content_block,
                 } => match content_block {
                     ContentBlockStart::Text { text } => {
+                        if let Some((prior_index, pending)) = continuation.finish_block() {
+                            let _ = self
+                                .send_stream_event(visible_delta(prior_index, pending))
+                                .await;
+                        }
                         if last_text_index.is_some_and(|last| last != index as usize) {
                             if !current_text_raw.is_empty() {
                                 current_text_raw.push_str("\n\n");
@@ -6987,9 +7026,11 @@ impl Engine {
                                 index: index as usize,
                             })
                             .await;
-                        if !filtered.is_empty() {
+                        if !filtered.is_empty()
+                            && let Some(content) = continuation.visible(index as usize, filtered)
+                        {
                             let _ = self
-                                .send_stream_event(visible_delta(index as usize, filtered))
+                                .send_stream_event(visible_delta(index as usize, content))
                                 .await;
                         }
                     }
@@ -7200,9 +7241,11 @@ impl Engine {
                         }
                         if !filtered.is_empty() {
                             current_text_visible.push_str(&filtered);
-                            let _ = self
-                                .send_stream_event(visible_delta(index as usize, filtered))
-                                .await;
+                            if let Some(content) = continuation.visible(index as usize, filtered) {
+                                let _ = self
+                                    .send_stream_event(visible_delta(index as usize, content))
+                                    .await;
+                            }
                         }
                     }
                     Delta::ThinkingDelta { thinking } => {
@@ -7337,8 +7380,16 @@ impl Engine {
                             let flushed = flush_tool_call_delta_state(&mut tool_call_filter);
                             if !flushed.is_empty() {
                                 current_text_visible.push_str(&flushed);
+                                if let Some(content) = continuation.visible(index as usize, flushed)
+                                {
+                                    let _ = self
+                                        .send_stream_event(visible_delta(index as usize, content))
+                                        .await;
+                                }
+                            }
+                            if let Some((prior_index, pending)) = continuation.finish_block() {
                                 let _ = self
-                                    .send_stream_event(visible_delta(index as usize, flushed))
+                                    .send_stream_event(visible_delta(prior_index, pending))
                                     .await;
                             }
                             pending_message_complete = true;
@@ -7439,9 +7490,8 @@ impl Engine {
                     stream_errors = stream_errors.saturating_add(1);
                     let envelope = ErrorEnvelope::classify(message.to_string(), false);
                     stream_cause.get_or_insert_with(|| {
-                        crate::llm_error_envelope::ProviderFailureCause::from_envelope(
-                            &envelope,
-                            Some("stream"),
+                        crate::llm_error_envelope::ProviderFailureCause::from_stream_error(
+                            &error, &envelope,
                         )
                     });
                     let _ = self.send_stream_event(Event::error(envelope)).await;
@@ -7464,6 +7514,11 @@ impl Engine {
                 };
                 self.finalize_streamed_tool_input(tool_state).await;
             }
+        }
+        if !self.cancel_token.is_cancelled()
+            && let Some((index, text)) = continuation.finish_block()
+        {
+            let _ = self.send_stream_event(visible_delta(index, text)).await;
         }
         let receipt_outcome = if self.cancel_token.is_cancelled() {
             "cancelled"
@@ -7515,6 +7570,10 @@ impl Engine {
             first_visible_at,
             request_dispatched_at,
             stream_error,
+            stream_failure: stream_cause
+                .as_ref()
+                .and_then(turn_telemetry::stream_failure_class)
+                .or(transport_failed.then_some(codewhale_telemetry::FailureClass::Network)),
             deferred_partial_error,
             deferred_unknown_outcome_error,
         }
@@ -8753,127 +8812,6 @@ fn should_fail_no_sendable_content(
     tool_uses_empty && turn_error_is_none && !cancelled && !steers_pending && !holding_for_subagents
 }
 
-/// Whether a provider stream event carries answer/tool/reasoning content.
-/// Protocol-only frames must not suppress empty-stream recovery or mint TTFT.
-fn stream_event_has_actionable_content(event: &StreamEvent) -> bool {
-    match event {
-        StreamEvent::ContentBlockStart { content_block, .. } => match content_block {
-            ContentBlockStart::Text { text } => !text.is_empty(),
-            ContentBlockStart::Thinking { thinking } => !thinking.is_empty(),
-            // A redacted thinking block is provider-owned encrypted content —
-            // its arrival is actionable reasoning output even without text.
-            ContentBlockStart::RedactedThinking { .. } => true,
-            ContentBlockStart::ToolUse { .. }
-            | ContentBlockStart::ServerToolUse { .. }
-            | ContentBlockStart::WebSearchToolResult { .. }
-            | ContentBlockStart::WebFetchToolResult { .. }
-            | ContentBlockStart::WebSearchCall { .. }
-            | ContentBlockStart::ServerToolCalls { .. } => true,
-        },
-        StreamEvent::ContentBlockDelta { delta, .. } => match delta {
-            Delta::TextDelta { text } => !text.is_empty(),
-            Delta::ThinkingDelta { thinking } => !thinking.is_empty(),
-            Delta::InputJsonDelta { partial_json } => !partial_json.is_empty(),
-            Delta::ToolCallIdDelta { .. } => false,
-            Delta::SignatureDelta { signature } => !signature.is_empty(),
-            Delta::ThoughtSignatureDelta { thought_signature } => !thought_signature.is_empty(),
-            Delta::ReasoningStateDelta { .. }
-            | Delta::CitationsDelta { .. }
-            | Delta::WebSearchCallDelta { .. }
-            | Delta::ServerToolCallsDelta { .. } => true,
-            Delta::RefusalDelta { refusal } => !refusal.is_empty(),
-        },
-        StreamEvent::ToolProjectionWarning { .. }
-        | StreamEvent::MessageStart { .. }
-        | StreamEvent::ContentBlockStop { .. }
-        | StreamEvent::MessageDelta { .. }
-        | StreamEvent::MessageStop
-        | StreamEvent::Ping
-        | StreamEvent::Error { .. } => false,
-    }
-}
-
-/// Bytes an event adds to the response the engine accumulates: text,
-/// reasoning, tool calls (id, name and argument JSON, whether the arguments
-/// arrive whole in the block start or as `InputJsonDelta`s) and replay
-/// signatures. Opaque reasoning state is provider-owned and not counted.
-fn stream_event_content_bytes(event: &StreamEvent) -> usize {
-    fn initial_input_bytes(input: &Value) -> usize {
-        let empty = input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty);
-        if empty { 0 } else { input.to_string().len() }
-    }
-    match event {
-        StreamEvent::ContentBlockStart { content_block, .. } => match content_block {
-            ContentBlockStart::Text { text } => text.len(),
-            ContentBlockStart::Thinking { thinking } => thinking.len(),
-            // The redacted payload is the block's whole captured body; it
-            // counts like the reasoning bytes it stands in for.
-            ContentBlockStart::RedactedThinking { data } => data.len(),
-            ContentBlockStart::ToolUse {
-                id, name, input, ..
-            }
-            | ContentBlockStart::ServerToolUse {
-                id, name, input, ..
-            } => id.len() + name.len() + initial_input_bytes(input),
-            ContentBlockStart::WebSearchToolResult {
-                tool_use_id,
-                content,
-                ..
-            }
-            | ContentBlockStart::WebFetchToolResult {
-                tool_use_id,
-                content,
-                ..
-            } => tool_use_id.len() + content.to_string().len(),
-            ContentBlockStart::WebSearchCall {
-                id,
-                status,
-                kind,
-                action,
-            } => {
-                id.len()
-                    + status.len()
-                    + kind.as_ref().map_or(0, String::len)
-                    + action.as_ref().map_or(0, |v| v.to_string().len())
-            }
-            ContentBlockStart::ServerToolCalls { steps } => {
-                steps.iter().map(|s| s.to_string().len()).sum()
-            }
-        },
-        StreamEvent::ContentBlockDelta { delta, .. } => match delta {
-            Delta::TextDelta { text } => text.len(),
-            Delta::ThinkingDelta { thinking } => thinking.len(),
-            Delta::InputJsonDelta { partial_json } => partial_json.len(),
-            Delta::ToolCallIdDelta { id } => id.len(),
-            Delta::SignatureDelta { signature } => signature.len(),
-            Delta::ThoughtSignatureDelta { thought_signature } => thought_signature.len(),
-            Delta::RefusalDelta { refusal } => refusal.len(),
-            Delta::WebSearchCallDelta {
-                status,
-                kind,
-                action,
-                sources,
-                page,
-                signature,
-                error,
-            } => {
-                status.as_ref().map_or(0, String::len)
-                    + kind.as_ref().map_or(0, String::len)
-                    + action.as_ref().map_or(0, |v| v.to_string().len())
-                    + sources.as_ref().map_or(0, |v| v.to_string().len())
-                    + page.as_ref().map_or(0, |v| v.to_string().len())
-                    + signature.as_ref().map_or(0, String::len)
-                    + error.as_ref().map_or(0, |v| v.to_string().len())
-            }
-            Delta::ServerToolCallsDelta { steps } => {
-                steps.iter().map(|s| s.to_string().len()).sum()
-            }
-            Delta::ReasoningStateDelta { .. } | Delta::CitationsDelta { .. } => 0,
-        },
-        _ => 0,
-    }
-}
-
 /// Sentinel reasoning-effort value meaning "let the auto-reasoning system
 /// decide" (#4158).
 pub(super) const REASONING_EFFORT_AUTO: &str = "auto";
@@ -9289,6 +9227,44 @@ mod tests {
         );
         assert!(dropped.load(Ordering::SeqCst), "stalled stream was dropped");
         assert_eq!(outcome.current_text_visible, "partial before stall");
+    }
+
+    #[tokio::test]
+    async fn stream_failure_class_tracks_the_body_after_headers() {
+        use crate::llm_client::{LlmError, mock::canned};
+        use codewhale_telemetry::FailureClass;
+        for (error, class) in [
+            (
+                anyhow::anyhow!("Chat Completions stream closed before [DONE] or finish_reason"),
+                Some(FailureClass::Network),
+            ),
+            (
+                LlmError::authentication_error("fixture refusal").into(),
+                Some(FailureClass::Auth),
+            ),
+            (
+                LlmError::RateLimited {
+                    retry_after: None,
+                    message: "fixture throttle".into(),
+                }
+                .into(),
+                Some(FailureClass::Provider),
+            ),
+            (anyhow::anyhow!("fixture internal error"), None),
+        ] {
+            let tmp = tempdir().unwrap();
+            let (mut engine, model, _rx) = stream_backpressure_fixture(tmp.path(), 16);
+            let stream =
+                futures_util::stream::iter(vec![Ok(canned::message_start("fixture")), Err(error)]);
+            let request = stream_backpressure_request();
+            let outcome = engine
+                .process_stream(Box::pin(stream), &request, Instant::now(), None)
+                .await;
+            assert_eq!(outcome.stream_failure, class);
+            assert_eq!(outcome.stream_errors, 1);
+            assert!(!outcome.pending_message_complete);
+            assert_eq!(model.call_count(), 0);
+        }
     }
 
     #[tokio::test]

@@ -454,7 +454,7 @@ fn open_private_subagent_transcript(path: &Path, append: bool) -> Result<fs::Fil
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct DurableSubAgentStore {
     store_schema: u32,
-    revision: u64,
+    pub(super) revision: u64,
     pub(super) state: PersistedSubAgentState,
     #[serde(default)]
     pub(super) record_writers: HashMap<String, String>,
@@ -993,6 +993,7 @@ impl SubAgentStoreAuthority {
                         if let Some(value) = value.as_object_mut() {
                             value.remove("updated_at_ms");
                             value.remove("duration_ms");
+                            value.remove("queued_mail");
                             value.remove("usage");
                         }
                         Ok(value)
@@ -1267,15 +1268,25 @@ impl SubAgentStoreAuthority {
             } else {
                 origins.remove(&id);
             }
-            next.state
-                .resume_targets
-                .retain(|source, target| source != &id && target != &id);
+            let writers = &next.record_writers;
+            next.state.resume_targets.retain(|source, target| {
+                (source != &id && target != &id)
+                    || (source == &id
+                        && writers
+                            .get(target)
+                            .is_some_and(|writer| writer != &self.writer))
+            });
             for (source, target) in &value.resume_targets {
                 if source == &id || target == &id {
                     next.state
                         .resume_targets
                         .insert(source.clone(), target.clone());
                 }
+            }
+        }
+        for agent in &mut next.state.agents {
+            if next.state.resume_targets.contains_key(&agent.id) {
+                agent.queued_mail.clear();
             }
         }
         if coordination {

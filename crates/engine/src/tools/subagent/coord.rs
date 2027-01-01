@@ -229,24 +229,21 @@ impl ToolSpec for AgentsMessageTool {
             )));
         }
 
-        let receipt = {
-            let mut manager = self.manager.write().await;
-            manager
-                .ensure_caller_controls_descendant_for_session(
-                    &context.state_namespace,
-                    &agent_ref,
-                    self.caller_agent_id.as_deref(),
-                    "agent action=message",
-                )
-                .map_err(|err| ToolError::invalid_input(err.to_string()))?;
-            manager
-                .queue_running_parent_message_for_session(
-                    &context.state_namespace,
-                    &agent_ref,
-                    message,
-                )
-                .map_err(|err| ToolError::invalid_input(err.to_string()))?
-        };
+        let manager = Arc::clone(&self.manager);
+        let caller = self.caller_agent_id.clone();
+        let session = context.state_namespace.clone();
+        let receipt = codewhale_runtime::runtime_control::owner_work(move || {
+            let mut manager = manager.blocking_write();
+            manager.ensure_caller_controls_descendant_for_session(
+                &session,
+                &agent_ref,
+                caller.as_deref(),
+                "agent action=message",
+            )?;
+            manager.queue_running_parent_message_for_session(&session, &agent_ref, message)
+        })
+        .await
+        .map_err(|err| ToolError::invalid_input(err.to_string()))?;
 
         let mut payload = json!({
             "action": "message",
@@ -256,7 +253,7 @@ impl ToolSpec for AgentsMessageTool {
             "queue_depth": receipt.queue_depth,
             "status": receipt.status,
             "note": if receipt.woke {
-                "Delivered to the running child at its next step boundary without interrupting it."
+                "Queued for the running child at its next step boundary without interrupting it."
             } else {
                 "Message queued; the child's live input channel is closed. A later agents/followup delivers it."
             },
@@ -327,6 +324,9 @@ impl AgentsFollowupTool {
         codewhale_runtime::runtime_control::owner_work(move || {
             let mut manager = manager.blocking_write();
             let result = (|| {
+                manager
+                    .refresh_foreign_live_workers()
+                    .map_err(|error| ToolError::execution_failed(error.to_string()))?;
                 let (source, target) = manager
                     .continuation_target_for_caller(
                         &session,

@@ -5,6 +5,7 @@
 //! a second widget system.
 
 use crate::tui::app::{App, SidebarRowAction};
+use crate::tui::context_meter::ContextReading;
 use codewhale_engine::agent_roster::format_tokens;
 use codewhale_localization::{Locale, MessageId, tr};
 
@@ -194,11 +195,11 @@ fn heading(id: &str, label: String) -> WorkRow {
 /// system prompt, tool schemas, conversation, tool output, files read — and
 /// the one action that exists as a command, `/compact`.
 pub(super) fn context_rows(app: &mut App) -> Vec<WorkRow> {
-    let Some((used, max, _)) = crate::tui::ui::context_usage_snapshot(app) else {
+    let Some(reading) = ContextReading::from_app(app) else {
         app.work_surface.latest_rows.clear();
         return Vec::new();
     };
-    let used = u64::try_from(used).unwrap_or(0);
+    let (used, max) = (reading.used, reading.window);
     let threshold = app.auto_compact_threshold_percent.round().clamp(0.0, 100.0) as u8;
     let fact = |id: &str, label: String, detail: &str| WorkRow {
         id: WorkRowId(format!("context:{id}")),
@@ -215,8 +216,16 @@ pub(super) fn context_rows(app: &mut App) -> Vec<WorkRow> {
         mark: "◔",
         label: app
             .tr(MessageId::CtxInspUsedTokens)
+            .replace(
+                "~{used}",
+                if reading.reported {
+                    "{used}"
+                } else {
+                    "~{used}"
+                },
+            )
             .replace("{used}", &format_tokens(used))
-            .replace("{max}", &format_tokens(u64::from(max))),
+            .replace("{max}", &format_tokens(max)),
         detail: "/context".to_string(),
         tone: if app.auto_compact && used >= app.compact_threshold as u64 {
             WorkTone::Attention
@@ -227,8 +236,11 @@ pub(super) fn context_rows(app: &mut App) -> Vec<WorkRow> {
         primary_action: Some(SidebarRowAction::Command("/context".to_string())),
         agent: None,
     }];
+    if used > 0 {
+        out.push(fact("source", reading.source(app).into_owned(), ""));
+    }
     let mut automatic = if app.auto_compact && max > 0 {
-        let effective = (app.compact_threshold as f64 * 100.0 / f64::from(max))
+        let effective = (app.compact_threshold as f64 * 100.0 / max as f64)
             .clamp(0.0, 100.0)
             .round() as u8;
         fact(

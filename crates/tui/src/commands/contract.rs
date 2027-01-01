@@ -136,6 +136,29 @@ pub(crate) const PENDING_GROUPS: &[&str] = &[];
 // Boundary-value mappings (D8)
 // ---------------------------------------------------------------------------
 
+pub(crate) fn prepare_fresh_session(
+    app: &App,
+    agent_preset: Option<String>,
+) -> Result<SessionNewReceipt, String> {
+    app.work_state_snapshot().map_err(|_| {
+        "Could not start a new session because Work state is busy; retry in a moment.".to_string()
+    })?;
+    let new_id = uuid::Uuid::new_v4().to_string();
+    let mode = to_command_mode(app.mode);
+    Ok(SessionNewReceipt {
+        truncated_id: codewhale_engine::session_manager::truncate_id(&new_id).to_string(),
+        sync: SessionSyncPayload {
+            session_id: Some(new_id),
+            messages: Vec::new(),
+            system_prompt: None,
+            model: app.model.clone(),
+            workspace: app.workspace.clone(),
+            mode,
+            agent_preset,
+        },
+    })
+}
+
 /// Map the TUI operating mode onto the portable command boundary value.
 pub(crate) fn to_command_mode(mode: AppMode) -> CommandMode {
     match mode {
@@ -929,24 +952,7 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
             }
         }
 
-        app.work_state_snapshot().map_err(|_| {
-            "Could not start a new session because Work state is busy; retry in a moment."
-                .to_string()
-        })?;
-        let new_id = uuid::Uuid::new_v4().to_string();
-        let mode = to_command_mode(app.mode);
-        Ok(SessionNewReceipt {
-            truncated_id: codewhale_engine::session_manager::truncate_id(&new_id).to_string(),
-            sync: SessionSyncPayload {
-                session_id: Some(new_id),
-                messages: Vec::new(),
-                system_prompt: None,
-                model: app.model.clone(),
-                workspace: app.workspace.clone(),
-                mode,
-                agent_preset,
-            },
-        })
+        prepare_fresh_session(&app, agent_preset)
     }
 
     fn load_session(&mut self, path: &str) -> Result<PathBuf, String> {
@@ -972,27 +978,16 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         let mut app = self.host.app.borrow_mut();
         // Materialize the picker inputs before mutating the view stack so the
         // `RefCell` borrow of `App` is not simultaneously mutable and shared.
-        let workspace = app.workspace.clone();
-        let ui_locale = app.ui_locale;
-        let current_id = app.current_session_id.clone();
-        match preselected {
-            Some(session_id) => {
-                app.view_stack.push(
-                    crate::tui::session_picker::SessionPickerView::new_selecting(
-                        &workspace,
-                        ui_locale,
-                        &session_id,
-                    )
-                    .with_current_session(current_id.as_deref()),
-                );
-            }
-            None => {
-                app.view_stack.push(
-                    crate::tui::session_picker::SessionPickerView::new(&workspace, ui_locale)
-                        .with_current_session(current_id.as_deref()),
-                );
-            }
-        }
+        let picker = match preselected {
+            Some(session_id) => crate::tui::session_picker::SessionPickerView::new_selecting(
+                &app.workspace,
+                app.ui_locale,
+                &session_id,
+            )
+            .with_live_session(&app),
+            None => crate::tui::session_picker::SessionPickerView::for_app(&app),
+        };
+        app.view_stack.push(picker);
     }
 
     fn set_archived(
@@ -1195,9 +1190,7 @@ impl CommandSessionControlContext for SessionControlAdapter<'_> {
 
     fn open_resume_picker(&mut self) {
         let mut app = self.host.app.borrow_mut();
-        let picker =
-            crate::tui::session_picker::SessionPickerView::new(&app.workspace, app.ui_locale)
-                .with_current_session(app.current_session_id.as_deref());
+        let picker = crate::tui::session_picker::SessionPickerView::for_app(&app);
         app.view_stack.push(picker);
     }
 
@@ -1719,7 +1712,7 @@ pub(crate) fn import_session_container(
         app.ui_locale,
         &new_id,
     )
-    .with_current_session(app.current_session_id.as_deref());
+    .with_live_session(app);
     app.view_stack.push(picker);
     Ok(ResumeImportReceipt {
         truncated_id: codewhale_engine::session_manager::truncate_id(&new_id).to_string(),

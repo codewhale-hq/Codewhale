@@ -7,9 +7,6 @@ use codewhale_command_contract::config::{CommandWorkflowSummary, ConfigMessage, 
 use codewhale_config::AppMode;
 use codewhale_config::ProviderKind;
 use codewhale_config::descriptors::defaults::DEFAULT_XIAOMI_MIMO_BASE_URL;
-use codewhale_config::notifications::{
-    NotificationConfigUpdate, NotificationSetting, NotificationsConfig,
-};
 use codewhale_engine::reasoning_preference::ReasoningEffort;
 use codewhale_execpolicy::ApprovalMode;
 use codewhale_localization::{MessageId, resolve_locale, tr};
@@ -266,6 +263,7 @@ pub(crate) fn observed_preference(app: &App, key: &str) -> Option<String> {
         "work_surface_placement" | "work_surface" | "work_rail" => {
             Some(app.work_surface.placement.as_setting().to_string())
         }
+        "work_surface_compact" => Some(app.work_surface.compact.to_string()),
         "rail_panel" | "rail" => Some(app.work_surface.panel.as_setting().to_string()),
         "work_surface_top_height" | "work_top_height" => {
             Some(app.work_surface.top_height.to_string())
@@ -287,6 +285,7 @@ pub(crate) fn observed_preference(app: &App, key: &str) -> Option<String> {
         "composer_border" | "border" => {
             Some(if app.composer_border { "true" } else { "false" }.to_string())
         }
+        "history_suggestions" => Some(app.prediction.history_enabled().to_string()),
         "composer_multiline_mode" | "multiline_mode" | "multiline" => Some(
             if app.composer_multiline_mode {
                 "true"
@@ -451,6 +450,10 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
                 .and_then(|settings| settings.value(&key))
                 .unwrap_or_else(|| "false".to_string()),
         ),
+        "archive_idle" => match Settings::load_persisted_read_only() {
+            Ok(settings) => Some(settings.archive_idle),
+            Err(error) => return config_lookup_failed(app.ui_locale, &key, error),
+        },
         "default_model" => match saved_deepseek_default_model(app) {
             Ok(model) => Some(model),
             Err(error) => return ConfigReply::error(error),
@@ -983,26 +986,17 @@ fn file_only_status(configured: Option<bool>) -> String {
     }
 }
 
+mod notifications;
 mod search;
+use notifications::{notifications_summary, notifications_summary_value};
+pub(crate) use notifications::{
+    set_notifications_value, show_notifications_setting, show_notifications_status,
+};
 pub(crate) use search::set_search_provider;
 use search::{search_provider_display, search_third_party_display, set_search_third_party};
 
 fn prompt_suggestion_display(config: &Config) -> String {
     config.prompt_suggestion_enabled().to_string()
-}
-
-fn notifications_summary(config: &Config) -> String {
-    notifications_summary_value(&config.notifications_config())
-}
-
-fn notifications_summary_value(notifications: &NotificationsConfig) -> String {
-    format!(
-        "method={} threshold={}s sound={} quiet={}",
-        notifications.method.as_str(),
-        notifications.threshold_secs,
-        notifications.display(NotificationSetting::Sound),
-        notifications.quiet
-    )
 }
 
 fn set_prompt_suggestion(app: &mut App, value: &str, persist: bool) -> ConfigReply {
@@ -1109,46 +1103,6 @@ fn set_auto_review_reviewer_model(app: &mut App, value: &str, persist: bool) -> 
     )
 }
 
-pub(crate) fn show_notifications_status(app: &App) -> ConfigReply {
-    let mut lines = vec!["[notifications]".to_string()];
-    lines.extend(NotificationSetting::ALL.into_iter().map(|setting| {
-        format!(
-            "{} = {}",
-            setting.key(),
-            app.notification_settings.display(setting)
-        )
-    }));
-    ConfigReply::message(ConfigMessage::concat(vec![
-        ConfigMessage::literal(format!("{}\n", lines.join("\n"))),
-        ConfigMessage::keyed("config_notifications_set_hint"),
-    ]))
-}
-
-pub(crate) fn show_notifications_setting(app: &App, key: &str) -> ConfigReply {
-    let Some(setting) = NotificationSetting::parse(key) else {
-        return invalid_notification_value(app, key, key, "/config notifications status");
-    };
-    ConfigReply::message(format!(
-        "notifications.{} = {}",
-        setting.key(),
-        app.notification_settings.display(setting)
-    ))
-}
-
-fn invalid_notification_value(_app: &App, key: &str, value: &str, choices: &str) -> ConfigReply {
-    ConfigReply::error(ConfigMessage::keyed_with(
-        "config_command_invalid_value",
-        vec![
-            (
-                "key".to_string(),
-                ConfigMessage::literal(format!("notifications.{key}")),
-            ),
-            ("value".to_string(), ConfigMessage::literal(value)),
-            ("choices".to_string(), ConfigMessage::literal(choices)),
-        ],
-    ))
-}
-
 fn check_config_preference_owner(app: &App, key: &str) -> Result<(), String> {
     use codewhale_runtime::config::PreferenceConfigSource;
     let config = load_command_config(app)?;
@@ -1164,76 +1118,6 @@ fn check_config_preference_owner(app: &App, key: &str) -> Result<(), String> {
         "{} · {origin}",
         tr(app.ui_locale, MessageId::ConfigActionReadOnly)
     ))
-}
-
-pub(crate) fn set_notifications_value(
-    app: &mut App,
-    key: &str,
-    value: &str,
-    persist: bool,
-) -> ConfigReply {
-    let Some(setting) = NotificationSetting::parse(key) else {
-        return invalid_notification_value(app, key, value, "/config notifications status");
-    };
-    if let Err(reason) = check_config_preference_owner(app, "notifications") {
-        return ConfigReply::error(reason);
-    }
-    let update = match NotificationConfigUpdate::parse(setting, value) {
-        Ok(update) => update,
-        Err(_) => return invalid_notification_value(app, setting.key(), value, setting.choices()),
-    };
-    let scope = if persist {
-        let result =
-            codewhale_runtime::config_persistence::config_toml_path(app.config_path.as_deref())
-                .and_then(|path| {
-                    update.persist_for_profile(&path, app.config_profile.as_deref())?;
-                    Ok(path)
-                });
-        match result {
-            Ok(path) => ConfigMessage::concat(vec![
-                ConfigMessage::keyed("config_scope_saved"),
-                ConfigMessage::literal(format!(" {}", path.display())),
-            ]),
-            Err(error) => {
-                return ConfigReply::error(ConfigMessage::keyed_with(
-                    "startup_default_not_saved",
-                    vec![
-                        (
-                            "setting".to_string(),
-                            ConfigMessage::literal(format!("notifications.{}", setting.key())),
-                        ),
-                        (
-                            "error".to_string(),
-                            ConfigMessage::literal(error.to_string()),
-                        ),
-                    ],
-                ));
-            }
-        }
-    } else {
-        ConfigMessage::keyed("config_scope_session")
-    };
-    let full_key = format!("notifications.{}", setting.key());
-    if persist {
-        app.session_setting_overrides.remove(&full_key);
-    } else {
-        app.session_setting_overrides
-            .insert(full_key, update.display());
-    }
-    config_action_reply(
-        ConfigMessage::keyed_with(
-            "config_notification_updated",
-            vec![
-                ("key".to_string(), ConfigMessage::literal(setting.key())),
-                (
-                    "value".to_string(),
-                    ConfigMessage::literal(update.display()),
-                ),
-                ("scope".to_string(), scope),
-            ],
-        ),
-        AppAction::UpdateNotification { update },
-    )
 }
 
 fn stream_chunk_timeout_value_label(raw: u64, resolved: u64) -> String {
@@ -1746,6 +1630,9 @@ pub(crate) fn set_explicit_setting(
     value: &str,
     persist: bool,
 ) -> ConfigReply {
+    if !persist && key.eq_ignore_ascii_case("archive_idle") {
+        return ConfigReply::error(tr(app.ui_locale, MessageId::ConfigArchiveIdleSave));
+    }
     let result = set_config_value(app, key, value, persist);
     if !result.is_error
         && let Some(canonical) = Settings::canonical_key(&key.to_ascii_lowercase())
@@ -2584,6 +2471,10 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             app.work_surface.last_area = None;
             app.needs_redraw = true;
         }
+        "work_surface_compact" => {
+            app.work_surface.compact = settings.work_surface_compact;
+            app.needs_redraw = true;
+        }
         "rail_panel" | "rail" => {
             app.work_surface.panel =
                 crate::tui::work_surface::RailPanel::parse(&settings.rail_panel);
@@ -2734,6 +2625,11 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             app.composer_border = settings.composer_border;
             app.needs_redraw = true;
         }
+        "history_suggestions" => {
+            app.prediction
+                .set_history_enabled(settings.history_suggestions);
+            app.needs_redraw = true;
+        }
         "composer_multiline_mode" | "multiline_mode" | "multiline" => {
             app.composer_multiline_mode = settings.composer_multiline_mode;
             app.needs_redraw = true;
@@ -2871,6 +2767,7 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             },
         ),
         "composer_vim_mode" | "vim_mode" | "vim" => settings.composer_vim_mode.clone(),
+        "history_suggestions" => settings.history_suggestions.to_string(),
         "composer_multiline_mode" | "multiline_mode" | "multiline" => {
             settings.composer_multiline_mode.to_string()
         }
@@ -2978,12 +2875,16 @@ pub(crate) fn expand_tilde(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::notifications::quiet_hours_state;
     use super::*;
     use crate::commands::CommandResult;
     use crate::test_support::{EnvVarGuard, TestEnvLock, lock_test_env};
     use crate::tui::app::OnboardingState;
     use crate::tui::app::{App, TuiOptions};
     use codewhale_config::notifications::NotificationMethod;
+    use codewhale_config::notifications::{
+        NotificationConfigUpdate, NotificationsConfig, QuietHours,
+    };
     use codewhale_runtime::config::Config;
     use std::env;
 
@@ -4365,6 +4266,7 @@ mod tests {
                     app.pending_route_save = Some(PendingRouteSave {
                         provider_identity: "ollama-cloud".to_string(),
                         model: model.to_string(),
+                        automatic: false,
                         fleet: None,
                     });
                     let receipt = app.apply_route_save_choice(RouteSaveChoice::SaveAsDefault);
@@ -4875,7 +4777,7 @@ completion_sound = "off"
         );
         assert!(
             msg.contains(
-                "notifications | method=osc9 threshold=45s sound=legacy quiet=true | runtime+persisted"
+                "notifications | method=osc9 threshold=45s sound=legacy quiet=true quiet_hours=off | runtime+persisted"
             ),
             "{msg}"
         );
@@ -5185,6 +5087,45 @@ api_key = "tvly-autodetected"
     }
 
     #[test]
+    fn quiet_hours_status_names_the_window_and_whether_it_is_active() {
+        let hours = QuietHours::parse("22:00-07:00").unwrap().unwrap();
+        let params = || {
+            vec![
+                ("start".to_string(), ConfigMessage::literal("22:00")),
+                ("end".to_string(), ConfigMessage::literal("07:00")),
+            ]
+        };
+        for (hour, key) in [
+            (23, "config_notification_quiet_hours_active"),
+            (6, "config_notification_quiet_hours_active"),
+            (7, "config_notification_quiet_hours_scheduled"),
+        ] {
+            assert_eq!(
+                quiet_hours_state(hours, chrono::NaiveTime::from_hms_opt(hour, 0, 0).unwrap()),
+                ConfigMessage::keyed_with(key, params())
+            );
+        }
+
+        let mut app = create_test_app();
+        app.ui_locale = codewhale_localization::Locale::En;
+        app.notification_settings.quiet_hours = Some(hours);
+        let status = config_command(&mut app, Some("notifications status"))
+            .message
+            .unwrap();
+        assert!(status.contains("quiet_hours = 22:00-07:00"), "{status}");
+        assert!(
+            status.contains("Quiet hours (22:00-07:00, local time)"),
+            "{status}"
+        );
+        app.notification_settings.quiet_hours = None;
+        let status = config_command(&mut app, Some("notifications status"))
+            .message
+            .unwrap();
+        assert!(status.contains("quiet_hours = off"), "{status}");
+        assert!(!status.contains("Quiet hours ("), "{status}");
+    }
+
+    #[test]
     fn session_only_notification_commands_emit_composable_field_deltas() {
         let temp_root = tempfile::tempdir().expect("isolated config dir");
         let _guard = EnvGuard::new(temp_root.path());
@@ -5202,7 +5143,11 @@ api_key = "tvly-autodetected"
             ..NotificationsConfig::default()
         };
 
-        for command in ["notifications method osc9", "notifications quiet true"] {
+        for command in [
+            "notifications method osc9",
+            "notifications quiet true",
+            "notifications quiet_hours 22:00-07:00",
+        ] {
             let result = config_command(&mut app, Some(command));
             assert!(!result.is_error, "{:?}", result.message);
             let Some(AppAction::UpdateNotification { update }) = result.action else {
@@ -5213,6 +5158,7 @@ api_key = "tvly-autodetected"
 
         assert_eq!(live.method, NotificationMethod::Osc9);
         assert!(live.quiet);
+        assert_eq!(live.quiet_hours, QuietHours::parse("22:00-07:00").unwrap());
         assert_eq!(live.threshold_secs, 12);
     }
 

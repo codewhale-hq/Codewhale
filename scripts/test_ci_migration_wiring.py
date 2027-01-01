@@ -177,6 +177,23 @@ os.execv({shutil.which('rm')!r}, ['rm', *sys.argv[1:]])
 
 
 class CiWiringTests(unittest.TestCase):
+    def test_terminal_suites_reuse_the_qualified_binaries(self) -> None:
+        shard = (CI_PATH.parent / "ci-test-suite.yml").read_text().split("  shard:\n", 1)[1]
+        nightly = (CI_PATH.parent / "nightly.yml").read_text()
+        self.assertIn("--test fast --test extended --locked", CI_PATH.read_text())
+        fast = 'terminal-acceptance.py fast --bin "$QA_TUI_BIN"'
+        self.assertEqual(shard.count(fast), 1)
+        self.assertLess(shard.index('echo "QA_TUI_BIN='), shard.index(fast))
+        self.assertIn("inputs.os == 'ubuntu-latest' && matrix.shard == 1", shard.split(fast)[0].rsplit("- name:", 1)[1])
+        extended = 'terminal-acceptance.py extended --bin "target/${{ matrix.target }}/release/codewhale"'
+        self.assertEqual(nightly.count(extended), 1)
+        self.assertIn("matrix.platform == 'linux-x64'", nightly.split(extended)[0].rsplit("- name:", 1)[1])
+        self.assertLess(nightly.index(extended), nightly.index("name: Stage the binary"))
+        for workflow in (shard, nightly):
+            self.assertIn(" zsh", workflow)
+            self.assertIn("--diagnostics", workflow)
+            self.assertIn("pty-failures/", workflow)
+
     def test_uploads_allow_retries_or_include_the_attempt(self) -> None:
         for workflow in ("ci.yml", "ci-test-suite.yml", "nightly.yml"):
             text = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
@@ -186,7 +203,6 @@ class CiWiringTests(unittest.TestCase):
             for options in uploads:
                 if "github.run_attempt" not in options:
                     self.assertIn("overwrite: true", options, (workflow, options))
-
 
     def test_boundary_and_migration_gates_run_their_self_test_then_the_live_scan(self) -> None:
         self.assertEqual(fast_gate("command-boundary"), [

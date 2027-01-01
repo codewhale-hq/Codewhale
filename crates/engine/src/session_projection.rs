@@ -194,7 +194,8 @@ pub struct SessionSummary {
 const MAX_SUMMARY_TEXT: usize = 140;
 
 impl SessionSummary {
-    fn from_metadata(metadata: &SessionMetadata, current_session_id: Option<&str>) -> Self {
+    #[must_use]
+    pub fn from_metadata(metadata: &SessionMetadata, current_session_id: Option<&str>) -> Self {
         let title = bounded(&metadata.title, MAX_SUMMARY_TEXT);
         Self {
             preview: title.clone(),
@@ -249,45 +250,46 @@ pub fn select_sessions<'a>(
 pub fn select_sessions_where<'a>(
     sessions: &'a [SessionMetadata],
     query: &SessionQuery,
-    mut include: impl FnMut(&SessionMetadata) -> bool,
+    include: impl FnMut(&SessionMetadata) -> bool,
 ) -> Vec<&'a SessionMetadata> {
-    let mut matched: Vec<&SessionMetadata> = sessions
-        .iter()
-        .filter(|session| query.filter.admits(session.archived))
-        .filter(|session| {
-            query.include_non_interactive
-                || !crate::session_visibility::is_hidden_from_default_lists(session)
+    ordered_session_indices(sessions, query, include)
+        .into_iter()
+        .take(query.limit.min(MAX_PROJECTED_SESSIONS))
+        .map(|index| &sessions[index])
+        .collect()
+}
+
+#[must_use]
+pub fn ordered_session_indices(
+    sessions: &[SessionMetadata],
+    query: &SessionQuery,
+    mut include: impl FnMut(&SessionMetadata) -> bool,
+) -> Vec<usize> {
+    let mut matched: Vec<_> = (0..sessions.len())
+        .filter(|&index| {
+            let session = &sessions[index];
+            query.filter.admits(session.archived)
+                && (query.include_non_interactive
+                    || !crate::session_visibility::is_hidden_from_default_lists(session))
+                && (!query.hide_empty_auto_created
+                    || !crate::session_manager::is_empty_auto_created_session(session))
+                && matches_workspace_scope(session, query.workspace_scope.as_deref())
+                && session_matches_query(&query.search, session)
+                && include(session)
         })
-        .filter(|session| {
-            !query.hide_empty_auto_created
-                || !crate::session_manager::is_empty_auto_created_session(session)
-        })
-        .filter(|session| matches_workspace_scope(session, query.workspace_scope.as_deref()))
-        .filter(|session| session_matches_query(&query.search, session))
-        .filter(|session| include(session))
         .collect();
-
-    match query.sort {
-        // Ties break on id in every mode so a listing is stable across
-        // processes rather than inheriting directory-read order. Two surfaces
-        // that sort "the same way" but tie-break differently are two backends.
-        SessionSortMode::Recent => matched.sort_by(|a, b| {
-            b.updated_at
-                .cmp(&a.updated_at)
-                .then_with(|| a.id.cmp(&b.id))
-        }),
-        SessionSortMode::Name => {
-            matched.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.id.cmp(&b.id)))
-        }
-        SessionSortMode::Size => matched.sort_by(|a, b| {
-            b.message_count
+    matched.sort_by(|&left, &right| {
+        let (a, b) = (&sessions[left], &sessions[right]);
+        match query.sort {
+            SessionSortMode::Recent => b.updated_at.cmp(&a.updated_at),
+            SessionSortMode::Name => a.title.cmp(&b.title),
+            SessionSortMode::Size => b
+                .message_count
                 .cmp(&a.message_count)
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-                .then_with(|| a.id.cmp(&b.id))
-        }),
-    }
-
-    matched.truncate(query.limit.min(MAX_PROJECTED_SESSIONS));
+                .then_with(|| b.updated_at.cmp(&a.updated_at)),
+        }
+        .then_with(|| a.id.cmp(&b.id))
+    });
     matched
 }
 

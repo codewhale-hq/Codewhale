@@ -60,6 +60,10 @@ pub(super) fn is_agent_view_shortcut(key: &KeyEvent) -> bool {
     key.code == KeyCode::F(6) && key.modifiers.is_empty()
 }
 
+pub(super) fn is_session_switcher_shortcut(key: &KeyEvent) -> bool {
+    key.code == KeyCode::F(7) && key.modifiers.is_empty()
+}
+
 /// Toggle the file-tree pane: `Ctrl+Shift+E` on Linux/Windows or
 /// `Cmd+Shift+E` on macOS.
 pub(super) fn is_file_tree_toggle_shortcut(key: &KeyEvent) -> bool {
@@ -403,6 +407,23 @@ mod tests {
         let plain_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
         assert!(!is_select_all_shortcut(&alt_a));
         assert!(!is_select_all_shortcut(&plain_a));
+    }
+
+    #[test]
+    fn f7_alone_opens_the_session_switcher() {
+        let key = |code, modifiers| KeyEvent::new(code, modifiers);
+        assert!(is_session_switcher_shortcut(&key(
+            KeyCode::F(7),
+            KeyModifiers::NONE
+        )));
+        assert!(!is_session_switcher_shortcut(&key(
+            KeyCode::F(7),
+            KeyModifiers::ALT
+        )));
+        assert!(!is_session_switcher_shortcut(&key(
+            KeyCode::F(6),
+            KeyModifiers::NONE
+        )));
     }
 
     #[test]

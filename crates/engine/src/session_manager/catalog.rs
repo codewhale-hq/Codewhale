@@ -332,7 +332,7 @@ impl SessionManager {
                     if self.is_deleted_session(&deleted, &metadata.id) {
                         continue;
                     }
-                    catalog.records.push((path, metadata));
+                    catalog.records.push((path, metadata.with_display_title()));
                 }
                 Err(error) => catalog.failures.push((path, error)),
             }

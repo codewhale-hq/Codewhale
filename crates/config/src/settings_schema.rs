@@ -877,6 +877,28 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
             "ConfigHintComposerMultilineMode",
         ),
     ),
+    def(
+        "history_suggestions",
+        SettingKind::Bool(ON_OFF),
+        "true",
+        ui(
+            TAB_WORK,
+            "composer",
+            "ConfigLabelHistorySuggestions",
+            "ConfigHintHistorySuggestions",
+        ),
+    ),
+    def(
+        "prompt_suggestion",
+        SettingKind::Bool(ON_OFF),
+        "false",
+        ui(
+            TAB_WORK,
+            "composer",
+            "ConfigLabelPromptSuggestion",
+            "ConfigHintPromptSuggestion",
+        ),
+    ),
     // Settable via `/set`, surfaced through the composer keymap rather than a
     // settings row.
     def(
@@ -940,6 +962,17 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         ),
     ),
     def(
+        "work_surface_compact",
+        SettingKind::Bool(ON_OFF),
+        "true",
+        ui(
+            TAB_WORK,
+            "workbar",
+            "ConfigLabelCompactWorkbar",
+            "ConfigHintCompactWorkbar",
+        ),
+    ),
+    def(
         "work_surface_top_height",
         SettingKind::Int,
         "8",
@@ -980,6 +1013,23 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         SettingKind::Bool(ON_OFF),
         "false",
         None,
+    ),
+    def(
+        "archive_idle",
+        SettingKind::Enum(&[
+            SettingOption::new("never", "ConfigChoiceNever", ""),
+            SettingOption::new("1", "", ""),
+            SettingOption::new("3", "", ""),
+            SettingOption::new("7", "", ""),
+            SettingOption::new("30", "", ""),
+        ]),
+        "never",
+        ui(
+            TAB_WORK,
+            "history",
+            "ConfigLabelArchiveIdle",
+            "ConfigHintArchiveIdle",
+        ),
     ),
     def(
         "auto_compact",
@@ -1058,6 +1108,17 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
             "workflow",
             "ConfigLabelNotificationQuiet",
             "ConfigHintNotificationPolicy",
+        ),
+    ),
+    def(
+        "notifications.quiet_hours",
+        SettingKind::String,
+        "off",
+        ui(
+            TAB_WORK,
+            "workflow",
+            "ConfigLabelNotificationQuietHours",
+            "ConfigHintNotificationQuietHours",
         ),
     ),
     def(

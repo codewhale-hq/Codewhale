@@ -207,7 +207,7 @@ const STYLE_INKS: [ChromeInk; 12] = [
 ];
 
 impl InfoLine<'_> {
-    fn kit(&self) -> MetricsLine<'_> {
+    fn kit(&self, area: Rect) -> MetricsLine<'_> {
         let mut line = MetricsLine::new(
             self.segments
                 .iter()
@@ -219,6 +219,21 @@ impl InfoLine<'_> {
         )
         .help_hint(self.help_hint)
         .compact(self.compact);
+        let workspace = |id| matches!(id, InfoSegmentId::Workspace | InfoSegmentId::GitBranch);
+        let performance = |id| matches!(id, InfoSegmentId::Ttft | InfoSegmentId::Rate);
+        if self.compact
+            && line.segments.iter().any(|s| workspace(s.kind))
+            && line.segments.iter().any(|s| performance(s.kind))
+        {
+            let visible = line.hitboxes(area, &source_theme(self.ascii_safe));
+            if line
+                .segments
+                .iter()
+                .any(|s| performance(s.kind) && !visible.iter().any(|hit| hit.kind == s.kind))
+            {
+                line.segments.retain(|s| !workspace(s.kind));
+            }
+        }
         if let Some(hovered) = self.hovered {
             line = line.hovered(hovered);
         }
@@ -229,14 +244,14 @@ impl InfoLine<'_> {
 /// The kit computes the visible context reading's exact pointer target.
 #[must_use]
 pub fn context_meter_hitbox(info: &InfoLine<'_>, area: Rect) -> Option<Rect> {
-    info.kit()
+    info.kit(area)
         .context_hitbox(area, &source_theme(info.ascii_safe))
 }
 
 impl Widget for InfoLine<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let area = area.intersection(buf.area);
-        let kit = self.kit();
+        let kit = self.kit(area);
         paint_native_row(&kit, area, buf, self.theme, self.ascii_safe);
         let hits = kit.hitboxes(area, &source_theme(self.ascii_safe));
         for (i, hit) in hits.iter().enumerate() {
@@ -345,7 +360,7 @@ pub struct InfoLineHitbox {
 /// width calculation, shedding pass or punctuation projection.
 #[must_use]
 pub fn infoline_hitboxes(info: &InfoLine<'_>, area: Rect) -> Vec<InfoLineHitbox> {
-    info.kit()
+    info.kit(area)
         .hitboxes(area, &source_theme(info.ascii_safe))
         .into_iter()
         .map(|hit| InfoLineHitbox {

@@ -511,6 +511,7 @@ impl CodewhaleClient {
         let stream_idle_timeout = self.stream_idle_timeout;
         let first_byte = super::stream_entry::first_byte_timeout(stream_idle_timeout);
         let provider_label = self.api_provider.provider().display_name();
+        let error_secrets = self.model_bound_secret_values.clone();
         let byte_stream = response.bytes_stream();
 
         let stream = async_stream::stream! {
@@ -528,6 +529,7 @@ impl CodewhaleClient {
             let mut last_chunk_at = std::time::Instant::now();
             let mut bytes_received: usize = 0;
             let mut ended = false;
+            let mut content_started = false;
             tokio::pin!(byte_stream);
 
             loop {
@@ -594,12 +596,20 @@ impl CodewhaleClient {
                     match convert_anthropic_sse_data(&data) {
                         Some(Ok(StreamEvent::Error { error })) => {
                             let (error_type, message) = anthropic_error_fields(&error);
-                            yield Err(anyhow::anyhow!(
+                            let error_type = super::redact_model_bound_text(&error_type, &error_secrets);
+                            let message = super::redact_model_bound_text(&message, &error_secrets);
+                            let failure = anyhow::anyhow!(
                                 "Anthropic stream error ({error_type}): {message}"
+                            );
+                            yield Err(crate::llm_error_envelope::ProviderFailureCause::with_stream_rejection(
+                                failure, &error, None, &message,
                             ));
                             return;
                         }
                         Some(Ok(event)) => {
+                            content_started |= matches!(event,
+                                StreamEvent::ContentBlockStart { .. } | StreamEvent::ContentBlockDelta { .. }
+                            );
                             let is_stop = matches!(event, StreamEvent::MessageStop);
                             yield Ok(event);
                             if is_stop {
@@ -607,6 +617,12 @@ impl CodewhaleClient {
                             }
                         }
                         Some(Err(e)) => {
+                            if content_started && e.is::<serde_json::Error>() {
+                                yield Err(crate::llm_client::LlmError::ParseError(
+                                    "Invalid JSON in an Anthropic Messages stream event".into(),
+                                ).into());
+                                return;
+                            }
                             logging::warn(format!("Failed to parse Anthropic SSE event: {e}"));
                         }
                         None => {}
@@ -1283,7 +1299,7 @@ fn convert_anthropic_sse_data(data: &str) -> Option<Result<StreamEvent>> {
             // and unknown types keep their exact legacy outcomes.
             let value: Value = match serde_json::from_str(trimmed) {
                 Ok(value) => value,
-                Err(e) => return Some(Err(anyhow::anyhow!("invalid SSE JSON: {e}"))),
+                Err(e) => return Some(Err(anyhow::Error::new(e).context("invalid SSE JSON"))),
             };
             match value.get("type").and_then(Value::as_str) {
                 // Tolerate unknown event types (e.g. future additions) silently.
@@ -1300,7 +1316,7 @@ fn convert_anthropic_sse_data(data: &str) -> Option<Result<StreamEvent>> {
 fn convert_anthropic_sse_usage_event(trimmed: &str) -> Option<Result<StreamEvent>> {
     let mut value: Value = match serde_json::from_str(trimmed) {
         Ok(value) => value,
-        Err(e) => return Some(Err(anyhow::anyhow!("invalid SSE JSON: {e}"))),
+        Err(e) => return Some(Err(anyhow::Error::new(e).context("invalid SSE JSON"))),
     };
 
     match value.get("type").and_then(Value::as_str) {
@@ -1400,6 +1416,7 @@ fn anthropic_error_fields(error: &Value) -> (String, String) {
 #[cfg(test)]
 mod tests {
     mod cache_lifetimes;
+    mod stream;
     use super::*;
     use codewhale_models::Role;
     use codewhale_models::{CacheControl, Message, SystemBlock, SystemPrompt, Tool};
@@ -3444,73 +3461,6 @@ mod tests {
         .await
         .expect("stream finishes after message_stop");
         assert!(saw_stop, "message_stop should arrive through the seam");
-    }
-
-    async fn collect_anthropic_stream(body: &'static str) -> Vec<Result<StreamEvent>> {
-        use futures_util::StreamExt;
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/messages"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("Content-Type", "text/event-stream")
-                    .set_body_string(body),
-            )
-            .mount(&server)
-            .await;
-        let client = deepseek_test_client(&server.uri());
-        let stream = client
-            .handle_anthropic_stream(
-                &client
-                    .prepare_outbound_request(request_with("deepseek-v4", None, None, None), true)
-                    .expect("anthropic request prepares"),
-            )
-            .await
-            .expect("stream opens");
-        tokio::time::timeout(std::time::Duration::from_secs(5), stream.collect())
-            .await
-            .expect("stream ends")
-    }
-
-    #[tokio::test]
-    async fn anthropic_stream_joins_multiline_data_fields_into_one_event() {
-        use codewhale_models::Delta;
-        // One JSON payload split across two `data:` fields of a single event.
-        let events = collect_anthropic_stream(concat!(
-            "event: content_block_delta\n",
-            "data: {\"type\":\"content_block_delta\",\"index\":0,\n",
-            "data: \"delta\":{\"type\":\"text_delta\",\"text\":\"joined\"}}\n\n",
-            "data: {\"type\":\"message_stop\"}\n\n",
-        ))
-        .await;
-        assert!(
-            events.iter().any(|event| matches!(
-                event,
-                Ok(StreamEvent::ContentBlockDelta {
-                    delta: Delta::TextDelta { text },
-                    ..
-                }) if text == "joined"
-            )),
-            "the split event was lost: {events:?}"
-        );
-        assert!(matches!(events.last(), Some(Ok(StreamEvent::MessageStop))));
-    }
-
-    #[tokio::test]
-    async fn anthropic_stream_eof_without_message_stop_is_an_error() {
-        let events = collect_anthropic_stream(
-            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n",
-        )
-        .await;
-        let last = events.last().expect("the delta and a terminal item");
-        assert!(
-            last.as_ref()
-                .is_err_and(|error| error.to_string().contains("closed before message_stop")),
-            "a truncated stream must not end quietly: {events:?}"
-        );
     }
 
     /// Fault injection (#6184): a provider that answers the headers and then

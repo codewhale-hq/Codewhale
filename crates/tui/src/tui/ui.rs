@@ -165,8 +165,7 @@ use super::history::ToolStatus;
 use super::history::TranscriptFold;
 use super::history::history_cells_from_message;
 use super::slash_menu::{
-    apply_slash_menu_selection, partial_inline_skill_mention_at_cursor,
-    try_autocomplete_slash_command, visible_slash_menu_entries,
+    apply_slash_menu_selection, partial_inline_skill_mention_at_cursor, visible_slash_menu_entries,
 };
 use super::views::{ConfigView, HelpView, ModalKind, ViewAction, ViewEvent};
 use super::widgets::pending_input_preview::{ContextPreviewItem, PendingInputPreview};
@@ -199,8 +198,8 @@ use self::activity_detail::{
 /// Bumped from 6 to 128 to fix #64 (selection couldn't reach commands beyond
 /// the visible window because the source list itself was capped).
 const SLASH_MENU_LIMIT: usize = 128;
-const MIN_CHAT_HEIGHT: u16 = 3;
-const MIN_COMPOSER_HEIGHT: u16 = 2;
+pub(crate) const MIN_CHAT_HEIGHT: u16 = 3;
+pub(crate) const MIN_COMPOSER_HEIGHT: u16 = 2;
 use codewhale_runtime::context_budget::{
     CONTEXT_CRITICAL_THRESHOLD_PERCENT, CONTEXT_WARNING_THRESHOLD_PERCENT,
 };
@@ -244,7 +243,6 @@ pub(crate) const UI_GHOSTTY_UNDERWATER_ANIMATION_MS: u64 = 34;
 // transcript under 40 columns. (Named for the file tree — the legacy sidebar
 // this constant once described no longer gates on it.)
 pub(crate) const FILE_TREE_MIN_HOST_WIDTH: u16 = 60;
-const SESSION_TITLE_MAX_CHARS: usize = 32;
 const VERSION_HINT_TOAST_TTL_MS: u64 = 12_000;
 
 const REQUIRED_RELEASE_ASSETS: &[&str] = &[
@@ -535,6 +533,40 @@ async fn spawn_tui_engine(
     // so workspace switches and provider recovery cannot retain stale Work.
     let _ = handle.try_send(Op::ListSubAgents);
     handle
+}
+
+async fn shutdown_tui_engine(app: &mut App, handle: &EngineHandle) {
+    use codewhale_engine::core::engine::{
+        CancelReason, EngineRunCompletion, FOREGROUND_CHILD_SETTLE_GRACE,
+    };
+
+    if app.is_loading || app.dispatch_in_flight {
+        handle.cancel_with_reason(CancelReason::Internal);
+    }
+    let settle = async {
+        let shutdown = async {
+            if let Err(error) = handle.send(Op::Shutdown).await {
+                tracing::debug!(%error, "Engine already stopped accepting operations");
+            }
+            handle.wait_run_completion().await
+        };
+        tokio::pin!(shutdown);
+        let drain = async {
+            let mut events = handle.rx_event.write().await;
+            while events.recv().await.is_some() {}
+        };
+        tokio::select! {
+            result = &mut shutdown => result,
+            () = drain => shutdown.await,
+        }
+    };
+    match tokio::time::timeout(FOREGROUND_CHILD_SETTLE_GRACE, settle).await {
+        Ok(EngineRunCompletion::NormalReturn | EngineRunCompletion::NotObserved) => {}
+        Ok(EngineRunCompletion::AbnormalTermination) => {
+            tracing::warn!("Engine stopped before shutdown completed");
+        }
+        Err(_) => tracing::warn!("Engine shutdown timed out while leaving the terminal"),
+    }
 }
 
 async fn retire_tui_engine(
@@ -985,9 +1017,11 @@ mod computer_use;
 pub(crate) mod feedback_host;
 mod fleet_save_in_role;
 use approval_routing::*;
+pub(crate) mod ask_several;
 mod event_loop;
 mod handlers;
 mod human_requests;
+mod launch_action;
 pub(crate) mod mcp_account;
 pub(crate) mod model_list;
 mod preference_reset;
@@ -1045,10 +1079,12 @@ pub(crate) mod frame;
 mod overlays;
 mod provider_routes;
 mod read_aloud;
+mod session_shutdown;
 mod session_state;
 mod setup_backdrop;
 mod trust_step;
 mod window_reroot;
+mod workspace_switch;
 
 pub(crate) use frame::*;
 pub(crate) use overlays::*;
@@ -2807,6 +2843,43 @@ fn completed_turn_cost_route_receipt(
 ) -> Option<String> {
     let route = completed_turn?.route.as_ref()?;
     Some(route.cost_envelope()?.receipt(audit))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn terminal_exit_drains_events_until_the_engine_finishes() {
+    use codewhale_engine::core::engine::{EngineRunCompletion, mock_engine_handle};
+    let _env = crate::test_support::lock_test_env();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut app = App::new(
+        crate::tui::test_support::test_tui_options(workspace.path()),
+        &Config::default(),
+    );
+    let mut engine = mock_engine_handle();
+    let events = engine.tx_event.clone();
+    while events.capacity() > 0 {
+        events.try_send(EngineEvent::status("queued")).unwrap();
+    }
+    let (release, ready) = tokio::sync::oneshot::channel::<()>();
+    let (done, mut completed) = tokio::sync::oneshot::channel();
+    let run = engine.observe_run_for_test(async move {
+        ready.await.unwrap();
+        events.send(EngineEvent::status("settled")).await.unwrap();
+        done.send(()).unwrap();
+    });
+    let handle = engine.handle.clone();
+    let task = tokio::spawn(async move {
+        assert!(matches!(engine.rx_op.recv().await, Some(Op::Shutdown)));
+        release.send(()).unwrap();
+        run.await;
+    });
+    shutdown_tui_engine(&mut app, &handle).await;
+    completed.try_recv().expect("engine finished before exit");
+    assert_eq!(
+        handle.wait_run_completion().await,
+        EngineRunCompletion::NormalReturn
+    );
+    task.await.unwrap();
 }
 
 #[cfg(test)]

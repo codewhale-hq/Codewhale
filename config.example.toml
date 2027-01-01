@@ -202,7 +202,7 @@ sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-acc
 # file_max_bytes = 8388608         # 1..=8388608; larger files are skipped
 # policy = "trim"                  # trim | refuse
 # claude_fallback = false          # opt in: AGENTS.md wins; else CLAUDE.md
-# prompt_suggestion = true  # opt-in: show ghost-text follow-up question in composer after each turn
+# prompt_suggestion = true  # opt-in: after each turn, ask the current model for your likely next message (costs tokens); Tab accepts
 
 # Optional tab/window title shown as `[title] …` in front of the terminal
 # window title (the `Codewhale` / `reasoning…` / `using tool…` / `done`
@@ -1278,7 +1278,7 @@ osc8_links = true            # emit OSC 8 escapes around URLs (Cmd+click in iTer
 # Retired in 0.9.13: status, agents, reasoning_replay, prefix_stability,
 # last_tool_elapsed, rate_limit — they drove nothing. Old files
 # keep loading; the retired keys are ignored.
-# status_items = ["mode", "model", "context_percent", "cost", "tokens"]
+# status_items = ["mode", "model", "context_percent", "cost", "workspace", "tokens"]
 # Size presets preserve your status_items selection.
 # posture_bar = "full"          # full | compact | hidden (default full)
 # metrics_line = "compact"      # full | compact | hidden (default compact)
@@ -1541,6 +1541,7 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # method = "auto"
 # threshold_secs = 30
 # include_summary = false
+# quiet_hours = "off" # or local time such as "22:00-07:00"; mutes notifications and sounds
 # subagent_completion = "final-only"
 # completion_sound = "off"
 # sound_file = "E:\\google\\downloads\\notify.wav"

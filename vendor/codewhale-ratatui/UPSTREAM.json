@@ -502,6 +502,10 @@
       "vendor/codewhale-design/icons/terminal.svg": "78947f46d285e077b23f55134b1ca9cfbd92712514e5f820372145739bc37e68"
     },
     "retained_engine_adaptations": {
+      "CHANGELOG.md": {
+        "reason": "Document the terminal workbar behavior and placement.",
+        "sha256": "95ec3581f7cca6f1ebcf8e40d579b62c30bf83c83dea0fff44835b4dc6a28eda"
+      },
       "Cargo.lock": {
         "reason": "Retain the Engine protocol graph and add the upstream PNG test dependencies. Cargo uses the workspace lockfile for local builds.",
         "sha256": "c9f4cf352bf6c4b04188f2a578d64ff10d7e10c14cd28849b3be1dff39e68537"
@@ -518,9 +522,17 @@
         "reason": "Keep the Engine re-export of the protocol avatar types.",
         "sha256": "63714076e962206fa3e0a8b3e5427ca088e3a5ae18e9e758a7ee4eb08ee1f8ab"
       },
+      "src/color.rs": {
+        "reason": "Avoid drawing a shadow between letters on the line below a dialog.",
+        "sha256": "4598c8c83c9042908fdce479ce105ce9c04df62a3a6f32a840d2f8ca7eb66834"
+      },
       "src/components/bar.rs": {
-        "reason": "Preserve tab controls and the connection state on narrow workbars.",
-        "sha256": "ced0e58b238f715da9e9966ca6b51e6df5e4087e8416aa6f968e44df66f4e143"
+        "reason": "Leave the left edge for conversations and prioritize tab controls and the active model.",
+        "sha256": "d346ab934636c2ed86a7045517f058ef301cfca822260fdd3603833160b0f193"
+      },
+      "src/components/bar/compact.rs": {
+        "reason": "Lay out compact workbar controls and their hit targets together.",
+        "sha256": "5e894fcbe5614077049d4b05929ab9fb739a95e2d446b46536cc145f85b7b984"
       },
       "src/components/living_whale.rs": {
         "reason": "Keep the drawing scale positive in every quadrant and reuse the pose rotation.",
@@ -529,6 +541,14 @@
       "src/components/native_composer.rs": {
         "reason": "Reuse native editing, wrapping and menu geometry inside a host-painted message box.",
         "sha256": "838a23dfbf3ae9ff1ea0c852ed1372d96e51d9ec0eed801f5ca43fc70e252d4b"
+      },
+      "src/components/pier.rs": {
+        "reason": "Allow the terminal home screen to request open water.",
+        "sha256": "1682914443b7879c77d7a6f09d37677c11c7f1709badbd77ab95de273ce74fd7"
+      },
+      "src/components/pier_scene.rs": {
+        "reason": "Keep pilings out of the home screen actions and leave room for the composer.",
+        "sha256": "b548452f8f24652cdac833e4db31e498f78bb8b237c59952d27a72922c4d5db5"
       },
       "src/components/pier_swim.rs": {
         "reason": "Keep the resting whale curled on the pier when motion is off.",
@@ -554,13 +574,17 @@
         "reason": "Retain the Engine gallery without the standalone avatar and ocean demo changes.",
         "sha256": "f213d7565978a1b23bc3ccf0203e1323bef38a2701a32a88c82e05c63fab1d9f"
       },
+      "src/text.rs": {
+        "reason": "Keep the last complete word when truncating text and allow breaks between CJK characters.",
+        "sha256": "bf77e27265fd90779c3bfa15765ae0897dbab3036ad66f3c85d1d85a5370ec3b"
+      },
       "src/whale_body.rs": {
         "reason": "Skip water cells with zero distance in both passes over the logo.",
         "sha256": "8e18f63b2249cbcfd27ee595c8f60d30755cf45724afcaf2a28cc5ab8cae84ec"
       },
       "tests/bar_dock.rs": {
-        "reason": "Check localized labels, overflow counts and pointer targets at narrow widths.",
-        "sha256": "8206df239d7970df916e816a4f2eb21fcac36a73f53377156a40f4986f67d291"
+        "reason": "Exercise compact layouts and the active conversation across workbar placements.",
+        "sha256": "a62cc72ef858aa96a2f243d1cc0041b6352211b8061b5e62169db6150d0e671f"
       },
       "tests/living_whale.rs": {
         "reason": "Check equivalent whale rotations and the static resting pose.",

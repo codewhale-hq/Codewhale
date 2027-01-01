@@ -442,6 +442,31 @@ async fn run_turn_with_stream_open_failures(
     crate::tool_inspection::TurnStopDiagnostics,
     Vec<Event>,
 ) {
+    run_turn_with_stream_open_config(
+        failures,
+        max_resumes,
+        open_retries,
+        server_error_retries,
+        open_failure,
+        &Config::default(),
+    )
+    .await
+}
+
+async fn run_turn_with_stream_open_config(
+    failures: usize,
+    max_resumes: Option<u32>,
+    open_retries: Option<u32>,
+    server_error_retries: Option<u32>,
+    open_failure: StreamOpenFailure,
+    api: &Config,
+) -> (
+    std::sync::Arc<FlakyNetworkDropModelClient>,
+    TurnOutcomeStatus,
+    Option<String>,
+    crate::tool_inspection::TurnStopDiagnostics,
+    Vec<Event>,
+) {
     let workspace = tempdir().expect("tempdir");
     let model = std::sync::Arc::new(FlakyNetworkDropModelClient {
         calls: std::sync::atomic::AtomicUsize::new(0),
@@ -464,8 +489,7 @@ async fn run_turn_with_stream_open_failures(
         ),
         ..deterministic_engine_config(workspace.path())
     };
-    let (mut engine, handle) =
-        Engine::new_with_model_client(engine_config, &Config::default(), client);
+    let (mut engine, handle) = Engine::new_with_model_client(engine_config, api, client);
     let registry = crate::tools::ToolRegistry::new(crate::tools::ToolContext::new(
         workspace.path().to_path_buf(),
     ));
@@ -746,6 +770,33 @@ async fn stream_open_server_error_waits_as_long_as_the_provider_asks() {
 }
 
 #[tokio::test]
+async fn stream_open_server_error_refuses_more_than_one_hour_even_with_a_longer_budget() {
+    let mut api = Config::default();
+    api.retry = Some(
+        serde_json::from_value(serde_json::json!({
+            "rate_limit": { "recovery_budget_secs": 7200 }
+        }))
+        .unwrap(),
+    );
+    let (model, status, _, terminal, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        run_turn_with_stream_open_config(
+            1,
+            None,
+            None,
+            Some(1),
+            StreamOpenFailure::ServerErrorAskingToWait(3700),
+            &api,
+        ),
+    )
+    .await
+    .expect("an over-cap provider minimum must fail immediately");
+    assert_eq!(status, TurnOutcomeStatus::Failed);
+    assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(terminal.stream_resumes, 0);
+}
+
+#[tokio::test]
 async fn stream_open_server_error_is_not_resent_when_the_provider_rules_it_out() {
     for failure in [
         StreamOpenFailure::ServerErrorAskingToWait(86_400),
@@ -929,6 +980,115 @@ async fn error_frame_turn_events(turns: Vec<Vec<StreamEvent>>) -> (Vec<Event>, u
     handle.send(Op::Shutdown).await.expect("shutdown engine");
     run_task.await.expect("engine task");
     (events, model.call_count())
+}
+
+#[tokio::test]
+async fn stream_error_frame_receipts_keep_typed_causes_without_replay_or_credential_actions() {
+    use crate::llm_client::mock::canned;
+    use serde_json::json;
+
+    let guidance = "You exceeded your current quota. Check plan and billing";
+    for (error, code, category) in [
+        (
+            json!({"code": "invalid_api_key", "message": "synthetic SSE error"}),
+            "llm_auth_error",
+            "authentication",
+        ),
+        (
+            json!({"type": "authentication_error", "message": "synthetic SSE error"}),
+            "llm_auth_error",
+            "authentication",
+        ),
+        (
+            json!({"code": "billing_hard_limit_reached", "message": "Fixture upstream error"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"type": "credit_balance_exhausted", "message": "Fixture upstream error"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"error_code": "usage_not_included", "message": "Fixture upstream error"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "quota_exhausted", "message": "Fixture upstream error"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({
+                "code": "quota_exhausted",
+                "type": "authentication_error",
+                "message": "Fixture upstream error"
+            }),
+            "llm_auth_error",
+            "authentication",
+        ),
+        (
+            json!({"code": "insufficient_quota", "message": "Credit balance exhausted"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "insufficient_quota", "message": "TPM exceeded"}),
+            "llm_rate_limited",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "insufficient_quota", "message": guidance, "retry_after": 30}),
+            "llm_rate_limited",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "insufficient_quota", "message": guidance}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "unknown_relay_error", "message": "synthetic SSE error"}),
+            "internal",
+            "internal",
+        ),
+    ] {
+        let message = error["message"].as_str().unwrap().to_string();
+        let original = codewhale_error_taxonomy::ErrorEnvelope::classify(&message, false);
+        let (events, requests) = error_frame_turn_events(vec![
+            vec![StreamEvent::Error { error }],
+            canned::simple_text_turn("must never be requested"),
+        ])
+        .await;
+        assert_eq!(requests, 1, "{code}");
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Error { envelope, .. }
+                if envelope.message == message && envelope.category == original.category
+                    && envelope.code == original.code && !envelope.recoverable
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::TurnComplete {
+                status: TurnOutcomeStatus::Failed,
+                ..
+            }
+        )));
+        let receipt = events
+            .iter()
+            .find_map(|event| match event {
+                Event::ProviderRequestReceipt { receipt } => Some(receipt),
+                _ => None,
+            })
+            .expect("incomplete request receipt");
+        assert_eq!(receipt["outcome"], "incomplete");
+        let cause = &receipt["cause"];
+        assert_eq!(cause["code"], code);
+        assert_eq!(cause["category"], category);
+        assert_eq!(cause["phase"], "stream");
+        assert!(cause["http_status"].is_null());
+        assert!(cause["transmission"].is_null());
+    }
 }
 
 /// #6795: a transient upstream failure delivered as an error frame inside a

@@ -28,9 +28,11 @@ const SIDE_MARGIN: u16 = 4;
 const SCROLL_FLOOR: u16 = 8;
 const SCROLL_FROM: usize = 6;
 const TIGHTEST: u8 = 4;
-const NEVER_DROPPED: u8 = TIGHTEST + 1;
+const SHORTEST: u8 = TIGHTEST + 1;
+const NEVER_DROPPED: u8 = SHORTEST + 1;
 const NOTICE_ROWS: u16 = 4;
 const ACTION_GAP: usize = 3;
+const STRIP_BELOW: u16 = 20;
 const MOVE_KEYS: &str = "↑↓";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,8 +177,10 @@ enum RowKind {
 #[derive(Debug, Clone)]
 pub(crate) struct SetupRow {
     kind: RowKind,
+    logo: Option<Logo<'static>>,
     lead: String,
     name: String,
+    short: String,
     name_tone: Tone,
     detail: String,
     status: String,
@@ -189,8 +193,10 @@ impl SetupRow {
     fn empty(kind: RowKind, name: String) -> Self {
         Self {
             kind,
+            logo: None,
             lead: String::new(),
             name,
+            short: String::new(),
             name_tone: Tone::Normal,
             detail: String::new(),
             status: String::new(),
@@ -220,6 +226,11 @@ impl SetupRow {
         self
     }
 
+    pub(crate) fn short(mut self, short: impl Into<String>) -> Self {
+        self.short = short.into();
+        self
+    }
+
     pub(crate) fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = detail.into();
         self
@@ -241,8 +252,15 @@ impl SetupRow {
         self
     }
 
-    fn lead_width(&self) -> usize {
-        if self.lead.is_empty() {
+    pub(crate) fn logo(mut self, logo: Logo<'static>) -> Self {
+        self.logo = Some(logo);
+        self
+    }
+
+    fn lead_width(&self, width: usize) -> usize {
+        if self.logo.is_some() && width >= 32 {
+            3
+        } else if self.lead.is_empty() {
             0
         } else {
             self.lead.width() + 2
@@ -251,13 +269,17 @@ impl SetupRow {
 
     fn status_text(&self, width: u16) -> String {
         let width = usize::from(width);
-        let name = (self.lead_width() + self.name.width() + 2).min(width / 2);
+        let name = (self.lead_width(width) + self.name.width() + 2).min(width / 2);
         semantic_truncate(&self.status, width - name)
     }
 
-    fn name_lines(&self, width: u16) -> Vec<String> {
+    fn name_lines(&self, width: u16, tight: u8) -> Vec<String> {
+        if tight >= SHORTEST && !self.short.is_empty() {
+            let room = usize::from(width).saturating_sub(self.lead_width(usize::from(width)));
+            return vec![semantic_truncate(&self.short, room)];
+        }
         let status = self.status_text(width).width();
-        let taken = self.lead_width() + if status == 0 { 0 } else { status + 2 };
+        let taken = self.lead_width(usize::from(width)) + if status == 0 { 0 } else { status + 2 };
         wrap_words(&self.name, usize::from(width).saturating_sub(taken))
     }
 
@@ -267,7 +289,7 @@ impl SetupRow {
         } else {
             wrap_words(
                 &self.detail,
-                usize::from(width).saturating_sub(self.lead_width()),
+                usize::from(width).saturating_sub(self.lead_width(usize::from(width))),
             )
         }
     }
@@ -277,7 +299,7 @@ impl SetupRow {
             RowKind::Blank => u16::from(tight == 0),
             RowKind::Heading => 1,
             RowKind::Choice(_) => {
-                rows(self.name_lines(width).len() + self.detail_lines(width, tight).len())
+                rows(self.name_lines(width, tight).len() + self.detail_lines(width, tight).len())
             }
         }
     }
@@ -312,6 +334,7 @@ pub(crate) struct SetupHits {
 
 pub(crate) struct SetupWindow {
     title: String,
+    short_title: String,
     aside: String,
     parts: Vec<Part>,
     actions: Vec<ActionHint>,
@@ -338,6 +361,7 @@ struct Look {
 
 struct Plan {
     tight: u8,
+    footer: u16,
     height: u16,
     list_height: u16,
     heights: Vec<u16>,
@@ -538,6 +562,7 @@ impl SetupWindow {
     pub(crate) fn new(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
+            short_title: String::new(),
             aside: String::new(),
             parts: Vec::new(),
             actions: Vec::new(),
@@ -553,13 +578,20 @@ impl SetupWindow {
         self
     }
 
+    pub(crate) fn short_title(mut self, title: impl Into<String>) -> Self {
+        self.short_title = title.into();
+        self
+    }
+
     pub(crate) fn logo(mut self, logo: Logo<'static>) -> Self {
         self.logo = Some(logo);
         self
     }
 
-    pub(crate) fn custom_table(&mut self) {
+    pub(crate) fn custom_table(&mut self, area: Rect) -> u16 {
         self.custom_table = true;
+        let width = self.width_in(area);
+        Self::content_width(width) + Self::side(width)
     }
 
     pub(crate) fn shelf(&mut self, height: u16) {
@@ -625,6 +657,19 @@ impl SetupWindow {
 
     fn title_lines(&self, content: u16, tight: u8) -> Vec<(Tone, String)> {
         let content = usize::from(content);
+        if tight >= SHORTEST {
+            let title = if self.title.width() <= content {
+                &self.title
+            } else {
+                &self.short_title
+            };
+            let title = (Tone::Normal, semantic_truncate(title, content));
+            let aside = (!self.aside.is_empty() && !self.has_notice()).then(|| {
+                let aside = aside_lines(&self.aside, content, tight).remove(0);
+                (Tone::Muted, aside)
+            });
+            return std::iter::once(title).chain(aside).collect();
+        }
         if self.title.width() + 2 + self.aside.width() <= content || self.aside.is_empty() {
             return wrap_words(&self.title, content)
                 .into_iter()
@@ -682,9 +727,17 @@ impl SetupWindow {
     }
 
     fn chrome_height(&self, width: u16, tight: u8) -> u16 {
-        2 + self.title_size(Self::content_width(width), tight).1
-            + rows(action_lines(&self.actions, Self::content_width(width), tight).len())
-            + if tight == 0 { 2 } else { 0 }
+        2 + self.title_size(Self::content_width(width), tight).1 + if tight == 0 { 2 } else { 0 }
+    }
+
+    fn has_notice(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, Part::Text(text) if text.cut == Cut::First))
+    }
+
+    fn shortens(&self) -> bool {
+        !self.short_title.is_empty()
     }
 
     fn has_long_list(&self) -> bool {
@@ -702,7 +755,7 @@ impl SetupWindow {
             (Cut::Next, 1),
             (Cut::Next, 0),
             (Cut::Last, 1),
-            (Cut::First, 0),
+            (Cut::First, u16::from(self.shortens())),
             (Cut::Last, 0),
         ] {
             for (part, height) in self.parts.iter().zip(heights.iter_mut()).rev() {
@@ -727,7 +780,12 @@ impl SetupWindow {
             .zip(&heights)
             .filter(|(part, _)| matches!(part, Part::List(_) | Part::Table(_) | Part::Shelf(_)))
             .fold(0u16, |sum, (_, height)| sum.saturating_add(*height));
-        let chrome = self.chrome_height(width, tight);
+        let mut chrome = self.chrome_height(width, tight);
+        let mut footer = rows(action_lines(&self.actions, Self::content_width(width), tight).len());
+        if tight >= SHORTEST && chrome + list + footer + u16::from(self.has_notice()) > room {
+            footer = 0;
+        }
+        chrome += footer;
         let total = |heights: &[u16]| {
             heights
                 .iter()
@@ -735,12 +793,14 @@ impl SetupWindow {
         };
         let table = self.parts.iter().find_map(|part| match part {
             Part::Table(table) => Some(table.least_height(tight)),
-            Part::Shelf(height) => Some((*height).min([17, 13, 9, 5, 3][usize::from(tight)])),
+            Part::Shelf(height) => {
+                Some((*height).min([17, 13, 9, 5, 3][usize::from(tight.min(TIGHTEST))]))
+            }
             _ => None,
         });
         let long_list = self.has_long_list();
         let mut wanted = total(&heights);
-        if tight == TIGHTEST && table.is_none() && !long_list && wanted > room {
+        if tight >= TIGHTEST && table.is_none() && !long_list && wanted > room {
             self.cut_text(&mut heights, wanted - room);
             wanted = total(&heights);
         }
@@ -755,6 +815,7 @@ impl SetupWindow {
         let height = wanted.min(room);
         let plan = Plan {
             tight,
+            footer,
             height,
             list_height: height.saturating_sub(fixed).max(u16::from(list > 0)),
             heights,
@@ -769,7 +830,12 @@ impl SetupWindow {
                 return plan;
             }
         }
-        self.plan_at(width, room, TIGHTEST).0
+        let (plan, fits) = self.plan_at(width, room, TIGHTEST);
+        if fits || !self.shortens() {
+            plan
+        } else {
+            self.plan_at(width, room, SHORTEST).0
+        }
     }
 
     fn width_in(&self, area: Rect) -> u16 {
@@ -819,16 +885,82 @@ impl SetupWindow {
         )
     }
 
+    pub(crate) fn render_with_details(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        page: &mut usize,
+    ) -> SetupHits {
+        let area = area.intersection(buf.area);
+        let room = usize::from(area.height.saturating_sub(self.choice_count()));
+        if *page > 0 && room > 0 && area.width >= 8 {
+            let width = usize::from(area.width);
+            let mut lines = wrap_words(&self.aside, width);
+            for part in &self.parts {
+                if let Part::Text(text) = part {
+                    let words: String =
+                        text.spans.iter().map(|(_, words)| words.as_str()).collect();
+                    lines.extend(wrap_words(&words, width));
+                }
+            }
+            let hint = usize::from(room > 1 && width >= 12);
+            let per_page = room - hint;
+            let start = (*page - 1).saturating_mul(per_page);
+            if start < lines.len() {
+                let look = Look::current();
+                let mut hits = SetupHits::default();
+                self.render_strip(area, buf, &look, &mut hits);
+                let text = Rect {
+                    height: room as u16,
+                    ..area
+                };
+                Clear.render(text, buf);
+                buf.set_style(text, Style::default().bg(look.ground).fg(look.ink));
+                let style = Style::default().fg(look.ink);
+                for (y, line) in (text.y..text.bottom() - hint as u16).zip(&lines[start..]) {
+                    buf.set_stringn(text.x, y, line, width, style);
+                }
+                if hint > 0 {
+                    buf.set_string(
+                        text.x,
+                        text.bottom() - 1,
+                        "PgUp  PgDn",
+                        style.fg(look.accent),
+                    );
+                }
+                return hits;
+            }
+        }
+        *page = 0;
+        self.render(area, buf)
+    }
+
     pub(crate) fn render(&self, area: Rect, buf: &mut Buffer) -> SetupHits {
         let area = area.intersection(buf.area);
         let mut hits = SetupHits::default();
-        if area.width < 8 || area.height < 3 {
+        if area.height < 3 || area.width < 4 || area.width < 8 && !self.shortens() {
             return hits;
         }
         let look = Look::current();
+        if self.shortens() && area.width < 8 {
+            self.render_strip(area, buf, &look, &mut hits);
+            return hits;
+        }
         let window = self.region(area);
         let plan = self.plan_in(area);
+        if self.shortens() && self.outgrows(area, &plan) {
+            self.render_strip(area, buf, &look, &mut hits);
+            return hits;
+        }
         Self::paint_panel(area, window, buf, &look);
+        if self.shortens() && plan.tight >= TIGHTEST && window.width >= STRIP_BELOW {
+            buf.set_string(
+                window.right() - 8,
+                window.bottom() - 1,
+                " PgDn ",
+                Style::default().fg(look.accent),
+            );
+        }
 
         let side = Self::side(window.width);
         let content = Rect::new(
@@ -838,7 +970,7 @@ impl SetupWindow {
             window.height.saturating_sub(2),
         );
         let actions = action_lines(&self.actions, content.width, plan.tight);
-        let footer = rows(actions.len()).min(content.height);
+        let footer = plan.footer.min(content.height);
         let body_bottom = content.bottom() - footer;
         let (title_width, title_height) = self.title_size(content.width, plan.tight);
         let title_height = title_height.min(body_bottom.saturating_sub(content.y));
@@ -939,10 +1071,78 @@ impl SetupWindow {
         hits
     }
 
+    fn outgrows(&self, area: Rect, plan: &Plan) -> bool {
+        let content = Self::content_width(self.width_in(area));
+        plan.tight >= SHORTEST
+            && (area.width < STRIP_BELOW
+                || self.chrome_height(area.width, SHORTEST)
+                    + self.choice_count()
+                    + u16::from(self.has_notice())
+                    > area.height
+                || content < 8)
+    }
+
+    fn choice_count(&self) -> u16 {
+        rows(self.choices_shown().count())
+    }
+
+    fn choices_shown(&self) -> impl Iterator<Item = (usize, &SetupRow)> {
+        self.parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::List(list) => Some(list),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|row| match row.kind {
+                RowKind::Choice(id) => Some((id, row)),
+                _ => None,
+            })
+    }
+
+    fn render_strip(&self, area: Rect, buf: &mut Buffer, look: &Look, hits: &mut SetupHits) {
+        Clear.render(area, buf);
+        buf.set_style(area, Style::default().bg(look.ground).fg(look.ink));
+        let choices = self.choice_count().min(area.height);
+        let mut heads = self.title_lines(area.width, SHORTEST);
+        if let Some(Part::Text(text)) = self
+            .parts
+            .iter()
+            .find(|part| matches!(part, Part::Text(text) if text.cut == Cut::First))
+        {
+            let words: String = text.spans.iter().map(|(_, words)| words.as_str()).collect();
+            let tone = text.spans.last().map_or(Tone::Normal, |(tone, _)| *tone);
+            let line = semantic_truncate(&words, usize::from(area.width));
+            heads.insert(usize::from(area.height > choices + 1), (tone, line));
+        }
+        let top = area.height - choices;
+        for (y, (tone, line)) in (area.y..area.y + top).zip(heads) {
+            let style = Style::default().fg(look.tone(tone));
+            buf.set_stringn(area.x, y, line, usize::from(area.width), style);
+        }
+        for (y, (id, row)) in (area.y + top..area.bottom()).zip(self.choices_shown()) {
+            let ground = if row.selected {
+                look.selection
+            } else {
+                look.ground
+            };
+            let band = Rect::new(area.x, y, area.width, 1);
+            buf.set_style(band, Style::default().bg(ground));
+            let mark = if row.selected { look.marker() } else { " " };
+            let accent = look.on(Tone::Accent, ground).add_modifier(Modifier::BOLD);
+            let (x, _) = buf.set_stringn(area.x, y, mark, 1, accent);
+            let (x, _) = buf.set_stringn(x, y, &row.lead, 1, accent);
+            let room = usize::from(area.right().saturating_sub(x + 1));
+            let name = semantic_truncate(&row.short, room);
+            buf.set_string(x + 1, y, name, look.on(row.name_tone, ground));
+            hits.rows.push((band, id));
+        }
+    }
+
     fn list_rect(rect: Rect, side: u16) -> Rect {
         Rect {
             x: rect.x - 1,
-            width: rect.width + if side == 3 { 3 } else { 2 },
+            width: rect.width + side,
             ..rect
         }
     }
@@ -991,7 +1191,11 @@ impl SetupWindow {
             y += 1;
         }
         let aside = rows(self.aside.width());
-        if aside_shares_row && aside > 0 && aside <= content.width && content.y < bottom {
+        if aside_shares_row
+            && aside > 0
+            && self.title.width() + 2 + self.aside.width() <= usize::from(content.width)
+            && content.y < bottom
+        {
             buf.set_string(
                 content.right() - aside,
                 content.y,
@@ -1163,8 +1367,16 @@ impl SetupWindow {
             );
             return;
         }
-        let lead = rows(row.lead_width());
-        if lead > 0 {
+        let lead = rows(row.lead_width(usize::from(width)));
+        if let Some(logo) = &row.logo
+            && lead == 3
+        {
+            logo.paint(
+                Rect::new(x, band.y, 2, 1),
+                buf,
+                &crate::tui::ocean::modal_theme(),
+            );
+        } else if lead > 0 {
             buf.set_string(
                 x,
                 band.y,
@@ -1178,7 +1390,7 @@ impl SetupWindow {
         }
         let detail_style = look.on(Tone::Muted, ground);
         let lines = row
-            .name_lines(width)
+            .name_lines(width, tight)
             .into_iter()
             .map(|line| (line, name_style))
             .chain(

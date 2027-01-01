@@ -1205,7 +1205,7 @@ fn explicit_quota_code(body: &str) -> Option<String> {
     .map(ToOwned::to_owned)
 }
 
-fn is_explicit_quota_code(code: &str) -> bool {
+pub(crate) fn is_explicit_quota_code(code: &str) -> bool {
     let normalized: String = code
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric())
@@ -2159,9 +2159,7 @@ where
                     });
                     let remaining = Duration::from_secs(config.rate_limit.recovery_budget_secs)
                         .saturating_sub(started.elapsed());
-                    stop |= attempts >= config.rate_limit.max_attempts
-                        || delay >= remaining
-                        || delay > codewhale_runtime::retry_status::MAX_PROVIDER_PAUSE;
+                    stop |= attempts >= config.rate_limit.max_attempts || delay >= remaining;
                     err = err.for_recovery_budget(remaining);
                     delay
                 } else {
@@ -2174,6 +2172,7 @@ where
                         Duration::ZERO
                     })
                 };
+                stop |= delay > codewhale_runtime::retry_status::MAX_PROVIDER_PAUSE;
                 stop |= recovery_started.is_some_and(|started| {
                     delay
                         >= Duration::from_secs(config.rate_limit.recovery_budget_secs)

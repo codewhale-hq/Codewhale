@@ -223,7 +223,7 @@ pub(crate) fn is_starting(app: &App) -> bool {
         .is_some_and(|thread| thread.starting().is_some())
 }
 
-pub(crate) fn start_another(app: &mut App) -> bool {
+pub(crate) fn start_another(app: &mut App, keeps_draft: bool) -> bool {
     let Some(mut thread) = app.cloud_thread.take() else {
         return false;
     };
@@ -251,7 +251,9 @@ pub(crate) fn start_another(app: &mut App) -> bool {
         if let Some(content) = back {
             app.add_message(HistoryCell::System { content });
         }
-        app.clear_composer_draft();
+        if !keeps_draft {
+            app.clear_composer_draft();
+        }
     }
     app.cloud_thread = Some(thread);
     app.needs_redraw = true;
@@ -1242,7 +1244,7 @@ pub(crate) fn holds_input(app: &mut App, input: &str) -> bool {
                 .is_some_and(|info| matches!(info.name, "new" | "clear")) =>
         {
             app.cloud_thread = Some(thread);
-            return start_another(app);
+            return start_another(app, false);
         }
         Some(command)
             if crate::commands::get_command_info(command)

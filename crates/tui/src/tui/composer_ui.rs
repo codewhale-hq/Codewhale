@@ -11,6 +11,8 @@ pub(crate) enum EscapeAction {
     PauseCommand,
     DiscardQueuedDraft,
     DismissPluginCta,
+    LeaveHistory,
+    DismissGhost,
     ClearInput,
     Noop,
 }
@@ -40,6 +42,10 @@ pub(crate) fn next_escape_action(app: &App, slash_menu_open: bool) -> EscapeActi
         || matches!(app.runtime_turn_status.as_deref(), Some("in_progress"))
     {
         EscapeAction::CancelRequest
+    } else if app.history_index.is_some() {
+        EscapeAction::LeaveHistory
+    } else if app.ghost().is_some() {
+        EscapeAction::DismissGhost
     } else if !app.input.is_empty() {
         // A draft is the person's work: Esc clears it (recoverably) before it
         // dismisses a plugin offer (0.10.1 plugin offering policy, rule 9).
@@ -115,105 +121,150 @@ pub(crate) fn handle_composer_history_arrow(
         return false;
     }
 
-    // When `composer_arrows_scroll` is enabled, plain Up/Down scroll the
-    // transcript for single-line drafts. Multiline drafts keep editor-like
-    // line navigation. If the user holds Up/Down at the first/last line, do
-    // not replace their current draft with prompt history unless they are
-    // already navigating history — scroll the transcript instead. Terminals
-    // that convert the wheel into arrow keys (iTerm2's alternate-screen
-    // setting) reach the composer through this path, so a draft boundary that
-    // merely redraws would strand the user with no way to scroll back (#5223).
-    // A single logical line that soft-wraps across several visual rows is
-    // treated the same way: Up/Down step between visual rows and only reach
-    // history (or the transcript) from the first/last visual row.
-    let scroll_transcript = app.composer_arrows_scroll && !app.input.contains('\n');
-    let protect_multiline_draft = app.input.contains('\n') && app.history_index.is_none();
-
-    match key.code {
-        KeyCode::Up => {
-            if move_cursor_visual_row(app, true) {
-                // The cursor stepped to the visual row above, so the draft is
-                // untouched and history is not recalled.
-            } else if scroll_transcript
-                || (protect_multiline_draft && !cursor_has_previous_logical_line(app))
-            {
-                app.scroll_up(COMPOSER_ARROW_SCROLL_LINES);
-            } else {
-                app.vim_move_up();
-            }
-            true
-        }
-        KeyCode::Down => {
-            if move_cursor_visual_row(app, false) {
-                // The cursor stepped to the visual row below, so the draft is
-                // untouched and history is not recalled.
-            } else if scroll_transcript
-                || (protect_multiline_draft && !cursor_has_next_logical_line(app))
-            {
-                app.scroll_down(COMPOSER_ARROW_SCROLL_LINES);
-            } else {
-                app.vim_move_down();
-            }
-            true
-        }
-        _ => false,
-    }
-}
-
-fn cursor_has_previous_logical_line(app: &App) -> bool {
-    let cursor_byte = byte_index_at_char(&app.input, app.cursor_position);
-    app.input[..cursor_byte].contains('\n')
-}
-
-fn cursor_has_next_logical_line(app: &App) -> bool {
-    let cursor_byte = byte_index_at_char(&app.input, app.cursor_position);
-    app.input[cursor_byte..].contains('\n')
-}
-
-fn byte_index_at_char(text: &str, char_index: usize) -> usize {
-    if char_index == 0 {
-        return 0;
-    }
-    text.char_indices()
-        .nth(char_index)
-        .map(|(idx, _)| idx)
-        .unwrap_or(text.len())
-}
-
-/// Step the cursor one visual row within a soft-wrapped single logical line,
-/// returning whether it moved.
-///
-/// A long prompt with no newline still spans several screen rows; without this
-/// the first Up recalls history and the draft visibly "disappears", which reads
-/// as deletion. The wrapping reused here is the renderer's own
-/// (`wrap_input_lines_for_mouse`) and the width is the last rendered composer
-/// geometry, so key handling cannot disagree with what the user sees. History
-/// navigation keeps its claim while an entry is on screen (`history_index` is
-/// set). Callers fall through to the legacy scroll/history behavior when this
-/// returns false: first/last visual row, a single visual row, or no rendered
-/// geometry yet.
-fn move_cursor_visual_row(app: &mut App, up: bool) -> bool {
-    if app.history_index.is_some() || app.input.contains('\n') {
-        return false;
-    }
-    let Some(plane) = app.viewport.last_composer_content else {
-        return false;
+    // Vertical keys belong to the draft first: they step between visual rows,
+    // hard or soft wrapped. Past the first or last row a one-line draft recalls
+    // history (or scrolls when `composer_arrows_scroll` is on), while a draft
+    // with several lines scrolls the transcript and is never replaced. Terminals
+    // that turn the wheel into arrow keys rely on that hand-off (#5223).
+    let several_lines = app.input.contains('\n');
+    let browsing_history = app.history_index.is_some();
+    let scrolls = if several_lines {
+        !browsing_history
+    } else {
+        app.composer_arrows_scroll
     };
-    let width =
-        crate::tui::widgets::composer_content_geometry(plane, app.is_history_search_active())
-            .text_width();
-    let Some(cursor) = codewhale_ratatui::native_composer_step_row(
-        &app.input,
-        app.cursor_position,
-        width,
-        if up { -1 } else { 1 },
-        codewhale_ratatui::NativeComposerRowColumn::DisplayCells,
-    ) else {
-        return false;
+
+    let up = match key.code {
+        KeyCode::Up => true,
+        KeyCode::Down => false,
+        _ => return false,
     };
-    app.cursor_position = cursor;
+    app.clear_selection();
+    if step_visual_row(app, up) {
+        return true;
+    }
+    match (scrolls, up) {
+        (true, true) => app.scroll_up(COMPOSER_ARROW_SCROLL_LINES),
+        (true, false) => app.scroll_down(COMPOSER_ARROW_SCROLL_LINES),
+        (false, true) => app.history_up(),
+        (false, false) => app.history_down(),
+    }
     app.needs_redraw = true;
     true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PreferredColumn {
+    cursor: usize,
+    chars: usize,
+    width: usize,
+    column: usize,
+}
+
+fn step_visual_row(app: &mut App, up: bool) -> bool {
+    use codewhale_ratatui::{
+        native_composer_grapheme_width, native_composer_source_cursor, native_composer_source_rows,
+    };
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let width = app
+        .viewport
+        .last_composer_content
+        .map_or(usize::MAX, |plane| {
+            crate::tui::widgets::composer_content_geometry(plane, app.is_history_search_active())
+                .text_width()
+                .max(1)
+        });
+    let chars = app.input.chars().count();
+    let cursor = app.cursor_position.min(chars);
+    let rows = native_composer_source_rows(&app.input, width);
+    let (row, cells) = native_composer_source_cursor(&rows, cursor);
+    let target = if up {
+        row.checked_sub(1)
+    } else {
+        Some(row + 1)
+    };
+    let Some((target, (start, text))) =
+        target.and_then(|target| rows.get(target).map(|found| (target, found)))
+    else {
+        return false;
+    };
+    let column = app
+        .preferred_column
+        .filter(|kept| (kept.cursor, kept.chars, kept.width) == (cursor, chars, width))
+        .map_or(cells, |kept| kept.column);
+    let wraps_on = rows
+        .get(target + 1)
+        .is_some_and(|(next, _)| *next == start + text.chars().count());
+    let (mut offset, mut used) = (0, 0);
+    let mut graphemes = text.graphemes(true).peekable();
+    while let Some(grapheme) = graphemes.next() {
+        let cells = native_composer_grapheme_width(grapheme);
+        if used + cells > column || (wraps_on && graphemes.peek().is_none()) {
+            break;
+        }
+        used += cells;
+        offset += grapheme.chars().count();
+    }
+    app.cursor_position = start + offset;
+    app.preferred_column = Some(PreferredColumn {
+        cursor: app.cursor_position,
+        chars,
+        width,
+        column,
+    });
+    app.needs_redraw = true;
+    true
+}
+
+pub(crate) fn move_to_line_then_draft_edge(app: &mut App, end: bool) {
+    app.clear_selection();
+    let before = app.cursor_position;
+    if end {
+        app.move_cursor_line_end();
+        if app.cursor_position == before {
+            app.move_cursor_end();
+        }
+    } else {
+        app.move_cursor_line_start();
+        if app.cursor_position == before {
+            app.move_cursor_start();
+        }
+    }
+}
+
+/// What pressing Tab did — see [`dispatch_tab_key`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TabDispatch {
+    /// One of the composer's own completions consumed the key.
+    Completion,
+    /// Nobody owns Tab in this focus state.
+    Ignored,
+}
+
+/// Tab dispatch, lifted out of the event loop body so a test can press Tab.
+///
+/// The composer's completions get the key first: a mention menu, a slash
+/// menu, an in-progress command or file mention, then the ghost text. Tab
+/// never changes the mode: the permission dial on Shift+Tab owns that. A Tab
+/// inside a raw paste is pasted payload and accepts nothing.
+pub(crate) fn dispatch_tab_key(
+    app: &mut App,
+    mention_menu_entries: &[String],
+    slash_menu_entries: &[crate::tui::widgets::SlashMenuEntry],
+) -> TabDispatch {
+    let completed = (!mention_menu_entries.is_empty()
+        && crate::tui::file_mention::apply_mention_menu_selection(app, mention_menu_entries))
+        || (!slash_menu_entries.is_empty()
+            && crate::tui::slash_menu::apply_slash_menu_selection(app, slash_menu_entries, true))
+        || crate::tui::slash_menu::try_autocomplete_slash_command(app)
+        || crate::tui::file_mention::try_autocomplete_file_mention(app)
+        || app.accept_ghost(std::time::Instant::now());
+    if completed {
+        TabDispatch::Completion
+    } else {
+        TabDispatch::Ignored
+    }
 }
 
 pub(crate) fn is_word_cursor_modifier(modifiers: KeyModifiers) -> bool {
@@ -365,3 +416,6 @@ pub(crate) fn handle_history_search_key(app: &mut App, key: KeyEvent) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests;

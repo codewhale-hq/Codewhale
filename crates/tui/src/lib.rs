@@ -26,6 +26,9 @@ use wait_timeout::ChildExt;
 use codewhale_dependencies::ExternalTool;
 
 mod agent_profiles;
+mod command_surface;
+pub use command_surface::{forwarded_command, parse_outcome};
+pub use exec_input::write_usage_failure as write_exec_usage_failure;
 mod commands;
 mod composer_history;
 mod composer_stash;
@@ -47,8 +50,13 @@ mod exec;
 use exec::{exec_receipt_mode, run_exec_command};
 #[path = "lib/exec_export_args.rs"]
 mod exec_export_args;
+#[path = "lib/exec_input.rs"]
+mod exec_input;
 #[path = "lib/exec_posture.rs"]
 mod exec_posture;
+#[path = "lib/session_archives.rs"]
+mod session_archives;
+use exec_input::{ExecOrigin, load_exec_resume_session, resolve_exec_prompt};
 mod fleet_results;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod launch_resume;
@@ -157,7 +165,7 @@ struct Cli {
     #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
     continue_session: bool,
     /// Recover the exact durable Resume/Fork intent without repeating its mutation.
-    #[arg(long, global = true, value_name = "KEY")]
+    #[arg(long, global = true, hide = true, value_name = "KEY")]
     operation_key: Option<String>,
     /// Conversation mode for a new interactive session (for example `creator`).
     /// With `--resume` or `--continue` it must match the session's saved mode.
@@ -200,7 +208,7 @@ enum Commands {
     Setup(SetupArgs),
     /// Generate a remote Codewhale agent deploy bundle (cloud + chat bridge)
     RemoteSetup(codewhale_app_server::remote_setup::RemoteSetupArgs),
-    /// List saved sessions, or export one as a full-fidelity archive
+    /// List saved sessions, or export and restore one as a full-fidelity archive
     Sessions {
         /// Maximum number of sessions to display
         #[arg(short, long, default_value = "20")]
@@ -290,7 +298,10 @@ enum Commands {
 
 #[derive(Subcommand, Debug, Clone)]
 enum PluginsCommand {
-    #[command(about = "Inspect plugin status and diagnostics", alias = "list")]
+    #[command(
+        about = "Inspect plugin status and diagnostics",
+        visible_alias = "list"
+    )]
     Status {
         #[arg(value_name = "NAME")]
         name: Option<String>,
@@ -458,6 +469,21 @@ enum SessionsCommand {
         /// Overwrite the destination file if it already exists
         #[arg(long, default_value_t = false)]
         force: bool,
+    },
+    #[command(
+        about = "Restore a session from an archive made by `sessions export` (never overwrites a saved session)"
+    )]
+    Import {
+        #[arg(value_name = "ARCHIVE", help = "Path to the .tar.xz archive")]
+        archive: PathBuf,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Import as a new session with a new id"
+        )]
+        copy: bool,
+        #[arg(long, default_value_t = false, help = "Print the result as JSON")]
+        json: bool,
     },
     #[command(
         about = "Update saved sessions and Runtime stores after a workspace directory was renamed or moved"
@@ -704,10 +730,14 @@ struct ExecArgs {
         )
     )]
     prompt: Vec<String>,
+    #[arg(skip)]
+    origin: ExecOrigin,
+    #[arg(skip)]
+    resolved_prompt: Option<String>,
 }
 
 fn parse_cli_args(args: &[impl AsRef<str>]) -> Result<Cli, clap::Error> {
-    let mut command = Cli::command();
+    let mut command = command_surface::engine_command();
     let matches = command.try_get_matches_from_mut(args.iter().map(|arg| arg.as_ref()))?;
     let cli = Cli::from_arg_matches(&matches)?;
     if let Some(Commands::Exec(exec)) = &cli.command {
@@ -760,31 +790,6 @@ fn ascii_flag_spelling(word: &str) -> String {
     } else {
         folded
     }
-}
-
-fn headless_exec_args(
-    resume: Option<String>,
-    continue_session: bool,
-    prompt: &[String],
-) -> Result<ExecArgs> {
-    use clap::{Args as _, FromArgMatches as _};
-    let mut argv: Vec<String> = vec!["exec".to_string()];
-    if let Some(id) = &resume {
-        argv.push("--resume".to_string());
-        argv.push(id.clone());
-    }
-    if continue_session {
-        argv.push("--continue".to_string());
-    }
-    if !prompt.is_empty() {
-        argv.push("--".to_string());
-        argv.extend(prompt.iter().cloned());
-    }
-    let command = ExecArgs::augment_args(clap::Command::new("exec"));
-    let matches = command
-        .try_get_matches_from(argv)
-        .map_err(|error| anyhow!(error.to_string()))?;
-    ExecArgs::from_arg_matches(&matches).map_err(|error| anyhow!(error.to_string()))
 }
 
 #[derive(Args, Debug, Clone)]
@@ -1199,41 +1204,6 @@ fn join_prompt_parts(parts: &[String]) -> String {
 /// stays the real limit (#6688).
 const MAX_EXEC_PROMPT_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The effective exec prompt: argv words, a `--prompt-file`, or piped stdin.
-/// A positional `-` stays literal text. When stdin is not a terminal and no
-/// `--prompt-file` is set, piped stdin is the prompt, or is appended to the
-/// argv prompt when it delivers data within `EXEC_STDIN_GRACE`.
-/// `--parent-death-watch` owns stdin and does not read it as a prompt.
-fn resolve_exec_prompt(args: &ExecArgs) -> Result<String> {
-    let Some(path) = &args.prompt_file else {
-        return resolve_argv_or_piped_prompt(args);
-    };
-    let prompt = if path.as_os_str() == "-" {
-        if args.parent_death_watch {
-            bail!("--parent-death-watch owns stdin; pass the prompt with --prompt-file <PATH>");
-        }
-        let stdin = io::stdin();
-        if stdin.is_terminal() {
-            bail!("--prompt-file - reads stdin, but stdin is a terminal; pipe the prompt in.");
-        }
-        read_capped_text(stdin.lock(), MAX_EXEC_PROMPT_BYTES, "exec prompt on stdin")?
-    } else {
-        let file = std::fs::File::open(path)
-            .with_context(|| format!("failed to open --prompt-file {}", path.display()))?;
-        read_capped_text(file, MAX_EXEC_PROMPT_BYTES, "--prompt-file")
-            .with_context(|| format!("failed to read --prompt-file {}", path.display()))?
-    };
-    if prompt.trim().is_empty() {
-        let source = if path.as_os_str() == "-" {
-            "stdin".to_string()
-        } else {
-            path.display().to_string()
-        };
-        bail!("exec prompt from {source} is empty");
-    }
-    Ok(prompt)
-}
-
 const EXEC_STDIN_GRACE: Duration = Duration::from_secs(2);
 const NO_MODEL_CONNECTED: &str = "No model is connected. Run `codewhale` and type /connect, or save a key with `codewhale auth set --provider <provider>` and then run `codewhale --provider <provider> exec`.";
 
@@ -1356,7 +1326,7 @@ fn read_stdin_context(grace: Duration) -> Result<Option<String>> {
 
 #[cfg(not(unix))]
 fn read_stdin_context_threaded(grace: Duration) -> Result<Option<String>> {
-    let (tx, rx) = std::sync::mpsc::channel::<Result<Option<String>, String>>();
+    let (tx, rx) = std::sync::mpsc::channel::<Result<Option<String>>>();
     let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         let mut stdin = io::stdin().lock();
@@ -1375,58 +1345,12 @@ fn read_stdin_context_threaded(grace: Duration) -> Result<Option<String>> {
                 MAX_EXEC_PROMPT_BYTES,
                 "exec prompt on stdin",
             )
-            .map(Some)
-            .map_err(|error| error.to_string()),
-            Err(error) => Err(error.to_string()),
+            .map(Some),
+            Err(error) => Err(error.into()),
         };
         let _ = tx.send(outcome);
     });
-    if started_rx.recv_timeout(grace).is_err() {
-        return Ok(None);
-    }
-    match rx.recv() {
-        Ok(Ok(piped)) => Ok(piped),
-        Ok(Err(message)) => bail!("{message}"),
-        Err(_) => bail!("stdin reader stopped unexpectedly"),
-    }
-}
-
-fn resolve_argv_or_piped_prompt(args: &ExecArgs) -> Result<String> {
-    let argv = join_prompt_parts(&args.prompt);
-    if args.parent_death_watch || io::stdin().is_terminal() {
-        if argv.trim().is_empty() {
-            bail!("missing exec prompt; pass it as arguments, --prompt-file, or a pipe");
-        }
-        return Ok(argv);
-    }
-    let piped = if argv.trim().is_empty() {
-        read_capped_text(
-            io::stdin().lock(),
-            MAX_EXEC_PROMPT_BYTES,
-            "exec prompt on stdin",
-        )?
-    } else {
-        match read_stdin_context(EXEC_STDIN_GRACE)? {
-            Some(piped) => piped,
-            None => {
-                eprintln!(
-                    "note: stdin produced no data within {}s; running with the prompt argument alone. To wait for a slow producer, pipe the prompt too: {{ echo \"<prompt>\"; cmd; }} | codewhale exec.",
-                    EXEC_STDIN_GRACE.as_secs()
-                );
-                String::new()
-            }
-        }
-    };
-    if argv.trim().is_empty() {
-        if piped.trim().is_empty() {
-            bail!("exec prompt from stdin is empty");
-        }
-        return Ok(piped);
-    }
-    if piped.trim().is_empty() {
-        return Ok(argv);
-    }
-    Ok(format!("{argv}\n\n{piped}"))
+    exec_input::receive_stdin(started_rx, rx, grace)
 }
 
 fn resolve_exec_model(config: &Config, explicit_model: Option<&str>) -> String {
@@ -1504,25 +1428,6 @@ fn resolve_exec_resume_session_id(args: &ExecArgs, workspace: &Path) -> Result<O
         },
         |id| Ok(Some(id)),
     )
-}
-
-fn load_exec_resume_session(session_id: &str) -> Result<session_manager::SavedSession> {
-    match SessionManager::default_location()
-        .context("could not open session manager for resume")?
-        .attach_session_by_prefix(session_id)
-    {
-        Ok((recovery, lease)) => {
-            // This exec run owns the session until it exits.
-            lease.commit();
-            Ok(recovery.session)
-        }
-        // Resuming a session a TUI has open would give its document two
-        // writers; the TUI's next autosave would drop this run's turns.
-        Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
-            bail!(exec_resume_busy_error(session_id))
-        }
-        Err(error) => Err(error).with_context(|| exec_resume_load_error(session_id)),
-    }
 }
 
 fn exec_resume_busy_error(session_id: &str) -> String {
@@ -2132,77 +2037,6 @@ enum McpCommand {
     },
 }
 
-/// The `codewhale mcp` subcommands with their one-line descriptions, for the
-/// dispatcher's `codewhale mcp --help`.
-///
-/// That help exits in the dispatcher's parser, before this crate's parser
-/// runs, and the dispatcher only sees forwarded arguments. Reading the list
-/// off `McpCommand` keeps it from naming a subcommand that does not exist
-/// or missing one that does.
-#[must_use]
-pub fn mcp_subcommand_help() -> String {
-    subcommand_help(McpCommand::augment_subcommands(clap::Command::new("mcp")))
-}
-
-#[must_use]
-pub fn fleet_command_surface() -> clap::Command {
-    FleetCommand::augment_subcommands(clap::Command::new("fleet"))
-}
-
-#[must_use]
-pub fn fleet_subcommand_help() -> String {
-    subcommand_help(fleet_command_surface())
-}
-
-#[must_use]
-pub fn sandbox_subcommand_help() -> String {
-    subcommand_help(SandboxCommand::augment_subcommands(clap::Command::new(
-        "sandbox",
-    )))
-}
-
-fn subcommand_help(command: clap::Command) -> String {
-    use std::fmt::Write as _;
-
-    let width = command
-        .get_subcommands()
-        .map(|subcommand| subcommand.get_name().len())
-        .max()
-        .unwrap_or(0);
-    let mut help = String::from("Commands:\n");
-    for subcommand in command.get_subcommands() {
-        let about = subcommand
-            .get_about()
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        let _ = writeln!(help, "  {:<width$}  {about}", subcommand.get_name());
-    }
-    let _ = write!(
-        help,
-        "\nRun `codewhale {} <COMMAND> --help` for a command's options.",
-        command.get_name()
-    );
-    help
-}
-
-#[must_use]
-pub fn doctor_options_help() -> String {
-    DoctorArgs::augment_args(clap::Command::new("doctor"))
-        .disable_help_flag(true)
-        .help_template("Doctor options:\n{options}")
-        .render_help()
-        .to_string()
-}
-
-#[must_use]
-pub fn exec_options_help() -> String {
-    ExecArgs::augment_args(clap::Command::new("exec"))
-        .disable_help_flag(true)
-        .help_template("Exec options:\n{options}")
-        .render_help()
-        .to_string()
-}
-
 #[derive(Args, Debug, Clone)]
 struct FeaturesCli {
     #[command(subcommand)]
@@ -2433,6 +2267,7 @@ fn run_with_args(options: RuntimeOptions, args: Vec<String>) -> Result<()> {
             cli
         }
         Err(e) => {
+            exec_input::write_usage_failure(&args, &e);
             e.exit();
         }
     };
@@ -2450,14 +2285,20 @@ fn run_with_args(options: RuntimeOptions, args: Vec<String>) -> Result<()> {
     // process.
     codewhale_engine::fleet::roster::set_project_agent_profiles_enabled(!cli.no_project_config);
     let workspace = resolve_workspace(&cli);
+    let diagnostic = matches!(cli.command.as_ref(), Some(Commands::Doctor(_)))
+        || matches!(cli.command.as_ref(), Some(Commands::Setup(args)) if args.status);
     let inspect_plugin_cli = matches!(cli.command.as_ref(), Some(Commands::Plugins { .. }));
     let mut plugin_discovery = None;
     let mut plugin_registry = None;
     let (cli, command) = prepare_cli_startup(
         cli,
         || {
-            let discovery = codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv();
-            plugin_registry = Some(if inspect_plugin_cli {
+            let discovery = if diagnostic {
+                codewhale_plugins::PluginDiscoveryContext::capture_for_diagnostics()
+            } else {
+                codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv()
+            };
+            plugin_registry = Some(if diagnostic || inspect_plugin_cli {
                 discovery.inspect_registry_for_workspace(&workspace)
             } else {
                 discovery.registry_for_workspace(&workspace)
@@ -2899,12 +2740,13 @@ async fn run_async_main_inner(
         && matches!(command, Some(Commands::Resume { .. }))
         && let Some(Commands::Resume { session_id, last }) = command.take()
     {
-        let exec = if last || session_id.is_none() {
-            headless_exec_args(None, true, &cli.prompt)?
-        } else {
-            headless_exec_args(session_id, false, &cli.prompt)?
-        };
-        command = Some(Commands::Exec(exec));
+        let selector = session_id.filter(|_| !last);
+        command = Some(Commands::Exec(exec_input::headless_exec_args(
+            ExecOrigin::Resume,
+            selector,
+            &cli.prompt,
+            None,
+        )?));
     }
 
     // A due interactive disclosure belongs to the native TUI. Presentation
@@ -2980,6 +2822,7 @@ async fn run_async_main_dispatch(
         let registry = policy_current_registry(std::sync::Arc::clone(&plugin_registry));
         let prepared = prepare_interactive_config(&cli, &config, true)?;
         let source_id = resolve_session_id(session_id, last, &prepared.workspace)?;
+        let prompt = exec_input::read_fork_prompt(&source_id, &cli.prompt).await?;
         let (_, new_session_id) = prepare_mounted_session(
             &cli,
             prepared,
@@ -2988,16 +2831,21 @@ async fn run_async_main_dispatch(
             registry,
         )
         .await?;
-        command = Some(Commands::Exec(headless_exec_args(
+        command = Some(Commands::Exec(exec_input::headless_exec_args(
+            ExecOrigin::Fork,
             Some(new_session_id),
-            false,
-            &cli.prompt,
+            &[],
+            Some(prompt),
         )?));
     }
 
-    // Handle subcommands first
-    if let Some(command) = command {
-        return match command {
+    async fn run_subcommand(
+        cli: Cli,
+        command: Commands,
+        plugin_discovery: Arc<codewhale_plugins::PluginDiscoveryContext>,
+        plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
+    ) -> Result<()> {
+        match command {
             Commands::Doctor(args) => {
                 if let Some(stamp) = &args.restore {
                     return crate::doctor::run_restore(stamp);
@@ -3015,14 +2863,17 @@ async fn run_async_main_dispatch(
                     return run_doctor_repair_sessions(args.dry_run);
                 }
                 if args.context_json {
-                    run_doctor_context_json(&config, &workspace)
-                } else if args.json {
-                    run_doctor_json(
-                        &config,
-                        &workspace,
-                        cli.config.as_deref(),
-                        plugin_registry.as_ref(),
-                    )
+                    return run_doctor_context_json(&config, &workspace);
+                }
+                let launch = crate::doctor::effective::effective_runtime(
+                    &cli.options,
+                    effective_config_profile(&cli),
+                    &config,
+                    &workspace,
+                )
+                .await?;
+                if args.json {
+                    run_doctor_json(&config, &cli, launch, plugin_registry.as_ref())
                 } else {
                     let probes = crate::doctor::DoctorProbeRequest {
                         check_updates: args.check_updates,
@@ -3033,9 +2884,8 @@ async fn run_async_main_dispatch(
                     };
                     run_doctor(
                         &config,
-                        &workspace,
-                        cli.config.as_deref(),
-                        effective_config_profile(&cli).as_deref(),
+                        &cli,
+                        launch,
                         probes,
                         plugin_registry.as_ref(),
                         if args.brief {
@@ -3164,10 +3014,25 @@ async fn run_async_main_dispatch(
                     compression,
                     force,
                 }) => tokio::task::spawn_blocking(move || {
-                    run_sessions_export(&id, output.as_deref(), skip_artifacts, compression, force)
+                    session_archives::export(
+                        &id,
+                        output.as_deref(),
+                        skip_artifacts,
+                        compression,
+                        force,
+                    )
                 })
                 .await
                 .context("Session export failed to finish")?,
+                Some(SessionsCommand::Import {
+                    archive,
+                    copy,
+                    json,
+                }) => tokio::task::spawn_blocking(move || {
+                    session_archives::import(&archive, copy, json)
+                })
+                .await
+                .context("Session import failed to finish")?,
                 Some(SessionsCommand::Migrate {
                     old_path,
                     new_path,
@@ -3271,6 +3136,7 @@ async fn run_async_main_dispatch(
                         mode,
                         "",
                         &format!("{error:#}"),
+                        codewhale_app_server::exec_agent::exec_failure_category(error),
                     )
                 {
                     tracing::warn!(error = %write_error, "exec failure receipt could not be written");
@@ -3403,6 +3269,14 @@ async fn run_async_main_dispatch(
                     unreachable!("server mode count checked above")
                 }
             }
+            Commands::Resume { .. } | Commands::Fork { .. } => {
+                unreachable!("interactive commands are routed before CLI dispatch")
+            }
+        }
+    }
+
+    if let Some(command) = command {
+        return match command {
             Commands::Resume { session_id, last } => {
                 tui::ui::require_interactive_terminal(
                     io::stdin().is_terminal(),
@@ -3453,6 +3327,15 @@ async fn run_async_main_dispatch(
                     None,
                     pending_telemetry_notice.take(),
                     std::sync::Arc::clone(&plugin_registry),
+                ))
+                .await
+            }
+            command => {
+                Box::pin(run_subcommand(
+                    cli,
+                    command,
+                    plugin_discovery,
+                    plugin_registry,
                 ))
                 .await
             }
@@ -6086,65 +5969,6 @@ fn list_sessions(limit: usize, search: Option<String>) -> Result<()> {
     Ok(())
 }
 
-/// Export one saved session as a full-fidelity `tar.xz` archive
-/// (`session_export`). Prefers an exact session id; falls back to an
-/// unambiguous id prefix like the resume flow.
-fn run_sessions_export(
-    id: &str,
-    output: Option<&Path>,
-    skip_artifacts: bool,
-    compression: u32,
-    force: bool,
-) -> Result<()> {
-    use session_export::{SessionArchiveOptions, default_archive_file_name, write_session_archive};
-
-    let manager = SessionManager::default_location()?;
-    let session = match manager.load_session_snapshot(id) {
-        Ok(session) => session,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            manager.load_session_snapshot(&manager.resolve_session_id_prefix(id)?)?
-        }
-        Err(error) => return Err(error.into()),
-    };
-
-    let output_path = output.map_or_else(
-        || PathBuf::from(default_archive_file_name(&session.metadata)),
-        Path::to_path_buf,
-    );
-    let summary = write_session_archive(
-        &session,
-        Some(manager.sessions_dir()),
-        &output_path,
-        SessionArchiveOptions {
-            include_artifacts: !skip_artifacts,
-            compression_level: compression,
-            overwrite: force,
-        },
-    )?;
-
-    use codewhale_localization::{MessageId, resolve_locale, tr};
-    let settings = codewhale_runtime::settings::Settings::load_read_only().unwrap_or_default();
-    let locale = resolve_locale(&settings.locale);
-    println!(
-        "{} {} → {}",
-        tr(locale, MessageId::SessionArchiveExported),
-        truncate_id(&session.metadata.id),
-        summary.output.display()
-    );
-    println!(
-        "  {}: {} / {} / {}",
-        tr(locale, MessageId::SessionArchiveSizes),
-        summary.members.len(),
-        format_bytes(summary.total_member_bytes()),
-        format_bytes(summary.compressed_bytes())
-    );
-    if !summary.includes_artifacts && !skip_artifacts {
-        println!("  {}", tr(locale, MessageId::SessionArchiveNoArtifacts));
-    }
-    println!("  {}", tr(locale, MessageId::SessionArchiveRestoreHint));
-    Ok(())
-}
-
 async fn run_sessions_trim(id: String, keep_mib: f64, apply: bool) -> Result<()> {
     #[cfg(test)]
     let ticket = crate::test_support::env_scope_ticket();
@@ -7286,7 +7110,7 @@ async fn run_review(config: &Config, args: ReviewArgs) -> Result<()> {
         })
         .transpose()?;
     let review_workspace = std::env::current_dir()?;
-    let model = resolve_review_model(config, args.model.as_deref());
+    let model = resolve_review_model(config, args.model.as_deref())?;
     anyhow::ensure!(
         args.money_cap_usd.is_none() || !model.trim().eq_ignore_ascii_case("auto"),
         "--money-cap-usd requires a fixed review model; Auto may dispatch a separately priced classifier"
@@ -8025,12 +7849,11 @@ fn non_empty_flag(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
-fn resolve_review_model(config: &Config, explicit_model: Option<&str>) -> String {
-    explicit_model
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| codewhale_engine::model_preference::launch_model(config))
+fn resolve_review_model(config: &Config, explicit_model: Option<&str>) -> Result<String> {
+    if let Some(model) = non_empty_flag(explicit_model) {
+        return Ok(model.to_string());
+    }
+    codewhale_engine::model_preference::try_launch_model(config).map_err(anyhow::Error::msg)
 }
 
 fn validate_review_receipt_args(args: &ReviewArgs) -> Result<()> {
@@ -9963,6 +9786,17 @@ fn merge_project_config_with_approval_baseline(
     workspace: &Path,
     saved_permission_posture: Option<&str>,
 ) -> Result<()> {
+    merge_project_config_from(config, workspace, saved_permission_posture, || {
+        codewhale_config::migrate_project_legacy_entry(workspace, "config.toml")
+    })
+}
+
+fn merge_project_config_from(
+    config: &mut Config,
+    workspace: &Path,
+    saved_permission_posture: Option<&str>,
+    resolve_path: impl FnOnce() -> PathBuf,
+) -> Result<()> {
     // When the workspace is the user's home directory, the project-scope
     // config file is also the global config file. Skip the merge to avoid
     // redundant processing and a misleading "project-scope config key
@@ -9977,9 +9811,7 @@ fn merge_project_config_with_approval_baseline(
         return Ok(());
     }
 
-    // Prefer .codewhale/config.toml; a legacy .deepseek copy is migrated there
-    // once before reading.
-    let primary = codewhale_config::migrate_project_legacy_entry(workspace, "config.toml");
+    let primary = resolve_path();
     let (path, raw) = match read_project_config_file(&primary) {
         Ok(Some(raw)) => (primary, raw),
         Ok(None) => return Ok(()),
@@ -10550,32 +10382,23 @@ async fn run_interactive_prepared(
     startup_trace::mark("interactive_config");
 
     launch_resume::refresh_model_catalogs(cli, config).await;
-    let model = if resume_session_id.is_some() || cli.continue_session {
-        codewhale_engine::model_preference::launch_model(config)
-    } else {
-        launch_resume::interactive_launch_model(config).map_err(anyhow::Error::msg)?
-    };
+    let model =
+        launch_resume::initial_model(config, resume_session_id.is_some() || cli.continue_session)?;
 
     // Boot janitors — snapshot prune (7-day default), spillover prune
     // (#422), and managed-session cleanup (v0.8.44) — are best-effort disk
     // hygiene. On a large ~/.codewhale they were the dominant startup cost
     // (a git object walk plus thousands of stat/read calls), so they run on
     // a blocking worker after the first frame reaches the terminal (#3757).
-    // All three were already documented as non-fatal.
     let snapshots = config.snapshots_config();
     let janitor_snapshots_enabled = snapshots.enabled;
     let janitor_max_age = snapshots.max_age();
     let janitor_workspace = workspace.clone();
     let janitor_compacts_sessions = config.compact_sessions_in_background();
-    // Session cleanup races session restore: skip it entirely when a session
-    // is being resumed/continued this launch (the just-resumed session could
-    // be pruned before its first save bumps `updated_at`). It runs next
-    // clean launch. When we do run it, exclude the explicit resume id too.
     let janitor_resume_id = resume_session_id.clone();
-    let janitor_skip_session_cleanup = resume_session_id.is_some() || cli.continue_session;
     let (_stop_maintenance, maintenance_stopped) = sessions_storage::maintenance_stop();
-    let startup_cleanup = startup_cleanup::StartupCleanup::new(move || {
-        if janitor_snapshots_enabled {
+    let startup_cleanup = startup_cleanup::StartupCleanup::new(move |housekeeping| {
+        if janitor_snapshots_enabled && !housekeeping.stopped() {
             session_manager::prune_workspace_snapshots(&janitor_workspace, janitor_max_age);
         }
 
@@ -10594,12 +10417,15 @@ async fn run_interactive_prepared(
             ),
         }
 
-        if !janitor_skip_session_cleanup
+        if !housekeeping.stopped()
             && let Ok(manager) = session_manager::SessionManager::default_location()
         {
+            let manager = manager.with_housekeeping(housekeeping.clone());
             let _ = manager.cleanup_old_sessions_keeping(janitor_resume_id.as_deref());
         }
-        sessions_storage::maintain_in_background(janitor_compacts_sessions, maintenance_stopped);
+        sessions_storage::maintain_in_background(janitor_compacts_sessions, || {
+            housekeeping.stopped() || maintenance_stopped()
+        });
     });
 
     // A launcher can forward `--yolo` to this binary via the CODEWHALE_YOLO

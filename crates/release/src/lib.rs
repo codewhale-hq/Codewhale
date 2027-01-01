@@ -11,6 +11,7 @@ pub mod http_guard;
 pub mod install;
 pub mod installs;
 pub mod launch;
+pub mod other_builds;
 pub mod signing;
 pub mod tls;
 

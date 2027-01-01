@@ -592,11 +592,12 @@ pub(crate) fn terminal_event_needs_viewport_recapture(evt: &Event) -> bool {
 /// damage, so every frame emitted while covered becomes flicker backlog on
 /// return. Focus loss therefore defers draws (state keeps ingesting;
 /// `needs_redraw` stays set); focus gain re-arms with the existing
-/// full-repaint recovery. Any key/mouse/paste input also re-arms: input
+/// full-repaint recovery. Keys, clicks and paste also re-arm: input
 /// focus means a visible window, and it unsticks a lost `FocusGained`.
 pub(crate) fn next_unfocused(unfocused: bool, evt: &Event) -> bool {
     match evt {
         Event::FocusLost => true,
+        Event::Mouse(mouse) if mouse.kind == crossterm::event::MouseEventKind::Moved => unfocused,
         Event::FocusGained | Event::Key(_) | Event::Mouse(_) | Event::Paste(_) => false,
         _ => unfocused,
     }
@@ -829,6 +830,19 @@ impl IdleClock {
 #[cfg(test)]
 mod idle_poll_tests {
     use super::*;
+
+    #[test]
+    fn a_hover_over_an_unfocused_window_does_not_restart_ambient_motion() {
+        use crossterm::event::{MouseEvent, MouseEventKind};
+        let hover = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 2,
+            row: 3,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(next_unfocused(true, &hover));
+        assert!(!next_unfocused(false, &hover));
+    }
 
     fn quiet_app() -> App {
         let mut app =

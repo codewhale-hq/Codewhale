@@ -34,7 +34,7 @@ impl ProviderShelf {
 
 impl ProviderPickerView {
     fn shelf_section(&self, row: &ProviderDashboardRow) -> (u8, MessageId) {
-        if self.search_mode || !self.query.trim().is_empty() {
+        if self.searching() {
             return (0, MessageId::ProviderSectionAvailable);
         }
         if self.view == ProviderListView::Local {
@@ -64,10 +64,7 @@ impl ProviderPickerView {
 
     fn shelf_indices(&self) -> Vec<usize> {
         let mut indices = self.visible_indices();
-        if !self.search_mode
-            && self.query.trim().is_empty()
-            && self.view == ProviderListView::Catalog
-            && !self.catalog_collapsed()
+        if !self.searching() && self.view == ProviderListView::Catalog && !self.catalog_collapsed()
         {
             indices.sort_by_key(|idx| self.shelf_section(&self.rows[*idx]).0);
         }
@@ -137,15 +134,10 @@ impl ProviderPickerView {
     pub(super) fn add_shelf(&self, window: &mut SetupWindow, cards: &ProviderShelf, hold: u16) {
         window.shelf(cards.height().max(hold));
         let (label, name) = match self.last_row() {
-            Some(list_view::LastRow::ShowEvery(count)) => {
-                let more = self
-                    .tr(MessageId::ProviderShowEveryCount)
-                    .replace("{more}", &count.to_string());
-                (
-                    "Tab".to_owned(),
-                    format!("{} · {more}", self.tr(MessageId::ProviderShowEvery)),
-                )
-            }
+            Some(list_view::LastRow::ShowEvery) => (
+                "Tab".to_owned(),
+                self.tr(MessageId::ProviderShowEvery).into_owned(),
+            ),
             Some(list_view::LastRow::ConnectAnother) => (
                 crate::tui::shell_key_routing::display_chord("Alt+A").into_owned(),
                 self.tr(MessageId::ProviderConnectAnother).into_owned(),
@@ -427,6 +419,31 @@ mod tests {
         render(&picker, 80, 24);
         assert!(picker.list_screen.shelf.borrow().is_none());
         assert!(picker.list_row_hitboxes.borrow().is_empty());
+    }
+
+    #[test]
+    fn pictures_fill_provider_cards_and_setup_without_leaking_into_compact_headers() {
+        use crate::tui::graphics::{Graphics, is_placeholder};
+        use codewhale_ratatui::LogoShow;
+        let config = Config::default().with_legacy_root(Some("configured".into()), None);
+        let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
+        let _frame = Graphics::new(LogoShow::Pictures).enter();
+        let count = |buffer: &Buffer| {
+            buffer
+                .content
+                .iter()
+                .filter(|cell| is_placeholder(cell))
+                .count()
+        };
+        assert!(count(&render(&picker, 100, 32)) >= 2);
+        let mut catalog = ProviderPickerView::new(ProviderKind::Deepseek, &config);
+        catalog.view = ProviderListView::Catalog;
+        catalog.show_all_providers = true;
+        assert!(count(&render(&catalog, 100, 32)) >= 18);
+        picker.handle_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE));
+        assert_eq!(picker.stage, Stage::KeyEntry);
+        assert_eq!(count(&render(&picker, 96, 40)), 32);
+        assert_eq!(count(&render(&picker, 36, 16)), 0);
     }
 
     #[test]

@@ -16,8 +16,9 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Padding, Paragraph, Widget, Wrap},
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
+use crate::tui::open_sessions::idle_archive;
 use crate::tui::views::rounded::{
     render_rounded_footer, render_rounded_surface, rounded_titled_block,
 };
@@ -34,6 +35,9 @@ use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_models::Role;
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
+
+mod history_list;
+mod open_rows;
 
 fn section_block(title: &str, active: bool, width: u16) -> Block<'static> {
     rounded_titled_block(title, None, active, palette::COMPOSER_BG, width)
@@ -81,6 +85,8 @@ pub struct SessionPickerView {
     /// The store could not be listed. Shown instead of "no saved sessions",
     /// which would claim an empty store nobody observed.
     load_error: Option<String>,
+    order: Vec<usize>,
+    page_start: usize,
     filtered: Vec<SessionMetadata>,
     selected: usize,
     list_scroll: Cell<usize>,
@@ -126,32 +132,32 @@ pub struct SessionPickerView {
     /// Screen rows owned by the visible session list. Keeping this local to
     /// the view gives mouse and keyboard the same selection/resume contract.
     last_row_hitboxes: RefCell<Vec<(u16, usize)>>,
+    open_rows: open_rows::OpenRows,
     /// UI locale captured from the app at construction (#4057 wave 2).
     locale: Locale,
 }
 
 impl SessionPickerView {
-    /// Construct a picker scoped to `workspace`. Sessions belonging to
-    /// other workspaces are hidden by default — press `a` inside the
-    /// picker to expand to all workspaces (#1395).
-    pub fn new(workspace: &Path, locale: Locale) -> Self {
-        Self::load(workspace, locale, None)
-    }
-
     /// Open over the session store. Listing it is blocking disk I/O that
     /// grows with the store, so inside a runtime it runs on the blocking pool
     /// and lands through `tick`; outside one (unit tests, headless callers)
     /// there is no loop to stall, so it loads inline.
-    fn load(workspace: &Path, locale: Locale, select: Option<String>) -> Self {
+    fn load(
+        workspace: &Path,
+        locale: Locale,
+        select: Option<String>,
+        idle: Option<idle_archive::Scope>,
+    ) -> Self {
         let mut view = Self::from_session_list(workspace, locale, Vec::new());
+        view.open_rows = open_rows::OpenRows::load();
         if tokio::runtime::Handle::try_current().is_err() {
-            view.apply_session_list(list_session_store(), select);
+            view.apply_session_list(list_session_store(idle), select);
             return view;
         }
         let cell = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&cell);
         codewhale_util::utils::spawn_blocking_supervised("session-picker-list", move || {
-            let listed = list_session_store();
+            let listed = list_session_store(idle);
             if let Ok(mut guard) = slot.lock() {
                 *guard = Some(listed);
             }
@@ -205,6 +211,7 @@ impl SessionPickerView {
         };
         let select = self.pending_list.take().and_then(|pending| pending.select);
         self.apply_session_list(listed, select);
+        self.finish_switching();
         true
     }
 
@@ -237,6 +244,8 @@ impl SessionPickerView {
             workspace_branches: HashMap::new(),
             pending_list: None,
             load_error: None,
+            order: Vec::new(),
+            page_start: 0,
             filtered: Vec::new(),
             selected: 0,
             list_scroll: Cell::new(0),
@@ -262,6 +271,7 @@ impl SessionPickerView {
             hide_empty_sessions: true,
             current_session_id: None,
             last_row_hitboxes: RefCell::new(Vec::new()),
+            open_rows: open_rows::OpenRows::default(),
             locale,
         };
         view.apply_sort_and_filter();
@@ -279,7 +289,7 @@ impl SessionPickerView {
     /// anything, so widening the view cannot cross a workspace boundary
     /// behind the user's back.
     pub fn new_selecting(workspace: &Path, locale: Locale, session_id: &str) -> Self {
-        Self::load(workspace, locale, Some(session_id.to_string()))
+        Self::load(workspace, locale, Some(session_id.to_string()), None)
     }
 
     /// Land the selection on `session_id`, widening one browse filter at a
@@ -325,23 +335,26 @@ impl SessionPickerView {
     #[must_use]
     pub fn with_current_session(mut self, session_id: Option<&str>) -> Self {
         self.current_session_id = session_id.map(str::to_string);
+        self.adopt_open_current();
         self
     }
 
     /// Move the selection onto `session_id` if it is in the filtered list.
     fn select_session_id(&mut self, session_id: &str) -> bool {
-        let Some(index) = self.filtered.iter().position(|s| s.id == session_id) else {
+        let Some(index) = self
+            .order
+            .iter()
+            .position(|&i| self.sessions[i].id == session_id)
+        else {
             return false;
         };
-        self.selected = index;
-        self.ensure_selected_visible();
-        self.refresh_preview();
+        self.move_to(index);
         true
     }
 
     /// The query this picker's current view represents.
     ///
-    /// Built here and handed to [`codewhale_engine::session_projection::select_sessions`]
+    /// Built here and handed to [`codewhale_engine::session_projection::ordered_session_indices`]
     /// so the picker's list is literally the same selection the rail and
     /// `/v1/sessions` compute — filter, workspace scope, fuzzy search, sort,
     /// and tie-breaks included. The picker used to own private copies of all
@@ -356,6 +369,7 @@ impl SessionPickerView {
             query = query.without_empty_auto_created();
         }
         if !self.show_all_workspaces
+            && !self.open_rows.only
             && let Some(scope) = self.workspace_scope.as_deref()
         {
             query = query.scoped_to(scope);
@@ -443,10 +457,13 @@ impl SessionPickerView {
         let branches = &mut self.workspace_branches;
         let normalized = search.trim().to_lowercase();
         let tokens: Vec<_> = normalized.split_whitespace().collect();
-        self.filtered = codewhale_engine::session_projection::select_sessions_where(
+        self.order = codewhale_engine::session_projection::ordered_session_indices(
             &self.sessions,
             &query,
             |session| {
+                if !self.open_rows.admits(session) {
+                    return false;
+                }
                 if !self.recovery_sessions.contains(&session.id)
                     && (self.recovery_only
                         || (hide_empty
@@ -458,18 +475,38 @@ impl SessionPickerView {
                 }
                 session_matches_multitoken_query(&tokens, session, branches)
             },
-        )
-        .into_iter()
-        .cloned()
-        .collect();
-
-        if let Some(index) = keep.and_then(|id| self.filtered.iter().position(|row| row.id == id)) {
-            self.selected = index;
-        } else if self.selected >= self.filtered.len() {
-            self.selected = 0;
+        );
+        self.open_rows.order(&self.sessions, &mut self.order);
+        let index = keep.map_or(0, |id| {
+            self.order
+                .iter()
+                .position(|&i| self.sessions[i].id == id)
+                .unwrap_or(self.page_start + self.selected)
+                .min(self.order.len().saturating_sub(1))
+        });
+        let (page, scroll) = (self.page_start, self.list_scroll.get());
+        self.filtered.clear();
+        self.move_to(index);
+        if keep.is_some() && page == self.page_start {
+            self.list_scroll.set(scroll);
+            self.ensure_selected_visible();
         }
-        self.ensure_selected_visible();
+    }
 
+    fn move_to(&mut self, index: usize) {
+        let start = index / MAX_PROJECTED_SESSIONS * MAX_PROJECTED_SESSIONS;
+        if self.filtered.is_empty() || start != self.page_start {
+            self.page_start = start;
+            self.filtered = self.order[start..]
+                .iter()
+                .take(MAX_PROJECTED_SESSIONS)
+                .map(|&i| self.sessions[i].clone())
+                .collect();
+            self.last_row_hitboxes.get_mut().clear();
+            self.list_scroll.set(0);
+        }
+        self.selected = index - start;
+        self.ensure_selected_visible();
         self.refresh_preview();
     }
 
@@ -482,14 +519,15 @@ impl SessionPickerView {
             return false;
         }
         let page = self.list_visible_rows.get().max(1);
-        let Some(next) =
-            codewhale_tui_kit::list_nav::apply(self.selected, self.filtered.len(), page, motion)
-        else {
+        let Some(next) = codewhale_tui_kit::list_nav::apply(
+            self.page_start + self.selected,
+            self.order.len(),
+            page,
+            motion,
+        ) else {
             return false;
         };
-        self.selected = next;
-        self.ensure_selected_visible();
-        self.refresh_preview();
+        self.move_to(next);
         true
     }
 
@@ -501,7 +539,7 @@ impl SessionPickerView {
             return false;
         }
         let index = self.list_scroll.get().saturating_add(slot as usize - 1);
-        if index >= self.filtered.len() {
+        if slot as usize > self.list_visible_rows.get() || index >= self.filtered.len() {
             return false;
         }
         self.selected = index;
@@ -612,12 +650,12 @@ impl SessionPickerView {
     fn enter_search(&mut self) {
         self.search_mode = true;
         self.search_input.clear();
+        self.apply_sort_and_filter();
         self.status = Some(tr(self.locale, MessageId::SessionsSearchPrompt).into_owned());
     }
 
     fn exit_search(&mut self) {
         self.search_mode = false;
-        self.apply_sort_and_filter();
         self.status = None;
     }
 
@@ -655,7 +693,7 @@ impl SessionPickerView {
         self.sessions.retain(|s| s.id != session.id);
         self.recovery_sessions.remove(&session.id);
         self.hydrated_sessions.remove(&session.id);
-        self.apply_sort_and_filter();
+        self.rebuild_list(Some(&session.id));
         self.status = Some(tr(self.locale, MessageId::SessionsDeleted).replace(
             "{id}",
             codewhale_engine::session_manager::truncate_id(&session.id),
@@ -956,13 +994,13 @@ impl SessionPickerView {
             }
         }
         if self.hide_empty_sessions
+            && !self.rename_mode
             && codewhale_engine::session_manager::is_empty_auto_created_session(&metadata)
             && !self.recovery_sessions.contains(&session_id)
         {
             self.sessions.retain(|session| session.id != session_id);
-            self.filtered.retain(|session| session.id != session_id);
-            self.selected = self.selected.min(self.filtered.len().saturating_sub(1));
-            self.refresh_preview();
+            let keep = self.selected_session().map(|row| row.id.clone());
+            self.rebuild_list(keep.as_deref());
             return;
         }
         if self
@@ -975,10 +1013,19 @@ impl SessionPickerView {
     }
 }
 
-fn list_session_store() -> SessionListing {
-    SessionManager::default_location()
-        .and_then(|manager| manager.list_session_headers())
-        .map_err(|error| error.to_string())
+fn list_session_store(idle: Option<idle_archive::Scope>) -> SessionListing {
+    let manager = SessionManager::default_location()
+        .map_err(|error| error.to_string())?
+        .for_resume();
+    let (mut rows, recovery, warning) = manager
+        .list_session_headers()
+        .map_err(|error| error.to_string())?;
+    if warning.is_none()
+        && let Some(scope) = idle
+    {
+        scope.apply(&manager, &mut rows, &recovery);
+    }
+    Ok((rows, recovery, warning))
 }
 
 /// Metadata read for one highlighted row, without opening the transcript.
@@ -1033,6 +1080,9 @@ impl ModalView for SessionPickerView {
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
         if self.confirm_delete {
             return ViewAction::None;
+        }
+        if let Some(action) = self.handle_open_mouse(&mouse) {
+            return action;
         }
         match mouse.kind {
             MouseEventKind::ScrollUp => {
@@ -1147,6 +1197,9 @@ impl ModalView for SessionPickerView {
             }
         }
 
+        if let Some(action) = self.handle_open_key(&key) {
+            return action;
+        }
         // Shift-modified paging belongs to the preview pane (#6014) and must
         // be claimed before the shared vocabulary sees the bare keys.
         if key.modifiers.contains(KeyModifiers::SHIFT) {
@@ -1254,20 +1307,28 @@ impl ModalView for SessionPickerView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        let mut count_meta = if self.filtered.len() == self.sessions.len() {
-            format!("{} · {}", self.filtered.len(), self.sort_label())
+        let mut count_meta = if self.order.len() == self.sessions.len() {
+            format!("{} · {}", self.order.len(), self.sort_label())
         } else {
             format!(
                 "{}/{} · {}",
-                self.filtered.len(),
+                self.order.len(),
                 self.sessions.len(),
                 self.sort_label()
             )
         };
+        if self.order.len() > MAX_PROJECTED_SESSIONS {
+            count_meta = format!(
+                "{}–{} · {count_meta}",
+                self.page_start + 1,
+                self.page_start + self.filtered.len()
+            );
+        }
         if self.recovery_only {
             count_meta.push_str(&format!(" · {}", recovery_badge()));
         }
         let active = self.search_mode || self.rename_mode || self.confirm_delete;
+        let cues = self.open_cues();
         let surface = render_rounded_surface(
             area,
             buf,
@@ -1291,6 +1352,8 @@ impl ModalView for SessionPickerView {
                 hint("Enter", MessageId::SessionsActionResume),
                 hint("Esc", MessageId::PickerActionCancel),
             ]
+        } else if self.open_rows.only {
+            self.open_hints()
         } else {
             let mut hints = vec![
                 hint("Enter", MessageId::SessionsActionResume),
@@ -1305,6 +1368,7 @@ impl ModalView for SessionPickerView {
             if !self.recovery_sessions.is_empty() {
                 hints.push(ActionHint::new("Ctrl+R", "recovery"));
             }
+            hints.extend(self.open_sessions_hint());
             hints.push(hint("Esc", MessageId::SessionsActionClose));
             hints
         };
@@ -1321,54 +1385,7 @@ impl ModalView for SessionPickerView {
                 buf,
                 if active { &full_hints } else { &compact_hints },
             );
-            let header_rows = 1 + usize::from(self.confirm_delete || self.status.is_some());
-            let footer_rows = usize::from(!self.filtered.is_empty());
-            let visible_rows = usize::from(content.height)
-                .saturating_sub(header_rows + footer_rows)
-                .max(1);
-            self.update_list_viewport(visible_rows);
-            let list_scroll = self.list_scroll.get();
-            let list_content = render_panel_scroll_rail(
-                content,
-                buf,
-                self.filtered.len().saturating_add(header_rows),
-                list_scroll,
-                visible_rows,
-                true,
-            );
-            let list_lines = build_list_lines(
-                &self.filtered,
-                self.selected,
-                list_content.width,
-                list_scroll,
-                visible_rows,
-                self.search_mode,
-                &self.search_input,
-                &self.sort_label(),
-                self.confirm_delete,
-                self.rename_mode,
-                &self.rename_input,
-                self.status.as_deref(),
-                self.list_notice(),
-                self.current_session_id.as_deref(),
-                &self.recovery_sessions,
-                self.locale,
-            );
-            *self.last_row_hitboxes.borrow_mut() = (0..visible_rows)
-                .filter_map(|row| {
-                    let index = list_scroll.saturating_add(row);
-                    (index < self.filtered.len()).then_some((
-                        list_content
-                            .y
-                            .saturating_add(header_rows as u16)
-                            .saturating_add(row as u16),
-                        index,
-                    ))
-                })
-                .collect();
-            Paragraph::new(list_lines)
-                .wrap(Wrap { trim: false })
-                .render(list_content, buf);
+            self.render_list(content, buf, &cues);
             return;
         }
         let content = render_rounded_footer(surface, buf, &full_hints);
@@ -1397,56 +1414,8 @@ impl ModalView for SessionPickerView {
             list_area.width,
         );
         let list_inner = list_block.inner(list_area);
-        let header_rows = 1 + usize::from(self.confirm_delete || self.status.is_some());
-        let footer_rows = usize::from(!self.filtered.is_empty());
-        let visible_rows = usize::from(list_inner.height)
-            .saturating_sub(header_rows + footer_rows)
-            .max(1);
-        self.update_list_viewport(visible_rows);
-        let list_scroll = self.list_scroll.get();
         list_block.render(list_area, buf);
-        let list_content = render_panel_scroll_rail(
-            list_inner,
-            buf,
-            self.filtered.len().saturating_add(header_rows),
-            list_scroll,
-            visible_rows,
-            true,
-        );
-
-        let list_lines = build_list_lines(
-            &self.filtered,
-            self.selected,
-            list_content.width,
-            list_scroll,
-            visible_rows,
-            self.search_mode,
-            &self.search_input,
-            &self.sort_label(),
-            self.confirm_delete,
-            self.rename_mode,
-            &self.rename_input,
-            self.status.as_deref(),
-            self.list_notice(),
-            self.current_session_id.as_deref(),
-            &self.recovery_sessions,
-            self.locale,
-        );
-        *self.last_row_hitboxes.borrow_mut() = (0..visible_rows)
-            .filter_map(|row| {
-                let index = list_scroll.saturating_add(row);
-                (index < self.filtered.len()).then_some((
-                    list_content
-                        .y
-                        .saturating_add(header_rows as u16)
-                        .saturating_add(row as u16),
-                    index,
-                ))
-            })
-            .collect();
-        Paragraph::new(list_lines)
-            .wrap(Wrap { trim: false })
-            .render(list_content, buf);
+        self.render_list(list_inner, buf, &cues);
 
         let history_block = section_block(
             &tr(self.locale, MessageId::SessionsHistoryPaneTitle),
@@ -1494,6 +1463,7 @@ fn build_list_lines(
     notice: Option<ListNotice<'_>>,
     current_session_id: Option<&str>,
     recovery_sessions: &HashSet<String>,
+    cues: &HashMap<String, String>,
     locale: Locale,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
@@ -1585,53 +1555,18 @@ fn build_list_lines(
         } else {
             "   ".to_string()
         };
+        let prefix = prefix + cues.get(&session.id).map_or("", String::as_str);
         let is_current = current_session_id == Some(session.id.as_str());
         let is_interrupted = recovery_sessions.contains(&session.id);
-        if idx == selected {
-            let lead = if is_interrupted {
-                format!("{prefix}{} · ", recovery_badge())
-            } else {
-                prefix.clone()
-            };
-            let row = |title, compact| {
-                let line = format_session_line(session, is_current, locale, title, compact);
-                format!("{lead}{line}")
-            };
-            let mut text = row(ROW_TITLE_WIDTH, false);
-            if text.width() > usize::from(width) {
-                text = row(ROW_TITLE_WIDTH, true);
-            }
-            let over = text.width().saturating_sub(usize::from(width));
-            if over > 0 {
-                let over = u16::try_from(over).unwrap_or(u16::MAX);
-                text = row(
-                    ROW_TITLE_WIDTH
-                        .saturating_sub(over)
-                        .max(MIN_ROW_TITLE_WIDTH),
-                    true,
-                );
-            }
-            let clipped = truncate(&text, width);
-            let used = clipped.width();
-            let padded = if used < usize::from(width) {
-                format!("{clipped}{}", " ".repeat(usize::from(width) - used))
-            } else {
-                clipped
-            };
-            lines.push(Line::from(Span::styled(
-                padded,
-                menu_style::selected_row_style(),
-            )));
-        } else {
-            lines.push(build_styled_session_row(
-                session,
-                &prefix,
-                is_current,
-                is_interrupted,
-                width,
-                locale,
-            ));
-        }
+        lines.push(history_list::session_row(
+            session,
+            &prefix,
+            is_current,
+            is_interrupted,
+            idx == selected,
+            width,
+            locale,
+        ));
     }
 
     if sessions.len() > visible_rows {
@@ -1660,137 +1595,6 @@ fn session_workspace_label(session: &SessionMetadata) -> Option<&str> {
         .filter(|name| !name.is_empty() && *name != ".")
 }
 
-fn clip_styled_spans(spans: Vec<Span<'static>>, max_width: usize) -> Line<'static> {
-    if max_width == 0 {
-        return Line::default();
-    }
-    let total: usize = spans.iter().map(|s| s.content.width()).sum();
-    if total <= max_width {
-        return Line::from(spans);
-    }
-    if max_width <= 3 {
-        let style = spans
-            .first()
-            .map(|s| s.style)
-            .unwrap_or_else(|| Style::default().fg(palette::TEXT_MUTED));
-        return Line::from(Span::styled(".".repeat(max_width), style));
-    }
-    let budget = max_width - 3;
-    let mut used = 0usize;
-    let mut out = Vec::new();
-    for span in spans {
-        let span_w = span.content.width();
-        if used + span_w <= budget {
-            used += span_w;
-            out.push(span);
-            continue;
-        }
-        let mut piece = String::new();
-        for ch in span.content.chars() {
-            let cw = ch.width().unwrap_or(0);
-            if used + cw > budget {
-                break;
-            }
-            piece.push(ch);
-            used += cw;
-        }
-        if !piece.is_empty() {
-            out.push(Span::styled(piece, span.style));
-        }
-        break;
-    }
-    out.push(Span::styled(
-        "...".to_string(),
-        Style::default().fg(palette::TEXT_MUTED),
-    ));
-    Line::from(out)
-}
-
-fn build_styled_session_row(
-    session: &SessionMetadata,
-    prefix: &str,
-    is_current: bool,
-    is_interrupted: bool,
-    width: u16,
-    locale: Locale,
-) -> Line<'static> {
-    let sep = if crate::tui::color_compat::ascii_safe_enabled() {
-        " | "
-    } else {
-        " · "
-    };
-    let sep_style = Style::default().fg(palette::BORDER_COLOR);
-    let muted = Style::default().fg(palette::TEXT_MUTED);
-    let short_id = codewhale_engine::session_manager::truncate_id(&session.id);
-    let raw_title = extract_title(&session.title);
-    let title = if raw_title == "Session" {
-        truncate(short_id, 32)
-    } else {
-        truncate(raw_title, 32)
-    };
-    let mut spans = Vec::new();
-    if is_interrupted {
-        spans.push(Span::styled(
-            format!("{prefix}{}", recovery_badge()),
-            Style::default()
-                .fg(palette::STATUS_WARNING)
-                .add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(sep, sep_style));
-        spans.push(Span::styled(short_id.to_string(), muted));
-    } else {
-        let id_style = if is_current {
-            Style::default().fg(palette::WHALE_ACTION)
-        } else {
-            muted
-        };
-        spans.push(Span::styled(format!("{prefix}{short_id}"), id_style));
-    }
-
-    let title_style = if is_current {
-        Style::default()
-            .fg(palette::WHALE_ACTION)
-            .add_modifier(Modifier::BOLD)
-    } else if session.archived {
-        muted
-    } else {
-        Style::default().fg(palette::TEXT_PRIMARY)
-    };
-    spans.push(Span::styled(sep, sep_style));
-    spans.push(Span::styled(title, title_style));
-
-    if is_current {
-        spans.push(Span::styled(sep, sep_style));
-        spans.push(Span::styled(
-            tr(locale, MessageId::SessionsCurrentCompact).into_owned(),
-            Style::default()
-                .fg(palette::WHALE_ACTION)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-    if session.parent_session_id.is_some() {
-        spans.push(Span::styled(sep, sep_style));
-        spans.push(Span::styled(
-            tr(locale, MessageId::SessionsForkCompact).into_owned(),
-            Style::default().fg(palette::WHALE_LIVE),
-        ));
-    }
-    if session.archived {
-        spans.push(Span::styled(sep, sep_style));
-        spans.push(Span::styled(
-            tr(locale, MessageId::SessionsArchivedCompact).into_owned(),
-            Style::default().fg(palette::TEXT_DIM),
-        ));
-    }
-
-    if let Some(workspace) = session_workspace_label(session) {
-        spans.push(Span::styled(sep, sep_style));
-        spans.push(Span::styled(workspace.to_string(), muted));
-    }
-
-    clip_styled_spans(spans, usize::from(width))
-}
-
 pub(super) fn format_message_count(count: usize, locale: Locale) -> String {
     if locale == Locale::En && count == 1 {
         "1 msg".to_string()
@@ -1799,74 +1603,12 @@ pub(super) fn format_message_count(count: usize, locale: Locale) -> String {
     }
 }
 
-const ROW_TITLE_WIDTH: u16 = 32;
-const MIN_ROW_TITLE_WIDTH: u16 = 18;
-
 fn session_mode(session: &SessionMetadata, locale: Locale) -> String {
     session
         .mode
         .as_deref()
         .map(str::to_ascii_lowercase)
         .unwrap_or_else(|| tr(locale, MessageId::SessionsUnknownMode).into_owned())
-}
-
-fn format_session_line(
-    session: &SessionMetadata,
-    is_current: bool,
-    locale: Locale,
-    title_width: u16,
-    compact: bool,
-) -> String {
-    let sep = if compact {
-        " "
-    } else if crate::tui::color_compat::ascii_safe_enabled() {
-        " | "
-    } else {
-        " · "
-    };
-    let age = format_relative_time(&session.updated_at, locale);
-    let updated = if compact {
-        age
-    } else {
-        codewhale_engine::session_manager::format_session_updated_at(&session.updated_at, &age)
-    };
-    let raw_title = extract_title(&session.title);
-    let title = if raw_title == "Session" {
-        truncate(
-            codewhale_engine::session_manager::truncate_id(&session.id),
-            title_width,
-        )
-    } else {
-        truncate(raw_title, title_width)
-    };
-    let mode = session_mode(session, locale);
-    let message_count = format_message_count(session.message_count, locale);
-    let mut badges = String::new();
-    if is_current {
-        badges.push_str(sep);
-        badges.push_str(&tr(locale, MessageId::SessionsCurrentCompact));
-    }
-    if session.parent_session_id.is_some() {
-        badges.push_str(sep);
-        badges.push_str(&tr(locale, MessageId::SessionsForkCompact));
-    }
-    if session.archived {
-        badges.push_str(sep);
-        badges.push_str(&tr(locale, MessageId::SessionsArchivedCompact));
-    }
-    let mut tail = String::new();
-    if !session.model.is_empty() && session.model != "unknown" {
-        tail.push_str(sep);
-        tail.push_str(&session.model);
-    }
-    if !compact && let Some(workspace) = session_workspace_label(session) {
-        tail.push_str(sep);
-        tail.push_str(workspace);
-    }
-    format!(
-        "{}{sep}{title}{sep}{message_count}{badges}{sep}{mode}{sep}{updated}{tail}",
-        codewhale_engine::session_manager::truncate_id(&session.id),
-    )
 }
 
 #[cfg(test)]
@@ -2274,6 +2016,8 @@ mod tests {
             workspace_branches: HashMap::new(),
             pending_list: None,
             load_error: None,
+            order: (0..sessions.len()).collect(),
+            page_start: 0,
             filtered: sessions,
             selected: 0,
             list_scroll: Cell::new(0),
@@ -2299,6 +2043,7 @@ mod tests {
             hide_empty_sessions: true,
             current_session_id: None,
             last_row_hitboxes: RefCell::new(Vec::new()),
+            open_rows: super::open_rows::OpenRows::default(),
             locale: Locale::En,
         };
         view.apply_sort_and_filter();
@@ -2701,6 +2446,7 @@ mod tests {
             None,
             Some("session-01"),
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
         let row_for = |needle: &str| {
@@ -3009,6 +2755,7 @@ mod tests {
             None,
             None,
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
 
@@ -3022,7 +2769,7 @@ mod tests {
     }
 
     #[test]
-    fn the_highlighted_row_keeps_its_facts_in_a_narrow_pane_and_the_summary_repeats_them() {
+    fn the_title_uses_a_narrow_row_and_the_summary_keeps_the_facts() {
         let mut session = test_session(3, "a long title that would push every fact off the row");
         session.message_count = 41;
         session.mode = Some("Plan".into());
@@ -3033,9 +2780,16 @@ mod tests {
         }
         let pending = metadata_preview_lines(&session, false, Locale::En).join("\n");
         assert!(!pending.contains("41 msgs"), "{pending}");
-        let view = picker_with(vec![session], None);
+        let mut view = picker_with(vec![session], None);
         let area = Rect::new(0, 0, 60, 14);
         let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let screen = buffer_text(&buf, area);
+        assert!(
+            screen.contains("a long title that would push every fact"),
+            "{screen}"
+        );
+        view.filtered[0].title = "Short title".into();
         view.render(area, &mut buf);
         let screen = buffer_text(&buf, area);
         assert!(screen.contains("41 msgs"), "{screen}");
@@ -3064,6 +2818,7 @@ mod tests {
             None,
             None,
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
 
@@ -3143,7 +2898,7 @@ mod tests {
     fn session_picker_compact_heights_keep_a_selectable_session() {
         let sessions = (0..6)
             .map(|idx| {
-                let mut session = test_session(idx, "compact fixture session");
+                let mut session = test_session(idx, &format!("compact fixture {idx}"));
                 session.id = format!("compact-fixture-{idx:02}");
                 session
             })
@@ -3159,8 +2914,7 @@ mod tests {
             view.render(area, &mut buf);
 
             let dump = buffer_text(&buf, area);
-            let selected_id =
-                codewhale_engine::session_manager::truncate_id(&view.filtered[view.selected].id);
+            let selected_id = view.filtered[view.selected].title.as_str();
             assert!(
                 row_containing(&buf, area, selected_id).is_some(),
                 "{label} should render the selected session row:\n{dump}"
@@ -3176,7 +2930,7 @@ mod tests {
             );
             for (y, idx) in hitboxes.iter() {
                 let row = buffer_row_text(&buf, area, *y);
-                let id = codewhale_engine::session_manager::truncate_id(&view.filtered[*idx].id);
+                let id = view.filtered[*idx].title.as_str();
                 assert!(
                     row.contains(id),
                     "{label} hitbox at y={y} should map to session {id}; got {row:?}"
@@ -3228,7 +2982,7 @@ mod tests {
 
             let dump = buffer_text(&buf, area);
             assert!(
-                dump.contains("sessions (1-9, PgUp/PgDn)"),
+                dump.contains("Select (1-9, PgUp/PgDn)"),
                 "{label} sessions pane missing:\n{dump}"
             );
             assert!(
@@ -3286,6 +3040,7 @@ mod tests {
             None,
             None,
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
 
@@ -3322,6 +3077,7 @@ mod tests {
             None,
             None,
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
 
@@ -3357,6 +3113,7 @@ mod tests {
             None,
             None,
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
 
@@ -3366,8 +3123,8 @@ mod tests {
             .map(|span| span.content.as_ref())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(rendered.contains("1. session-"));
-        assert!(rendered.contains("2. session-"));
+        assert!(rendered.contains("1. first session"));
+        assert!(rendered.contains("2. second session"));
     }
 
     #[test]
@@ -3494,6 +3251,8 @@ mod tests {
             workspace_branches: HashMap::new(),
             pending_list: None,
             load_error: None,
+            order: (0..sessions.len()).collect(),
+            page_start: 0,
             filtered: sessions,
             selected: 0,
             list_scroll: Cell::new(0),
@@ -3519,6 +3278,7 @@ mod tests {
             hide_empty_sessions: false,
             current_session_id: None,
             last_row_hitboxes: RefCell::new(Vec::new()),
+            open_rows: super::open_rows::OpenRows::default(),
             locale: Locale::En,
         };
 
@@ -3573,7 +3333,7 @@ mod tests {
             // in-pane action header truncates to the (sometimes narrow) list
             // pane width, so assert the pane titles, which carry the digit-jump
             // and paging shortcuts and always fit.
-            assert!(text.contains("sessions"), "{w}x{h}: missing sessions pane");
+            assert!(text.contains("Select"), "{w}x{h}: missing selection pane");
             assert!(text.contains("history"), "{w}x{h}: missing history pane");
             assert!(text.contains("1-9"), "{w}x{h}: missing 1-9 shortcut hint");
             assert!(text.contains("PgUp/PgDn"), "{w}x{h}: missing paging hint");
@@ -3864,7 +3624,7 @@ mod tests {
         // A regular file where the store directory belongs cannot be listed.
         std::fs::write(tmp.path().join("sessions"), b"not a directory").expect("file");
         let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", tmp.path());
-        let view = SessionPickerView::new(tmp.path(), Locale::En);
+        let view = SessionPickerView::load(tmp.path(), Locale::En, None, None);
         assert!(view.load_error.is_some(), "the listing failure was dropped");
         let lines = build_list_lines(
             &view.filtered,
@@ -3882,6 +3642,7 @@ mod tests {
             view.list_notice(),
             None,
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
         let text = lines
@@ -3935,5 +3696,8 @@ mod tests {
         assert!(cjk.ends_with("..."), "{cjk:?}");
     }
 
+    mod history_list;
+    mod open_rows;
+    mod pagination;
     mod search;
 }

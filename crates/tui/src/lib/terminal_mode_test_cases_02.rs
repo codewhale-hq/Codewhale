@@ -87,7 +87,7 @@ async fn review_provider_flag_pins_route_for_multi_route_model() {
     // Without the flag the multi-route model must refuse to guess.
     let err = resolve_cli_exec_route(
         &inferred_config,
-        &resolve_review_model(&inferred_config, inferred.model.as_deref()),
+        &resolve_review_model(&inferred_config, inferred.model.as_deref()).unwrap(),
         "review diff",
         inferred_force,
         None,
@@ -120,7 +120,7 @@ async fn review_provider_flag_pins_route_for_multi_route_model() {
 
     let route = resolve_cli_exec_route(
         &pinned_config,
-        &resolve_review_model(&pinned_config, pinned.model.as_deref()),
+        &resolve_review_model(&pinned_config, pinned.model.as_deref()).unwrap(),
         "review diff",
         pinned_force,
         None,
@@ -156,7 +156,7 @@ async fn review_provider_flag_pins_route_for_multi_route_model() {
     assert!(custom_force);
     let custom_route = resolve_cli_exec_route(
         &custom_config,
-        &resolve_review_model(&custom_config, pinned_custom.model.as_deref()),
+        &resolve_review_model(&custom_config, pinned_custom.model.as_deref()).unwrap(),
         "review diff",
         custom_force,
         None,

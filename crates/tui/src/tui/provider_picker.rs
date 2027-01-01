@@ -3614,8 +3614,7 @@ impl ProviderPickerView {
         let bare = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
         let shortcut = !self.onboarding_mode
             && (key.modifiers.difference(KeyModifiers::SHIFT) == KeyModifiers::ALT
-                || (!self.search_mode
-                    && self.query.is_empty()
+                || (!self.searching()
                     && bare
                     && matches!(key.code, KeyCode::Char(c) if c.is_ascii_uppercase() || key.modifiers == KeyModifiers::SHIFT)));
         match self.stage {
@@ -3623,11 +3622,11 @@ impl ProviderPickerView {
                 _ if crate::tui::shell_key_routing::is_tool_details_shortcut(&key) => {
                     self.open_provider_details()
                 }
-                KeyCode::Char('/') if bare && !self.search_mode && self.query.is_empty() => {
+                KeyCode::Char('/') if bare && !self.searching() => {
                     self.search_mode = true;
                     ViewAction::None
                 }
-                KeyCode::Esc if self.search_mode || !self.query.is_empty() => {
+                KeyCode::Esc if self.searching() => {
                     self.search_mode = false;
                     self.update_query(String::new());
                     ViewAction::None
@@ -3660,7 +3659,7 @@ impl ProviderPickerView {
                     ViewAction::None
                 }
                 KeyCode::Char(' ')
-                    if key.modifiers.is_empty() && self.on_last_row() && !self.search_mode =>
+                    if key.modifiers.is_empty() && self.on_last_row() && !self.searching() =>
                 {
                     self.open_last_row();
                     ViewAction::None
@@ -9152,13 +9151,13 @@ api_key = "fixture-moonshot-key"
         );
 
         let collapsed_render = render_text(&picker, 80, 24);
-        for words in ["Show all providers".to_string(), format!("{hidden} more")] {
-            assert!(
-                collapsed_render.contains(&words),
-                "collapsed catalog must show its toggle:\n{collapsed_render}"
-            );
-        }
-
+        assert_eq!(
+            collapsed_render.matches("Show more providers").count(),
+            1,
+            "{collapsed_render}"
+        );
+        assert!(!collapsed_render.contains(&format!("{hidden} more")));
+        assert!(collapsed_render.contains("Search providers"));
         picker.handle_key(key(KeyCode::End));
         assert!(picker.toggle_row_selected);
         picker.handle_key(key(KeyCode::Enter));

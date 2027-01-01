@@ -93,6 +93,27 @@ impl ToolExecutionOutcome {
         }
     }
 
+    #[must_use]
+    pub fn may_have_run(&self) -> bool {
+        match self.status {
+            ToolTerminalStatus::Denied | ToolTerminalStatus::InvalidArguments => false,
+            ToolTerminalStatus::Succeeded => true,
+            ToolTerminalStatus::Failed
+            | ToolTerminalStatus::TimedOut
+            | ToolTerminalStatus::Cancelled => {
+                !matches!(self.error.as_ref(), Some(ToolError::NotAvailable { .. }))
+                    && self
+                        .result
+                        .as_ref()
+                        .and_then(|result| result.metadata.as_ref())
+                        .or_else(|| self.error.as_ref().and_then(ToolError::metadata))
+                        .and_then(|meta| meta.get("side_effect_status"))
+                        .and_then(serde_json::Value::as_str)
+                        != Some("not_started")
+            }
+        }
+    }
+
     pub fn legacy_result(&self) -> Result<ToolResult, ToolError> {
         match (&self.result, &self.error) {
             (Some(result), None) => Ok(result.clone()),
@@ -161,6 +182,42 @@ mod tests {
             let populated =
                 usize::from(outcome.result.is_some()) + usize::from(outcome.error.is_some());
             assert_eq!(populated, 1);
+        }
+    }
+
+    #[test]
+    fn replay_distinguishes_failed_commands_from_unstarted_calls() {
+        let not_started = serde_json::json!({"side_effect_status":"not_started"});
+        for legacy in [
+            Err(ToolError::permission_denied("denied")),
+            Err(ToolError::invalid_input("bad arguments")),
+            Err(ToolError::not_available("unregistered")),
+            Err(ToolError::execution_failed_with_metadata(
+                "skipped",
+                not_started.clone(),
+            )),
+            Ok(ToolResult::error("skipped").with_metadata(not_started.clone())),
+        ] {
+            assert!(!ToolExecutionOutcome::from_legacy(legacy).may_have_run());
+        }
+        assert!(
+            !ToolExecutionOutcome::cancelled(
+                ToolResult::error("queued").with_metadata(not_started)
+            )
+            .may_have_run()
+        );
+
+        for legacy in [
+            Ok(ToolResult::success("ok")),
+            Ok(ToolResult::error("exit 1")),
+            Err(ToolError::execution_failed_with_metadata(
+                "exit 1",
+                serde_json::json!({"exit_code":1}),
+            )),
+            Err(ToolError::Timeout { seconds: 5 }),
+            Err(ToolError::cancelled("interrupted")),
+        ] {
+            assert!(ToolExecutionOutcome::from_legacy(legacy).may_have_run());
         }
     }
 

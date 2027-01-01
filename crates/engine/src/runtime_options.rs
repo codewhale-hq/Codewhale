@@ -6,6 +6,7 @@
 use anyhow::{Result, bail};
 use clap::Args;
 use codewhale_execpolicy::ApprovalMode;
+use codewhale_runtime::config::MAX_SUBAGENTS;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,14 @@ pub fn parse_permission_mode(raw: &str) -> std::result::Result<PermissionMode, S
             "invalid permission mode '{raw}'; expected ask, accept-edits, plan, auto-review, or full-access"
         )),
     }
+}
+
+pub fn parse_max_subagents(raw: &str) -> std::result::Result<usize, String> {
+    raw.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|limit| (1..=MAX_SUBAGENTS).contains(limit))
+        .ok_or_else(|| format!("expected a whole number from 1 to {MAX_SUBAGENTS}"))
 }
 
 #[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
@@ -107,7 +116,7 @@ pub struct RuntimeOptions {
     )]
     pub permission_mode: Option<PermissionMode>,
     /// Maximum number of concurrent sub-agents (1-128; default 64).
-    #[arg(long)]
+    #[arg(long, value_name = "N", value_parser = parse_max_subagents)]
     pub max_subagents: Option<usize>,
     /// Enable verbose logging.
     #[arg(short, long)]
@@ -117,6 +126,8 @@ pub struct RuntimeOptions {
     pub remote_control: bool,
     #[arg(skip)]
     pub control_frontend: Option<codewhale_runtime::runtime_control::RuntimeControlFrontend>,
+    #[arg(skip)]
+    pub launch_flags: Vec<&'static str>,
 }
 
 impl RuntimeOptions {
@@ -167,6 +178,7 @@ impl RuntimeOptions {
         }
         self.enable.extend(command.enable);
         self.disable.extend(command.disable);
+        self.launch_flags.extend(command.launch_flags);
         Ok(self)
     }
 
@@ -239,6 +251,20 @@ mod tests {
                 .features()
                 .enabled(codewhale_runtime::features::Feature::WebSearch)
         );
+    }
+
+    #[test]
+    fn max_subagents_accepts_only_the_advertised_range() {
+        for (raw, limit) in [("1", 1), ("64", 64), ("128", 128)] {
+            assert_eq!(parse_max_subagents(raw), Ok(limit));
+        }
+        for raw in ["0", "129", "-1", "", "many"] {
+            assert_eq!(
+                parse_max_subagents(raw),
+                Err("expected a whole number from 1 to 128".to_string()),
+                "{raw}"
+            );
+        }
     }
 
     #[test]

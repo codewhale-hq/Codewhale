@@ -143,7 +143,7 @@ pub const KEYBINDINGS: &[KeybindingEntry] = &[
     },
     KeybindingEntry {
         chord: "Ctrl+A / Ctrl+E",
-        description_id: codewhale_localization::MessageId::KbJumpLineStartEnd,
+        description_id: codewhale_localization::MessageId::KbLineThenDraftEdge,
         section: KeybindingSection::Editing,
     },
     KeybindingEntry {
@@ -355,6 +355,11 @@ pub const KEYBINDINGS: &[KeybindingEntry] = &[
     KeybindingEntry {
         chord: "Ctrl+R",
         description_id: codewhale_localization::MessageId::KbSessionPicker,
+        section: KeybindingSection::Sessions,
+    },
+    KeybindingEntry {
+        chord: "F7",
+        description_id: codewhale_localization::MessageId::KbSessionSwitcher,
         section: KeybindingSection::Sessions,
     },
     KeybindingEntry {

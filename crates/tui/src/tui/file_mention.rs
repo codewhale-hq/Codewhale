@@ -335,7 +335,7 @@ pub fn apply_mention_menu_selection(app: &mut App, entries: &[String]) -> bool {
     super::file_frecency::record_mention(&app.workspace, replacement);
     replace_file_mention(app, byte_start, &partial, &file_mention_body(replacement));
     app.mention_menu_hidden = false;
-    app.show_input_hint(
+    app.show_draft_hint(
         tr(app.ui_locale, MessageId::MentionAttached).replace("{path}", replacement),
     );
     true
@@ -357,7 +357,7 @@ pub fn try_autocomplete_file_mention(app: &mut App) -> bool {
         return true;
     }
     if candidates.is_empty() {
-        app.show_input_hint(no_file_mention_matches_status(
+        app.show_draft_hint(no_file_mention_matches_status(
             app.ui_locale,
             &partial,
             app.mention_walk_depth,
@@ -373,7 +373,7 @@ pub fn try_autocomplete_file_mention(app: &mut App) -> bool {
             &partial,
             &file_mention_body(&candidates[0]),
         );
-        app.show_input_hint(
+        app.show_draft_hint(
             tr(app.ui_locale, MessageId::MentionAttached).replace("{path}", &candidates[0]),
         );
         return true;
@@ -389,7 +389,7 @@ pub fn try_autocomplete_file_mention(app: &mut App) -> bool {
         .map_or(shared, |idx| &shared[..idx]);
     if shared.len() > partial.len() {
         replace_file_mention(app, byte_start, &partial, shared);
-        app.show_input_hint(format!("@{shared}…"));
+        app.show_draft_hint(format!("@{shared}…"));
         return true;
     }
     let preview = candidates
@@ -398,7 +398,7 @@ pub fn try_autocomplete_file_mention(app: &mut App) -> bool {
         .map(|c| format!("@{c}"))
         .collect::<Vec<_>>()
         .join(", ");
-    app.show_input_hint(
+    app.show_draft_hint(
         tr(app.ui_locale, MessageId::MentionMatches).replace("{preview}", &preview),
     );
     true

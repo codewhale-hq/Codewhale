@@ -682,7 +682,7 @@ fn save_origin_session(workspace: &Path) {
         )
         .unwrap();
 }
-async fn actor_fixture(
+pub(super) async fn actor_fixture(
     workspace: &Path,
     scripts: Vec<Vec<StreamEvent>>,
     max_steps: u32,

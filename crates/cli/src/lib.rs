@@ -1,5 +1,6 @@
 #![allow(clippy::uninlined_format_args)]
 
+mod command_surface;
 mod completion_alias;
 mod config_bundles;
 mod config_warnings;
@@ -24,7 +25,7 @@ use std::process::Command;
 use crate::config_warnings::config_file_warnings;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
-use clap_complete::{Shell, generate};
+use clap_complete::Shell;
 use codewhale_config::credentials::{
     clear_provider_api_key_from_config, provider_slot, set_provider_api_key,
 };
@@ -223,10 +224,6 @@ impl std::ops::DerefMut for Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Run Codewhale diagnostics.
-    #[command(
-        override_usage = "codewhale doctor [OPTIONS]",
-        after_help = codewhale_tui::doctor_options_help()
-    )]
     Doctor(TuiPassthroughArgs),
     /// List cached models; use --update to refresh configured provider catalogs.
     #[command(
@@ -244,8 +241,7 @@ enum Commands {
     /// approvals, and failures. `codewhale receipts [ID|--last] [--format md|json]`.
     #[command(
         visible_alias = "receipt",
-        override_usage = "codewhale receipts [ID|--last] [--format <md|json>]",
-        after_help = "Receipt options:\n      --last             Show the most recent session\n      --format <FORMAT>  Output format: md or json\n\nID is a saved session id or prefix; `codewhale sessions` lists them."
+        after_help = "ID is a saved session id or prefix; `codewhale sessions` lists them."
     )]
     Receipts(TuiPassthroughArgs),
     /// Resume a saved session.
@@ -261,8 +257,7 @@ enum Commands {
     #[command(
         about = "Install, inspect, review, trust, enable, disable, update, uninstall or revoke plugin bundles",
         alias = "plugin",
-        override_usage = "codewhale plugins <COMMAND>",
-        after_help = "Commands:\n  install <SPEC> [--json]  Install a plugin bundle without trusting or enabling it\n  import dsh <PATH> [--json]  Review a DeepSeek Harness package before importing\n  import dsh approve <PATH> <HASH> [--json]  Install an exact reviewed DeepSeek Harness package\n  status [NAME] [--json]  Inspect plugin status and diagnostics\n  list [NAME] [--json]    Alias of status\n  show <NAME> [--json]    Show the capability review without prompting or trusting\n  restage <NAME> [--json]  Restore an eligible reviewed plugin snapshot\n  trust <NAME> [--json]  Show the capability review; in a terminal, then ask\n  trust <NAME> --review-token T [--yes] [--json]  Trust exactly the content the bundle review token names\n  enable <NAME> [--json]  Enable a trusted plugin\n  disable <NAME> [--json]  Disable a plugin, keeping its trust\n  update <NAME> [--json]  Update an installed plugin bundle from its recorded source\n  uninstall <NAME> [--yes] [--json]  Disable if needed and remove an installed plugin bundle\n  revoke <NAME> [--json]  Revoke trust\n\nThe bundle review token ties trust to exact content; it does not show that anyone read the review,\nand it is not the host-service review token. A --yes trust is recorded as the command line. When\nCODEWHALE_AGENT_PROJECT marks the process, as it does every command the agent runs, trust and enable\nare the agent's, for that project only; that mark is a label the agent could remove in Full Access."
+        after_help = "The bundle review token ties trust to exact content; it does not show that anyone read the review,\nand it is not the host-service review token. A --yes trust is recorded as the command line. When\nCODEWHALE_AGENT_PROJECT marks the process, as it does every command the agent runs, trust and enable\nare the agent's, for that project only; that mark is a label the agent could remove in Full Access."
     )]
     Plugins(TuiPassthroughArgs),
     /// Scaffold project MCP config and example skills (use `codewhale auth` or `/connect` for model setup).
@@ -270,12 +265,12 @@ enum Commands {
     /// Generate a remote Codewhale agent deploy bundle (cloud + chat bridge).
     RemoteSetup(RemoteSetupArgs),
     /// Run a non-interactive prompt.
-    #[command(after_help = exec_after_help())]
+    #[command(after_help = EXEC_AFTER_HELP)]
     Exec(TuiPassthroughArgs),
     /// Manage durable Agent fleet runs.
     #[command(
         name = "fleet",
-        after_help = format!("{}\n\n\
+        after_help = "\
 Examples:
   codewhale fleet init
   codewhale fleet run tasks.json --max-workers 4
@@ -283,7 +278,7 @@ Examples:
 
 The durable ledger `.codewhale/fleet.jsonl`, saved rosters `fleets/<name>.toml`,
 the `[fleet]` and `[fleets.*]` config tables, and `workflow run --fleet` keep
-the Fleet name across versions.", codewhale_tui::fleet_subcommand_help())
+the Fleet name across versions."
     )]
     Fleet(TuiPassthroughArgs),
     #[command(visible_alias = "whales", about = "Manage saved agent profiles")]
@@ -333,36 +328,13 @@ lifecycle generation you observed.
     #[command(hide = true)]
     Eval(TuiPassthroughArgs),
     /// Manage MCP servers.
-    #[command(
-        override_usage = "codewhale mcp [OPTIONS] <COMMAND>",
-        after_help = codewhale_tui::mcp_subcommand_help()
-    )]
     Mcp(TuiPassthroughArgs),
     /// Inspect feature flags.
-    #[command(
-        override_usage = "codewhale features <COMMAND>",
-        after_help = "Commands:\n  list    List feature flags and their state"
-    )]
     Features(TuiPassthroughArgs),
     /// Connect third-party harnesses through Codewhale (e.g. `integrations dsh status`).
     Integrations(TuiPassthroughArgs),
     /// Run a local Codewhale server.
     #[command(after_help = "\
-Forwarded serve options:
-      --mcp                 Start MCP server over stdio
-      --http                Start runtime HTTP/SSE API server
-      --mobile              Start runtime HTTP/SSE API server with the mobile control page
-      --web                 Start the embedded loopback-only browser client
-      --qr                  Show a QR code for the mobile URL (requires --mobile)
-      --acp                 Start ACP server over stdio for editor clients
-      --host <HOST>         Bind host (default 127.0.0.1; --mobile is loopback-only)
-      --port <PORT>         Bind port [default: 7878]
-      --workers <WORKERS>   Background task worker count (1-8)
-      --cors-origin <URL>   Additional CORS origin to allow (repeatable)
-      --auth-token <TOKEN>  Require this bearer token for /v1/* runtime API routes
-      --insecure            Disable runtime API auth when no token is configured
-      --full-access         Run with Full Access: no approval prompts, no Codewhale sandbox (alias: --yolo)
-
 `codewhale serve --http` and `codewhale serve --mobile` remain compatibility
 aliases for `codewhale app-server --http` and `codewhale app-server --mobile`.
 New integrations should prefer `codewhale app-server --http` for the full Engine API.")]
@@ -393,10 +365,6 @@ New integrations should prefer `codewhale app-server --http` for the full Engine
     /// Manage thread/session metadata and resume/fork flows.
     Thread(ThreadArgs),
     /// Run a command inside the sandbox.
-    #[command(
-        override_usage = "codewhale sandbox <COMMAND>",
-        after_help = codewhale_tui::sandbox_subcommand_help()
-    )]
     Sandbox(TuiPassthroughArgs),
     /// Expose the full Engine API with --http, or smaller compatibility controls.
     #[command(after_help = "\
@@ -523,9 +491,7 @@ const LOGIN_AFTER_HELP: &str = if codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN {
     "Codewhale accounts are not open yet, so this command does not sign in.\nLocal use does not require a Codewhale account.\nConnect a model in the TUI with /connect, or run `codewhale auth set --provider <provider>`."
 };
 
-fn exec_after_help() -> String {
-    format!(
-        "\
+const EXEC_AFTER_HELP: &str = "\
 Examples:
   codewhale exec \"explain this function\"
   codewhale exec --auto \"list crates/ with ls\"
@@ -534,8 +500,6 @@ Examples:
 Run options such as --model, --provider, --config and --profile work before or after exec:
   codewhale --model MODEL exec \"explain this function\"
   codewhale exec --model MODEL \"explain this function\"
-
-{}
 
 Plain `codewhale exec` runs the agent with the normal tool surface under the
 configured sandbox and approval posture. Use `--no-tools` for one answer with
@@ -547,10 +511,7 @@ Any --sandbox other than danger-full-access (or an equivalent sandbox_mode in co
 Runs that offer tools, stream-json runs, and resumed sessions are saved for codewhale sessions, exec --continue, and codewhale receipts <id>. Answer-only (--no-tools) text/--json runs are not saved unless compaction needs recovery. --ephemeral saves no session from any run.
 Put flags before the prompt. Put -- before a prompt starting with - or containing literal exec flags.
 Piped stdin is the prompt when no prompt argument is given, or is appended to it; with a prompt argument, stdin that sends nothing for 2 seconds is ignored with a note on stderr.
-",
-        codewhale_tui::exec_options_help().trim_end()
-    )
-}
+";
 
 const ADVANCED_COMMANDS: &[&str] = &[
     "model",
@@ -615,27 +576,6 @@ fn user_facing_command() -> clap::Command {
         width += name.len() + 1;
     }
     cmd.after_help(paragraph)
-}
-
-/// Render the completion script for `shell` from this binary's own clap tree
-/// without its hidden commands, registered for both published command names.
-fn render_completion_script(shell: Shell) -> String {
-    let full = command_with_open_gates().mut_subcommand("fleet", |forwarder| {
-        codewhale_tui::fleet_command_surface()
-            .about(forwarder.get_about().cloned().unwrap_or_default())
-    });
-    let mut cmd = clap::Command::new(COMPLETION_BIN_NAME)
-        .version(env!("CODEWHALE_BUILD_VERSION"))
-        .args(full.get_arguments().cloned())
-        .subcommands(
-            full.get_subcommands()
-                .filter(|subcommand| !subcommand.is_hide_set())
-                .cloned(),
-        );
-    let mut buf = Vec::new();
-    generate(shell, &mut cmd, COMPLETION_BIN_NAME, &mut buf);
-    let script = String::from_utf8_lossy(&buf).into_owned();
-    register_completion_alias(shell, script)
 }
 
 fn command_accepts_raw_provider(command: Option<&Commands>) -> bool {
@@ -2407,7 +2347,7 @@ fn run() -> Result<()> {
     let inherited_listener =
         codewhale_app_server::runtime_api::listener::prepare_runtime_listener_handoff()?;
     let argv: Vec<_> = std::env::args_os().collect();
-    let matches = user_facing_command().get_matches_from(&argv);
+    let matches = command_surface::parse(&argv);
     let project_bundle_scope = config_command_targets_project(&matches);
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     refuse_removed_command_word(&cli, &argv)?;
@@ -2440,8 +2380,11 @@ fn run() -> Result<()> {
     ) {
         return print_settings_schema();
     }
-    if matches!(cli.command, Some(Commands::DocsManifest)) {
-        return docs_manifest::print();
+    preserve_exec_separator(&mut cli, &argv);
+    capture_exec_startup_options(&mut cli)?;
+    capture_serve_full_access(&mut cli);
+    if let Some(outcome) = command_surface::run_stateless(cli.command.as_ref()) {
+        return outcome;
     }
     if let Some(Commands::Update(UpdateArgs {
         verify_manifest: Some(manifest_path),
@@ -2478,9 +2421,6 @@ fn run() -> Result<()> {
             );
         }
     }
-    preserve_exec_separator(&mut cli, &argv);
-    capture_exec_startup_options(&mut cli)?;
-    capture_serve_full_access(&mut cli);
 
     // The detached log proxy must not depend on user config parsing: its job
     // is to frame child output and publish a terminal receipt even when the
@@ -2995,16 +2935,6 @@ fn run() -> Result<()> {
             ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
             run_app_server_command(&cli, &resolved_runtime, args)
         }
-        Some(Commands::Completion { shell }) => {
-            let mut stdout = io::stdout();
-            let written = stdout
-                .write_all(render_completion_script(shell).as_bytes())
-                .and_then(|()| stdout.flush());
-            match written {
-                Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-                other => other.map_err(Into::into),
-            }
-        }
         Some(Commands::Metrics(args)) => run_metrics_command(args),
         Some(Commands::Update(args)) => {
             let resolved_runtime =
@@ -3035,9 +2965,8 @@ fn run() -> Result<()> {
         Some(Commands::Uninstall { .. }) => {
             unreachable!("uninstall dispatches before config loading")
         }
-        Some(Commands::Providers(args)) => run_providers_command(args),
-        Some(Commands::DocsManifest) => {
-            unreachable!("docs-manifest dispatches before config loading")
+        Some(Commands::Completion { .. } | Commands::Providers(_) | Commands::DocsManifest) => {
+            unreachable!("stateless commands dispatch before config loading")
         }
         None => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
@@ -7519,7 +7448,7 @@ fn run_dispatcher_resume_picker(
 ) -> Result<()> {
     let argv = vec!["sessions".to_string()];
     apply_tui_env(cli, resolved_runtime, &argv);
-    let code = codewhale_tui::run(cli.runtime_options.clone(), argv);
+    let code = codewhale_tui::run(passthrough::launch_options(cli), argv);
     if code != std::process::ExitCode::SUCCESS {
         std::process::exit(1);
     }
@@ -7557,7 +7486,7 @@ fn run_tui_in_process(
 ) -> Result<()> {
     let argv = passthrough.clone();
     apply_tui_env(cli, resolved_runtime, &passthrough);
-    let code = codewhale_tui::run(cli.runtime_options.clone(), argv);
+    let code = codewhale_tui::run(passthrough::launch_options(cli), argv);
     std::process::exit(if code == std::process::ExitCode::SUCCESS {
         0
     } else {
@@ -8079,7 +8008,9 @@ mod tests {
     }
 
     fn help_for(argv: &[&str]) -> String {
-        let err = Cli::try_parse_from(argv).expect_err("expected --help to short-circuit parsing");
+        let argv: Vec<OsString> = argv.iter().map(OsString::from).collect();
+        let err = command_surface::matches_from(Cli::command(), &argv)
+            .expect_err("expected --help to short-circuit parsing");
         assert_eq!(err.kind(), ErrorKind::DisplayHelp);
         err.to_string()
     }
@@ -10698,7 +10629,7 @@ verbosity = "concise"
         let has_line =
             |script: &str, wanted: &str| script.lines().any(|line| line.trim() == wanted);
 
-        let bash = render_completion_script(Shell::Bash);
+        let bash = command_surface::render_completion_script(Shell::Bash);
         assert!(
             has_line(
                 &bash,
@@ -10714,7 +10645,7 @@ verbosity = "concise"
             "bash script must bind the {alias} shorthand too"
         );
 
-        let zsh = render_completion_script(Shell::Zsh);
+        let zsh = command_surface::render_completion_script(Shell::Zsh);
         assert_eq!(
             zsh.lines().next(),
             Some(format!("#compdef {bin} {alias}").as_str()),
@@ -10729,7 +10660,7 @@ verbosity = "concise"
             "zsh script must bind {alias} on the sourced path too"
         );
 
-        let fish = render_completion_script(Shell::Fish);
+        let fish = command_surface::render_completion_script(Shell::Fish);
         assert!(
             fish.contains(&format!("complete -c {bin} ")),
             "fish script must complete the real binary name"
@@ -10739,7 +10670,7 @@ verbosity = "concise"
             "fish script must wrap the {alias} shorthand onto {bin}"
         );
 
-        let powershell = render_completion_script(Shell::PowerShell);
+        let powershell = command_surface::render_completion_script(Shell::PowerShell);
         assert!(
             powershell.contains(&format!(
                 "Register-ArgumentCompleter -Native -CommandName '{bin}','{alias}'"
@@ -10747,7 +10678,7 @@ verbosity = "concise"
             "PowerShell script must register both published command names"
         );
 
-        let elvish = render_completion_script(Shell::Elvish);
+        let elvish = command_surface::render_completion_script(Shell::Elvish);
         assert!(
             has_line(
                 &elvish,
@@ -10784,7 +10715,7 @@ verbosity = "concise"
     /// subcommands, which is exactly how the forwarded script went stale.
     #[test]
     fn generated_completion_scripts_cover_the_real_subcommand_surface() {
-        let bash = render_completion_script(Shell::Bash);
+        let bash = command_surface::render_completion_script(Shell::Bash);
         for internal in ["workflow-tool", "lane-log-proxy"] {
             assert!(
                 !bash.contains(internal),
@@ -10998,8 +10929,9 @@ verbosity = "concise"
     #[test]
     fn fleet_help_and_completion_expose_the_forwarded_commands() {
         let help = help_for(&["codewhale", "fleet", "--help"]);
-        let bash = render_completion_script(Shell::Bash);
-        for command in codewhale_tui::fleet_command_surface().get_subcommands() {
+        let bash = command_surface::render_completion_script(Shell::Bash);
+        let fleet = codewhale_tui::forwarded_command("fleet").expect("fleet definition");
+        for command in fleet.get_subcommands() {
             let name = command.get_name();
             assert!(
                 help.lines()

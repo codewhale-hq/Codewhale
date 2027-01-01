@@ -12,6 +12,10 @@ pub(in crate::commands) fn resolve(key: &str) -> Option<MessageId> {
         "config_command_invalid_value" => MessageId::ConfigCommandInvalidValue,
         "config_command_source" => MessageId::ConfigCommandSource,
         "config_default_value" => MessageId::ConfigDefaultValue,
+        "config_notification_quiet_hours_active" => MessageId::ConfigNotificationQuietHoursActive,
+        "config_notification_quiet_hours_scheduled" => {
+            MessageId::ConfigNotificationQuietHoursScheduled
+        }
         "config_notification_updated" => MessageId::ConfigNotificationUpdated,
         "config_notifications_set_hint" => MessageId::ConfigNotificationsSetHint,
         "config_prompt_suggestion_updated" => MessageId::ConfigPromptSuggestionUpdated,

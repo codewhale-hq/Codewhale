@@ -77,12 +77,36 @@ impl ModelPickerView {
             provider_logo(id, &provider_filter_label(id), 8, 4)
         } else {
             let maker = self.page_maker()?;
-            maker_logo(maker.id, maker.name)
+            maker_logo(maker.id, maker.name, 8, 4)
         };
         Some(logo.show(logo_show()))
     }
 
-    pub(super) fn door_label(&self) -> Option<Cow<'static, str>> {
+    pub(super) fn resize_doors(&self, width: u16) {
+        let (area, mut state) = {
+            let hits = self.hits.borrow();
+            (hits.doors.area, hits.doors.state)
+        };
+        let Some(column) = state.column.filter(|_| width != area.width) else {
+            return;
+        };
+        state.selected = self.selected_model_idx;
+        let target = TableTarget::Door {
+            item: state.selected,
+            column,
+        };
+        if !self
+            .sheet()
+            .table()
+            .hitboxes(Rect { width, ..area }, &state)
+            .iter()
+            .any(|hit| hit.target == target)
+        {
+            self.hits.borrow_mut().doors.state.column = None;
+        }
+    }
+
+    pub(in crate::tui::model_picker) fn door_label(&self) -> Option<Cow<'static, str>> {
         if self.focus != Pane::Model {
             return None;
         }
@@ -195,7 +219,7 @@ impl ModelPickerView {
             if maker.is_some() {
                 cells.push(match row.and_then(row_maker) {
                     Some(m) => TableCell::new(m.name)
-                        .logo(maker_logo(m.id, m.name))
+                        .logo(maker_logo(m.id, m.name, 2, 1))
                         .leads(m.name),
                     None if self.provider_filter.is_some() => {
                         TableCell::new(words(MessageId::OneSeaOthers))

@@ -89,6 +89,7 @@ pub enum DeliveryOutcome {
     SuppressedByMethod,
     /// Quiet mode or the per-event allow-list suppressed this category.
     SuppressedByGate,
+    SuppressedByQuietHours,
     /// The selected terminal protocol produced no transport bytes.
     UnsupportedTransport,
     /// The terminal transport could not be written.
@@ -111,6 +112,7 @@ impl DeliveryOutcome {
             Self::SuppressedByGate => {
                 "notification not sent: quiet mode or event settings blocked it"
             }
+            Self::SuppressedByQuietHours => "notification not sent: quiet hours are active",
             Self::UnsupportedTransport => {
                 "notification not sent: terminal transport is unsupported"
             }
@@ -142,6 +144,7 @@ pub struct NotificationGate {
     pub input_needed: bool,
     pub elevation_needed: bool,
     pub model_notify: bool,
+    pub quiet_hours_active: bool,
 }
 
 impl Default for NotificationGate {
@@ -154,6 +157,7 @@ impl Default for NotificationGate {
             input_needed: true,
             elevation_needed: true,
             model_notify: true,
+            quiet_hours_active: false,
         }
     }
 }
@@ -170,7 +174,14 @@ impl NotificationGate {
             input_needed: notif.events.input_needed,
             elevation_needed: notif.events.elevation_needed,
             model_notify: notif.events.model_notify,
+            quiet_hours_active: false,
         }
+    }
+
+    #[must_use]
+    pub fn with_quiet_hours(mut self, active: bool) -> Self {
+        self.quiet_hours_active = active;
+        self
     }
 
     /// Whether an event of `kind` may be delivered under this gate.
@@ -198,6 +209,7 @@ impl NotificationGate {
     const INPUT_NEEDED_BIT: u8 = 1 << 4;
     const ELEVATION_NEEDED_BIT: u8 = 1 << 5;
     const MODEL_NOTIFY_BIT: u8 = 1 << 6;
+    const QUIET_HOURS_ACTIVE_BIT: u8 = 1 << 7;
 
     pub const fn to_bits(self) -> u8 {
         (self.quiet as u8 * Self::QUIET_BIT)
@@ -207,6 +219,7 @@ impl NotificationGate {
             | (self.input_needed as u8 * Self::INPUT_NEEDED_BIT)
             | (self.elevation_needed as u8 * Self::ELEVATION_NEEDED_BIT)
             | (self.model_notify as u8 * Self::MODEL_NOTIFY_BIT)
+            | (self.quiet_hours_active as u8 * Self::QUIET_HOURS_ACTIVE_BIT)
     }
 
     pub const fn from_bits(bits: u8) -> Self {
@@ -218,6 +231,7 @@ impl NotificationGate {
             input_needed: bits & Self::INPUT_NEEDED_BIT != 0,
             elevation_needed: bits & Self::ELEVATION_NEEDED_BIT != 0,
             model_notify: bits & Self::MODEL_NOTIFY_BIT != 0,
+            quiet_hours_active: bits & Self::QUIET_HOURS_ACTIVE_BIT != 0,
         }
     }
 }

@@ -33,7 +33,10 @@ use super::worker_runtime;
 use crate::tools::subagent::{AgentWorkerSpec, SharedSubAgentManager, SubAgentManager};
 use codewhale_runtime::config::Config;
 
+mod one_off;
+mod receipts;
 mod worker_control;
+use receipts::{latest_receipt_for_worker, receipt_summary};
 pub use worker_control::FleetWorkerExpectation;
 
 const DEFAULT_STALE_AFTER_SECONDS: u64 = 300;
@@ -3159,57 +3162,6 @@ fn latest_alert_for_worker(state: &FleetLedgerState, worker_id: &str) -> Option<
         .map(|(_, message)| message)
 }
 
-fn latest_receipt_for_worker<'a>(
-    state: &'a FleetLedgerState,
-    worker_id: &str,
-) -> Option<&'a FleetReceipt> {
-    state
-        .receipts
-        .values()
-        .filter(|receipt| receipt.worker_id == worker_id)
-        .max_by_key(|receipt| &receipt.completed_at)
-}
-
-fn receipt_summary(receipt: &FleetReceipt) -> String {
-    let result = match receipt.result {
-        FleetTaskResult::Pass => "pass",
-        FleetTaskResult::Partial => "partial",
-        FleetTaskResult::Fail => "fail",
-        FleetTaskResult::Skip => "skip",
-        FleetTaskResult::Timeout => "timeout",
-    };
-    let mut summary = format!("result={result}");
-    if let Some(kind) = &receipt.failure_kind {
-        let kind = match kind {
-            FleetTaskFailureKind::Transport => "transport",
-            FleetTaskFailureKind::Task => "task",
-            FleetTaskFailureKind::Verifier => "verifier",
-        };
-        summary.push_str(&format!(" failure_kind={kind}"));
-    }
-    if let Some(notes) = receipt
-        .score
-        .as_ref()
-        .and_then(|score| score.notes.as_deref())
-        .filter(|notes| !notes.trim().is_empty())
-    {
-        // Notes may carry the worker's final-answer excerpt; the inspection
-        // summary is a one-line status surface.
-        summary.push_str(&format!(
-            " notes={}",
-            codewhale_util::utils::truncate_with_ellipsis(
-                notes,
-                RECEIPT_SUMMARY_NOTES_BYTES,
-                "..."
-            )
-        ));
-    }
-    summary
-}
-
-/// Byte bound on receipt notes inside the one-line inspection summary.
-const RECEIPT_SUMMARY_NOTES_BYTES: usize = 240;
-
 fn latest_error_for_worker(state: &FleetLedgerState, worker_id: &str) -> Option<String> {
     state
         .latest_events
@@ -3736,6 +3688,44 @@ mod tests {
             timeout_seconds: None,
             metadata: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn one_off_comparison_confines_each_attempt_and_refuses_authored_receipts() -> Result<()> {
+        let base = TempDir::new()?;
+        let workspace = base.path().canonicalize()?;
+        let mut tasks = Vec::new();
+        for id in ["codex", "claude"] {
+            let root = PathBuf::from(".cw-worktrees").join(id);
+            std::fs::create_dir_all(workspace.join(&root))?;
+            std::fs::write(workspace.join(&root).join(".git"), "gitdir: synthetic")?;
+            tasks.push(json!({
+                "id": id, "name": id, "instructions": "Review the draft",
+                "worker": {"external_agent": id},
+                "workspace": {"root": root}, "retry_policy": {"max_attempts": 1}
+            }));
+        }
+        let mut document: FleetTaskSpecDocument = serde_json::from_value(json!({"tasks": tasks}))?;
+        let config = test_route_config();
+        let prepare = |document| FleetManager::prepare_one_off_run(&workspace, &config, document);
+        assert!(prepare(document.clone()).is_err());
+        crate::test_support::trust_workspace(&workspace);
+        let prepared = prepare(document.clone())?;
+        assert!(
+            prepared
+                .document
+                .tasks
+                .iter()
+                .all(|t| t.worker.as_ref().unwrap().role.as_deref() == Some("read-only"))
+        );
+        assert!(validate_task_spec_document(&prepared.document).is_err());
+        FleetManager::check_prepared_cli_run(prepared, &config)?;
+        document.tasks[0].retry_policy = None;
+        assert!(prepare(document.clone()).is_err());
+        document.tasks[0].retry_policy = document.tasks[1].retry_policy.clone();
+        document.tasks[0].workspace = document.tasks[1].workspace.clone();
+        assert!(prepare(document).is_err());
+        Ok(())
     }
 
     #[test]

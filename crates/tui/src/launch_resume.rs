@@ -147,7 +147,27 @@ pub(crate) async fn cloud_session(cli: &Cli, selector: Option<&str>) -> Option<C
     }
 }
 
-pub(crate) fn interactive_launch_model(config: &Config) -> Result<String, String> {
+pub(crate) fn initial_model(config: &Config, resuming: bool) -> Result<String> {
+    if resuming {
+        return Ok(codewhale_engine::model_preference::launch_model(config));
+    }
+    Ok(interactive_launch_model(config)
+        .map_err(anyhow::Error::msg)?
+        .unwrap_or_default())
+}
+
+pub(crate) fn follows_family(config: &Config) -> bool {
+    use codewhale_engine::model_preference::{ModelPreference, preference, uses_policy};
+    config.active_provider_identity().is_ok_and(|identity| {
+        uses_policy(config, &identity)
+            && matches!(
+                preference(config, &identity),
+                ModelPreference::LatestFamily(family) if !family.trim().is_empty()
+            )
+    })
+}
+
+pub(crate) fn interactive_launch_model(config: &Config) -> Result<Option<String>, String> {
     use codewhale_engine::local_ollama::{NO_CHAT_MODEL, NOT_ANSWERING};
 
     match codewhale_engine::model_preference::try_launch_model(config) {
@@ -157,9 +177,20 @@ pub(crate) fn interactive_launch_model(config: &Config) -> Result<String, String
                     identity.provider == ProviderKind::Ollama && identity.key.as_str() == "ollama"
                 }) =>
         {
-            Ok(codewhale_config::descriptors::defaults::DEFAULT_OLLAMA_MODEL.to_owned())
+            Ok(Some(
+                codewhale_config::descriptors::defaults::DEFAULT_OLLAMA_MODEL.to_owned(),
+            ))
         }
-        result => result,
+        Err(_)
+            if follows_family(config)
+                || codewhale_engine::model_preference::unavailable_launch_recommendation(
+                    config,
+                )
+                .is_some() =>
+        {
+            Ok(None)
+        }
+        result => result.map(Some),
     }
 }
 

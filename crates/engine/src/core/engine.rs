@@ -7,9 +7,7 @@
 //! - Proper cancellation support
 //! - Tool execution orchestration
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -1980,6 +1978,9 @@ impl Engine {
             self.queue_fleet_mission(fleet);
         }
         let (text, owner_steer, person_text, images) = pending.commit_with_owner_intent();
+        if let Some(job) = self.child_job() {
+            job.record_accepted_steer(&text);
+        }
         if let Some(approval) = self.team_approval.upgrade() {
             approval.invalidate();
         }
@@ -5652,13 +5653,15 @@ impl Engine {
                 .map(|owner| owner.authority.owner_agent_id.clone());
             let shutdown = codewhale_runtime::runtime_control::owner_work(move || {
                 let mut manager = manager.blocking_write();
-                let children = manager.list_for_session(&session_id);
                 let mut failure = None;
+                let children = if owner_agent_id.is_some() {
+                    manager.list_for_session(&session_id)
+                } else {
+                    failure = manager.interrupt_children_for_shutdown(&session_id).err();
+                    Vec::new()
+                };
                 for child in children {
-                    let owned = owner_agent_id
-                        .as_ref()
-                        .is_none_or(|owner| child.parent_run_id.as_deref() == Some(owner.as_str()));
-                    if owned
+                    if child.parent_run_id == owner_agent_id
                         && child.status == SubAgentStatus::Running
                         && let Err(error) =
                             manager.cancel_agent_for_session(&session_id, &child.agent_id)
@@ -11797,30 +11800,6 @@ fn configure_plugin_tools(
     (&names_after - &builtin_names, refused)
 }
 
-fn system_prompt_hash(prompt: Option<&SystemPrompt>) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    match prompt {
-        Some(SystemPrompt::Text(text)) => {
-            0u8.hash(&mut hasher);
-            text.hash(&mut hasher);
-        }
-        Some(SystemPrompt::Blocks(blocks)) => {
-            1u8.hash(&mut hasher);
-            for block in blocks {
-                block.block_type.hash(&mut hasher);
-                block.text.hash(&mut hasher);
-                if let Some(cache_control) = &block.cache_control {
-                    cache_control.cache_type.hash(&mut hasher);
-                }
-            }
-        }
-        None => {
-            2u8.hash(&mut hasher);
-        }
-    }
-    hasher.finish()
-}
-
 fn normalized_goal_objective(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -13143,11 +13122,13 @@ mod approval;
 mod approval_publication;
 mod compaction;
 mod context;
+mod prompt_hash;
 mod purge;
 mod recorded_guidance;
 mod restore_point_batch;
 mod search_consent;
 pub(crate) use context::offers_retrieval;
+use prompt_hash::system_prompt_hash;
 pub mod handle;
 pub use handle::AutoReviewRetryApprovalError;
 mod run_completion;

@@ -217,3 +217,83 @@ fn visible_headers_sort_their_painted_columns() {
         assert_eq!(picker.resolved_model(), "kimi-k3");
     }
 }
+
+#[test]
+fn provider_and_maker_links_keep_the_missing_key_reason_without_the_setup_shortcut() {
+    for (width, height) in [(80, 24), (128, 36)] {
+        let mut picker = model_with_doors();
+        picker.model_rows[0].selectable = false;
+        picker.model_rows[0].need = Some(RowNeed::Key);
+        render_text(&picker, width, height);
+        let setup = picker.highlighted_words(false).expect("setup action");
+        assert!(setup.contains("Press Enter to set it up."), "{setup}");
+        for _ in 0..2 {
+            picker.handle_key(plain(KeyCode::Right));
+            let screen = render_text(&picker, width, height);
+            assert!(picker.door_label().is_some(), "{screen}");
+            let reason = picker.highlighted_words(false).expect("key requirement");
+            assert!(reason.contains("needs a key."), "{reason}");
+            assert!(!reason.contains("Press Enter to set it up."), "{reason}");
+        }
+        picker.handle_key(plain(KeyCode::Esc));
+        render_text(&picker, width, height);
+        assert_eq!(picker.highlighted_words(false), Some(setup));
+    }
+}
+
+#[test]
+fn resizing_returns_enter_to_the_model_only_when_the_focused_link_disappears() {
+    for column in 0..2 {
+        let mut picker = model_with_doors();
+        picker.model_rows[0].selectable = false;
+        picker.model_rows[0].need = Some(RowNeed::Key);
+        render_text(&picker, 80, 24);
+        for _ in 0..=column {
+            picker.handle_key(plain(KeyCode::Right));
+        }
+        let label = picker.door_label().expect("focused link");
+        let visible = render_text(&picker, 30, 24);
+        assert!(picker.door_hitbox(0, column).is_some(), "{visible}");
+        assert!(visible.contains(&format!("Enter {label}")), "{visible}");
+        let narrow = render_text(&picker, 29, 24);
+        assert!(picker.door_hitbox(0, column).is_none(), "{narrow}");
+        assert!(narrow.contains("Enter set up"), "{narrow}");
+        assert!(narrow.contains("Press Enter to set it up."), "{narrow}");
+        let action = if column == 0 {
+            picker.handle_key(plain(KeyCode::Enter))
+        } else {
+            let wide = render_text(&picker, 80, 24);
+            assert!(wide.contains("Enter set up"), "{wide}");
+            let enter = offered(&picker, KeyCode::Enter).expect("restored model action");
+            picker.handle_mouse(click(enter))
+        };
+        assert!(
+            matches!(action, ViewAction::Emit(ViewEvent::ModelPickerNeedsAuth { model, .. }) if model == "kimi-k3")
+        );
+    }
+}
+
+#[test]
+fn models_breadcrumb_from_a_direct_provider_leaves_its_search_and_sort_behind() {
+    let mut picker = model_with_doors();
+    picker
+        .model_rows
+        .push(model_row(ProviderKind::Anthropic, true));
+    let identity = codewhale_runtime::config::ProviderIdentity::test_exact_identity(
+        ProviderKind::Openai,
+        "openai",
+    );
+    picker.browse_provider(&identity, Some("kimi-k3"));
+    picker.update_query("kimi".into());
+    picker.sort_column(ModelSortColumn::Model);
+    assert!(picker.history.is_empty());
+    assert!(picker.sort.is_some());
+    assert_eq!(picker.model_row_count(), 1);
+    render_text(&picker, 80, 24);
+    let root = picker.models_crumb().expect("Models breadcrumb");
+    assert!(matches!(picker.handle_mouse(click(root)), ViewAction::None));
+    assert!(!picker.in_page());
+    assert!(picker.query.is_empty());
+    assert!(picker.sort.is_none());
+    assert_eq!(picker.model_row_count(), 2);
+}

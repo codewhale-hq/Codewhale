@@ -271,6 +271,7 @@ pub enum CoreNavigationAction {
     OpenWorktreeManager,
     OpenAgentBoard,
     OpenAgentView,
+    OpenFolderPicker,
     SwitchWorkspace { workspace: std::path::PathBuf },
     VoiceCapture,
 }

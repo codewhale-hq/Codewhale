@@ -52,7 +52,7 @@ impl StallReport {
     }
 }
 
-#[cfg(any(test, all(feature = "test-thread-scoped-state", debug_assertions)))]
+#[cfg(any(test, feature = "test-thread-scoped-state"))]
 thread_local! {
     static TEST_STALL_RECORD_DIR: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
@@ -60,7 +60,7 @@ thread_local! {
 
 /// Route stall records for the current test thread into `dir` (tests never
 /// write into the real `~/.codewhale/crashes`).
-#[cfg(any(test, all(feature = "test-thread-scoped-state", debug_assertions)))]
+#[cfg(any(test, feature = "test-thread-scoped-state"))]
 pub fn set_test_stall_record_dir(dir: Option<PathBuf>) {
     TEST_STALL_RECORD_DIR.with(|slot| *slot.borrow_mut() = dir);
 }
@@ -73,6 +73,10 @@ pub fn stall_record_dir() -> Option<PathBuf> {
     }
     #[cfg(not(any(test, all(feature = "test-thread-scoped-state", debug_assertions))))]
     {
+        #[cfg(feature = "test-thread-scoped-state")]
+        if let Some(dir) = TEST_STALL_RECORD_DIR.with(|slot| slot.borrow().clone()) {
+            return Some(dir);
+        }
         codewhale_config::codewhale_home()
             .ok()
             .map(|home| home.join("crashes"))

@@ -459,6 +459,7 @@ impl ModelPickerView {
         let fix = match row.need {
             Some(RowNeed::StalePin | RowNeed::OtherSignIn) => return why,
             Some(RowNeed::NotListed) => press(MessageId::ModelPickerFixRefresh, "Ctrl+R"),
+            _ if self.door_label().is_some() => return why,
             _ if self.opens_setup(row) => press(MessageId::ModelPickerFixHere, "Enter"),
             _ => self.setup_command_words(row),
         };

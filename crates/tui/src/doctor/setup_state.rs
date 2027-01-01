@@ -64,6 +64,7 @@ pub(crate) fn print_doctor_setup_report(
     source: &str,
     api_target: &DoctorApiTarget,
     route_source: &DoctorRouteSource,
+    live_check: Option<bool>,
     ok_rgb: (u8, u8, u8),
     warn_rgb: (u8, u8, u8),
 ) {
@@ -76,7 +77,7 @@ pub(crate) fn print_doctor_setup_report(
     let first_run_ready = state.first_run_ready();
     let update_ready =
         state.update_ready(codewhale_engine::prompts::CONSTITUTION_CHECKPOINT_VERSION);
-    let operate_ready = state.operate_ready();
+    let fleet = doctor_operate_fleet_report(config, workspace, live_check);
     let first_run_icon = if first_run_ready {
         "✓".truecolor(ok_rgb.0, ok_rgb.1, ok_rgb.2)
     } else {
@@ -87,10 +88,14 @@ pub(crate) fn print_doctor_setup_report(
     } else {
         "!".truecolor(warn_rgb.0, warn_rgb.1, warn_rgb.2)
     };
-    let operate_icon = if operate_ready {
-        "✓".truecolor(ok_rgb.0, ok_rgb.1, ok_rgb.2)
-    } else {
-        "!".truecolor(warn_rgb.0, warn_rgb.1, warn_rgb.2)
+    let operate_icon = match fleet["status"].as_str() {
+        Some("ready") => "✓".truecolor(ok_rgb.0, ok_rgb.1, ok_rgb.2),
+        Some("unverified") => "·".dimmed(),
+        Some("broken") => {
+            let (r, g, b) = codewhale_palette::WHALE_ERROR_RGB;
+            "✗".truecolor(r, g, b)
+        }
+        _ => "!".truecolor(warn_rgb.0, warn_rgb.1, warn_rgb.2),
     };
 
     println!();
@@ -119,8 +124,9 @@ pub(crate) fn print_doctor_setup_report(
         );
     }
     println!(
-        "  {operate_icon} operate/fleet: {}",
-        doctor_ready_label(operate_ready)
+        "  {operate_icon} operate/fleet: {} ({})",
+        fleet["status_label"].as_str().unwrap_or("broken"),
+        fleet["status_reason"].as_str().unwrap_or_default()
     );
     println!(
         "  · constitution autonomy: {} (choice: {}; guidance only; account profile: not probed)",
@@ -430,12 +436,21 @@ pub(crate) fn doctor_operate_fleet_report_json(
     config: &Config,
     workspace: &Path,
 ) -> serde_json::Value {
+    doctor_operate_fleet_report(config, workspace, None)
+}
+
+pub(crate) fn doctor_operate_fleet_report(
+    config: &Config,
+    workspace: &Path,
+    live_check: Option<bool>,
+) -> serde_json::Value {
+    use crate::doctor::fleet_readiness::{FleetFacts, FleetReadiness};
     use serde_json::json;
 
     let identity = match config.active_provider_identity() {
         Ok(identity) => identity,
         Err(_) => {
-            return json!({"provider": config.provider, "ready": false, "route_error": "provider_identity_unavailable", "auth": {"availability": "unavailable", "source": "unknown"}});
+            return json!({"provider": config.provider, "ready": false, "status": FleetReadiness::Broken.id(), "status_label": FleetReadiness::Broken.label(), "status_reason": "the selected provider could not be resolved; choose one with /model", "route_error": "provider_identity_unavailable", "auth": {"availability": "unavailable", "source": "unknown"}});
         }
     };
     // Doctor reports configured routing posture only. In particular it must
@@ -507,9 +522,19 @@ pub(crate) fn doctor_operate_fleet_report_json(
         .collect();
 
     let model_pin_drift = doctor_model_pin_drift(config, workspace, &roster);
+    let (status, status_reason) = FleetReadiness::assess(&FleetFacts {
+        credential: credential.availability,
+        live_check,
+        runtime_ready,
+        roster_loaded: roster_ready,
+        disabled_reason,
+    });
 
     json!({
         "ready": has_credentials_or_local && runtime_ready && roster_ready,
+        "status": status.id(),
+        "status_label": status.label(),
+        "status_reason": status_reason,
         "model_pin_drift": model_pin_drift,
         "provider": {
             "id": identity.key.as_str(),

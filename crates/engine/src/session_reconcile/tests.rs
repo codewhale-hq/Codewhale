@@ -656,3 +656,45 @@ fn incomplete_reference_scan_still_protects_stores_without_artifact_candidates()
     assert_eq!(summary.stores_set_aside, 0);
     assert!(store.is_dir());
 }
+
+#[test]
+fn a_stopped_repair_changes_nothing_and_resumes_next_launch() {
+    let _env = lock_test_env();
+    let fx = Fixture::new();
+    let orphan = fx.empty_store("orphan-one");
+    for index in 0..6 {
+        fx.document(&format!("document-{index}"), None);
+    }
+    let broken = fx.dir().join("zz-broken.json");
+    fs::write(&broken, "{").unwrap();
+    for checks in 0..12 {
+        let stopped = fx.run_with(ReconcileOptions {
+            artifact_idle: Duration::ZERO,
+            housekeeping: Housekeeping::stopping_after(checks),
+            ..ReconcileOptions::default()
+        });
+        assert!(stopped.stopped, "{checks}: {stopped:?}");
+        assert!(stopped.errors.is_empty(), "{checks}: {stopped:?}");
+        if stopped.documents_set_aside > 0 {
+            assert!(
+                stopped
+                    .set_aside_path
+                    .as_ref()
+                    .is_some_and(|path| path.is_dir())
+            );
+        }
+        assert_eq!(stopped.stores_set_aside, 0, "{checks}");
+        assert!(orphan.exists(), "{checks}");
+    }
+    let resumed = fx.run();
+    assert!(!resumed.stopped);
+    assert_eq!(resumed.stores_set_aside, 1);
+    assert!(!orphan.exists() && !broken.exists());
+
+    let kept = fx.empty_store("orphan-two");
+    let sessions = SessionManager::new(fx.dir())
+        .unwrap()
+        .with_housekeeping(Housekeeping::stopping_after(3));
+    assert!(retire_unbound_store(&sessions, &kept, "exit").is_none());
+    assert!(kept.exists());
+}

@@ -15279,8 +15279,8 @@ impl RuntimeThreadManager {
             .clone()
             .unwrap_or_else(|| summarize_text(&prompt, SUMMARY_LIMIT));
         let first_prompt_title = matches!(input_source, RuntimeTurnInputSource::ExternalUser)
-            .then(|| crate::session_manager::truncate_title(&prompt, 60))
-            .filter(|title| !title.is_empty());
+            .then(|| crate::session_title::prompt_title(&prompt))
+            .flatten();
         let mut turn = TurnRecord {
 imported_history: false,
 source_usage_origin_turn_id: None,

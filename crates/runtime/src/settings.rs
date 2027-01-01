@@ -302,6 +302,7 @@ pub struct Settings {
     pub focus_texture: String,
     /// Workbar edge (top by default), or off.
     pub work_surface_placement: String,
+    pub work_surface_compact: bool,
     /// Remembered total height (content plus divider) for top Work placement.
     pub work_surface_top_height: u16,
     /// Remembered total width (content plus divider) for side Work placement.
@@ -396,6 +397,8 @@ pub struct Settings {
     /// Alt+Enter and supported Shift+Enter submit; Ctrl+J remains a newline shortcut.
     #[serde(default)]
     pub composer_multiline_mode: bool,
+    #[serde(default = "default_history_suggestions")]
+    pub history_suggestions: bool,
     /// Composer editing mode: "normal" (default) or "vim" for modal editing.
     /// When set to "vim" the composer starts in Normal mode; press i/a/o to
     /// enter Insert mode and Esc to return to Normal.
@@ -435,6 +438,7 @@ pub struct Settings {
     /// `crate::session_resume` for the decision table.
     #[serde(default, skip_serializing_if = "is_false")]
     pub session_auto_resume: bool,
+    pub archive_idle: String,
     /// Cost display currency: usd or cny.
     pub cost_currency: String,
     /// Maximum number of input history entries to save
@@ -642,6 +646,10 @@ impl AgentSettings {
     }
 }
 
+const fn default_history_suggestions() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -665,6 +673,7 @@ impl Default for Settings {
             // composer. Side rails are opt-in and fall back to the top strip
             // on narrow terminals.
             work_surface_placement: "top".to_string(),
+            work_surface_compact: true,
             // Cap, not fixed height: the top strip auto-fits its rows and
             // only grows to this many lines (user request, 2026-07-23).
             work_surface_top_height: 8,
@@ -695,6 +704,7 @@ impl Default for Settings {
             composer_density: "comfortable".to_string(),
             composer_border: true,
             composer_multiline_mode: false,
+            history_suggestions: default_history_suggestions(),
             composer_vim_mode: "normal".to_string(),
             transcript_spacing: "spacious".to_string(),
             default_mode: "agent".to_string(),
@@ -704,6 +714,7 @@ impl Default for Settings {
             sessions_rail: false,
             agent_view_on_start: false,
             session_auto_resume: false,
+            archive_idle: "never".to_owned(),
             cost_currency: "usd".to_string(),
             max_input_history: 100,
             default_provider: None,
@@ -1665,6 +1676,7 @@ impl Settings {
             "fancy_animations" | "fancy" | "animations" => "fancy_animations",
             "focus_texture" | "texture" => "focus_texture",
             "work_surface_placement" | "work_surface" | "work_rail" => "work_surface_placement",
+            "work_surface_compact" => "work_surface_compact",
             "rail_panel" | "rail" => "rail_panel",
             "work_surface_top_height" | "work_top_height" => "work_surface_top_height",
             "work_surface_side_width" | "work_side_width" => "work_surface_side_width",
@@ -1696,6 +1708,7 @@ impl Settings {
             "composer_density" | "composer" => "composer_density",
             "composer_border" | "border" => "composer_border",
             "composer_multiline_mode" | "multiline_mode" | "multiline" => "composer_multiline_mode",
+            "history_suggestions" => "history_suggestions",
             "composer_vim_mode" | "vim_mode" | "vim" => "composer_vim_mode",
             "transcript_spacing" | "spacing" => "transcript_spacing",
             "status_indicator" | "indicator" => "status_indicator",
@@ -1706,6 +1719,7 @@ impl Settings {
             "sessions_rail" | "sessions_panel" | "session_rail" => "sessions_rail",
             "agent_view_on_start" | "agent_view" => "agent_view_on_start",
             "session_auto_resume" | "auto_resume" => "session_auto_resume",
+            "archive_idle" => "archive_idle",
             "cost_currency" | "currency" => "cost_currency",
             "max_history" | "history" => "max_history",
             "default_model" | "model" => "default_model",
@@ -1880,6 +1894,9 @@ impl Settings {
                 self.work_surface_bottom_migrated = true;
                 self.work_surface_top_migrated = true;
             }
+            "work_surface_compact" => {
+                self.work_surface_compact = parse_bool(value)?;
+            }
             "rail_panel" | "rail" => {
                 let normalized = value.trim().to_ascii_lowercase();
                 // `pinned` stays accepted as a setting word; it folds into
@@ -2010,6 +2027,9 @@ impl Settings {
             "composer_multiline_mode" | "multiline_mode" | "multiline" => {
                 self.composer_multiline_mode = parse_bool(value)?;
             }
+            "history_suggestions" => {
+                self.history_suggestions = parse_bool(value)?;
+            }
             "composer_vim_mode" | "vim_mode" | "vim" => {
                 let normalized = value.trim().to_ascii_lowercase();
                 if !["vim", "normal"].contains(&normalized.as_str()) {
@@ -2072,6 +2092,15 @@ impl Settings {
             }
             "session_auto_resume" | "auto_resume" => {
                 self.session_auto_resume = parse_bool(value)?;
+            }
+            "archive_idle" => {
+                anyhow::ensure!(
+                    codewhale_config::settings_schema::setting("archive_idle")
+                        .and_then(|field| field.option(value))
+                        .is_some(),
+                    "archive_idle: never, 1, 3, 7, 30"
+                );
+                self.archive_idle = value.to_owned();
             }
             "cost_currency" | "currency" => {
                 let Some(currency) = codewhale_config::pricing::CostCurrency::from_setting(value)
@@ -2257,6 +2286,11 @@ impl Settings {
             label_width: 20,
         });
         rows.push(codewhale_command_contract::config::CommandSettingsRow {
+            label: "work_surface_compact:".to_string(),
+            value: self.work_surface_compact.to_string(),
+            label_width: 20,
+        });
+        rows.push(codewhale_command_contract::config::CommandSettingsRow {
             label: "work_top_height:".to_string(),
             value: self.work_surface_top_height.to_string(),
             label_width: 20,
@@ -2383,6 +2417,11 @@ impl Settings {
         rows.push(codewhale_command_contract::config::CommandSettingsRow {
             label: "composer_multiline_mode:".to_string(),
             value: self.composer_multiline_mode.to_string(),
+            label_width: 25,
+        });
+        rows.push(codewhale_command_contract::config::CommandSettingsRow {
+            label: "history_suggestions:".to_string(),
+            value: self.history_suggestions.to_string(),
             label_width: 25,
         });
         rows.push(codewhale_command_contract::config::CommandSettingsRow {

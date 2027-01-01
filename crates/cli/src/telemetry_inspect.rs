@@ -27,7 +27,11 @@ impl ShowArgs {
 }
 
 pub(crate) fn is_read_only(command: &super::ConfigCommand) -> bool {
-    matches!(command, super::ConfigCommand::Telemetry { show, .. } if show.requested())
+    match command {
+        super::ConfigCommand::Telemetry { show, .. } => show.requested(),
+        super::ConfigCommand::Path | super::ConfigCommand::Doctor => true,
+        _ => false,
+    }
 }
 
 pub(crate) fn telemetry_preference_status(preference: Option<bool>) -> &'static str {

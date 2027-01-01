@@ -1010,15 +1010,21 @@ fn reasoning_override_note_names_requested_and_effective_tiers() {
     };
     assert_eq!(
         lifecycle::reasoning_override_note(&route).as_deref(),
-        Some(
-            "requested thinking 'xhigh' runs as 'high' on gemini/gemini-4 (route ceiling; profile 'scout')"
-        )
+        Some("gemini/gemini-4 maps requested thinking 'xhigh' to 'high' (profile 'scout')")
     );
     route.resolved_profile_id = None;
     assert_eq!(
         lifecycle::reasoning_override_note(&route).as_deref(),
-        Some("requested thinking 'xhigh' runs as 'high' on gemini/gemini-4 (route ceiling)")
+        Some("gemini/gemini-4 maps requested thinking 'xhigh' to 'high'")
     );
+    route.requested_reasoning = "low".into();
+    let raised = lifecycle::reasoning_override_note(&route).expect("raised effort note");
+    assert_eq!(
+        raised,
+        "gemini/gemini-4 maps requested thinking 'low' to 'high'"
+    );
+    assert!(!raised.contains("ceiling"));
+    route.requested_reasoning = "xhigh".into();
     route.effective_reasoning = None;
     assert_eq!(
         lifecycle::reasoning_override_note(&route).as_deref(),
@@ -1578,4 +1584,116 @@ async fn session_close_requires_durability_for_an_agent_or_a_headless_worker() {
             assert_eq!(manager.agents[&id].status, SubAgentStatus::Running);
         }
     }
+}
+
+fn manager_retry_worker(
+    heartbeat: &Arc<crate::core::engine::turn_heartbeat::TurnHeartbeat>,
+    workspace: PathBuf,
+    boot: String,
+) -> SubAgent {
+    let (input_tx, _input_rx) = mpsc::unbounded_channel();
+    let mut agent = SubAgent::new(
+        "worker_retry".into(),
+        FleetRole::Scout,
+        "inspect".into(),
+        SubAgentAssignment::new("inspect".into(), None),
+        "deepseek-v4-flash".into(),
+        None,
+        None,
+        input_tx,
+        workspace,
+        boot,
+    );
+    agent.last_activity_at = Instant::now() - Duration::from_secs(401);
+    agent.retry_heartbeat = Arc::downgrade(heartbeat);
+    agent.task_handle = Some(tokio::spawn(std::future::pending::<()>()));
+    agent
+}
+
+#[tokio::test(start_paused = true)]
+async fn manager_retry_holds_only_the_live_worker_through_settlement_then_expires() {
+    use crate::core::engine::turn_heartbeat::{TurnHeartbeat, TurnPhase};
+    use crate::llm_client::rate_limit;
+
+    let dir = tempdir().unwrap();
+    let timeout = Duration::from_secs(330);
+    let mut manager =
+        SubAgentManager::new(dir.path().to_path_buf(), 2).with_running_heartbeat_timeout(timeout);
+    let heartbeat = TurnHeartbeat::new();
+    heartbeat.begin_turn("owner");
+    heartbeat.enter(
+        TurnPhase::AwaitingModel,
+        None,
+        Some(Duration::from_secs(340)),
+    );
+    let agent = manager_retry_worker(
+        &heartbeat,
+        dir.path().to_path_buf(),
+        manager.session_boot_id().into(),
+    );
+    let id = agent.id.clone();
+    manager.agents.insert(id.clone(), agent);
+    manager.register_worker(super::tests::make_worker_spec(
+        &id,
+        dir.path().to_path_buf(),
+    ));
+    let retry = rate_limit::observe_waits(
+        heartbeat.clone(),
+        rate_limit::wait(Duration::from_secs(400)),
+    );
+    tokio::pin!(retry);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(345), retry.as_mut())
+            .await
+            .is_err()
+    );
+    assert_eq!(manager.admitted_count(), 1);
+    assert_eq!(manager.cleanup(Duration::from_secs(3600)).unwrap(), 0);
+    retry.await;
+    heartbeat.idle();
+    assert_eq!(manager.admitted_count(), 1);
+    assert_eq!(manager.cleanup(Duration::from_secs(3600)).unwrap(), 0);
+    tokio::time::advance(timeout + Duration::from_secs(1)).await;
+    assert_eq!(manager.admitted_count(), 0);
+    assert_eq!(manager.cleanup(Duration::from_secs(3600)).unwrap(), 1);
+    assert_eq!(manager.agents[&id].status, SubAgentStatus::Cancelled);
+}
+
+#[tokio::test(start_paused = true)]
+async fn manager_retry_cancellation_limits_and_orphan_checks_are_preserved() {
+    use crate::core::engine::turn_heartbeat::TurnHeartbeat;
+    use crate::llm_client::rate_limit;
+
+    let timeout = Duration::from_secs(330);
+    let heartbeat = TurnHeartbeat::new();
+    heartbeat.begin_turn("first");
+    let mut worker = manager_retry_worker(&heartbeat, PathBuf::from("."), "boot".into());
+    let retry = rate_limit::observe_waits(
+        heartbeat.clone(),
+        rate_limit::wait(Duration::from_secs(400)),
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), retry)
+            .await
+            .is_err()
+    );
+    assert!(!worker.heartbeat_expired(timeout));
+    let mut task = worker.task_handle.take().unwrap();
+    assert!(worker.heartbeat_expired(timeout));
+    task.abort();
+    assert!((&mut task).await.unwrap_err().is_cancelled());
+    worker.task_handle = Some(task);
+    assert!(worker.heartbeat_expired(timeout));
+    worker.task_handle = Some(tokio::spawn(std::future::pending::<()>()));
+    tokio::time::advance(timeout + Duration::from_secs(1)).await;
+    heartbeat.touch();
+    assert!(worker.heartbeat_expired(timeout));
+    rate_limit::observe_waits(heartbeat.clone(), rate_limit::wait(Duration::from_secs(1))).await;
+    assert!(!worker.heartbeat_expired(timeout));
+    heartbeat.begin_turn("second");
+    assert!(worker.heartbeat_expired(timeout));
+    rate_limit::observe_waits(heartbeat.clone(), rate_limit::wait(Duration::from_secs(1))).await;
+    drop(heartbeat);
+    assert!(worker.heartbeat_expired(timeout));
+    worker.task_handle.take().unwrap().abort();
 }

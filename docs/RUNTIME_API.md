@@ -521,6 +521,11 @@ conversation across restarts. Turning it off blocks remote approvals, including
 for pending requests. Remote denials and messages still work. This setting
 does not make tools ask for permission when the conversation already allows them.
 
+While it is on, the service stores the conversation's recent user and assistant
+messages, including up to 64 from before it was turned on, and each new message
+and reply. Tool output is not sent. Turning it off does not delete what was
+stored.
+
 Turning off Remote Control
 refuses anything not yet started, stops sharing, and leaves a running reply to finish
 on the computer. Signing out or changing account turns it off.

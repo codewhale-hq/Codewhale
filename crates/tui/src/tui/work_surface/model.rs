@@ -316,6 +316,7 @@ pub struct WorkSurfaceState {
     pub(super) bar: super::bar::SessionBar,
     pub(super) file_counts: Option<super::facts::FileCounts>,
     pub(super) file_activity: SettledFileActivity,
+    pub compact: bool,
     pub top_height: u16,
     pub side_width: u16,
     pub(super) resizing: bool,
@@ -410,6 +411,7 @@ impl WorkSurfaceState {
             bar: Default::default(),
             file_counts: None,
             file_activity: SettledFileActivity::default(),
+            compact: true,
             top_height: top_height.clamp(TOP_HEIGHT_MIN, TOP_HEIGHT_MAX),
             side_width: side_width.clamp(SIDE_WIDTH_MIN, SIDE_WIDTH_MAX),
             resizing: false,
@@ -1210,46 +1212,8 @@ fn finished_background_rows(app: &App) -> Vec<WorkRow> {
         .collect()
 }
 
-/// A shell entry's command, without the `shell: ` prefix; its id when the
-/// command is empty.
-fn shell_command(entry: &TaskPanelEntry) -> String {
-    let command = entry
-        .prompt_summary
-        .strip_prefix("shell: ")
-        .unwrap_or(entry.prompt_summary.as_str())
-        .trim();
-    if command.is_empty() {
-        entry.id.clone()
-    } else {
-        codewhale_app_server::exec_agent::summarize_tool_output(command).replace(['\n', '\r'], " ")
-    }
-}
-
-/// How a finished shell ended, the same words its notice uses.
-fn finished_shell_outcome(locale: Locale, entry: &TaskPanelEntry) -> String {
-    let exit = entry
-        .exit_code
-        .map(|code| tr(locale, MessageId::BackgroundExitCode).replace("{code}", &code.to_string()));
-    match entry.status.as_str() {
-        "completed" => {
-            let took = entry
-                .duration_ms
-                .map(|ms| format!(" · {}", codewhale_engine::agent_roster::format_duration(ms)))
-                .unwrap_or_default();
-            format!(
-                "{}{took}",
-                exit.unwrap_or_else(|| tr(locale, MessageId::BackgroundOutcomeDone).into_owned())
-            )
-        }
-        "failed" => {
-            let failed = tr(locale, MessageId::BackgroundOutcomeFailed);
-            exit.map_or_else(|| failed.to_string(), |exit| format!("{failed} · {exit}"))
-        }
-        "killed" => tr(locale, MessageId::BackgroundOutcomeKilled).into_owned(),
-        "timed_out" => tr(locale, MessageId::BackgroundOutcomeTimedOut).into_owned(),
-        other => other.to_string(),
-    }
-}
+mod shell_receipt;
+use shell_receipt::{finished_shell_outcome, shell_command};
 
 /// Row ids of the plan-step (to-do) nodes in the cached graph.
 pub(super) fn plan_step_row_ids(app: &App) -> HashSet<String> {

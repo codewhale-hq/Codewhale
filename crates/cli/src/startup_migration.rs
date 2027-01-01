@@ -11,6 +11,7 @@ pub(super) fn command_runs_startup_migration(command: Option<&Commands>) -> bool
         }
         Some(Commands::Doctor(_)) => false,
         Some(Commands::Setup(args)) => !setup_is_status_report(args),
+        Some(Commands::Config(args)) => !telemetry_inspect::is_read_only(&args.command),
         Some(Commands::Auth(args)) => !matches!(
             &args.command,
             AuthCommand::Status {

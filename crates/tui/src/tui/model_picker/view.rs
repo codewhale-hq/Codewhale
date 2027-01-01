@@ -72,6 +72,9 @@ impl ModelPickerView {
     }
 
     fn window_title(&self) -> String {
+        if self.agents_only {
+            return tr(self.locale, MessageId::ConnectionSetupAgents).into_owned();
+        }
         if self.in_page() {
             return self.crumbs().join(" > ");
         }
@@ -84,6 +87,9 @@ impl ModelPickerView {
     }
 
     fn view_tabs(&self) -> Vec<SetupOption> {
+        if self.agents_only {
+            return Vec::new();
+        }
         let shown = self.effective_view();
         ModelListView::ALL
             .into_iter()
@@ -147,7 +153,11 @@ impl ModelPickerView {
 
     fn nothing_found(&self) -> Vec<SetupText> {
         let query = self.query.trim();
-        let words = if query.is_empty() {
+        let words = if self.agents_only && self.checking_list && self.model_rows.is_empty() {
+            format!("{}…", tr(self.locale, MessageId::AgentActivityChecking))
+        } else if self.agents_only {
+            tr(self.locale, MessageId::AgentViewNoMatch).into_owned()
+        } else if query.is_empty() {
             tr(self.locale, MessageId::RouteNoModels).into_owned()
         } else if self.broaden_search()
             && let Some(label) = self
@@ -202,6 +212,12 @@ impl ModelPickerView {
                 plain_key(KeyCode::Enter),
             ));
         }
+        if self.can_compare() {
+            actions.push((
+                ActionHint::new("Ctrl+G", words(MessageId::AskSeveral)),
+                KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL),
+            ));
+        }
         if self.focus == Pane::Effort {
             actions.push((
                 ActionHint::new("←→", words(MessageId::ModelPickerActionLevel)),
@@ -248,10 +264,13 @@ impl ModelPickerView {
             window = window.aside(scope.as_str());
         } else if area.width >= 96 && selectable && self.highlighted_route().is_some() {
             let chord = if self.searching() { "Alt+D" } else { "Shift+D" };
-            window = window.aside(format!(
-                "{chord} {}",
-                tr(self.locale, MessageId::PickerActionSetStartupDefault)
-            ));
+            let what = tr(self.locale, MessageId::ModelPickerKeysStartup);
+            window = window.aside(match self.saved_preference_words() {
+                now if now.is_empty() || self.purpose != ModelPickerPurpose::Session => {
+                    format!("{chord} {what}")
+                }
+                now => format!("{chord} {what}: {now}"),
+            });
         }
         window.search(self.search_bar());
         window.space();
@@ -276,7 +295,7 @@ impl ModelPickerView {
             empty: self.nothing_found(),
         });
         if self.model_row_count() != 0 {
-            window.custom_table();
+            self.resize_doors(window.custom_table(area));
         }
         window.space();
         let is_auto = self.resolved_model() == "auto";
@@ -287,7 +306,7 @@ impl ModelPickerView {
         };
         let words = match &self.notice {
             Some((text, level)) => SetupText::new(notice_tone(*level), text.as_str()),
-            None if self.checking_list => {
+            None if self.checking_list && !self.agents_only => {
                 SetupText::new(Tone::Normal, tr(self.locale, MessageId::ModelListChecking))
             }
             None => {
@@ -414,6 +433,9 @@ impl ModelPickerView {
     }
 
     pub(super) fn show_view(&mut self, view: ModelListView) {
+        if self.agents_only {
+            return;
+        }
         self.sort = self.sort.filter(|sort| {
             !matches!(
                 sort.column,

@@ -8,6 +8,7 @@ use codewhale_ratatui::{BarFact, BarWords, DockIcon, DockIconKind, Role};
 
 use crate::tui::app::App;
 use crate::tui::background_indicator::pending_item_state;
+use crate::tui::context_meter::ContextReading;
 use crate::tui::shell_key_routing::{ShellBindingId, binding, display_chord};
 
 use super::model::{self, RailPanel};
@@ -48,6 +49,18 @@ impl RailPanel {
 pub(super) fn words(locale: Locale) -> BarWords {
     BarWords {
         new_tab: tr(locale, MessageId::OneSeaNewConversation),
+        new_short: tr(locale, MessageId::OneSeaNewTab),
+        new_hint: tr(locale, MessageId::OneSeaNewTabHint),
+        new_key: "/new".into(),
+        more: tr(locale, MessageId::OneSeaMoreTabs),
+        list: tr(locale, MessageId::HelpSectionSessions),
+        list_key: KEYBINDINGS
+            .iter()
+            .find(|entry| entry.description_id == MessageId::KbSessionPicker)
+            .map(|entry| display_chord(entry.chord))
+            .unwrap_or_default(),
+        switch_hint: tr(locale, MessageId::OneSeaSwitchHint),
+        open_hint: tr(locale, MessageId::OneSeaOpenHint),
         top: tr(locale, MessageId::ConfigChoicePlacementTop),
         left: tr(locale, MessageId::OneSeaLeft),
         right: tr(locale, MessageId::OneSeaRight),
@@ -158,23 +171,26 @@ fn panel_fact(app: &App, panel: RailPanel, files: FileCounts) -> BarFact<'static
             app.tr(MessageId::FileActivityReadLabel),
             files.read
         )),
-        RailPanel::Context => match crate::tui::ui::context_usage_snapshot(app) {
-            Some((used, max, percent)) if max > 0 => {
-                let pct = percent.round().clamp(0., 100.) as u8;
-                let reading = if pct >= NEARLY_FULL {
-                    format!("{pct}%")
-                } else {
+        RailPanel::Context => match ContextReading::from_app(app) {
+            Some(reading) if reading.window > 0 => {
+                let short = if reading.used == 0 {
                     String::new()
+                } else {
+                    reading.short()
                 };
-                BarFact::panel(kind, reading)
-                    .role(Role::Attention)
-                    .icon(DockIcon::new(DockIconKind::Context).fill((percent / 100.) as f32))
-                    .summary(
-                        app.tr(MessageId::StatusContextUsage)
-                            .replace("{percent}", &pct.to_string())
-                            .replace("{used}", &used.to_string())
-                            .replace("{max}", &max.to_string()),
+                BarFact::panel(kind, short)
+                    .role(if reading.percent >= NEARLY_FULL {
+                        Role::Attention
+                    } else {
+                        Role::Foreground
+                    })
+                    .longer(reading.longer(&panel.label(app.ui_locale)))
+                    .steady()
+                    .icon(
+                        DockIcon::new(DockIconKind::Context)
+                            .fill(reading.used as f32 / reading.window as f32),
                     )
+                    .summary(reading.summary(app))
             }
             _ => BarFact::panel(kind, "").summary(app.tr(MessageId::ApprovalCategoryUnknown)),
         },
@@ -391,7 +407,7 @@ mod tests {
         let (_, _, percent) = crate::tui::ui::context_usage_snapshot(&app).unwrap();
         assert!(percent > 0.);
         let items = facts(&mut app);
-        assert_eq!(items[4].parts[0].0, "");
+        assert_eq!(items[4].parts[0].0, format!("{percent:.0}%"));
         assert!(items[4].summary.contains(&format!("{percent:.0}%")));
         assert_eq!(
             items[4].icon.as_ref().unwrap().fill_level(),
@@ -405,16 +421,21 @@ mod tests {
     }
 
     #[test]
-    fn a_nearly_full_context_puts_its_number_in_the_bar() {
+    fn the_context_number_is_always_in_the_bar_and_warns_when_nearly_full() {
         let mut app = app();
         app.last_billed_input_tokens = Some(250_000);
         let (_, max, _) = crate::tui::ui::context_usage_snapshot(&app).unwrap();
-        for (percent, shown) in [(79, ""), (80, "80%"), (96, "96%")] {
+        for (percent, shown, role) in [
+            (10, "10%", Role::Foreground),
+            (79, "79%", Role::Foreground),
+            (80, "80%", Role::Attention),
+            (96, "96%", Role::Attention),
+        ] {
             app.last_billed_input_tokens =
                 Some((f64::from(max) * f64::from(percent) / 100.) as u32);
             let items = facts(&mut app);
             assert_eq!(items[4].parts[0].0, shown);
-            assert_eq!(items[4].parts[0].1, Role::Attention);
+            assert_eq!(items[4].parts[0].1, role);
         }
     }
 

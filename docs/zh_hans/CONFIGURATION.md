@@ -1253,6 +1253,13 @@ continue_on_error = true
 - 设置 `composer_multiline_mode = true` 让 **Enter** 插入换行、**Alt+Enter** 发送。终端能够区分 **Shift+Enter** 时，它也会发送；传统终端可能将它报告为普通 **Enter**。**Ctrl+J** 始终插入换行，受支持的 **Ctrl+Enter** / **Cmd+Enter** 行为不变。
 - **Ctrl+G** 和 **Ctrl+S** 只暂存草稿；它们从不发送或引导。
 
+### 输入框建议
+
+光标后的灰色文字是建议。按 **Tab** 会把它放进草稿，可继续编辑；**Enter** 仍负责发送，且从不发送灰色文字。输入相同的字符会保留建议，输入其他内容会撤下建议，按 **Esc** 会关闭建议。它由两个独立的设置控制，都可以在 `/config` 中修改：
+
+- `history_suggestions`(settings.toml，默认开启)：草稿达到三个字符后，用你在同一工作区发送过的输入来补全。它不使用模型，也不发送任何内容。命令、多行输入以及看起来像凭据的文字从不出现。为了区分工作区，它在 `~/.codewhale/composer_history_workspaces.txt` 中保存单向键值，而不是文字。只有在该设置出现之后发送的输入才会被建议。
+- `prompt_suggestion`(config.toml，默认关闭)：每个回合完成后，向你正在使用的模型询问可能的下一条消息，并显示在空输入框中。每个回合都会因此消耗 token，且这些 token 不计入 `/cost`。它把最近八条消息各自的第一行(最多 120 个字符)发送给运行该回合的同一提供商、端点和账户。没有 Chat Completions 端点的提供商不受支持。新回合、切换对话、模型或工作区，以及开始输入，都会取消请求。
+
 ### 输入框暂存(`/stash`，Ctrl+G / Ctrl+S)
 
 在输入框按 **Ctrl+G** 把当前草稿停放到 `~/.codewhale/composer_stash.jsonl`。`/stash list` 显示停放的草稿，带单行预览和时间戳；`/stash pop` 恢复最近停放的草稿(LIFO)；`/stash clear` 清空文件。上限 200 条目；多行草稿完整往返。**Ctrl+S** 在转发它的终端中仍是别名；Cursor 和 VS Code 把 Ctrl+S 保留给 Save，所以 Ctrl+G 是可移植默认。
@@ -1279,6 +1286,7 @@ codewhale 还把用户偏好存储在：
   默认采用 `auto`，检测到 Ptyxis 等有兼容性问题的终端时会关闭同步输出。`on` 可覆盖这个自动判断。
   如果终端在重绘时闪屏，可以设为 `off`。
 - `work_surface_placement`（`bottom`、`top`、`left`、`right` 或 `off`；默认 `bottom`）：把任务面板——任务 / 待办 / Workers——放在输入框下方（默认的底部面板）、对话记录上方、侧边面板，或完全隐藏（`off`）。在窄终端上，侧边选择会回退到顶部布局，而不改变已保存的偏好。用 `/config work_surface_placement right --save`（或 `left` / `top` / `bottom` / `off`）实时设置。
+- `work_surface_compact`（`on`/`off`；默认 `on`）：任务面板收起时在顶部或底部只占一行，并使用较短的对话标题。`+ 新建` 会开始新对话，`还有 +2 个` 会打开会话列表，上下文读数显示窗口的占用情况，例如 `上下文 42% · 84k / 200k`。带 `~` 的是本机估算值，不带则由提供商统计。关闭后会显示更长的标题，并在栏下方留出一行。
 - `rail_panel`（`tasks`、`agents`、`background`、`files`、`notepad`、`context`、`git`、`price`；默认 `tasks`，别名键 `rail`）：任务面板显示哪个面板。面板选择与放置位置相互正交。`tasks` 是完整的实时工作列表（先是待办，然后是子智能体）；`agents` 收窄到子智能体行；`background` 列出后台 shell 和自动化；`files` 列出被触碰的文件；`notepad` 显示工作区笔记；`context` 是只读的会话事实列表；`git` 显示分支状态；`price` 显示成本。除 `context` 外的每个面板中，行都可选择、可点击，并会打开它们的详情界面。`Alt+!`/`Alt+@`/`Alt+#`/`Alt+$` 实时切换面板。
 - `work_surface_top_height`（5–40）和 `work_surface_side_width`（26–120）：顶部条带高度和侧边任务面板宽度的上限。两者通常通过拖动分隔线来持久化，而不是手工编辑；条带在上限之下仍会自动适配其内容。
 - `composer_density`（`compact`、`comfortable` 或 `spacious`，默认 `comfortable`）控制输入框内部的上下内边距。
@@ -1597,6 +1605,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 - `notifications.sound_file`：`sound = "file"` 或旧的 `completion_sound = "file"` 所用的自定义本地 WAV 路径。
 - `notifications.subagent_completion`：`always`、`final-only`（默认）、`off`。涵盖所有结束的后台工作：子智能体、后台 shell 和持久任务。`final-only` 会在不再有智能体、工作流或持久任务仍在运行时，发送一条指名所有已结束事项的通知；仍在运行的 shell（开发服务器、文件监视器）从不会拖住它。`always` 则每一项发送一条。
 - `notifications.quiet`：布尔值，默认 `false`。
+- `notifications.quiet_hours`：本地时间的 `"HH:MM-HH:MM"`，或 `"off"`（默认）。
 - `notifications.events`：六个布尔类别，默认全部启用；见下文。
 - `notifications.completion_sound`：旧的完成提示，默认 `off`，取值与 `sound` 相同。仅在缺少 `sound` 时使用。
 - `notifications.event_sound`：旧的 `enabled`（默认 `false`）、`events`（默认 `["turn-complete", "approval-needed"]`）和 `quiet`（默认 `false`）。`min_interval_ms`（默认 `2000`）在两种模式下都适用于每个类别的音频。
@@ -1819,6 +1828,8 @@ codewhale config unset notifications.quiet
 /config notifications sound whale --save
 /config notifications condition unfocused --save
 /config notifications quiet true
+/config notifications quiet_hours 22:00-07:00 --save
+/config notifications quiet_hours off --save
 /config notifications status
 ```
 
@@ -1832,6 +1843,7 @@ threshold_secs = 30
 include_summary = false
 sound = "whale"        # optional; sound is opt-in, not enabled by default
 quiet = false
+quiet_hours = "off"    # or a local-time window such as "22:00-07:00"
 
 [notifications.events]
 turn-complete = true
@@ -1845,6 +1857,8 @@ model-notify = true
 `quiet = true` 会让所有类别静音，而不改变已保存的选择。`method = "off"` 同样会同时停止横幅和所选的音频。禁用某个类别会停止它的声音。注意力和时长门控在任何输出通道运行之前就已生效。标题动画的完成是静默的；只有经过授权的通知事件才能请求音频。回合成功完成是一个通知类别；失败/取消的回合不会产生成功通知。
 
 `auto` 会选择一个可识别的终端协议，或现有的 macOS 原生回退；未知终端仍然不受支持，也绝不会凭空发出铃声。`bel` 是纯音频传输：只派发一次所选的提示音，不会再有第二声传输铃。`sound = "off"` 时，该传输是静默的。`osc9`、`kitty` 和 `ghostty` 使用它们各自的终端通知协议；tmux 透传得到保留。终端/OS 的通知偏好仍然决定显示、归属，以及宿主自己添加的任何声音。
+
+`quiet_hours` 会在每天的固定时段内（按本机的本地时间）静默同样的通知和声音。开始的那一分钟包含在内，结束的那一分钟不包含。开始时间晚于结束时间（例如 `"22:00-07:00"`）表示跨夜。开始与结束相同或格式错误的值会被拒绝。每条通知在即将发送时检查时钟，因此时段开始和结束都无需重启。时段内被静默的通知之后不会补发。`/config notifications status` 会说明该时段当前是否生效。审批和输入提示、窗口标题中的等待标记以及任务结果仍保留在应用内，审批决定不受影响。
 
 默认情况下，终端必须保持失去焦点两秒。`condition = "always"` 允许前台通知，并绕过时长阈值；`"never"` 抑制所有投递。规范的 condition 优先于旧的 `[tui].notification_condition`。
 
@@ -1864,7 +1878,7 @@ quiet = false
 
 旧版事件提示对完成、子智能体完成、输入和模型通知使用一声铃；审批/提权提示使用两声。每个类别的重复间隔在设置刷新后仍然保留。旧的未知事件名在加载时被忽略；新的 CLI/TUI 编辑要求使用上面六个类别中的名称。
 
-当外部通知被静音时，本地的审批/输入/提权提示和错误回执仍然可用。操作提示使用所选的界面语言，并在该请求结案时撤下。反复出现的实时通知保留其最初的过期时间；之后的例行更新不会在完成时隐藏一个尚未解决的警告。可选的插件建议 toast 和上下文提示共享同一个会话引导预算：每个会话最多主动出现一条。上下文提示是在你刚做完某件事之后显示的一行文字，例如第三次批准请求、回合超过十分钟或一个回合改动了十个文件；也可能是文件改动之后，空输入框中的一条 `/fleet` 示例。每条提示显示两次后，或在你用过它介绍的功能后，就不再出现。此外，一个会话中第一次 MCP 调用失败时，会提示 `/mcp validate`。示例只在 `prompt_suggestion` 关闭时出现。`/config contextual_tips off` 会隐藏所有这些提示，同时保留必要的通知和显式的插件审查请求。
+当外部通知被静音时，本地的审批/输入/提权提示和错误回执仍然可用。操作提示使用所选的界面语言，并在该请求结案时撤下。反复出现的实时通知保留其最初的过期时间；之后的例行更新不会在完成时隐藏一个尚未解决的警告。可选的插件建议 toast 和上下文提示共享同一个会话引导预算：每个会话最多主动出现一条。上下文提示是在你刚做完某件事之后显示的一行文字，例如第三次批准请求、回合超过十分钟、一个回合改动了十个文件，或在完成五个回合后提示一次可以开启下一条消息建议；也可能是文件改动之后，空输入框中的一条 `/fleet` 示例。每条提示显示两次后，或在你用过它介绍的功能后，就不再出现。此外，一个会话中第一次 MCP 调用失败时，会提示 `/mcp validate`。示例只在 `prompt_suggestion` 关闭时出现。`/config contextual_tips off` 会隐藏所有这些提示，同时保留必要的通知和显式的插件审查请求。
 
 #### 通知可以包含什么
 

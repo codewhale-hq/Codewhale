@@ -22,6 +22,7 @@ const PASTE_BURST_STREAM_CHAR_INTERVAL: Duration = if cfg!(windows) {
 
 #[derive(Default)]
 pub struct PasteBurst {
+    held_enter: Option<Instant>,
     last_plain_char_time: Option<Instant>,
     consecutive_plain_char_burst: u16,
     stream_chars: u16,
@@ -182,8 +183,27 @@ impl PasteBurst {
             };
             return Some(timeout.saturating_sub(now.duration_since(last)));
         }
+        if let Some(held_at) = self.held_enter {
+            return Some((held_at + PASTE_ENTER_SUPPRESS_WINDOW).saturating_duration_since(now));
+        }
         self.burst_window_until
             .map(|until| (until + Duration::from_millis(1)).saturating_duration_since(now))
+    }
+
+    pub fn hold_enter(&mut self, now: Instant) {
+        self.held_enter = Some(now);
+    }
+
+    pub fn take_held_enter(&mut self) -> bool {
+        self.held_enter.take().is_some()
+    }
+
+    pub fn take_due_enter(&mut self, now: Instant) -> Option<Instant> {
+        let held_at = self.held_enter.filter(|held_at| {
+            now.saturating_duration_since(*held_at) >= PASTE_ENTER_SUPPRESS_WINDOW
+        })?;
+        self.clear_after_explicit_paste();
+        Some(held_at)
     }
 
     pub fn append_newline_if_active(&mut self, now: Instant) -> bool {
@@ -244,6 +264,9 @@ impl PasteBurst {
     }
 
     pub fn flush_before_modified_input(&mut self) -> Option<String> {
+        if self.take_held_enter() {
+            return Some("\n".to_string());
+        }
         if !self.is_active() {
             return None;
         }
@@ -297,6 +320,7 @@ impl PasteBurst {
     }
 
     pub fn clear_after_explicit_paste(&mut self) {
+        self.held_enter = None;
         self.last_plain_char_time = None;
         self.consecutive_plain_char_burst = 0;
         self.stream_chars = 0;

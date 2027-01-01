@@ -238,15 +238,15 @@ pub struct TranslationProviderResponse {
 /// Universal client for the resolved provider route.
 #[must_use]
 pub struct CodewhaleClient {
-    pub(super) http_client: reqwest::Client,
+    pub(super) http_client: crate::shared_service::SharedService<reqwest::Client>,
     catalog_connection_base: Option<String>,
     go_route: Option<(codewhale_config::route::CatalogConnection, String)>,
     // Catalogs and probes must never forward frozen custom auth headers to a
     // provider-supplied redirect destination. Inference keeps its own policy.
-    models_http_client: reqwest::Client,
+    models_http_client: crate::shared_service::SharedService<reqwest::Client>,
     /// HTTP/1.1-only twin of [`Self::http_client`], used for automatic
     /// stream-header fallback when H2 stalls. Same auth and headers.
-    pub(super) http1_client: reqwest::Client,
+    pub(super) http1_client: crate::shared_service::SharedService<reqwest::Client>,
     api_key: String,
     /// Where `api_key` came from (secret store slot, config file, env var
     /// name, CLI, OAuth, …), named in authentication errors (#6528).
@@ -2152,12 +2152,12 @@ impl CodewhaleClient {
             &model_bound_secret_values,
         ));
         Ok(Self {
-            http_client,
+            http_client: Arc::new(http_client).into(),
             session_key_admission,
             catalog_connection_base,
             go_route: admitted.go_route,
-            models_http_client,
-            http1_client,
+            models_http_client: Arc::new(models_http_client).into(),
+            http1_client: Arc::new(http1_client).into(),
             device_models,
             api_key,
             api_key_source,
@@ -2310,6 +2310,18 @@ impl CodewhaleClient {
             return Some(base_url);
         }
         None
+    }
+
+    fn rate_limit_error_provider(&self, status: u16) -> &'static str {
+        if status == 429
+            && self.api_provider == ProviderKind::Openai
+            && crate::pricing::billing_surface_for_route(self.api_provider, Some(&self.base_url))
+                != Some(crate::pricing::FIRST_PARTY_PAYG_BILLING_SURFACE)
+        {
+            ProviderKind::Custom.as_str()
+        } else {
+            self.api_provider.as_str()
+        }
     }
 
     /// Map a failed HTTP response, naming the route, host and key source on
@@ -5250,7 +5262,7 @@ impl CodewhaleClient {
                         .max(crate::llm_client::rate_limit::body_delay(&raw));
                     let body = self.disclosed_http_error_body(disclosure, status.as_u16(), &raw);
                     let provider_error = crate::llm_client::rate_limit::provider_error(
-                        self.api_provider.as_str(),
+                        self.rate_limit_error_provider(status.as_u16()),
                         status.as_u16(),
                         &raw,
                         &body,
@@ -5428,7 +5440,7 @@ impl CodewhaleClient {
                         .max(crate::llm_client::rate_limit::body_delay(&raw));
                     let body = self.disclosed_http_error_body(disclosure, status.as_u16(), &raw);
                     let provider_error = crate::llm_client::rate_limit::provider_error(
-                        self.api_provider.as_str(),
+                        self.rate_limit_error_provider(status.as_u16()),
                         status.as_u16(),
                         &raw,
                         &body,
@@ -8470,26 +8482,7 @@ pub use chat::CACHE_WARMUP_MAX_TOKENS;
 pub use chat::is_reasoning_replay_placeholder;
 
 #[cfg(test)]
-mod tests {
-    include!("client/rate_limit_tests.rs");
-    include!("client/test_cases_01.rs");
-
-    include!("client/test_cases_02.rs");
-
-    include!("client/test_cases_03.rs");
-
-    include!("client/test_cases_04.rs");
-
-    include!("client/test_cases_05.rs");
-
-    include!("client/test_cases_06.rs");
-
-    include!("client/test_cases_07.rs");
-
-    include!("client/test_cases_08.rs");
-
-    include!("client/test_cases_09.rs");
-}
+mod tests;
 
 #[cfg(test)]
 mod configured_model_client_tests {

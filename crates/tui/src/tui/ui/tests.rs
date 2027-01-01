@@ -2,7 +2,7 @@ use super::activity_detail::*;
 use super::compaction_flow::{
     apply_compaction_started, compact_interrupt_should_stop_turn, maybe_warn_context_pressure,
 };
-use super::event_loop::{TabDispatch, dispatch_tab_key, shell_binding_for_key};
+use super::event_loop::shell_binding_for_key;
 use super::observer_hooks::{
     bounded_subagent_hook_preview, subagent_completion_status, subagent_failure_notice,
     turn_end_observer_metadata,
@@ -29,6 +29,7 @@ use crate::tui::provider_picker::ProviderPickerView;
 use crate::tui::shell_key_routing::{
     Focus, SHELL_BINDINGS, ShellBindingId, is_permission_cycle_shortcut,
 };
+use crate::tui::slash_menu::try_autocomplete_slash_command;
 use crate::tui::views::{ConfigView, HelpView, ModalView, ViewAction};
 use codewhale_config::ProviderKind;
 use codewhale_config::descriptors::defaults::{
@@ -56,6 +57,7 @@ use std::time::{Duration, Instant};
 use crate::tui::selection::{SelectionAutoscroll, TranscriptSelectionPoint};
 use codewhale_models::Role;
 use tempfile::TempDir;
+mod child_approvals;
 mod connect_question;
 mod conversation_mode;
 mod conversation_undo;
@@ -70,6 +72,7 @@ mod remote_queue;
 mod runtime_store_binding;
 mod session_history_fixtures;
 mod session_role;
+mod session_switcher;
 mod trust_step;
 use session_history_fixtures::{collapsing_session_history, long_session_history};
 
@@ -1216,7 +1219,7 @@ fn no_shell_binding_changes_meaning_once_the_composer_has_text() {
 fn tab_never_changes_the_mode() {
     for (launch, draft) in [(true, ""), (false, ""), (false, "explain this repo")] {
         let mut app = focus_test_app();
-        app.prompt_suggestion = None;
+        app.prediction.clear();
         app.launch.visible = launch;
         app.input = draft.to_string();
         app.cursor_position = app.input.chars().count();
@@ -2928,6 +2931,8 @@ impl SettingsHomeGuard {
         }
     }
 }
+
+mod provider_startup;
 
 fn assert_saved_startup_route(provider: &str, provider_key: &str, model: &str) -> toml::Value {
     let path = codewhale_runtime::config::home_config_path().expect("isolated global config path");
@@ -10451,11 +10456,12 @@ fn apply_loaded_session_updates_current_workspace_display() {
     apply_loaded_session(&mut app, &mut config, &session).expect("restore session");
     let result = commands::execute("/workspace", &mut app);
 
+    assert_eq!(app.workspace, workspace.path());
+    assert_eq!(result.action, Some(AppAction::OpenFolderPicker));
     assert_eq!(
         result.message,
         Some(format!("Current workspace: {}", workspace.path().display()))
     );
-    assert!(result.action.is_none());
 }
 
 #[test]
@@ -12394,7 +12400,7 @@ fn first_run_ollama_choice_survives_restart_from_canonical_config() {
         codewhale_config::descriptors::defaults::DEFAULT_OLLAMA_MODEL
     );
     let options = TuiOptions {
-        model: crate::launch_resume::interactive_launch_model(&restart_config)
+        model: crate::launch_resume::initial_model(&restart_config, false)
             .expect("a saved Ollama route can launch before the local catalog refresh"),
         ..create_test_options()
     };
@@ -18792,6 +18798,9 @@ fn running_agent_count_unions_cache_and_progress() {
         .insert("agent_c".to_string(), "planning".to_string());
 
     assert_eq!(running_agent_count(&app), 2);
+    app.agent_progress
+        .insert("agent_b".to_string(), "late".into());
+    assert_eq!(running_agent_count(&app), 2);
 }
 
 #[test]
@@ -23826,11 +23835,7 @@ fn external_grant_reuse_completes_provider_onboarding() {
     assert_eq!(app.onboarding_provider, codewhale_config::ProviderKind::Xai);
     assert!(!app.onboarding_needs_api_key);
     assert!(!app.offline_mode);
-    assert_saved_startup_route(
-        "xai",
-        "xai",
-        codewhale_config::descriptors::defaults::DEFAULT_XAI_MODEL,
-    );
+    provider_startup::assert_recommended_xai_startup();
 }
 
 #[test]
@@ -25950,12 +25955,12 @@ fn stale_cached_placeholder_title_does_not_override_generated_title() {
 
     let snapshot = build_session_snapshot(&mut app, &manager).expect("snapshot");
 
-    assert_eq!(snapshot.metadata.title, "Please fix the login bug");
+    assert_eq!(snapshot.metadata.title, "Fix the login bug");
     assert_eq!(
         app.current_session_metadata
             .as_ref()
             .map(|metadata| metadata.title.as_str()),
-        Some("Please fix the login bug")
+        Some("Fix the login bug")
     );
 }
 
@@ -25990,12 +25995,12 @@ fn persisted_placeholder_title_yields_to_computed_title_when_conversation_has_co
 
     let snapshot = build_session_snapshot(&mut app, &manager).expect("snapshot");
 
-    assert_eq!(snapshot.metadata.title, "fix me");
+    assert_eq!(snapshot.metadata.title, "Fix me");
     assert_eq!(
         app.current_session_metadata
             .as_ref()
             .map(|metadata| metadata.title.as_str()),
-        Some("fix me")
+        Some("Fix me")
     );
 }
 
@@ -31132,195 +31137,6 @@ fn top_child_owner(app: &mut App) -> Option<String> {
     owner
 }
 
-#[tokio::test]
-async fn idle_parent_receives_child_approval_card() {
-    let mut app = ask_posture_app();
-    app.is_loading = false;
-    let mock = mock_engine_handle();
-    drain_approval_event(
-        &mut app,
-        &mock.handle,
-        child_approval_event("agent:agent_a:approval:boot:1"),
-    )
-    .await;
-    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::Approval));
-    assert_eq!(top_child_owner(&mut app).as_deref(), Some("agent_a"));
-    assert_eq!(app.pending_child_requests.len(), 1);
-}
-
-#[tokio::test]
-async fn child_approval_survives_local_cancel_suppression() {
-    let mut app = ask_posture_app();
-    app.is_loading = false;
-    app.suppress_stream_events_until_turn_complete = true;
-    let mock = mock_engine_handle();
-    drain_approval_event(
-        &mut app,
-        &mock.handle,
-        child_approval_event("agent:agent_a:approval:boot:2"),
-    )
-    .await;
-    assert_eq!(top_child_owner(&mut app).as_deref(), Some("agent_a"));
-    assert_eq!(app.pending_child_requests.len(), 1);
-}
-
-#[tokio::test]
-async fn stale_parent_approval_is_resolved_unavailable_not_dropped() {
-    let mut app = ask_posture_app();
-    app.is_loading = false;
-    let before = (app.history.len(), app.status_toasts.len());
-    let mut mock = mock_engine_handle();
-    drain_approval_event(&mut app, &mock.handle, stream_drop_approval_event()).await;
-    // Answered explicitly, and never recorded as the person's denial.
-    assert_eq!(
-        mock.recv_approval_event().await,
-        Some(
-            codewhale_engine::core::engine::MockApprovalEvent::Unavailable {
-                id: "stream-drop-tool".to_string()
-            }
-        )
-    );
-    assert!(
-        app.view_stack.is_empty(),
-        "no card for a stale parent request"
-    );
-    assert!(app.pending_child_requests.is_empty());
-
-    // A stale parent question is cancelled the same way.
-    let question = EngineEvent::UserInputRequired {
-        id: "stale-question".to_string(),
-        request: codewhale_engine::tools::user_input::UserInputRequest {
-            require_typed_answers: false,
-            questions: Vec::new(),
-        },
-    };
-    let handle = mock.handle.clone();
-    let (resolved, canceled) = tokio::join!(
-        resolve_stale_parent_request(&mut app, &handle, &question),
-        mock.recv_user_input_cancellation(),
-    );
-    assert!(resolved);
-    assert_eq!((app.history.len(), app.status_toasts.len()), before);
-    assert_eq!(canceled.as_deref(), Some("stale-question"));
-}
-
-#[tokio::test]
-async fn esc_on_child_card_keeps_badge_and_does_not_cancel_turn() {
-    let mut app = ask_posture_app();
-    app.is_loading = true;
-    let mock = mock_engine_handle();
-    drain_approval_event(
-        &mut app,
-        &mock.handle,
-        child_approval_event("agent:agent_a:approval:boot:3"),
-    )
-    .await;
-    assert!(
-        build_pending_input_preview(&app)
-            .pending_approvals
-            .is_empty(),
-        "no footer row while the card itself is on top"
-    );
-    let events = app
-        .view_stack
-        .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    assert!(events.is_empty(), "Esc on a child card emits no decision");
-    assert!(app.view_stack.is_empty(), "Esc hides the card");
-    assert!(!mock.cancel_token.is_cancelled());
-    assert!(app.is_loading, "the parent turn keeps running");
-    assert_eq!(app.pending_child_requests.len(), 1);
-    let rows = build_pending_input_preview(&app).pending_approvals;
-    assert_eq!(rows.len(), 1);
-    assert!(rows[0].contains("Approval needed in"), "{rows:?}");
-    assert!(rows[0].contains("/subagents"), "{rows:?}");
-
-    open_agent_transcript(&mut app, &Config::default(), "agent_a");
-    assert_eq!(top_child_owner(&mut app).as_deref(), Some("agent_a"));
-    assert!(
-        build_pending_input_preview(&app)
-            .pending_approvals
-            .is_empty(),
-        "the footer row goes away once the card is back on top"
-    );
-    assert!(
-        !crate::tui::pending_requests::repush_for_agent(
-            &mut app,
-            "agent_a",
-            codewhale_runtime::config::ApprovalDefaultSelection::Deny,
-            None,
-        ),
-        "a card already in the stack is not duplicated"
-    );
-}
-
-#[tokio::test]
-async fn child_card_abort_decision_never_cancels_parent_turn() {
-    let mut app = ask_posture_app();
-    app.is_loading = true;
-    let mut mock = mock_engine_handle();
-    let mut config = Config::default();
-    apply_approval_decision(
-        &mut app,
-        &mut mock.handle,
-        &mut config,
-        ApprovalDecisionEvent {
-            tool_id: "agent:agent_a:approval:boot:9".to_string(),
-            tool_name: "exec_shell".to_string(),
-            decision: crate::tui::approval::ReviewDecision::Abort,
-            timed_out: false,
-            approval_key: "k".to_string(),
-            approval_grouping_key: "g".to_string(),
-            persistent_rules: Vec::new(),
-            subject: None,
-        },
-    )
-    .await;
-    assert!(!mock.cancel_token.is_cancelled());
-    assert!(app.is_loading);
-}
-
-#[tokio::test]
-async fn child_card_offers_go_to_agent_and_no_stop_turn() {
-    let mut app = ask_posture_app();
-    let mock = mock_engine_handle();
-    drain_approval_event(
-        &mut app,
-        &mock.handle,
-        child_approval_event("agent:agent_a:approval:boot:4"),
-    )
-    .await;
-    let events = app
-        .view_stack
-        .handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
-    assert!(matches!(
-        events.as_slice(),
-        [ViewEvent::OpenAgentTranscript { agent_id }] if agent_id == "agent_a"
-    ));
-    assert_eq!(
-        app.view_stack.top_kind(),
-        Some(ModalKind::Approval),
-        "Go to agent keeps the card open"
-    );
-    let mut view = app.view_stack.pop().expect("child card");
-    let card = view
-        .as_any_mut()
-        .downcast_mut::<ApprovalView>()
-        .expect("approval view");
-    // Walk every option: none of them is "Stop this turn".
-    for steps in 0..4 {
-        let mut probe = card.clone();
-        for _ in 0..steps {
-            probe.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        }
-        let ViewAction::EmitAndClose(ViewEvent::ApprovalDecision { decision, .. }) =
-            probe.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-        else {
-            panic!("Enter commits the selected option");
-        };
-        assert_ne!(decision, crate::tui::approval::ReviewDecision::Abort);
-    }
-}
-
 #[test]
 fn typeahead_before_card_does_not_answer() {
     let mut app = ask_posture_app();
@@ -32825,6 +32641,7 @@ fn notification_settings_tui_always_keeps_configured_method_no_threshold() {
                 codewhale_config::notifications::SubagentCompletionNotification::default(),
             event_sound: codewhale_config::notifications::EventSoundConfig::default(),
             quiet: false,
+            quiet_hours: None,
             events: codewhale_config::notifications::NotificationEventsConfig::default(),
             sound: None,
             condition: None,
@@ -32873,6 +32690,7 @@ fn notification_settings_no_tui_override_uses_notifications_block() {
                 codewhale_config::notifications::SubagentCompletionNotification::default(),
             event_sound: codewhale_config::notifications::EventSoundConfig::default(),
             quiet: false,
+            quiet_hours: None,
             events: codewhale_config::notifications::NotificationEventsConfig::default(),
             sound: None,
             condition: None,
@@ -39261,9 +39079,10 @@ async fn approval_prompt_docks_one_row_and_emits_settled_receipt() {
         let composer = app.viewport.last_composer_area.expect("composer area");
         assert_eq!(prompt.height, 1, "{width} cols: {prompt:?}\n{rendered}");
         let written = app.viewport.last_composer_content.expect("message text");
+        assert!(prompt.bottom() <= written.y, "{width} cols: {rendered}");
         assert_eq!(
             prompt.bottom(),
-            written.y,
+            crate::tui::composer_chrome::water(&app, composer).pool.y,
             "{width} cols: {prompt:?} sits on the message in {composer:?}\n{rendered}"
         );
         assert!(rendered.contains("Allow"), "{width} cols: {rendered}");
@@ -40084,3 +39903,5 @@ fn turn_end_settles_recorded_steer_without_reclaiming_index_for_repeated_identic
         1
     );
 }
+
+mod thought_heading;

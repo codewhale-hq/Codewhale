@@ -206,7 +206,7 @@ codewhale
 底部区域可配置。运行 `/statusline` 选择哪些内容可见，或在 `config.toml` 里设置 `[tui].status_items`。每个键只对应屏幕上的一样东西：`mode` 对应姿态栏（posture bar）的 plan/work 状态标签，而 `model`、`context_percent`、`cost`、`balance`（仅限预付费提供商：DeepSeek、DeepSeekCN、OpenRouter、SiliconFlow）、`cache`、`tokens`、`ttft`、`output_rate`、`workspace` 和 `git_branch` 对应下方指标行的状态标签。
 省略 `status_items` 以保持内置默认；把它设为 `[]` 只保留帮助提示。
 
-`workspace` 和 `git_branch` 默认关闭。工作区标签显示文件夹名称；链接工作树会包含父目录以区分同名文件夹。分支标签显示当前分支或游离 HEAD 的短 SHA，并用 `(wt)` 标记链接工作树。名称过长时，保留末尾并限制为 24 个显示列。Git 信息沿用每 15 秒的后台刷新机制，也可按需刷新；无法取得 Git 信息时省略分支标签。这些信息对应当前会话的工作区，完整路径仍可在 `/status` 查看。
+`workspace` 默认开启，`git_branch` 默认关闭。工作区标签显示文件夹名称，点击即可打开文件夹选择器；链接工作树会包含父目录以区分同名文件夹。分支标签显示当前分支或游离 HEAD 的短 SHA，并用 `(wt)` 标记链接工作树。名称过长时，保留末尾并限制为 24 个显示列。Git 信息沿用每 15 秒的后台刷新机制，也可按需刷新；无法取得 Git 信息时省略分支标签。这些信息对应当前会话的工作区，完整路径仍可在 `/status` 查看。
 
 `context_percent` 默认开启，并在任何占用率下都显示 `ctx NN%`——0.9.12 在 50% 以下保持沉默，使会话的大部分时间都没有上下文信号。该读数从 80% 起仍使用警示配色。
 
@@ -574,15 +574,47 @@ codewhale sessions migrate --old-path /path/to/old-project --new-path /path/to/n
 
 加上 `--dry-run` 可预览受影响的记录，加上 `--session <id>` 只迁移一个会话。
 
+#### 备份、迁移和恢复会话
+
 要归档持久记录及其产物（artifact），运行：
 
 ```sh
 codewhale sessions export <id-or-unique-prefix> --output session.tar.xz
 ```
 
-归档包含 `session.json`、可移植的 `container.json`、一份清单（manifest），以及 `artifacts/` 下的普通文件。`--skip-artifacts` 只导出记录本身，`--compression 0` 到 `9` 选择 xz 预设（默认 `6`），`--force` 替换已存在的输出。请把归档存放在会话存储之外。符号链接会被跳过；本身是链接的产物根目录、硬链接、不可移植的文件名，以及超过 64 层目录或 100,000 个条目的目录树，都会导致导出失败，且不会替换目标文件。
+要在本机或另一台计算机上恢复，运行：
 
-与经过脱敏的 `/export` 不同，这些归档保留未脱敏的会话内容，包括系统提示词、思考内容、工具调用及其结果、日志分支和审批回执。如果解压后的 `session.json` 不超过 256 MiB，请先关闭正在使用该会话的其他窗口，再在 TUI 中运行 `/load <path-to-session.json>`。此大小限制按解压后的文件计算。`/resume` 只导入对话。解压出的产物仍是独立文件，`/load` 不会把它们装入产物存储。如果必须让所有产物反映同一时刻的状态，请在归档前暂停写入；增长中的文件会被限制在其记录的大小内，缩小的文件会使导出中止。
+```sh
+codewhale sessions import session.tar.xz
+```
+
+导入会先检查整个归档，再写入任何内容：清单、格式版本，以及每个文件的大小和 SHA-256 校验和。随后一次性加入会话，因此导入失败不会留下不完整的会话。导入绝不会覆盖已保存的会话：
+
+| 结果 | 含义 |
+| --- | --- |
+| `restored` | 会话已按原 ID 加入。 |
+| `already_exists` | 相同的会话已保存。未做任何更改。 |
+| `copied` | 你使用了 `--copy`，会话以新 ID 作为新会话加入。 |
+| `failed` | 未做任何更改。例如归档已损坏，或同一 ID 的会话内容不同。使用 `--copy` 可同时保留两者。 |
+
+恢复后的会话保留消息、思考内容、工具调用及其结果、内嵌图像、已保存的产物、MCP 媒体、历史分支、审批回执、目标、标题、费用记录和父会话 ID。父会话与其分叉需要分别导出和导入；两者都存在后，关联即可恢复。已删除的会话也可以重新导入。
+
+以下内容留在原计算机上：
+
+- 工作区文件和撤销快照。如果会话的文件夹不在这台计算机上，导入会给出 `codewhale sessions migrate` 命令，用于把会话指向其他文件夹。
+- 排队的消息、未保存的恢复检查点、文件工具的临时笔记和 Fleet 看板。
+- 应用和 `codewhale serve` 的线程记录，以及将已保存的 `exec` 会话绑定到其提供商端点的校验。
+- 原始图像文件。模型看到的图像已包含在消息中。
+
+使用 `--copy` 时，工具结果中以完整路径提到的已保存文件仍指向原会话。
+
+校验和只能说明归档完整，不能说明它由谁创建。请只导入你信任的归档。0.10.6 及更早版本的归档没有校验和，导入时改为检查文件大小和 xz 自带的完整性校验。导入会拒绝链接、不安全的路径、重复的文件，以及展开后数据量远超会话所需的归档。
+
+在脚本中，`codewhale sessions import <archive> --json` 输出一个对象，包含 `status`、`session_id`、`source_session_id`、`messages`、`files`、`checksums_verified`、`workspace_exists` 和 `parent_exists`。失败时退出码为 `1`，并输出 `status: "failed"`、`error`、`error_category` 和 `error_code`：`invalid_archive`、`session_exists`、`session_busy` 或 `io_error`。
+
+归档包含 `session.json`、可移植的 `container.json`、一份清单（manifest）、会话有目标时的 `goal.json`，以及 `artifacts/` 和 `mcp-media/` 下的普通文件。导出摘要只统计数据文件，清单另算一个文件。`--skip-artifacts` 只导出记录本身，`--compression 0` 到 `9` 选择 xz 预设（默认 `6`），`--force` 替换已存在的输出。请把归档存放在会话存储之外。符号链接会被跳过；本身是链接的产物根目录、硬链接、不可移植的文件名，以及超过 64 层目录或 100,000 个条目的目录树，都会导致导出失败，且不会替换目标文件。
+
+与经过脱敏的 `/export` 不同，这些归档保留未脱敏的会话内容，包括系统提示词、思考内容、工具调用及其结果、日志分支和审批回执。你仍可手动打开解压后的记录：如果 `session.json` 不超过 256 MiB，请先关闭正在使用该会话的其他窗口，再在 TUI 中运行 `/load <path-to-session.json>`。此大小限制按解压后的文件计算。`/resume` 只导入对话。解压出的产物仍是独立文件，`/load` 不会把它们装入产物存储。如果必须让所有产物反映同一时刻的状态，请在归档前暂停写入；增长中的文件会被限制在其记录的大小内，缩小的文件会使导出中止。
 
 如果较长的线性会话超过 8 MiB 的完整历史传输上限，无法直接恢复，可以预览或执行有归档保护的裁剪。它把最早的日志条目移到 `.journal-archive/<id>.jsonl`，保留最近的工作内容：
 

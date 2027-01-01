@@ -4,6 +4,10 @@
 //!
 
 mod export;
+mod failure;
+mod tool_summary;
+pub use failure::{exec_failure_category, input_error, write_exec_failure_receipt};
+pub use tool_summary::{summarize_tool_args, summarize_tool_output};
 
 use anyhow::Context;
 use anyhow::Result;
@@ -27,7 +31,6 @@ use codewhale_models::Role;
 use codewhale_models::SystemPrompt;
 use codewhale_runtime::config::Config;
 use codewhale_runtime::config::MAX_SUBAGENTS;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::io;
 use std::io::Write;
@@ -40,13 +43,11 @@ use std::time::Duration;
 use std::time::Instant;
 
 mod resume_binding;
-mod tool_value_text;
 
 use resume_binding::{
     EXEC_RESUME_RESELECT, check_exec_resume_authority, check_exec_resume_endpoint,
     load_exec_route_binding_key, required_exec_resume_binding,
 };
-use tool_value_text::{is_noisy_tool_arg_key, summarize_inline_value};
 
 /// Resolve the headless `exec` model-step ceiling.
 ///
@@ -1501,6 +1502,12 @@ pub async fn run_exec_agent(
                 }
             }
             Event::ProviderRequestReceipt { receipt } => {
+                if last_error_category.is_some()
+                    && let Some(category) = stream_error_frame_category(&receipt)
+                {
+                    last_error_category = Some(category);
+                    summary.error_category = Some(category.to_string());
+                }
                 let image_projection = receipt
                     .get("wire_observations")
                     .and_then(serde_json::Value::as_array)
@@ -2148,6 +2155,37 @@ mod tests {
     use codewhale_models::Usage;
     use codewhale_tools::names::REQUEST_USER_INPUT_NAME;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn stream_error_frame_category_only_refines_terminal_primary_frames() {
+        use codewhale_error_taxonomy::ErrorCategory;
+        use serde_json::json;
+        let mut receipt = json!({
+            "primary": true, "outcome": "incomplete",
+            "cause": { "phase": "stream", "code": "llm_auth_error", "category": "authentication" }
+        });
+        let category = super::stream_error_frame_category;
+        assert_eq!(category(&receipt), Some(ErrorCategory::Authentication));
+        receipt["cause"]["category"] = json!("rate_limit");
+        for code in [
+            "llm_quota_exhausted",
+            "llm_rate_limited",
+            "llm_billing_error",
+        ] {
+            receipt["cause"]["code"] = json!(code);
+            assert_eq!(category(&receipt), Some(ErrorCategory::RateLimit));
+        }
+        for (field, value) in [
+            ("/primary", json!(false)),
+            ("/outcome", json!("completed")),
+            ("/cause/phase", json!("open")),
+            ("/cause/code", json!("unrecognized")),
+        ] {
+            let mut unrelated = receipt.clone();
+            *unrelated.pointer_mut(field).unwrap() = value;
+            assert_eq!(category(&unrelated), None);
+        }
+    }
 
     #[tokio::test]
     async fn run_completion_exec_shutdown_waits_after_mailbox_delivery() {
@@ -3465,6 +3503,12 @@ pub enum ExecStreamEvent {
     Done,
     #[serde(rename = "error")]
     Error { error: String },
+    #[serde(rename = "error")]
+    StartError {
+        error: String,
+        error_category: String,
+        termination_reason: String,
+    },
 }
 
 pub fn exec_sandbox_elevation_authorized(
@@ -3484,36 +3528,6 @@ pub fn emit_exec_stream_event(event: &ExecStreamEvent) -> Result<()> {
 pub fn write_exec_json_receipt(summary: &ExecSummary, receipt_written: &AtomicBool) -> Result<()> {
     receipt_written.store(true, Ordering::SeqCst);
     write_exec_stdout(&format!("{}\n", serde_json::to_string_pretty(summary)?))
-}
-
-pub fn write_exec_failure_receipt(
-    receipt_written: &AtomicBool,
-    json_output: bool,
-    output_format: ExecOutputFormat,
-    mode: &str,
-    provider: &str,
-    error: &str,
-) -> Result<()> {
-    if receipt_written.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-    if json_output {
-        let mut summary =
-            ExecSummary::new(mode, provider.to_string(), String::new(), String::new());
-        summary.record_turn_outcome(
-            codewhale_engine::core::events::TurnOutcomeStatus::Failed,
-            Some(error.to_string()),
-        );
-        summary.settle(None, 0, false);
-        return write_exec_json_receipt(&summary, receipt_written);
-    }
-    if output_format == ExecOutputFormat::StreamJson {
-        receipt_written.store(true, Ordering::SeqCst);
-        return emit_exec_stream_event(&ExecStreamEvent::Error {
-            error: error.to_string(),
-        });
-    }
-    Ok(())
 }
 
 /// Headless `exec` ignores SIGPIPE while it runs, because it writes to pipes
@@ -3571,6 +3585,24 @@ fn exec_stream_value(event: &ExecStreamEvent) -> Result<serde_json::Value> {
         );
     }
     Ok(value)
+}
+
+fn stream_error_frame_category(
+    receipt: &serde_json::Value,
+) -> Option<codewhale_error_taxonomy::ErrorCategory> {
+    if !receipt.get("primary")?.as_bool()? || receipt.get("outcome")? != "incomplete" {
+        return None;
+    }
+    let cause = receipt.get("cause")?;
+    if cause.get("phase")? != "stream" {
+        return None;
+    }
+    match cause.get("code")?.as_str()? {
+        "llm_auth_error" | "llm_rate_limited" | "llm_quota_exhausted" | "llm_billing_error" => {
+            serde_json::from_value(cause.get("category")?.clone()).ok()
+        }
+        _ => None,
+    }
 }
 
 fn tool_error_receipt_category(error: &codewhale_engine::tools::spec::ToolError) -> &'static str {
@@ -4100,173 +4132,6 @@ pub fn custom_exec_config(active: &str) -> Config {
         __cw_config_init_1_value.providers = __cw_config_init_1_1;
         __cw_config_init_1_value
     }
-}
-
-const TOOL_TEXT_LIMIT: usize = 300;
-
-#[must_use]
-pub fn summarize_tool_args(input: &Value) -> Option<String> {
-    let obj = input.as_object()?;
-    if obj.is_empty() {
-        return None;
-    }
-
-    let mut parts = Vec::new();
-
-    if let Some(value) = obj.get("path") {
-        parts.push(format!(
-            "path: {}",
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-    if let Some(value) = obj.get("command") {
-        parts.push(format!(
-            "command: {}",
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-    if let Some(value) = obj.get("query") {
-        parts.push(format!(
-            "query: {}",
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-    if let Some(value) = obj.get("prompt") {
-        parts.push(format!(
-            "prompt: {}",
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-    if let Some(value) = obj.get("text") {
-        parts.push(format!(
-            "text: {}",
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-    if let Some(value) = obj.get("pattern") {
-        parts.push(format!(
-            "pattern: {}",
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-    if let Some(value) = obj.get("model") {
-        parts.push(format!(
-            "model: {}",
-            summarize_inline_value(value, 40, false)
-        ));
-    }
-    if let Some(value) = obj.get("profile") {
-        parts.push(format!(
-            "profile: {}",
-            summarize_inline_value(value, 40, false)
-        ));
-    }
-    if let Some(value) = obj.get("level") {
-        parts.push(format!(
-            "level: {}",
-            summarize_inline_value(value, 40, false)
-        ));
-    }
-    if let Some(value) = obj.get("file_id") {
-        parts.push(format!(
-            "file_id: {}",
-            summarize_inline_value(value, 40, false)
-        ));
-    }
-    if let Some(value) = obj.get("task_id") {
-        parts.push(format!(
-            "task_id: {}",
-            summarize_inline_value(value, 40, false)
-        ));
-    }
-    if let Some(value) = obj.get("voice_id") {
-        parts.push(format!(
-            "voice_id: {}",
-            summarize_inline_value(value, 40, false)
-        ));
-    }
-    if let Some(value) = obj.get("content") {
-        parts.push(format!(
-            "content: {}",
-            summarize_inline_value(value, 0, true)
-        ));
-    }
-
-    if parts.is_empty()
-        && let Some((key, value)) = obj
-            .iter()
-            .find(|(key, _)| !is_noisy_tool_arg_key(key.as_str()))
-    {
-        return Some(format!(
-            "{}: {}",
-            key,
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(", "))
-    }
-}
-
-#[must_use]
-pub fn summarize_tool_output(output: &str) -> String {
-    if let Ok(json) = serde_json::from_str::<Value>(output) {
-        if let Some(obj) = json.as_object() {
-            if let Some(error) = obj.get("error").or(obj.get("status_msg")) {
-                return format!("Error: {}", summarize_inline_value(error, 120, false));
-            }
-
-            let mut parts = Vec::new();
-
-            if let Some(status) = obj.get("status").and_then(|v| v.as_str()) {
-                parts.push(format!("status: {status}"));
-            }
-            if let Some(message) = obj.get("message").and_then(|v| v.as_str()) {
-                parts.push(codewhale_tui_kit::ui_text::truncate_line_to_width(
-                    message,
-                    TOOL_TEXT_LIMIT,
-                ));
-            }
-            if let Some(task_id) = obj.get("task_id").and_then(|v| v.as_str()) {
-                parts.push(format!("task_id: {task_id}"));
-            }
-            if let Some(file_id) = obj.get("file_id").and_then(|v| v.as_str()) {
-                parts.push(format!("file_id: {file_id}"));
-            }
-            if let Some(url) = obj
-                .get("file_url")
-                .or_else(|| obj.get("url"))
-                .and_then(|v| v.as_str())
-            {
-                parts.push(format!(
-                    "url: {}",
-                    codewhale_tui_kit::ui_text::truncate_line_to_width(url, 120)
-                ));
-            }
-            if let Some(data) = obj.get("data") {
-                parts.push(format!("data: {}", summarize_inline_value(data, 80, true)));
-            }
-
-            if !parts.is_empty() {
-                return parts.join(" | ");
-            }
-
-            if let Some(content) = obj
-                .get("content")
-                .or(obj.get("result"))
-                .or(obj.get("output"))
-            {
-                return summarize_inline_value(content, TOOL_TEXT_LIMIT, false);
-            }
-        }
-
-        return summarize_inline_value(&json, TOOL_TEXT_LIMIT, true);
-    }
-
-    codewhale_tui_kit::ui_text::truncate_line_to_width(output, TOOL_TEXT_LIMIT)
 }
 
 #[cfg(test)]
