@@ -361,6 +361,7 @@ enum SessionWriteState {
         predecessor: SessionWriteReceipt,
         owner: SessionWriteOwner,
         publication_id: String,
+        history_revision: Option<revision::HistoryRevision>,
         checkpoint_predecessor: Option<SessionWriteOwner>,
         acknowledgement_required: bool,
         result: Option<Result<Box<SessionPublication>, String>>,
@@ -444,7 +445,7 @@ impl SessionWriteReceipt {
     }
 
     pub fn capture(&self, owner: SessionWriteOwner) -> io::Result<Self> {
-        self.capture_with_id(owner, Uuid::new_v4().to_string())
+        self.capture_with_id(owner, Uuid::new_v4().to_string(), None)
     }
 
     pub(crate) fn capture_history_control(
@@ -459,6 +460,9 @@ impl SessionWriteReceipt {
                 id.clone(),
             )),
             id,
+            Some(revision::HistoryRevision::Reserved(
+                self.history_revision_floor(operation.created_at)?,
+            )),
         )
     }
 
@@ -466,6 +470,7 @@ impl SessionWriteReceipt {
         &self,
         owner: SessionWriteOwner,
         publication_id: String,
+        history_revision: Option<revision::HistoryRevision>,
     ) -> io::Result<Self> {
         let (resolved, retry) = match &*self
             .0
@@ -510,6 +515,7 @@ impl SessionWriteReceipt {
             predecessor,
             owner,
             publication_id,
+            history_revision,
             checkpoint_predecessor: None,
             acknowledgement_required: false,
             result: None,
@@ -4319,15 +4325,7 @@ impl SessionManager {
         {
             Self::preserve_lifecycle(&mut session.metadata, metadata);
         }
-        let known = persisted
-            .saved
-            .iter()
-            .chain(persisted.checkpoint.iter())
-            .filter_map(|metadata| metadata.revision)
-            .chain(session.metadata.revision)
-            .max();
-        session.metadata.revision = Some(revision::next_revision(known));
-        Ok(())
+        session.assign_write_revision(persisted)
     }
 
     fn preserve_lifecycle(metadata: &mut SessionMetadata, persisted: &SessionMetadata) {

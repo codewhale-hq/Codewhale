@@ -107,7 +107,8 @@ impl SessionManager {
         stop: impl Fn() -> bool + Sync,
     ) -> io::Result<CompactReport> {
         let started = Instant::now();
-        let catalog = self.scan_session_records_until(|_| !stop(), &stop)?;
+        let catalog =
+            self.scan_session_records_until(|_| !stop(), catalog::CatalogRead::Headers, &stop)?;
         let mut report = CompactReport {
             applied: options.apply,
             ..CompactReport::default()
@@ -169,7 +170,7 @@ impl SessionManager {
                         .saturating_add(session.document.metadata.len());
                     moved.push(*session);
                     if moved.len() >= INDEX_BATCH {
-                        self.index_compacted(&moved);
+                        self.index_compacted(&mut moved);
                         moved.clear();
                     }
                 }
@@ -189,7 +190,7 @@ impl SessionManager {
                 Err(error) => report.failed.push((id.clone(), error.to_string())),
             }
         }
-        self.index_compacted(&moved);
+        self.index_compacted(&mut moved);
         report.compacted_total = cold_documents(&self.sessions_dir)?.len();
         Ok(report)
     }
