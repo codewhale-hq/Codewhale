@@ -149,14 +149,15 @@ impl ModelPickerView {
         let query = self.query.trim();
         let words = if query.is_empty() {
             tr(self.locale, MessageId::RouteNoModels).into_owned()
-        } else if let Some(label) = self
-            .provider_filter
-            .as_deref()
-            .map(provider_filter_label)
-            .or_else(|| {
-                self.maker_filter
-                    .map(|id| self.page_maker().map_or(id, |maker| maker.name).to_owned())
-            })
+        } else if self.broaden_search()
+            && let Some(label) = self
+                .provider_filter
+                .as_deref()
+                .map(provider_filter_label)
+                .or_else(|| {
+                    self.maker_filter
+                        .map(|id| self.page_maker().map_or(id, |maker| maker.name).to_owned())
+                })
         {
             tr(self.locale, MessageId::ModelPickerNoMatchHere)
                 .replace("{provider}", &label)
