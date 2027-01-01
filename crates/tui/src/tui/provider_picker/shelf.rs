@@ -34,7 +34,7 @@ impl ProviderShelf {
 
 impl ProviderPickerView {
     fn shelf_section(&self, row: &ProviderDashboardRow) -> (u8, MessageId) {
-        if self.search_mode || !self.query.trim().is_empty() {
+        if self.searching() {
             return (0, MessageId::ProviderSectionAvailable);
         }
         if self.view == ProviderListView::Local {
@@ -64,10 +64,7 @@ impl ProviderPickerView {
 
     fn shelf_indices(&self) -> Vec<usize> {
         let mut indices = self.visible_indices();
-        if !self.search_mode
-            && self.query.trim().is_empty()
-            && self.view == ProviderListView::Catalog
-            && !self.catalog_collapsed()
+        if !self.searching() && self.view == ProviderListView::Catalog && !self.catalog_collapsed()
         {
             indices.sort_by_key(|idx| self.shelf_section(&self.rows[*idx]).0);
         }

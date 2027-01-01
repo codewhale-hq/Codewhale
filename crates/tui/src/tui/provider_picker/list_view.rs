@@ -109,8 +109,9 @@ impl ProviderPickerView {
         self.stage == Stage::List && !self.onboarding_mode
     }
 
-    fn searching(&self) -> bool {
-        self.search_mode || !self.query.trim().is_empty()
+    // Matching ignores whitespace. Editing and Escape still see every typed character.
+    pub(super) fn searching(&self) -> bool {
+        self.search_mode || !self.query.is_empty()
     }
 
     pub(super) fn last_row(&self) -> Option<LastRow> {
@@ -792,7 +793,7 @@ impl ProviderPickerView {
             });
         }
         if matches!(key.code, KeyCode::Char('?' | '？'))
-            && (!self.searching() || self.row_visible(self.selected_idx))
+            && (!self.searching() || (!self.on_last_row() && self.row_visible(self.selected_idx)))
             && !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
