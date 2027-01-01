@@ -61,3 +61,56 @@ impl CompletedActions {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn action(id: &str, name: &str, value: u32) -> ToolUseState {
+        ToolUseState {
+            id: id.to_owned(),
+            execution_id: uuid::Uuid::new_v4().to_string(),
+            name: name.into(),
+            input: serde_json::json!({"value": value}),
+            caller: None,
+            thought_signature: None,
+            input_buffer: String::new(),
+            input_parse_error: None,
+        }
+    }
+
+    #[test]
+    fn tool_replay_matches_completed_effects_across_new_ids_and_provider_spellings() {
+        let registry = ToolRegistry::new(crate::tools::spec::ToolContext::new("."));
+        let catalog = [Tool {
+            tool_type: None,
+            name: "3d_render".into(),
+            description: "Render".into(),
+            input_schema: serde_json::json!({"type":"object"}),
+            allowed_callers: None,
+            defer_loading: None,
+            input_examples: None,
+            strict: None,
+            cache_control: None,
+        }];
+        let mut ledger = CompletedActions::default();
+        ledger.record(&action("first", "3d_render", 3), &registry);
+        let batch = [action("fresh", "other", 4), action("next", "_3d_render", 3)];
+        assert!(ledger.overlaps(&batch, &registry, &catalog, true));
+        assert_eq!(batch[1].name, "_3d_render");
+        assert!(!ledger.overlaps(&batch[..1], &registry, &catalog, true));
+        assert!(ledger.overlaps(&[action("first", "other", 5)], &registry, &catalog, true));
+        assert!(!CompletedActions::default().overlaps(&batch, &registry, &catalog, true));
+    }
+
+    #[test]
+    fn tool_replay_ignores_reused_synthetic_ordinals_for_distinct_actions() {
+        let registry = ToolRegistry::new(crate::tools::spec::ToolContext::new("."));
+        for id in ["xml_tool_1", "text_tool_1", "call_missing_0", ""] {
+            let mut ledger = CompletedActions::default();
+            ledger.record(&action(id, "write", 1), &registry);
+            assert!(!ledger.overlaps(&[action(id, "write", 2)], &registry, &[], false));
+            assert!(ledger.overlaps(&[action(id, "write", 1)], &registry, &[], false));
+        }
+    }
+}
