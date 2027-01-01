@@ -7206,7 +7206,17 @@ model = "gpt-5-codex"
             });
         }
 
+        let discovered = std::mem::take(&mut app.external_agents);
+        let (_send, pending) = tokio::sync::oneshot::channel();
+        app.external_agents_rx = Some(pending);
         let mut only = ModelPickerView::for_agents(&app, &config);
+        let text = render_text(&only, 80, 24);
+        assert!(text.contains("checking…"), "{text}");
+        assert!(!text.contains("No models available"));
+        app.external_agents_rx = None;
+        app.external_agents = discovered;
+        only.re_resolve_from_app(&app, &config);
+        assert!(!only.checking_list);
         for pass in 0..2 {
             if pass == 1 {
                 only.re_resolve_from_app(&app, &config);
@@ -7225,6 +7235,7 @@ model = "gpt-5-codex"
             );
         }
         only.update_query("openrouter/not-an-agent".into());
+        assert!(render_text(&only, 80, 24).contains("Nothing matches the search."));
         assert_eq!(only.model_row_count(), 0);
         assert!(only.custom_model_row().is_none());
 

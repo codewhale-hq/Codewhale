@@ -153,7 +153,11 @@ impl ModelPickerView {
 
     fn nothing_found(&self) -> Vec<SetupText> {
         let query = self.query.trim();
-        let words = if query.is_empty() {
+        let words = if self.agents_only && self.checking_list && self.model_rows.is_empty() {
+            format!("{}…", tr(self.locale, MessageId::AgentActivityChecking))
+        } else if self.agents_only {
+            tr(self.locale, MessageId::AgentViewNoMatch).into_owned()
+        } else if query.is_empty() {
             tr(self.locale, MessageId::RouteNoModels).into_owned()
         } else if let Some(filter) = self.provider_filter.as_deref() {
             tr(self.locale, MessageId::ModelPickerNoMatchHere)
@@ -287,7 +291,7 @@ impl ModelPickerView {
         };
         let words = match &self.notice {
             Some((text, level)) => SetupText::new(notice_tone(*level), text.as_str()),
-            None if self.checking_list => {
+            None if self.checking_list && !self.agents_only => {
                 SetupText::new(Tone::Normal, tr(self.locale, MessageId::ModelListChecking))
             }
             None => {
