@@ -219,6 +219,146 @@ fn compaction_does_not_write_a_guard_in_a_linked_checkpoint_directory() {
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 }
 
+fn cost_record(index: usize) -> crate::cost_status::RuntimeUsageRecord {
+    use crate::cost_status::{EffectiveRouteEnvelope, EffectiveRouteUsage, RuntimeUsageRecord};
+
+    RuntimeUsageRecord::legacy(
+        format!("test-source-{index}"),
+        EffectiveRouteUsage {
+            route: EffectiveRouteEnvelope::capture(
+                None,
+                ProviderKind::Deepseek,
+                "deepseek",
+                "deepseek-v4-flash",
+                Some(codewhale_config::descriptors::defaults::DEFAULT_DEEPSEEK_BASE_URL),
+                Utc::now(),
+            ),
+            usage: codewhale_models::Usage {
+                input_tokens: 1,
+                ..Default::default()
+            },
+        },
+    )
+}
+
+#[test]
+fn browsing_large_cost_headers_keeps_accounting_at_the_source() {
+    let (_root, manager) = store(INDEX_MIN_DOCUMENTS);
+    let dir = manager.sessions_dir();
+    let id = "session-0005";
+    let mut saved = document(5, false, 15);
+    let mut cost = SessionCostSnapshot::default();
+    let first = cost_record(0);
+    cost.project_usage_record(&first).unwrap();
+    for source in 1..160 {
+        cost.project_usage_record(&cost_record(source)).unwrap();
+    }
+    assert!(serde_json::to_vec(&cost).unwrap().len() > 64 * 1024);
+    saved["schema_version"] = CURRENT_SESSION_SCHEMA_VERSION.into();
+    saved["metadata"]["cost"] = serde_json::to_value(&cost).unwrap();
+    put(dir, &saved);
+    let before = flat_hashes(dir);
+    for _ in 0..2 {
+        let (headers, recovery, warning) = manager.list_session_headers().unwrap();
+        assert!(warning.is_none() && recovery.is_empty());
+        let header = headers.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(header.title, "Saved work 5");
+        assert_eq!(header.cost.unpriced_turns, cost.unpriced_turns);
+        assert_eq!(header.cost.priced_turns, cost.priced_turns);
+        assert_eq!(header.cost.route_receipts, cost.route_receipts);
+        assert!(header.cost.accounted_usage_sources.is_empty());
+        assert!(header.cost.usage_source_fingerprints.is_empty());
+    }
+    let rows = MetadataIndex::open(dir).unwrap().rows().unwrap();
+    assert!(rows["session-0005.json"].header_only);
+    assert!(!rows["session-0006.json"].header_only);
+    let cached = rows["session-0005.json"].decode(id).unwrap();
+    assert!(serde_json::to_vec(&cached).unwrap().len() < 4096);
+    assert_eq!(listed(&manager), without_index(&manager));
+    assert_eq!(
+        manager
+            .hydrate_session_metadata(id)
+            .unwrap()
+            .cost
+            .accounted_usage_sources
+            .len(),
+        160
+    );
+    assert_eq!(flat_hashes(dir), before);
+
+    manager
+        .persist_late_runtime_usage(id, "same", &first)
+        .unwrap();
+    manager
+        .persist_late_runtime_usage(id, "new", &cost_record(200))
+        .unwrap();
+    for _ in 0..2 {
+        let hydrated = manager.hydrate_session_metadata(id).unwrap();
+        assert_eq!(hydrated.total_tokens, 8);
+        let (full, _, warning) = manager.list_sessions_with_recovery().unwrap();
+        assert!(warning.is_none());
+        let full = full.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(full.total_tokens, hydrated.total_tokens);
+        assert_eq!(full.cost.accounted_usage_sources.len(), 161);
+        assert!(
+            full.cost
+                .accounted_usage_sources
+                .keys()
+                .eq(hydrated.cost.accounted_usage_sources.keys())
+        );
+        assert_eq!(full.cost.priced_turns, hydrated.cost.priced_turns);
+        assert_eq!(full.cost.unpriced_turns, hydrated.cost.unpriced_turns);
+    }
+}
+
+#[test]
+fn compact_index_headers_preserve_full_reads_and_reject_bad_costs() {
+    let (_root, manager) = store(INDEX_MIN_DOCUMENTS);
+    let dir = manager.sessions_dir();
+    let id = "session-0000";
+    let mut saved = document(0, true, 45);
+    let mut cost = SessionCostSnapshot::default();
+    for index in 0..1500 {
+        cost.usage_source_fingerprints
+            .insert(crate::cost_status::usage_source_fingerprint(&format!(
+                "fingerprint-{index}"
+            )));
+    }
+    saved["metadata"]["cost"] = serde_json::to_value(&cost).unwrap();
+    put(dir, &saved);
+    let fully_listed = without_index(&manager);
+    assert_eq!(listed(&manager), fully_listed);
+    assert_eq!(listed(&manager), fully_listed);
+    let backfill = manager.backfill_metadata_index(|| false).unwrap();
+    assert!(backfill.complete && backfill.unreadable == 0);
+    let result = manager.compact_sessions(&apply(), || false).unwrap();
+    assert!(result.failed.is_empty());
+    assert!(!dir.join("session-0000.json").exists());
+    let rows = MetadataIndex::open(dir).unwrap().rows().unwrap();
+    assert!(
+        rows.iter()
+            .any(|(path, row)| path.ends_with(&format!("{id}{COLD_SUFFIX}")) && row.header_only)
+    );
+    assert_eq!(listed(&manager), fully_listed);
+    assert_eq!(
+        manager
+            .hydrate_session_metadata(id)
+            .unwrap()
+            .cost
+            .usage_source_fingerprints
+            .len(),
+        1500
+    );
+
+    let mut invalid = document(1, false, 11);
+    invalid["metadata"]["cost"] = serde_json::json!({"accounted_usage_sources": ["bad"]});
+    put(dir, &invalid);
+    let (headers, _, warning) = manager.list_session_headers().unwrap();
+    assert!(warning.is_some());
+    assert!(headers.iter().all(|row| row.id != "session-0001"));
+    assert!(manager.list_sessions().is_err());
+}
+
 #[test]
 fn index_is_used_and_follows_files_changed_by_a_build_that_ignores_it() {
     let (_root, manager) = store(INDEX_MIN_DOCUMENTS + 6);
