@@ -576,6 +576,18 @@ pub enum LaunchComposerKey {
     MenuRun,
 }
 
+pub(crate) fn leave_card_for_draft(app: &mut App) {
+    if !app.launch.visible || app.input.is_empty() {
+        return;
+    }
+    app.launch.menu_selected = None;
+    if app.launch.return_to_session {
+        app.launch.dismiss();
+    } else {
+        app.launch.dissolve_card(app.ambient_clock_ms);
+    }
+}
+
 /// Admit one key for the pre-session composer.
 ///
 /// Editing keys are never handled here — they fall through to the
@@ -589,6 +601,7 @@ pub fn handle_launch_composer_key(app: &mut App, key: KeyEvent) -> LaunchCompose
     }
     let multiline = app.composer_multiline_mode;
     let card_up = app.launch.dissolve_started_ms.is_none();
+    let arrows_move_rows = card_up && (app.launch.return_to_session || app.input.is_empty());
     match key.code {
         KeyCode::Enter
             if app.use_paste_burst_detection
@@ -628,8 +641,8 @@ pub fn handle_launch_composer_key(app: &mut App, key: KeyEvent) -> LaunchCompose
                 LaunchComposerKey::Consumed
             }
         }
-        KeyCode::Up if card_up => LaunchComposerKey::MenuNavigate(-1),
-        KeyCode::Down if card_up => LaunchComposerKey::MenuNavigate(1),
+        KeyCode::Up if arrows_move_rows => LaunchComposerKey::MenuNavigate(-1),
+        KeyCode::Down if arrows_move_rows => LaunchComposerKey::MenuNavigate(1),
         // Esc walks back one step: a highlighted row is unhighlighted;
         // an empty composer with the card gone brings the card back. A draft
         // in the composer keeps Esc's composer meaning.

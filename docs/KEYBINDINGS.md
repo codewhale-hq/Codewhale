@@ -53,8 +53,8 @@ Editing the message you're about to send.
 | `Ctrl-Z`                    | Restore the cleared draft (only while the composer is empty) |
 | `Ctrl-C`                    | Clear the whole draft when no turn is running (recoverable — see `Ctrl-Z`) |
 | `Ctrl-W` / `Ctrl-Backspace` / `Alt-Backspace` | Delete previous word        |
-| `Ctrl-A` / `Home`           | Move to start of input / start of line (readline convention) |
-| `Ctrl-E` / `End`            | Move to end of input / end of line                      |
+| `Home` / `End`              | Move to the start / end of the line                     |
+| `Ctrl-A` / `Ctrl-E`         | Move to the start / end of the line; press again there for the start / end of the draft |
 | `Ctrl-←` / `Alt-←`          | Move backward one word                                  |
 | `Ctrl-→` / `Alt-→`          | Move forward one word                                   |
 | `Shift-←` / `Shift-→`       | Extend the selection one grapheme at a time             |
@@ -68,12 +68,12 @@ Editing the message you're about to send.
 | `Ctrl-V`                    | Direct graphical clipboard paste; rich composer content becomes Markdown |
 | `Ctrl-Y`                    | Yank (paste) from kill buffer                           |
 | `Ctrl-X`                    | Cut the selection. The text is deleted only when a native clipboard confirmed the copy; over SSH or tmux, where only the terminal clipboard (OSC 52) takes it and never confirms, the text is copied and kept |
-| `↑` / `↓`                   | Cycle composer history (also selects popup/attachment items) |
+| `↑` / `↓`                   | Move between the rows of the draft, wrapped or not, keeping the column. Past the first or last row, a one-line draft recalls sent messages and a longer draft scrolls the conversation. `Esc` while recalling returns to your draft. An open menu or attachment row takes the keys first |
 | `Shift-↑` / `Shift-↓`       | Browse conversation history                              |
 | `Ctrl-P` / `Ctrl-N`         | Navigate slash-command menu entries; `Ctrl-P` opens the file picker when the menu is empty |
 | `Ctrl-G` / `Ctrl-S`         | Stash current draft (`/stash pop` restores it); never sends or queues |
 | `Alt-R`                    | Search prompt history (Alt-R to exit)                  |
-| `Tab`                       | Slash-command / `@`-mention completion (popup-aware)    |
+| `Tab`                       | Complete a slash command or `@` mention, else accept the grey suggestion into the draft. It never sends. `Esc` dismisses the suggestion |
 | `Ctrl-Shift-O` / `F4`       | Open the composer draft in `$VISUAL` / `$EDITOR`; F4 works when the terminal cannot distinguish Ctrl-Shift-O from Ctrl-O |
 | `! command`                 | Run a shell command through normal approval, sandbox, and output surfaces |
 
@@ -119,8 +119,8 @@ cluster — never half of one. CJK text moves and deletes per character as
 expected.
 
 **Why select-all is not `Ctrl-A`:** the composer follows the readline
-convention, where `Ctrl-A` jumps to the start of the input (paired with
-`Ctrl-E`). Select-all is `Ctrl-Shift-A` on every platform (like
+convention, where `Ctrl-A` jumps to the start of the line, and to the start of
+the draft when pressed again (paired with `Ctrl-E`). Select-all is `Ctrl-Shift-A` on every platform (like
 `Ctrl-Shift-O` / `Ctrl-Shift-E`, it needs a terminal with an enhanced keyboard
 protocol). On macOS terminals that forward the Command key (kitty, WezTerm,
 iTerm2 with Command remapping), native `Cmd-A` also selects all; `Cmd-Shift-A`

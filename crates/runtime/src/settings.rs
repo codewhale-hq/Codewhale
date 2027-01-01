@@ -397,6 +397,8 @@ pub struct Settings {
     /// Alt+Enter and supported Shift+Enter submit; Ctrl+J remains a newline shortcut.
     #[serde(default)]
     pub composer_multiline_mode: bool,
+    #[serde(default = "default_history_suggestions")]
+    pub history_suggestions: bool,
     /// Composer editing mode: "normal" (default) or "vim" for modal editing.
     /// When set to "vim" the composer starts in Normal mode; press i/a/o to
     /// enter Insert mode and Esc to return to Normal.
@@ -643,6 +645,10 @@ impl AgentSettings {
     }
 }
 
+const fn default_history_suggestions() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -697,6 +703,7 @@ impl Default for Settings {
             composer_density: "comfortable".to_string(),
             composer_border: true,
             composer_multiline_mode: false,
+            history_suggestions: default_history_suggestions(),
             composer_vim_mode: "normal".to_string(),
             transcript_spacing: "spacious".to_string(),
             default_mode: "agent".to_string(),
@@ -1699,6 +1706,7 @@ impl Settings {
             "composer_density" | "composer" => "composer_density",
             "composer_border" | "border" => "composer_border",
             "composer_multiline_mode" | "multiline_mode" | "multiline" => "composer_multiline_mode",
+            "history_suggestions" => "history_suggestions",
             "composer_vim_mode" | "vim_mode" | "vim" => "composer_vim_mode",
             "transcript_spacing" | "spacing" => "transcript_spacing",
             "status_indicator" | "indicator" => "status_indicator",
@@ -2015,6 +2023,9 @@ impl Settings {
             }
             "composer_multiline_mode" | "multiline_mode" | "multiline" => {
                 self.composer_multiline_mode = parse_bool(value)?;
+            }
+            "history_suggestions" => {
+                self.history_suggestions = parse_bool(value)?;
             }
             "composer_vim_mode" | "vim_mode" | "vim" => {
                 let normalized = value.trim().to_ascii_lowercase();
@@ -2394,6 +2405,11 @@ impl Settings {
         rows.push(codewhale_command_contract::config::CommandSettingsRow {
             label: "composer_multiline_mode:".to_string(),
             value: self.composer_multiline_mode.to_string(),
+            label_width: 25,
+        });
+        rows.push(codewhale_command_contract::config::CommandSettingsRow {
+            label: "history_suggestions:".to_string(),
+            value: self.history_suggestions.to_string(),
             label_width: 25,
         });
         rows.push(codewhale_command_contract::config::CommandSettingsRow {

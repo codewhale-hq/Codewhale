@@ -20,6 +20,7 @@ pub(crate) const USES_TO_RETIRE: u8 = 2;
 pub(crate) const PERMISSION_CYCLE: &str = "permission_cycle";
 pub(crate) const ESC_INTERRUPT: &str = "esc_interrupt";
 pub(crate) const AGENT_ARROWS: &str = "agent_arrows";
+pub(crate) const TAB_ACCEPT: &str = "tab_accept";
 /// The `/help` route hint on the metrics line. It retires like every other
 /// hint so the row stops advertising a route the user already knows
 /// (founder, 2026-09-08: an always-on key hint is noise).

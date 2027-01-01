@@ -2750,6 +2750,9 @@ async fn apply_command_result_inner(
             }
             AppAction::UpdatePromptSuggestion { enabled } => {
                 config.prompt_suggestion = Some(enabled);
+                if !enabled {
+                    app.prediction.clear();
+                }
             }
             AppAction::SetAutoReviewReviewerModel { reviewer_model } => {
                 app.auto_review_reviewer_model = reviewer_model.clone();

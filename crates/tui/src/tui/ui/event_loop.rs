@@ -780,51 +780,6 @@ pub(crate) fn shell_binding_for_key(app: &App, key: &KeyEvent) -> Option<ShellBi
     })
 }
 
-/// What pressing Tab did — see [`dispatch_tab_key`].
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum TabDispatch {
-    /// One of the composer's own completions consumed the key.
-    Completion,
-    /// Nobody owns Tab in this focus state.
-    Ignored,
-}
-
-/// Tab dispatch, lifted out of the event loop body so a test can press Tab.
-///
-/// The composer's completions get the key first: a mention menu, a slash
-/// menu, an in-progress command or file mention, a waiting prompt
-/// suggestion. Tab never changes the mode: the permission dial on Shift+Tab
-/// owns that.
-pub(crate) fn dispatch_tab_key(
-    app: &mut App,
-    mention_menu_entries: &[String],
-    slash_menu_entries: &[crate::tui::widgets::SlashMenuEntry],
-) -> TabDispatch {
-    if !mention_menu_entries.is_empty()
-        && crate::tui::file_mention::apply_mention_menu_selection(app, mention_menu_entries)
-    {
-        return TabDispatch::Completion;
-    }
-    if !slash_menu_entries.is_empty() && apply_slash_menu_selection(app, slash_menu_entries, true) {
-        return TabDispatch::Completion;
-    }
-    if try_autocomplete_slash_command(app) {
-        return TabDispatch::Completion;
-    }
-    if crate::tui::file_mention::try_autocomplete_file_mention(app) {
-        return TabDispatch::Completion;
-    }
-    if app.input.is_empty()
-        && let Some(suggestion) = app.prompt_suggestion.take()
-    {
-        app.input = suggestion;
-        app.cursor_position = app.input.chars().count();
-        app.needs_redraw = true;
-        return TabDispatch::Completion;
-    }
-    TabDispatch::Ignored
-}
-
 /// Whether a mouse event is a wheel/trackpad scroll in any direction.
 fn is_scroll_event(mouse: &crossterm::event::MouseEvent) -> bool {
     matches!(
@@ -2064,7 +2019,7 @@ pub(crate) fn git_panel_visible(app: &App) -> bool {
             != crate::tui::work_surface::WorkSurfacePlacement::Off
 }
 
-fn names_a_builtin_command(input: &str) -> bool {
+pub(crate) fn names_a_builtin_command(input: &str) -> bool {
     input
         .strip_prefix('/')
         .and_then(|rest| rest.split_whitespace().next())
@@ -2162,7 +2117,6 @@ pub(crate) async fn run_event_loop(
             .as_ref()
             .is_some_and(|socket| socket.enabled),
     );
-    let mut prev_input_snapshot = String::new();
     let mut terminal_paused_at: Option<Instant> = None;
     // Last observed coarse turn state for the session-state hook transitions
     // (#6004); `None` until the first publish records it without firing.
@@ -2640,23 +2594,10 @@ pub(crate) async fn run_event_loop(
         app.show_pending_lesson();
         crate::tui::account_sync::tick(app, config);
 
-        // Clear suggestion when the user modifies the input.
-        if app.input != prev_input_snapshot {
-            app.prompt_suggestion = None;
-            prev_input_snapshot = app.input.clone();
+        if !config.prompt_suggestion_enabled() {
+            app.prediction.withdraw_model_suggestion();
         }
-
-        // Poll prompt suggestion cell from background generation task.
-        // Discard stale results whose generation token no longer matches.
-        if let Ok(mut guard) = app.prompt_suggestion_cell.try_lock()
-            && let Some((gen_token, suggestion)) = guard.take()
-            && gen_token
-                == app
-                    .prompt_suggestion_gen
-                    .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            app.prompt_suggestion = Some(suggestion);
-        }
+        app.tick_prediction();
 
         // Poll the fleet-profile model-draft cell filled by the background
         // drafting task (#3757 review: the draft must not park the loop).
@@ -3396,9 +3337,7 @@ pub(crate) async fn run_event_loop(
                         app.turn_error_cause = None;
                         app.lsp_repair = crate::tui::app::LspRepairState::default();
                         app.guidance.begin_turn();
-                        app.prompt_suggestion = None;
-                        app.prompt_suggestion_gen
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        app.prediction.clear();
                         app.dispatch_started_at = None;
                         current_streaming_text.clear();
                         app.streaming_output_token_estimate = 0;
@@ -3952,32 +3891,15 @@ pub(crate) async fn run_event_loop(
                                 config.snapshots_config().enabled,
                                 config.prompt_suggestion_enabled(),
                             );
+                            app.note_suggestions_available(
+                                completed_turn
+                                    .as_ref()
+                                    .is_some_and(|turn| turn.suggestion_authority.is_some()),
+                                config.prompt_suggestion_enabled(),
+                            );
                         }
                         if let Some(launch) = suggestion_launch {
-                            let suggestion_cell = app.prompt_suggestion_cell.clone();
-                            let messages = app.api_messages.clone();
-                            let gen_token = app
-                                .prompt_suggestion_gen
-                                .load(std::sync::atomic::Ordering::Relaxed);
-                            tokio::spawn(async move {
-                                let summary =
-                                    crate::tui::prompt_suggestion::summarize_recent_messages(
-                                        &messages, 8,
-                                    );
-                                if let Some(suggestion) =
-                                    crate::tui::prompt_suggestion::generate_suggestion(
-                                        &launch.api_key,
-                                        &launch.base_url,
-                                        &launch.model,
-                                        &summary,
-                                        launch.openrouter_vendor.as_deref(),
-                                    )
-                                    .await
-                                    && let Ok(mut guard) = suggestion_cell.lock()
-                                {
-                                    *guard = Some((gen_token, suggestion));
-                                }
-                            });
+                            app.request_prediction(launch);
                         }
 
                         // Generate post-turn receipt for completed turns.
@@ -5820,6 +5742,12 @@ pub(crate) async fn run_event_loop(
             .front()
             .map_or_else(Instant::now, |event| event.observed_at);
         flush_paste_burst_before_composer(app, paste_now);
+        if let Some(pressed_at) = app.paste_burst.take_due_enter(paste_now) {
+            pending_terminal_events.push_front(ObservedTerminalEvent::new(
+                Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                pressed_at,
+            ));
+        }
         let now = Instant::now();
         crate::tui::work_surface::poll_terminal(app);
         app.prune_expired_status_toasts(Instant::now());
@@ -7156,6 +7084,7 @@ pub(crate) async fn run_event_loop(
                 )
             {
                 app.backtrack.reset();
+                app.retire_progress_notice(StatusToastKind::InputHint);
             }
 
             if handle_reasoning_effort_key(app, &key) {
@@ -7462,6 +7391,8 @@ pub(crate) async fn run_event_loop(
                             app.backtrack.reset();
                             let _ = app.dismiss_plugin_cta_for_session();
                         }
+                        EscapeAction::LeaveHistory => app.leave_history(),
+                        EscapeAction::DismissGhost => app.dismiss_ghost(),
                         EscapeAction::ClearInput => {
                             app.clear_composer_draft();
                         }
@@ -7866,11 +7797,8 @@ pub(crate) async fn run_event_loop(
                 KeyCode::End if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     app.scroll_to_bottom();
                 }
-                KeyCode::Home | KeyCode::Char('a')
-                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
-                {
-                    app.clear_selection();
-                    app.move_cursor_start();
+                KeyCode::Char('a' | 'e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    move_to_line_then_draft_edge(app, key.code == KeyCode::Char('e'));
                 }
                 KeyCode::Home => {
                     app.clear_selection();
@@ -7879,10 +7807,6 @@ pub(crate) async fn run_event_loop(
                 KeyCode::End => {
                     app.clear_selection();
                     app.move_cursor_line_end();
-                }
-                KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    app.clear_selection();
-                    app.move_cursor_end();
                 }
                 _ if handle_composer_alt_word_motion_key(app, key) => {}
                 _ if crate::tui::shell_key_routing::binding(
@@ -7996,7 +7920,7 @@ pub(crate) async fn run_event_loop(
                     if key.modifiers.contains(KeyModifiers::CONTROL)
                         && app.restore_last_cleared_input_if_empty() =>
                 {
-                    app.show_input_hint("Restored cleared draft");
+                    app.show_draft_hint("Restored cleared draft");
                 }
                 KeyCode::Char('w') | KeyCode::Char('W')
                     if key.modifiers.contains(KeyModifiers::CONTROL) =>

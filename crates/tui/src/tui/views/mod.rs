@@ -38,6 +38,7 @@ use codewhale_tui_kit::menu_style;
 pub mod agent_sign_in;
 mod agent_view_stack;
 pub mod automations;
+mod composer_rows;
 mod experimental_rows;
 pub mod extensions;
 pub mod fleet_detail;
@@ -3288,13 +3289,6 @@ impl ConfigView {
                 facts: ConfigRowFacts::saved_setting(),
             },
             ConfigRow {
-                key: "composer_multiline_mode".to_string(),
-                value: settings.composer_multiline_mode.to_string(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
-            ConfigRow {
                 key: "composer_vim_mode".to_string(),
                 value: settings.composer_vim_mode.clone(),
                 editable: true,
@@ -3526,6 +3520,7 @@ impl ConfigView {
             scope: ConfigScope::Session,
             facts: ConfigRowFacts::action("/status", MessageId::AutomationActionInspect),
         });
+        rows.extend(composer_rows::rows(&settings, &config));
         rows.extend(experimental_rows::experimental_config_rows(&config));
         rows.extend(
             codewhale_config::notifications::NotificationSetting::ALL

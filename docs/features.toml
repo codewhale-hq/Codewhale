@@ -580,6 +580,26 @@ docs = "docs/KEYBINDINGS.md"
 owner = "crates/tui/src/commands/groups/core/queue.rs"
 
 [[feature]]
+id = "composer-history-suggestions"
+name = "Complete from past prompts"
+summary = "Grey text finishes a draft from prompts already sent in this workspace; Tab accepts. Local, no model."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "unreleased"
+docs = "docs/CONFIGURATION.md"
+owner = "crates/tui/src/tui/prompt_prediction.rs"
+
+[[feature]]
+id = "composer-next-message"
+name = "Next-message suggestion"
+summary = "Opt-in: after each turn the current model suggests your next message; Tab accepts it. Costs tokens."
+status = "flagged"
+surfaces = { tui = "preview" }
+since = "unreleased"
+docs = "docs/CONFIGURATION.md"
+owner = "crates/tui/src/tui/prompt_suggestion.rs"
+
+[[feature]]
 id = "receipts"
 name = "Receipts"
 summary = "Inspect files, commands, approvals and failures in /receipts or fetch the receipt as JSON or Markdown through the API."

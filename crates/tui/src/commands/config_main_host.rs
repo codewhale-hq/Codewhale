@@ -288,6 +288,7 @@ pub(crate) fn observed_preference(app: &App, key: &str) -> Option<String> {
         "composer_border" | "border" => {
             Some(if app.composer_border { "true" } else { "false" }.to_string())
         }
+        "history_suggestions" => Some(app.prediction.history_enabled().to_string()),
         "composer_multiline_mode" | "multiline_mode" | "multiline" => Some(
             if app.composer_multiline_mode {
                 "true"
@@ -2739,6 +2740,11 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             app.composer_border = settings.composer_border;
             app.needs_redraw = true;
         }
+        "history_suggestions" => {
+            app.prediction
+                .set_history_enabled(settings.history_suggestions);
+            app.needs_redraw = true;
+        }
         "composer_multiline_mode" | "multiline_mode" | "multiline" => {
             app.composer_multiline_mode = settings.composer_multiline_mode;
             app.needs_redraw = true;
@@ -2876,6 +2882,7 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             },
         ),
         "composer_vim_mode" | "vim_mode" | "vim" => settings.composer_vim_mode.clone(),
+        "history_suggestions" => settings.history_suggestions.to_string(),
         "composer_multiline_mode" | "multiline_mode" | "multiline" => {
             settings.composer_multiline_mode.to_string()
         }

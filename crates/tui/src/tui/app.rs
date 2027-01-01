@@ -1066,6 +1066,7 @@ pub struct ComposerState {
     pub clear_undo_buffer: Option<String>,
     pub history_index: Option<usize>,
     pub(crate) history_navigation_draft: Option<InputHistoryDraft>,
+    pub(crate) preferred_column: Option<crate::tui::composer_ui::PreferredColumn>,
     pub composer_history_search: Option<ComposerHistorySearch>,
     pub selected_attachment_index: Option<usize>,
     pub slash_menu_selected: usize,
@@ -1123,6 +1124,7 @@ impl Default for ComposerState {
             clear_undo_buffer: None,
             history_index: None,
             history_navigation_draft: None,
+            preferred_column: None,
             composer_history_search: None,
             selected_attachment_index: None,
             slash_menu_selected: 0,
@@ -1827,15 +1829,9 @@ pub struct App {
     /// Whether the once-per-turn provider-wait incident (#3095) has already
     /// been logged for the current turn.
     pub provider_wait_incident_logged: bool,
-    /// Ghost-text follow-up suggestion shown in the composer when empty.
-    /// Generated asynchronously after each completed turn; cleared on new input.
-    pub prompt_suggestion: Option<String>,
+    pub prediction: crate::tui::prompt_prediction::Prediction,
     /// Read-only view of the current Config, refreshed by its notification delta owner.
     pub notification_settings: codewhale_config::notifications::NotificationsConfig,
-    /// Monotonic turn counter for stale-suggestion protection. Incremented on
-    /// each TurnStarted; background suggestion tasks capture the token and
-    /// discard their result if the token no longer matches.
-    pub prompt_suggestion_gen: std::sync::atomic::AtomicU64,
     /// Queue new submissions while browsing offline or recovering provider setup.
     pub offline_mode: bool,
     /// Whether an `EngineEvent::Error` has already been posted for the
@@ -2721,8 +2717,6 @@ pub struct App {
     /// Server whose OAuth login just stored credentials; the event loop
     /// retries that one server instead of asking for a full reload.
     pub(crate) mcp_login_reconnect: Option<String>,
-    /// Shared cell for async prompt suggestion delivery from background task.
-    pub prompt_suggestion_cell: std::sync::Arc<std::sync::Mutex<Option<(u64, String)>>>,
     /// Tracks whether the initial balance fetch has been attempted for this session.
     pub balance_initiated: bool,
     /// Timestamp of the last balance fetch, used to debounce rapid requests.
