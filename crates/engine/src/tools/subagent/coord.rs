@@ -327,6 +327,9 @@ impl AgentsFollowupTool {
         codewhale_runtime::runtime_control::owner_work(move || {
             let mut manager = manager.blocking_write();
             let result = (|| {
+                manager
+                    .refresh_foreign_live_workers()
+                    .map_err(|error| ToolError::execution_failed(error.to_string()))?;
                 let (source, target) = manager
                     .continuation_target_for_caller(
                         &session,

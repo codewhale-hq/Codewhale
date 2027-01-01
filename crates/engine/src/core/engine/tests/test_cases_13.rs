@@ -1580,6 +1580,55 @@ async fn sync_session_different_id_finalizes_live_worker() {
 }
 
 #[tokio::test]
+async fn shutdown_interrupts_live_workers_instead_of_cancelling_them() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().to_path_buf();
+    let config = EngineConfig {
+        workspace: workspace.clone(),
+        model: "deepseek-v4-pro".to_string(),
+        ..Default::default()
+    };
+    let (engine, handle) = Engine::new(config, &Config::default());
+    let manager = engine.subagent_manager.clone();
+    let session_id = engine.session.id.clone();
+    let (own, foreign) = {
+        let mut manager = manager.write().await;
+        let own = manager.insert_test_running_direct_child("own", &workspace);
+        manager.assign_test_session_owner(&own, &session_id);
+        let foreign = manager.insert_test_running_direct_child("foreign", &workspace);
+        manager.assign_test_session_owner(&foreign, "another-session");
+        (own, foreign)
+    };
+    let run = tokio::spawn(engine.run());
+    handle.send(Op::Shutdown).await.expect("shutdown");
+    tokio::time::timeout(Duration::from_secs(20), run)
+        .await
+        .expect("engine stops")
+        .expect("engine joins");
+
+    let manager = manager.read().await;
+    let record = manager.get_worker_record(&own).expect("own worker record");
+    assert_eq!(
+        record.status,
+        crate::tools::subagent::AgentWorkerStatus::Interrupted
+    );
+    assert!(
+        record
+            .latest_message
+            .as_deref()
+            .is_some_and(|reason| reason.contains("parent session closed"))
+    );
+    assert!(
+        !manager
+            .get_worker_record(&foreign)
+            .expect("foreign worker record")
+            .status
+            .is_terminal(),
+        "closing one session leaves another session's worker running"
+    );
+}
+
+#[tokio::test]
 async fn sync_session_migrates_one_checkpoint_and_strips_its_system_carrier() {
     let tmp = tempdir().expect("tempdir");
     let config = EngineConfig {

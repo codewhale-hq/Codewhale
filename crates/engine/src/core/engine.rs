@@ -5652,13 +5652,15 @@ impl Engine {
                 .map(|owner| owner.authority.owner_agent_id.clone());
             let shutdown = codewhale_runtime::runtime_control::owner_work(move || {
                 let mut manager = manager.blocking_write();
-                let children = manager.list_for_session(&session_id);
                 let mut failure = None;
+                let children = if owner_agent_id.is_some() {
+                    manager.list_for_session(&session_id)
+                } else {
+                    failure = manager.interrupt_children_for_shutdown(&session_id).err();
+                    Vec::new()
+                };
                 for child in children {
-                    let owned = owner_agent_id
-                        .as_ref()
-                        .is_none_or(|owner| child.parent_run_id.as_deref() == Some(owner.as_str()));
-                    if owned
+                    if child.parent_run_id == owner_agent_id
                         && child.status == SubAgentStatus::Running
                         && let Err(error) =
                             manager.cancel_agent_for_session(&session_id, &child.agent_id)

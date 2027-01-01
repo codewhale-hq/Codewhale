@@ -2742,9 +2742,9 @@ pub async fn drive_child_actor(
                     Err(_) => drop(input), // Core closed before admission: explicitly dropped.
                 }
             },
-            Some((input, _outcome)) = steers.next(), if !steers.is_empty() => {
+            Some((input, outcome)) = steers.next(), if !steers.is_empty() => {
                 // Core's commit/drop outcome, not transport admission, retires it.
-                drop(input);
+                continuity::settle_child_input(&runtime, &agent_id, &input.0.text, outcome).await;
             },
             Some((id, decision)) = approvals.next(), if !approvals.is_empty() => {
                 if settled_by_withdrawal(&mut withdrawn_approvals, &id, &decision) {
@@ -2912,8 +2912,8 @@ pub async fn drive_child_actor(
             tracing::warn!(%error, "child approval did not match a durable Core decision");
         }
     }
-    while let Some((input, _outcome)) = steers.next().await {
-        drop(input);
+    while let Some((input, outcome)) = steers.next().await {
+        continuity::settle_child_input(&runtime, &agent_id, &input.0.text, outcome).await;
     }
     drop(pending_input);
     while let Ok(input) = input_rx.try_recv() {
