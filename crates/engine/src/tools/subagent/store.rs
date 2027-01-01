@@ -1274,6 +1274,11 @@ impl SubAgentStoreAuthority {
                 }
             }
         }
+        for agent in &mut next.state.agents {
+            if next.state.resume_targets.contains_key(&agent.id) {
+                agent.queued_mail.clear();
+            }
+        }
         if coordination {
             next.state.coordination = value.coordination.clone();
         }

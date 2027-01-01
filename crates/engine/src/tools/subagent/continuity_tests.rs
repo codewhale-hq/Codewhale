@@ -23,6 +23,18 @@ fn shared_store() -> (TempDir, PathBuf, SubAgentManager, SubAgentManager) {
     (dir, workspace, first, second)
 }
 
+fn use_direct_child(manager: &mut SubAgentManager, id: &str) {
+    let record = manager.worker_records.get_mut(id).unwrap();
+    record.parent_run_id = None;
+    record.spec.parent_run_id = None;
+    record.spec.model = "deepseek-v4-flash".into();
+    record.spec.agent_type = FleetRole::Scout;
+    record.spec.runtime_profile = WorkerRuntimeProfile::for_role(FleetRole::Scout);
+    let agent = manager.agents.get_mut(id).unwrap();
+    agent.agent_type = FleetRole::Scout;
+    agent.model = "deepseek-v4-flash".into();
+}
+
 fn publish(manager: &mut SubAgentManager) {
     manager
         .with_store_transaction(|held| held.persist_state_synchronously())
@@ -310,7 +322,7 @@ async fn a_refused_operation_keeps_workers_that_were_not_saved_yet() {
 }
 
 #[tokio::test]
-async fn a_second_stop_releases_a_child_whose_task_already_ended() {
+async fn a_second_stop_keeps_the_write_claim_if_teardown_is_uncertain() {
     let dir = tempdir().unwrap();
     let mut manager = SubAgentManager::new(dir.path().to_path_buf(), 4);
     let agent_id = manager.insert_test_running_direct_child("stuck", dir.path());
@@ -343,9 +355,13 @@ async fn a_second_stop_releases_a_child_whose_task_already_ended() {
     let _ = task.await;
     assert_eq!(
         manager.cancel_agent(&agent_id).unwrap().status,
-        SubAgentStatus::Cancelled
+        SubAgentStatus::Running
     );
-    assert!(!manager.is_live_coordination_owner(&agent_id));
+    manager
+        .interrupt_children_for_shutdown("workspace")
+        .unwrap();
+    assert!(manager.is_live_coordination_owner(&agent_id));
+    assert!(manager.agents[&agent_id].unsettled_launch.is_some());
 }
 
 #[test]
@@ -484,8 +500,20 @@ async fn a_message_read_in_another_process_is_not_delivered_again_after_it_exits
     publish(&mut owner);
     publish(&mut other);
     assert_eq!(other.queued_mail_depth(&agent_id), None);
-    owner.acknowledge_parent_mail(&agent_id, "read");
-    publish(&mut owner);
+    let owner = Arc::new(RwLock::new(owner));
+    let mut runtime = stub_runtime();
+    runtime.manager = Arc::clone(&owner);
+    let checkpoint = build_subagent_checkpoint(
+        &agent_id,
+        "checkpoint",
+        &[text_message(Role::User, "read")],
+        1,
+        true,
+    );
+    continuity::project_checkpoint(&runtime, &agent_id, checkpoint, vec!["read".into()])
+        .await
+        .unwrap();
+    drop(runtime);
     drop(owner);
     publish(&mut other);
     assert_eq!(
@@ -502,6 +530,7 @@ async fn two_processes_cannot_both_continue_one_interrupted_worker() {
         &workspace,
         vec![text_message(Role::User, "earlier work")],
     );
+    use_direct_child(&mut first, &source);
     first.record_worker_event(
         &source,
         AgentWorkerStatus::Interrupted,
@@ -790,4 +819,174 @@ async fn interrupting_a_running_command_stops_it_and_the_worker_can_continue() {
     let request = bodies[1].to_string();
     assert!(request.contains("touch src/started"), "{request}");
     assert!(request.contains("Carry on."));
+}
+
+#[tokio::test]
+async fn queued_mail_is_durable_before_return_and_survives_a_dropped_channel() {
+    let (_dir, workspace, mut owner, mut other) = shared_store();
+    let (agent, rx) = owner.insert_test_running_agent_with_input("queue", &workspace);
+    drop(rx);
+    let receipt = owner
+        .queue_running_parent_message(&agent, "pending".into())
+        .unwrap();
+    assert!(!receipt.woke);
+    assert_eq!(receipt.queue_depth, 1);
+    drop(owner);
+    other.load_state().unwrap();
+    assert_eq!(other.queued_mail[&agent][0].text, "pending");
+}
+
+#[tokio::test]
+async fn failed_mail_storage_does_not_hand_a_message_to_the_worker() {
+    let (_dir, workspace, mut owner, _other) = shared_store();
+    let (agent, mut rx) = owner.insert_test_running_agent_with_input("queue", &workspace);
+    owner.store_authority = None;
+    let error = owner
+        .queue_running_parent_message(&agent, "pending".into())
+        .unwrap_err();
+    assert!(error.to_string().contains("Could not save"));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(owner.queued_mail_depth(&agent), None);
+}
+
+#[tokio::test]
+async fn a_cold_reload_keeps_identical_messages_in_the_same_millisecond() {
+    let (_dir, workspace, mut owner, mut other) = shared_store();
+    let id = owner.insert_test_running_direct_child("queue", &workspace);
+    let note = QueuedParentMessage {
+        text: "again".into(),
+        queued_at_ms: 7,
+        wake: true,
+    };
+    owner
+        .queued_mail
+        .insert(id.clone(), VecDeque::from([note.clone(), note]));
+    publish(&mut owner);
+    drop(owner);
+    other.load_state().unwrap();
+    assert_eq!(other.queued_mail_depth(&id), Some(2));
+    publish(&mut other);
+    assert_eq!(other.queued_mail_depth(&id), Some(2));
+}
+
+#[tokio::test]
+async fn a_second_manager_cannot_claim_to_save_mail_to_a_foreign_terminal_record() {
+    let (_dir, workspace, mut owner, mut other) = shared_store();
+    let (id, _) = owner.insert_test_interrupted_continuable_agent(
+        "reader",
+        &workspace,
+        vec![text_message(Role::User, "earlier work")],
+    );
+    use_direct_child(&mut owner, &id);
+    owner.record_worker_event(
+        &id,
+        AgentWorkerStatus::Interrupted,
+        Some("paused".into()),
+        None,
+        None,
+    );
+    publish(&mut owner);
+    publish(&mut other);
+    let error = other.followup_child(&id, "new".into()).unwrap_err();
+    assert!(
+        error.to_string().contains("another Codewhale process"),
+        "{error}"
+    );
+    assert_eq!(other.queued_mail_depth(&id), None);
+    drop(owner);
+    assert_eq!(
+        other.followup_child(&id, "new".into()).unwrap().queue_depth,
+        1
+    );
+}
+
+#[tokio::test]
+async fn resuming_a_compacted_worker_recovers_tool_output_and_late_queued_mail() {
+    use codewhale_models::turn_classify::{
+        COMPACTION_CHECKPOINT_PROVENANCE, COMPACTION_SUMMARY_MARKER,
+    };
+    let (_dir, workspace, mut owner, mut other) = shared_store();
+    let mut summary = text_message(Role::User, COMPACTION_SUMMARY_MARKER);
+    summary.content.push(ContentBlock::Text {
+        text: COMPACTION_CHECKPOINT_PROVENANCE.into(),
+        cache_control: None,
+    });
+    assert!(codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(&summary));
+    let history = vec![
+        summary,
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "call_read".into(),
+                name: "read_file".into(),
+                input: json!({"path": "notes.txt"}),
+                caller: None,
+                thought_signature: None,
+                execution_id: None,
+            }],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "call_read".into(),
+                content: "retained tool output 5041".into(),
+                is_error: None,
+                content_blocks: None,
+                execution: None,
+                execution_id: None,
+            }],
+        },
+    ];
+    let (id, _) =
+        owner.insert_test_interrupted_continuable_agent("reader", &workspace, history.clone());
+    use_direct_child(&mut owner, &id);
+    owner.record_worker_event(
+        &id,
+        AgentWorkerStatus::Interrupted,
+        Some("paused".into()),
+        None,
+        None,
+    );
+    write_subagent_transcript_artifact_for_test(&workspace, &id, &history).unwrap();
+    publish(&mut owner);
+    other.load_state().unwrap();
+    assert!(
+        other
+            .get_result(&id)
+            .unwrap()
+            .checkpoint
+            .unwrap()
+            .messages
+            .is_empty()
+    );
+    owner
+        .followup_child(&id, "late queued note".into())
+        .unwrap();
+    let manager = Arc::new(RwLock::new(other));
+    let (runtime, _, bodies) =
+        runtime_with_delay(&manager, &workspace, Duration::ZERO, "done").await;
+    let successor = manager
+        .write()
+        .await
+        .resume_from_checkpoint(Arc::clone(&manager), runtime, &id, "continue")
+        .unwrap()
+        .agent_id;
+    assert_eq!(
+        settled(&manager, &successor).await.status,
+        SubAgentStatus::Completed
+    );
+    let request = bodies.lock().unwrap()[0].to_string();
+    assert!(request.contains("retained tool output 5041"), "{request}");
+    assert!(request.contains("late queued note"), "{request}");
+    assert!(!request.contains("No result was recorded for these tool calls"));
+    owner.persist_state().unwrap().join().unwrap();
+    let stale = owner.followup_child(&id, "new note".into()).unwrap_err();
+    assert!(stale.to_string().contains(&successor), "{stale}");
+    assert_eq!(owner.queued_mail_depth(&id), None);
+    drop(owner);
+    let mut reloaded = SubAgentManager::new(workspace.clone(), 4)
+        .with_state_path(default_state_path(&workspace).unwrap());
+    reloaded.load_state().unwrap();
+    assert_eq!(reloaded.continuation_target(&id).unwrap(), successor);
+    assert_eq!(reloaded.queued_mail_depth(&id), None);
 }
