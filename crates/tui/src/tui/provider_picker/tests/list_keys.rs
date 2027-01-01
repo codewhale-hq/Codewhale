@@ -189,3 +189,48 @@ fn provider_search_returns_to_a_visible_route_after_a_refresh_or_view_change() {
     assert!(picker.row_visible(picker.selected_idx));
     assert_eq!(picker.selected_provider(), ProviderKind::Deepseek);
 }
+
+#[test]
+fn a_space_is_still_an_edit_even_when_it_does_not_filter_providers() {
+    let _lock = crate::test_support::lock_test_env();
+    let mut picker = everyday_picker_with_saved_key();
+    picker.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(picker.query, " ");
+    assert!(picker.searching());
+    assert!(
+        !picker
+            .list_key_rows()
+            .iter()
+            .any(|row| row.key.code == KeyCode::Char('/'))
+    );
+    assert!(matches!(
+        picker.handle_key(key(KeyCode::Esc)),
+        ViewAction::None
+    ));
+    assert!(picker.query.is_empty());
+    assert!(!picker.searching());
+    assert!(
+        picker
+            .list_key_rows()
+            .iter()
+            .any(|row| row.key.code == KeyCode::Char('/'))
+    );
+}
+
+#[test]
+fn search_can_type_space_or_question_mark_on_the_catalog_expansion_row() {
+    let _lock = crate::test_support::lock_test_env();
+    for character in [' ', '?', '？'] {
+        let mut picker = everyday_picker_with_saved_key();
+        picker.toggle_view();
+        picker.handle_key(key(KeyCode::Char('/')));
+        picker.handle_key(key(KeyCode::End));
+        assert!(picker.on_last_row());
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Char(character))),
+            ViewAction::None
+        ));
+        assert_eq!(picker.query, character.to_string());
+        assert!(!picker.show_all_providers);
+    }
+}
