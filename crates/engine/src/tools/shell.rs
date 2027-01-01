@@ -6924,16 +6924,12 @@ impl ToolSpec for LowercaseBashTool {
         BashTool::contract_delegate().refusal_before_approval(&translated, context)
     }
 
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(LowercaseBashTool, self, input, context, {
         let translated = contract_bash_legacy_input(&input)?;
         BashTool::contract_delegate()
             .execute(translated, context)
             .await
-    }
+    });
 }
 
 pub fn strip_readonly_bash_schema_properties(schema: &mut serde_json::Value) {
@@ -7346,11 +7342,7 @@ impl ToolSpec for BashTool {
         dangerous_command_block(&analyze_command(command))
     }
 
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(BashTool, self, input, context, {
         // A leading `cd <dir> &&` becomes the working directory before any
         // check, exactly as the read-only gates judged it.
         let input = if context.shell_policy == ShellPolicy::ReadOnly {
@@ -8346,7 +8338,7 @@ impl ToolSpec for BashTool {
             }
             Err(e) => Ok(ToolResult::error(shell_execution_failed_message(&e))),
         }
-    }
+    });
 }
 
 /// Render a spawn/stream failure for the model and the user: the full cause

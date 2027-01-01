@@ -2643,14 +2643,14 @@ impl ToolSpec for ReadFileTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(ReadFileTool, self, input, context, {
         Self::execute_legacy_read_with_pdf(
             input,
             context,
             super::pdf::PdfTextCommand::system(Some(context)),
         )
         .await
-    }
+    });
 }
 
 impl ReadFileTool {
@@ -3444,7 +3444,7 @@ impl ToolSpec for WriteFileTool {
         ApprovalRequirement::Suggest
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(WriteFileTool, self, input, context, {
         let mut input = input;
         apply_param_aliases(&mut input, PATH_ALIASES, "File write")?;
         WRITE_PARAMS.reject_unknown(&input)?;
@@ -3624,7 +3624,7 @@ impl ToolSpec for WriteFileTool {
                 "renames": []
             }
         })))
-    }
+    });
 }
 
 // === EditFileTool ===
@@ -4719,7 +4719,7 @@ impl ToolSpec for EditFileTool {
         ApprovalRequirement::Suggest
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(EditFileTool, self, input, context, {
         // Translate known cross-harness spellings (`old_string`/`new_string`,
         // `old_str`/`new_str`, …) onto `search`/`replace` first, then reject
         // whatever is left that we do not implement. #5209 required that a
@@ -4977,7 +4977,7 @@ impl ToolSpec for EditFileTool {
                 "renames": []
             }
         })))
-    }
+    });
 }
 
 /// Detect catastrophic argument corruption of brace-structured edits.
@@ -5405,7 +5405,7 @@ impl ToolSpec for ListDirTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(ListDirTool, self, input, context, {
         let mut input = input;
         apply_param_aliases(&mut input, PATH_ALIASES, "File list")?;
         LIST_PARAMS.reject_unknown(&input)?;
@@ -5423,7 +5423,7 @@ impl ToolSpec for ListDirTool {
         .await?;
 
         ToolResult::json(&entries).map_err(|e| ToolError::execution_failed(e.to_string()))
-    }
+    });
 }
 
 enum DirOpenTarget {
