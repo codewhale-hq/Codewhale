@@ -28,6 +28,7 @@ use codewhale_dependencies::ExternalTool;
 mod agent_profiles;
 mod command_surface;
 pub use command_surface::{forwarded_command, parse_outcome};
+pub use exec_input::write_usage_failure as write_exec_usage_failure;
 mod commands;
 mod composer_history;
 mod composer_stash;
