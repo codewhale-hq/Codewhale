@@ -539,6 +539,8 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(heartbeat.detect_stall_at(later(40)).is_none());
+        assert!(heartbeat.detect_stall_at(later(42)).is_some());
         heartbeat.enter(TurnPhase::AwaitingModel, None, Some(bound));
         rate_limit::observe_waits(
             heartbeat.clone(),
@@ -546,6 +548,38 @@ mod tests {
         )
         .await;
         assert!(heartbeat.detect_stall_at(Instant::now()).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_an_old_wait_preserves_a_later_phase_and_retry() {
+        use crate::llm_client::rate_limit;
+
+        let heartbeat = TurnHeartbeat::new();
+        let bound = Duration::from_secs(41);
+        let start_wait = || {
+            heartbeat.enter(TurnPhase::AwaitingModel, None, Some(bound));
+            Box::pin(rate_limit::observe_waits(
+                heartbeat.clone(),
+                rate_limit::wait(Duration::from_secs(100)),
+            ))
+        };
+        let mut first = start_wait();
+        let poll_for = Duration::from_secs(1);
+        assert!(
+            tokio::time::timeout(poll_for, first.as_mut())
+                .await
+                .is_err()
+        );
+        let mut second = start_wait();
+        assert!(
+            tokio::time::timeout(poll_for, second.as_mut())
+                .await
+                .is_err()
+        );
+        drop(first);
+        assert!(heartbeat.detect_stall_at(later(42)).is_none());
+        drop(second);
+        assert!(heartbeat.detect_stall_at(later(42)).is_some());
     }
 
     #[test]
