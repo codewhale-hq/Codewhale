@@ -22,7 +22,7 @@ pub(super) fn toggle_reasoning_header(app: &mut App, point: TranscriptSelectionP
     if let Some(intent) =
         cache.reasoning_header_action(rendered, app.transcript_identity_epoch, *streaming)
     {
-        app.cell_folds.insert(index, intent);
+        crate::tui::transcript::apply_rendered_fold(app, index, intent);
         app.viewport.transcript_click_trace = None;
         clear_transcript_selection(app);
         app.mark_history_updated();

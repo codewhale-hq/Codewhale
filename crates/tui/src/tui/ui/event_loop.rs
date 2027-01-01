@@ -657,7 +657,7 @@ pub(super) fn handle_transcript_space(app: &mut App) -> bool {
             CellFoldAction::Expand => TranscriptFold::Expanded,
             CellFoldAction::Collapse => TranscriptFold::Collapsed,
         };
-        app.cell_folds.insert(idx, intent);
+        crate::tui::transcript::apply_rendered_fold(app, idx, intent);
     } else if app.toggle_tool_run_expansion_at(idx) {
         return true;
     } else if !app.collapsed_cells.remove(&idx) {

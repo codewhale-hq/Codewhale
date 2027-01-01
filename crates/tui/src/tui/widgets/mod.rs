@@ -109,7 +109,9 @@ fn resolve_transcript_viewport_after_layout(
     // choice to resume following a streaming tail (v0.8.11).
     let was_explicit_tail = viewport.transcript_scroll.is_at_tail();
     let (scroll_state, top) = viewport.transcript_scroll.resolve_top(line_meta, max_start);
-    viewport.transcript_scroll = scroll_state;
+    if !viewport.transcript_selection.dragging {
+        viewport.transcript_scroll = scroll_state;
+    }
     viewport.last_transcript_top = top;
     viewport.last_transcript_visible = visible_lines;
     viewport.last_transcript_total = total_lines;
@@ -609,6 +611,7 @@ impl ChatWidget {
             );
         }
 
+        crate::tui::transcript::position_expanded_thought(app, visible_lines);
         let (mut total_lines, mut top, mut was_explicit_tail) =
             resolve_transcript_viewport_after_layout(&mut app.viewport, visible_lines);
 

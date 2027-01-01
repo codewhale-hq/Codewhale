@@ -18,13 +18,13 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use crate::tui::app::TranscriptSpacing;
+use crate::tui::app::{App, TranscriptSpacing};
 use crate::tui::history::{
     CellFoldAction, CellFoldActionTarget, HistoryCell, ToolCell, TranscriptActionOwner,
     TranscriptFold, TranscriptRenderOptions,
 };
 use codewhale_localization::{MessageId, tr};
-use codewhale_tui_kit::scrolling::TranscriptLineMeta;
+use codewhale_tui_kit::scrolling::{TranscriptLineMeta, TranscriptScroll};
 use codewhale_tui_kit::ui_text::CopyLineSeparator;
 
 /// Revision-bound render output. Arcs keep cache enumeration O(cells) instead
@@ -149,6 +149,7 @@ pub struct TranscriptViewCache {
     newest_user_turn: Option<usize>,
     fold_action_target: Option<CellFoldActionTarget>,
     transcript_action_owner: Option<TranscriptActionOwner>,
+    pending_thought: Option<(TranscriptActionOwner, usize)>,
     identity_epoch: Option<u64>,
     fold_action_rendered_cell: Option<usize>,
     /// Per-cell renders plus flattened lines and index-aligned link/selection
@@ -177,6 +178,52 @@ pub struct TranscriptViewCache {
     cells_rendered: u64,
 }
 
+pub(super) fn apply_rendered_fold(app: &mut App, index: usize, intent: TranscriptFold) {
+    app.cell_folds.insert(index, intent);
+    let viewport = &app.viewport;
+    if intent == TranscriptFold::Expanded
+        && let Some(line) = viewport
+            .transcript_cache
+            .reasoning_header_line(index, &app.collapsed_cell_map)
+        && let Some(row) = line.checked_sub(viewport.last_transcript_top)
+        && row < viewport.last_transcript_visible
+    {
+        let owner = TranscriptActionOwner {
+            cell_index: index,
+            identity_epoch: app.transcript_identity_epoch,
+        };
+        app.viewport.transcript_cache.pending_thought = Some((owner, row));
+    }
+}
+
+pub(super) fn position_expanded_thought(app: &mut App, visible: usize) {
+    let Some((owner, row)) = app.viewport.transcript_cache.pending_thought.take() else {
+        return;
+    };
+    if app.transcript_identity_epoch != owner.identity_epoch
+        || app.cell_folds.get(&owner.cell_index) != Some(&TranscriptFold::Expanded)
+    {
+        return;
+    }
+    let viewport = &mut app.viewport;
+    let cache = &viewport.transcript_cache;
+    let Some(line) = cache.reasoning_header_line(owner.cell_index, &app.collapsed_cell_map) else {
+        return;
+    };
+    let followed = viewport
+        .last_transcript_top
+        .saturating_add(viewport.last_transcript_visible)
+        >= viewport.last_transcript_total;
+    let body = visible.saturating_sub(usize::from(app.pin_last_prompt && visible > 1));
+    if followed && cache.total_lines().saturating_sub(body) <= line {
+        viewport.transcript_scroll = TranscriptScroll::to_bottom();
+    } else {
+        viewport.transcript_scroll =
+            TranscriptScroll::at_line(line.saturating_sub(row.min(body.saturating_sub(2))));
+        app.user_scrolled_during_stream = true;
+    }
+}
+
 impl TranscriptViewCache {
     #[must_use]
     pub fn new() -> Self {
@@ -190,6 +237,7 @@ impl TranscriptViewCache {
             newest_user_turn: None,
             fold_action_target: None,
             transcript_action_owner: None,
+            pending_thought: None,
             identity_epoch: None,
             fold_action_rendered_cell: None,
             per_cell: Vec::new(),
@@ -228,6 +276,18 @@ impl TranscriptViewCache {
             .incremental_markdown
             .as_ref()
             .map(|cache| cache.work())
+    }
+
+    fn reasoning_header_line(&self, index: usize, map: &[usize]) -> Option<usize> {
+        let rendered = if map.is_empty() {
+            index
+        } else {
+            map.iter().position(|&original| original == index)?
+        };
+        let &line = self.cell_line_starts.get(rendered)?;
+        (self.per_cell.get(rendered)?.kind == TranscriptBlockKind::Reasoning
+            && self.line_meta.get(line)?.cell_line()? == (rendered, 0))
+            .then_some(line)
     }
 
     pub(super) fn reasoning_header_action(
