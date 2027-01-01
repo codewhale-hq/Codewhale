@@ -352,6 +352,7 @@ fn provider_and_maker_pictures_keep_the_same_model_rows_and_page_footprint() {
 fn returning_from_each_owner_restores_the_exact_route_after_reordering() {
     for maker in [false, true] {
         let mut picker = test_picker();
+        picker.view = ModelListView::Catalog;
         picker.model_rows = vec![
             offering(ProviderKind::Openai, "kimi-k3", "kimi", "2026-07-22"),
             offering(ProviderKind::Anthropic, "kimi-k3", "kimi", "2026-07-21"),
