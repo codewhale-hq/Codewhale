@@ -108,7 +108,10 @@ new worktree still paid a cold compile into `./target`.
 
 | Class | What changed | What it is not |
 | --- | --- | --- |
-| Use `scripts/dev-test.sh --list` to find a package or pass its source path.
+| **Compile-time** | `scripts/dev-test.sh` / `scripts/dev-cargo.sh` set `CARGO_BUILD_BUILD_DIR=$CODEWHALE_CACHE_ROOT/build/{workspace-path-hash}` so concurrent worktrees do not contend on one Cargo lock (`CODEWHALE_DEV_CACHE=local` keeps `./target`; Cargo < 1.91 falls back to a workspace-scoped `CARGO_TARGET_DIR`). | Not a smaller rustc compilation unit; workspace crates still recompile. |
+| **Compile-time (sccache)** | Sets `RUSTC_WRAPPER=sccache` and `SCCACHE_DIR=$CODEWHALE_CACHE_ROOT/sccache/<rustc-commit>` only when incremental compilation is already off (`CARGO_INCREMENTAL=0` or `CODEWHALE_SCCACHE=1`) and `sccache` is on `PATH`. | Not enabled for everyday incremental loops (sccache cannot cache incremental units); a missing binary prints a fallback notice instead of failing. |
+| **Test runtime** | Uses `cargo nextest run` when `cargo-nextest` is on `PATH` (`CODEWHALE_DEV_NEXTEST=0` forces libtest), exports `RUST_MIN_STACK=16777216` when unset, and isolates test `HOME` via `scripts/with-hermetic-test-home.sh`. | Not a compile-time optimization; nextest skips doctests (`cargo test --doc` remains a separate gate). |
+| **Ergonomics** | `scripts/dev-test.sh --list` and path prefixes map workspace crates (for example `app-server`, `engine`, `workflow-py`, `tui`), and `scripts/dev-cache.sh --status` / `--self-check` print the active topology. | Does not change product behavior. |
 
 ### A2 nextest in CI
 

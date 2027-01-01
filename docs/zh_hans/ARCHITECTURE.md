@@ -7,23 +7,25 @@
 Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 是客户端
 接口，[TypeScript mods](EXTENSIONS.md) 提供经审查的插件。
 
-当前边界说明（工作区版本以 `Cargo.toml` 为准；该边界自 v0.9.1 起保持不变）：
-- `crates/tui` 仍是 TUI、运行时 API、任务管理器和工具执行循环的现行终端用户运行时。
-- 其他工作区 crate 正在逐步拆出，但它们还不是唯一的权威运行时。
+当前边界说明（工作区版本以 `Cargo.toml` 为准）：
+- `crates/engine` 拥有回合循环、工具执行和运行时线程状态。`crates/app-server` 暴露 Runtime API。`crates/tui` 负责终端输入、渲染和终端特定集成。
+- 本地检出的 `codewhale-inference/` 应视为独立仓库；新建检出时将其放在本工作区旁。
 - `crates/net` 拥有网络策略与审计、目标地址和 DNS 检查、代理解析及 Claude 导入规划。工具上下文、传输授权、重定向和响应大小限制仍由调用方负责。纯插件宿主设置归 `crates/config` 所有。
 - `crates/notify` 拥有共享通知内容脱敏、注意力和类别门控、声音策略及本地音频派发。TUI 保留终端输出端，原生宿主保留横幅提交通道。
 - `crates/util` 拥有共享字符串、路径与原子写入辅助函数、受限工作区文件访问、链接与文件身份检查、捆绑文件读取、`.git` 名称规则和独占文件锁。
-- `crates/dependencies` 负责外部工具解析与受限子进程探测；`crates/snapshot` 负责回合前后的侧仓库快照；`crates/lsp` 负责语言服务器客户端；`crates/repl` 负责 Python REPL 运行时及其 stdin 协议。
+- `crates/dependencies` 负责外部工具解析与受限子进程探测（git、python、node、bun）；`crates/snapshot` 负责回合前后的侧仓库快照；`crates/lsp` 负责语言服务器客户端；`crates/repl` 负责 Python REPL 运行时及其 stdin 协议。
 - `crates/plugins` 拥有插件清单、发现、信任审查、安装与市场解析。其仅用于测试的构造函数与策略守卫位于仅限开发依赖的 `test-support` 特性之后；DSH 组合审查器由 TUI 在启动时注册。
 - `crates/skill-install` 拥有社区技能安装器（GitHub 与压缩包来源、精选注册表、受限解压、安装与信任标记）、包内容摘要以及共享的 `SKILL.md` 前置元数据读取器。其 SSRF DNS 固定与缩短的超时仅在仅限开发依赖的 `test-support` 特性下放宽。
+
+架构图将 Runtime API 与任务管理器画作独立方框：Runtime API 位于 `crates/app-server`，任务管理器位于 `crates/engine`。桌面应用与 VS Code 扩展位于本仓库之外。引擎指向会话日志的箭头表示“模型可见即记录”的契约，而非具体的写入路径。
 - `crates/tui` 正按照 `docs/design/TUI_DECONSTRUCTION.md` 记录的顺序拆分为以智能体
   工作分区为单位的 crate：契约、工具库、服务、提供商、运行时、叶子功能 crate、TUI 视图
   与宿主。TUI 始终是唯一写终端的 crate。在某个模块迁走之前，
   它仍位于 `crates/tui/src` 下的原路径。
 - LSP 子系统（`crates/lsp/src/`）已完整接入引擎的工具执行后路径
-  （`core/engine/lsp_hooks.rs`），在 `File` 写入、编辑和补丁动作之后提供内联诊断。
-- swarm 智能体（agent）系统已在 v0.8.5 移除。当前生效的子智能体（sub-agent）接口面
-  是单一的 `agent` 工具；持久化 RLM 会话可通过延迟加载的 `rlm` 动作族使用。
+  （`crates/engine/src/core/engine/lsp_hooks.rs`），在 `File` 写入、编辑和补丁动作之后提供内联诊断。
+- 当前没有独立的 swarm 智能体系统。现行子智能体接口面是单一的 `agent` 工具；
+  持久化 RLM 会话可通过延迟加载的 `rlm` 动作族使用。
   现行代码库中不再保留任何模型可见的 swarm 工具。
 
 ## 高层概览
@@ -87,7 +89,7 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
 
 ### 核心组件
 
-- **`core/`** - 主要引擎组件
+- **`crates/engine/src/core/`** - 主要引擎组件
   - `engine.rs` - 引擎状态、操作处理、消息处理
   - `engine/turn_loop.rs` - 现有 Engine 外层回合循环、共享工具规划/执行/结果处理与
     流解码。私有 `turn_loop/` 阶段包括准备（`preparation.rs`）、模型派发与接纳
@@ -102,8 +104,8 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
 
 ### 配置
 
-- **`config.rs`** - 配置加载、profile、环境变量
-- **`settings.rs`** - 运行时设置管理
+- **`crates/runtime/src/config.rs`** - 配置加载、profile、环境变量
+- **`crates/runtime/src/settings.rs`** - 运行时设置管理
 
 ### 工作区 crate
 
@@ -114,9 +116,10 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
   在同一进程内启动终端和无头模式（`run`、`exec`、`doctor`、`sessions`……）。
   `crates/tui` 是库；`codew` 和旧发布文件名的别名包含相同的可执行程序。
 - **`crates/tools`** - 共享的工具调用原语，包括 TUI 运行时使用的工具结果/错误/能力类型。
+- **`crates/agent-contract`** - `agent` 工具在启动子智能体前解析的 Fleet 角色、子权限（`ChildAuthority`、`ChildGrant`）与 worker 运行时配置类型。
 - **`crates/app-server`** - 用于无头智能体工作流的 HTTP/SSE + JSON-RPC 应用服务器
-  传输层。唯一的可执行程序将 `app-server --http`/`--mobile` 在同一进程内
-  路由到由 `codewhale_tui` 库承载的运行时 API。
+  传输层。唯一的可执行程序通过 `codewhale_tui` 库在同一进程内分发
+  `app-server --http`/`--mobile`，并由该 crate 启动运行时 API。
 - **`crates/config`** - 配置加载、profile、环境变量优先级、CLI 运行时覆盖。
 - **`crates/cloud-facts`** - 拉取已签名的 Codewhale 云端事实信道（`facts/v1`），
   校验其 Ed25519 信封，并维护一份已验证的磁盘缓存；从不是启动依赖。
@@ -158,13 +161,15 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
   端口向终端 UI 索取终端效果。它从不依赖 TUI、`ratatui` 或 `crossterm`；
   `scripts/check-command-crate-boundaries.py` 强制这一点，并对 `crates/tui` 中
   残留的 runtime -> UI 引用做棘轮式收敛。
-- **`crates/secrets`** - API key 存储用的 OS 密钥环集成，外加 UI 与运行时代码共用的
-  输出净化器（`sanitize`）和脱敏（`redact`）。
+- **`crates/sandbox`** - 命令沙箱策略、平台包装准备、读取拒绝、进程加固与共享 shell 分发器。运行时配置和终端端口仍是依赖；该 crate 不拥有回合循环，也不依赖 TUI。
+- **`crates/secrets`** - 密钥存储。API 密钥和 MCP OAuth 令牌默认保存在私有文件存储（`~/.codewhale/secrets/secrets.json`，Unix 上权限为 `0600`）；仅在显式设置 `CODEWHALE_SECRET_BACKEND=system` 时使用系统密钥环，探测失败时回退到文件存储。账号会话始终使用文件存储。该 crate 还从 `crates/sanitize` 重导出 UI 与运行时代码共用的输出净化器（`sanitize`）和脱敏（`redact`）。
 - **`crates/state`** - SQLite 线程/会话持久化层。
 - **`crates/telemetry`** - 用户可关闭的聚合使用统计；唯一被允许构建或发送
   遥测载荷的 crate（`docs/TELEMETRY.md`）。
-- **`crates/workflow`** / **`crates/workflow-js`** - 工作流（workflow）引擎及其
-  QuickJS 脚本层（由 whaleflow 系列 crate 更名而来）。
+- **`crates/tui-clipboard`** - 终端 UI 的剪贴板传输：原生、Linux PRIMARY、OSC 52 和 tmux，以及富文本粘贴与粘贴图片存储。
+- **`crates/integrations`** - `codewhale integrations dsh` 背后的外部 DeepSeek Harness 启动器（`docs/INTEGRATIONS_DSH.md`）。
+- **`crates/tui-support`** - 不依赖应用状态的终端 UI 模块：审批预览、动效策略、悬停目标、文件提及、LaTeX 渲染、设置选择器控制器与宠物模拟。
+- **`crates/workflow`** / **`crates/workflow-py`** - Fleet 角色/路由原语，以及用于动态工作流与 `execute_tools`（Code Mode）的纯 Rust Monty Python 沙箱。
 - **`crates/lane`** - Lane 运行时：Fleet/Workflow 工作的持久化、可挂接运行实例
   （`codewhale lane list/status/attach/logs/stop`）。
 - **`crates/release`** / **`crates/build-support`** - 发布检查与构建链路。
@@ -226,9 +231,9 @@ Chat Completions 驱动回合。
 
 ### 扩展系统
 
-- **`mcp.rs`** - 面向外部工具服务器的 Model Context Protocol 客户端
-- **`skills/`** - 针对本地 `SKILL.md` 文件的技能（skill）发现与注册表，外加审计与变更（安装器位于 `crates/skill-install`）
-- **`hooks.rs`** - 带条件的执行前/后钩子
+- **`crates/engine/src/mcp.rs`** - 面向外部工具服务器的 Model Context Protocol 客户端
+- **`crates/skills/`** - 针对本地 `SKILL.md` 文件的技能（skill）发现与注册表，外加审计与变更（安装器位于 `crates/skill-install`；插件加载位于 `crates/plugins`）
+- **`crates/engine/src/hooks.rs`** - 带条件的执行前/后钩子
 
 ### 用户界面
 
@@ -237,47 +242,52 @@ Chat Completions 驱动回合。
   - `app.rs` - 应用状态与消息处理
   - `ui.rs` - 事件处理、流式状态与渲染逻辑
   - `approval.rs` - 工具审批对话框
-  - `clipboard.rs` - 剪贴板处理
   - `underwater.rs` - 主 shell 界面：状态标签（chip）、模式标签、阶段导轨
+- **`crates/tui-clipboard/`** - 剪贴板文本、富文本粘贴与图片
+- **`crates/tui-support/`** - 动效、悬停、审批预览、选择器与显示刷新的共享辅助模块
+- **`crates/integrations/`** - DeepSeek Harness 集成
+- **`crates/tui-persistence/`** - 后台会话保存与检查点
 
 ### LSP 集成
 
-- **`lsp/`** - 编辑后诊断注入（#136）
-  - `mod.rs` - `LspManager` ——按语言惰性创建的传输池 + 配置
+- **`crates/lsp/src/`** - 编辑后诊断注入（#136）
+  - `lib.rs` - `LspManager` ——按语言惰性创建的传输池 + 配置
   - `client.rs` - `StdioLspTransport` ——基于 stdio 的 JSON-RPC，支持 `didOpen`/`didChange`/`publishDiagnostics`
   - `diagnostics.rs` - 诊断类型、严重级别和 HTML 块渲染器
   - `registry.rs` - 语言检测与默认服务器映射：`rust-analyzer`、
     `gopls`、`pyright-langserver`、`typescript-language-server`、`jdtls`、
-    `intelephense`（PHP）、`vue-language-server`、`clangd`（`lsp/registry.rs:98-110`）
-  - 通过 `core/engine/lsp_hooks.rs` 接入引擎——每次成功编辑后调用
+    `intelephense`（PHP）、`vue-language-server`、`clangd`（`crates/lsp/src/registry.rs:111-125`）
+  - `approval.rs` - 按文件夹记录的审批回执；管理器每次启动服务器前都会检查信任与审批
+  - 通过 `crates/engine/src/core/engine/lsp_hooks.rs` 接入引擎——每次成功编辑后调用
 
 ### 安全
 
-- **`sandbox/`** - 平台沙箱策略准备与拒绝上报
-  - `mod.rs` - 沙箱类型定义
+- **`crates/sandbox/src/`** - 平台沙箱策略准备与拒绝上报
+  - `lib.rs` - 沙箱类型定义与管理器
   - `backend.rs` - 可插拔的沙箱后端抽象（把 shell 执行路由到远程服务，
     例如 Alibaba OpenSandbox）
   - `policy.rs` - 沙箱策略配置
   - `opensandbox.rs` - Alibaba OpenSandbox HTTP 后端适配器
   - `seatbelt.rs` - macOS Seatbelt 配置生成
   - `bwrap.rs` - Linux bubblewrap 命令包装器
-  - `seccomp.rs` - 休眠中的 Linux seccomp 实现；未接入命令执行
-  - `process_hardening.rs` - 针对 TUI 进程自身的 Linux 内核级加固
+  - `read_guard.rs` - 共享的受保护路径读取准入
+  - `shell_dispatcher.rs` - 共享的 shell 检测与命令构造
+  - `process_hardening.rs` - 针对 TUI 进程自身的启动期 Linux 内核级加固
     （纵深防御；不是子命令沙箱）
   - `windows.rs` - Windows 辅助程序契约；在存在 Job Object 进程围栏辅助程序
     之前不予宣称
 
 ### 实用工具
 
-- **`utils.rs`** - 通用工具
-- **`logging.rs`** - 日志基础设施
-- **`compaction.rs`** - 长对话的上下文压缩
-- **`purge.rs`** - 智能体驱动的上下文清理（精确移除/改写个别消息）
-- **`pricing.rs`** - 成本估算
-- **`prompts.rs`** - 系统提示词模板
-- **`runtime_api.rs`** - HTTP/SSE 运行时 API（`codewhale app-server --http`）
-- **`runtime_threads.rs`** - 持久化线程/回合/条目存储 + 可回放的事件时间线
-- **`task_manager.rs`** - 持久化队列、worker 池、任务时间线和产物（artifact）
+- **`crates/util/src/utils.rs`** - 通用工具
+- **`crates/runtime/src/logging.rs`** - 日志基础设施
+- **`crates/engine/src/compaction.rs`** - 长对话的上下文压缩
+- **`crates/engine/src/purge.rs`** - 智能体驱动的上下文清理（精确移除/改写个别消息）
+- **`crates/engine/src/pricing.rs`** - 成本估算（纯模型计价位于 `crates/config/src/pricing.rs`）
+- **`crates/engine/src/prompts.rs`** - 系统提示词模板
+- **`crates/app-server/src/runtime_api.rs`** - HTTP/SSE 运行时 API（`codewhale app-server --http`）
+- **`crates/engine/src/runtime_threads.rs`** - 持久化线程/回合/条目存储 + 可回放的事件时间线
+- **`crates/engine/src/task_manager.rs`** - 持久化队列、worker 池、任务时间线和产物（artifact）
 
 ## 数据流
 
@@ -387,11 +397,11 @@ command = "echo 'Running tool: $TOOL_NAME'"
 3. **可扩展性**：MCP、技能和钩子让定制无需改动代码
 4. **跨平台**：核心可在 Linux/macOS/Windows 上工作。沙箱保证因平台而异：
    macOS 在可用时使用 Seatbelt；Linux 在探测证明可用时默认使用已安装的 bubblewrap
-   可执行文件；Windows 没有对外宣称的操作系统命令沙箱。Seccomp 和 Windows
+   可执行文件；Windows 没有对外宣称的操作系统命令沙箱。Windows
    辅助程序契约未接入命令执行。
 5. **最小依赖**：为构建速度谨慎选择依赖
 6. **本地优先的运行时 API**：HTTP/SSE 端点面向受信任的 localhost 访问，
-   目前由 `crates/tui` 运行时提供
+   由 `crates/app-server` 提供
 7. **锁中毒**：默认失败即停。锁中毒意味着某个持有者在改到一半时 panic，
    因此标准做法是 `.expect()` 并附上指明该锁的消息——绝不对外提供只更新了
    一半的状态。只有在状态过期是安全的场景（缓存、幂等重建）才用 `into_inner()`

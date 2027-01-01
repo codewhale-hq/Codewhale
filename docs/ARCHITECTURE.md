@@ -30,7 +30,7 @@ rather than a traced write path.
   records. The TUI stays the only crate that writes to the terminal. Until a
   module has moved, its path under `crates/tui/src` is still where it lives.
 - The LSP subsystem (`crates/lsp/src/`) is fully wired into the engine's
-  post-tool-execution path (`core/engine/lsp_hooks.rs`), providing inline
+  post-tool-execution path (`crates/engine/src/core/engine/lsp_hooks.rs`), providing inline
   diagnostics after `File` write, edit, and patch actions.
 - There is no separate swarm agent system. The active sub-agent surface is
   the single `agent` tool; persistent RLM sessions are available through the
@@ -98,7 +98,7 @@ rather than a traced write path.
 
 ### Core Components
 
-- **`core/`** - Main engine components
+- **`crates/engine/src/core/`** - Main engine components
   - `engine.rs` - Engine state, operation handling, message processing
   - `engine/turn_loop.rs` - The existing Engine outer turn loop, shared tool
     planner/executor/result handling, and stream decoder. Its private
@@ -116,8 +116,8 @@ rather than a traced write path.
 
 ### Configuration
 
-- **`config.rs`** - Configuration loading, profiles, environment variables
-- **`settings.rs`** - Runtime settings management
+- **`crates/runtime/src/config.rs`** - Configuration loading, profiles, environment variables
+- **`crates/runtime/src/settings.rs`** - Runtime settings management
 
 ### Workspace Crates
 
@@ -289,9 +289,9 @@ drives turns through Chat Completions.
 
 ### Extension Systems
 
-- **`mcp.rs`** - Model Context Protocol client for external tool servers
-- **`skills/`** - Skill discovery and registry for local `SKILL.md` files, plus audit and mutation (the installer lives in `crates/skill-install`; plugin loading lives in `crates/plugins`)
-- **`hooks.rs`** - Pre/post execution hooks with conditions
+- **`crates/engine/src/mcp.rs`** - Model Context Protocol client for external tool servers
+- **`crates/skills/`** - Skill discovery and registry for local `SKILL.md` files, plus audit and mutation (the installer lives in `crates/skill-install`; plugin loading lives in `crates/plugins`)
+- **`crates/engine/src/hooks.rs`** - Pre/post execution hooks with conditions
 
 ### User Interface
 
@@ -308,15 +308,15 @@ drives turns through Chat Completions.
 
 ### LSP Integration
 
-- **`lsp/`** - Post-edit diagnostics injection (#136)
-  - `mod.rs` - `LspManager` — lazy per-language transport pool + config
+- **`crates/lsp/src/`** - Post-edit diagnostics injection (#136)
+  - `lib.rs` - `LspManager` — lazy per-language transport pool + config
   - `client.rs` - `StdioLspTransport` — JSON-RPC over stdio with `didOpen`/`didChange`/`publishDiagnostics`
   - `diagnostics.rs` - Diagnostic types, severity, and HTML-block renderer
   - `registry.rs` - Language detection and the default server map: `rust-analyzer`,
     `gopls`, `pyright-langserver`, `typescript-language-server`, `jdtls`,
-    `intelephense` (PHP), `vue-language-server`, `clangd` (`lsp/registry.rs:98-110`)
+    `intelephense` (PHP), `vue-language-server`, `clangd` (`crates/lsp/src/registry.rs:111-125`)
   - `approval.rs` - per-folder approval receipts; the manager checks trust and approval before every spawn
-  - Wired into the engine via `core/engine/lsp_hooks.rs` — called after every successful edit
+  - Wired into the engine via `crates/engine/src/core/engine/lsp_hooks.rs` — called after every successful edit
 
 ### Security
 
@@ -328,25 +328,24 @@ drives turns through Chat Completions.
   - `opensandbox.rs` - Alibaba OpenSandbox HTTP backend adapter
   - `seatbelt.rs` - macOS Seatbelt profile generation
   - `bwrap.rs` - Linux bubblewrap command wrapper
-  - `process_hardening.rs` - Startup Linux process hardening
   - `read_guard.rs` - Shared protected-path read admission
   - `shell_dispatcher.rs` - Shared shell detection and command construction
-  - `process_hardening.rs` - Linux kernel-level hardening for the TUI process
-    itself (defense-in-depth; not a child-command sandbox)
+  - `process_hardening.rs` - Startup Linux kernel-level hardening for the TUI
+    process itself (defense-in-depth; not a child-command sandbox)
   - `windows.rs` - Windows helper contract; not advertised until a Job
     Object process-containment helper exists
 
 ### Utilities
 
-- **`utils.rs`** - Common utilities
-- **`logging.rs`** - Logging infrastructure
-- **`compaction.rs`** - Context compaction for long conversations
-- **`purge.rs`** - Agent-driven context purging (surgical message removal/rewriting)
-- **`pricing.rs`** - Cost estimation
-- **`prompts.rs`** - System prompt templates
-- **`runtime_api.rs`** - HTTP/SSE runtime API (`codewhale app-server --http`)
-- **`runtime_threads.rs`** - Durable thread/turn/item store + replayable event timeline
-- **`task_manager.rs`** - Durable queue, worker pool, task timelines and artifacts
+- **`crates/util/src/utils.rs`** - Common utilities
+- **`crates/runtime/src/logging.rs`** - Logging infrastructure
+- **`crates/engine/src/compaction.rs`** - Context compaction for long conversations
+- **`crates/engine/src/purge.rs`** - Agent-driven context purging (surgical message removal/rewriting)
+- **`crates/engine/src/pricing.rs`** - Cost estimation (pure model pricing lives in `crates/config/src/pricing.rs`)
+- **`crates/engine/src/prompts.rs`** - System prompt templates
+- **`crates/app-server/src/runtime_api.rs`** - HTTP/SSE runtime API (`codewhale app-server --http`)
+- **`crates/engine/src/runtime_threads.rs`** - Durable thread/turn/item store + replayable event timeline
+- **`crates/engine/src/task_manager.rs`** - Durable queue, worker pool, task timelines and artifacts
 
 ## Data Flow
 
