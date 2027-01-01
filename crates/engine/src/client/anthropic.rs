@@ -511,6 +511,7 @@ impl CodewhaleClient {
         let stream_idle_timeout = self.stream_idle_timeout;
         let first_byte = super::stream_entry::first_byte_timeout(stream_idle_timeout);
         let provider_label = self.api_provider.provider().display_name();
+        let error_secrets = self.model_bound_secret_values.clone();
         let byte_stream = response.bytes_stream();
 
         let stream = async_stream::stream! {
@@ -595,8 +596,13 @@ impl CodewhaleClient {
                     match convert_anthropic_sse_data(&data) {
                         Some(Ok(StreamEvent::Error { error })) => {
                             let (error_type, message) = anthropic_error_fields(&error);
-                            yield Err(anyhow::anyhow!(
+                            let error_type = super::redact_model_bound_text(&error_type, &error_secrets);
+                            let message = super::redact_model_bound_text(&message, &error_secrets);
+                            let failure = anyhow::anyhow!(
                                 "Anthropic stream error ({error_type}): {message}"
+                            );
+                            yield Err(crate::llm_error_envelope::ProviderFailureCause::with_stream_rejection(
+                                failure, &error, &message,
                             ));
                             return;
                         }

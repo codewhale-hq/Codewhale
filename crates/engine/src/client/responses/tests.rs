@@ -285,6 +285,7 @@ async fn collect_responses_stream(sse_body: &str) -> Vec<Result<StreamEvent>> {
                 .insert_header("Content-Type", "text/event-stream")
                 .set_body_string(sse_body),
         )
+        .expect(1)
         .mount(&server)
         .await;
     let client = CodewhaleClient::new(&test_codex_config(&server)).unwrap();
@@ -299,6 +300,69 @@ async fn collect_responses_stream(sse_body: &str) -> Vec<Result<StreamEvent>> {
     tokio::time::timeout(std::time::Duration::from_secs(5), stream.collect())
         .await
         .expect("stream ends")
+}
+
+#[tokio::test]
+async fn responses_stream_retains_flat_and_nested_rejection_codes() {
+    use crate::llm_client::RequestTransmission;
+    use crate::llm_error_envelope::ProviderFailureCause;
+
+    let failed = |error: Value| json!({"type":"response.failed","response":{"error":error}});
+    let complete = json!({"type":"response.completed","response":{"status":"completed"}});
+    for (frame, code) in [
+        (
+            json!({"type":"error","code":"invalid_api_key","message":"Fixture refusal"}),
+            "llm_auth_error",
+        ),
+        (
+            json!({"type":"error","error":{"type":"rate_limit_error","message":"Fixture refusal"}}),
+            "llm_rate_limited",
+        ),
+        (
+            failed(json!({"code":"insufficient_quota","message":"Fixture refusal"})),
+            "llm_rate_limited",
+        ),
+        (
+            failed(json!({"code":"insufficient_quota","message":"Credit balance exhausted"})),
+            "llm_quota_exhausted",
+        ),
+        (
+            failed(json!({"error_code":"billing_hard_limit_reached","message":"Fixture refusal"})),
+            "llm_quota_exhausted",
+        ),
+        (
+            failed(
+                json!({"type":"rate_limit_error","code":"invalid_api_key","message":"Fixture refusal"}),
+            ),
+            "llm_auth_error",
+        ),
+        (
+            json!({"type":"error","code":"unknown","message":"Fixture refusal"}),
+            "llm_model_error",
+        ),
+    ] {
+        let data = format!("data: {frame}\n\ndata: {complete}\n\n");
+        let events = collect_responses_stream(&data).await;
+        let error = events
+            .last()
+            .unwrap()
+            .as_ref()
+            .expect_err("terminal refusal");
+        assert!(matches!(
+            error.downcast_ref::<LlmError>(),
+            Some(LlmError::ModelError(_))
+        ));
+        let cause = ProviderFailureCause::from_llm_error(error, Some("stream"));
+        assert_eq!(cause.code, code, "{frame}");
+        assert_eq!(cause.transmission, Some(RequestTransmission::Rejected));
+        assert_eq!(cause.phase.as_deref(), Some("stream"));
+        assert_eq!(cause.http_status, None);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Ok(StreamEvent::MessageStop)))
+        );
+    }
 }
 
 #[tokio::test]
