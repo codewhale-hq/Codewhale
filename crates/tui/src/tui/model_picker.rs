@@ -4041,6 +4041,9 @@ impl ModelPickerView {
             return ViewAction::None;
         }
         if !self.selected_model_is_selectable() {
+            if self.purpose == ModelPickerPurpose::Session && self.highlighted_is_unlisted() {
+                return self.open_preference();
+            }
             return self.explain_unselectable_selection();
         }
         if self.resolved_context_override_change().is_err() {
@@ -5797,7 +5800,10 @@ mod tests {
             assert!(hints.contains(shown), "missing {shown}: {hints}");
         }
         assert_eq!(picker.hits.borrow().actions.len(), 4, "{hints}");
-        assert!(text.contains("Shift+D set startup default"), "{text}");
+        assert!(
+            text.contains("Shift+D Model for new conversations"),
+            "{text}"
+        );
         for chord in ["Shift+A", "Shift+F", "Shift+P", "Ctrl+S"] {
             assert!(!text.contains(chord), "{chord} belongs under ?: {text}");
         }

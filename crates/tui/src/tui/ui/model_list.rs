@@ -398,6 +398,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_list_check_updates_an_open_preference_before_it_is_saved() {
+        use codewhale_config::catalog as cat;
+        use codewhale_engine::provider_catalog_live as live;
+        let _lock = crate::test_support::lock_test_env();
+        let _snapshot = codewhale_engine::provider_lake::lock_live_snapshot();
+        let root = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        live::reset_cache_for_test();
+        let (mut app, config) = open_picker(root.path());
+        let identity = config.active_provider_identity().unwrap();
+        app.view_stack
+            .handle_key(KeyEvent::new(KeyCode::Char('D'), KeyModifiers::NONE));
+        assert!(screen(&app).contains("Recommended — "), "{}", screen(&app));
+        live::record_success(cat::ProviderCatalogDelta {
+            provider: identity.key.to_string(),
+            base_url_fingerprint: cat::base_url_fingerprint(&config.base_url_for_route(&identity)),
+            fetched_at: cat::now_unix(),
+            offerings: vec![cat::CatalogOffering {
+                provider: identity.key.to_string(),
+                wire_model_id: "deepseek-v9.1-flash".into(),
+                endpoint_key: "chat".into(),
+                ..Default::default()
+            }],
+        });
+        assert!(refresh_open_model_picker(&mut app, &config, None));
+        let events = app
+            .view_stack
+            .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        live::reset_cache_for_test();
+        assert!(
+            matches!(events.as_slice(), [ViewEvent::ModelPreferenceSelected {
+            choice: codewhale_engine::model_preference::ModelPreference::Recommended,
+            resolved,
+            ..
+        }] if resolved == "deepseek-v9.1-flash"),
+            "{events:?}"
+        );
+    }
+
     #[tokio::test]
     async fn ctrl_r_checks_for_new_models_and_shows_progress_and_the_result() {
         let _lock = crate::test_support::lock_test_env();

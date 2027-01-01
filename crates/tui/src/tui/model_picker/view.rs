@@ -239,10 +239,13 @@ impl ModelPickerView {
             window = window.aside(scope.as_str());
         } else if area.width >= 96 && selectable && self.highlighted_route().is_some() {
             let chord = if self.searching() { "Alt+D" } else { "Shift+D" };
-            window = window.aside(format!(
-                "{chord} {}",
-                tr(self.locale, MessageId::PickerActionSetStartupDefault)
-            ));
+            let what = tr(self.locale, MessageId::ModelPickerKeysStartup);
+            window = window.aside(match self.saved_preference_words() {
+                now if now.is_empty() || self.purpose != ModelPickerPurpose::Session => {
+                    format!("{chord} {what}")
+                }
+                now => format!("{chord} {what}: {now}"),
+            });
         }
         window.search(self.search_bar());
         window.space();

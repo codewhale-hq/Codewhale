@@ -70,6 +70,7 @@ impl ModelPickerView {
             self.select_effort_for_current_model();
         }
         self.settle_focus();
+        self.refresh_preferences();
     }
 
     fn is_current_route(&self, row: &ModelPickerRow) -> bool {

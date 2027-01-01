@@ -52,9 +52,9 @@ pub(super) fn run(config: &Config, args: ModelsArgs) -> Result<()> {
     } else {
         let label = match &choice {
             ModelPreference::Recommended => "Recommended".into(),
-            ModelPreference::LatestFamily(name) => format!("Latest in {name}"),
-            ModelPreference::Pinned(model) => format!("Specific model {model}"),
-            ModelPreference::Legacy(model) => format!("Existing setting {model}"),
+            ModelPreference::LatestFamily(name) => format!("Follow {name} updates"),
+            ModelPreference::Pinned(model) => format!("Always {model}"),
+            ModelPreference::Legacy(model) => format!("{model}, no preference chosen yet"),
         };
         let resolved = resolved.unwrap_or_else(|error| format!("Unavailable ({error})"));
         println!(

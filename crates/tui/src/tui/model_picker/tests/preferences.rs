@@ -17,16 +17,26 @@ fn provider_picker(id: &str) -> ModelPickerView {
 fn a_preference_shows_all_three_modes_and_clicking_specific_emits_the_exact_id() {
     let _env = crate::test_support::lock_test_env();
     let mut picker = provider_picker("deepseek-v4-pro");
+    picker.model_rows[0].metadata = effective_picker_metadata_for_identity(
+        &picker.route_config,
+        Some(ProviderKind::Deepseek),
+        Some("deepseek"),
+        "deepseek-v4-pro",
+    );
     picker.handle_key(plain(KeyCode::Char('D')));
     let screen = render_text(&picker, 120, 32);
     for text in [
-        "Recommended",
-        "Latest in family",
-        "Specific model",
+        "Recommended — ",
+        "Follow DeepSeek Pro updates",
+        "Use this exact model",
         "deepseek-v4-pro",
+        "Provider: DeepSeek",
+        "Made by DeepSeek",
+        "Open conversations keep their model.",
     ] {
         assert!(screen.contains(text), "{text}: {screen}");
     }
+    assert!(!screen.contains("family"), "{screen}");
     let row = picker
         .hits
         .borrow()
@@ -161,4 +171,142 @@ fn fresh_chatgpt_roster_replaces_missing_terra_even_when_old_row_is_locked_or_ab
         );
         picker.handle_key(plain(KeyCode::Esc));
     }
+}
+
+#[test]
+fn every_choice_names_its_model_and_marks_the_saved_one_at_every_size() {
+    let _env = crate::test_support::lock_test_env();
+    for locale in Locale::shipped().iter().copied() {
+        for (width, height) in [(40, 16), (80, 24), (120, 36)] {
+            let mut picker = provider_picker("deepseek-v4-pro");
+            picker.locale = locale;
+            picker.saved_preferences.by_provider.insert(
+                "deepseek".into(),
+                ModelPreference::LatestFamily("deepseek-pro".into()),
+            );
+            picker.handle_key(plain(KeyCode::Char('D')));
+            for step in 0..3 {
+                let screen = render_text(&picker, width, height);
+                assert!(screen.contains('✓'), "{locale:?} {width}: {screen}");
+                assert!(!screen.contains('{'), "{locale:?} {width}: {screen}");
+                let packed: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+                if step == 1 {
+                    assert!(packed.contains("deepseek-v4-pro"), "{width}: {screen}");
+                }
+                assert_eq!(picker.hits.borrow().keys.len(), 3, "{locale:?} {screen}");
+                picker.handle_key(plain(KeyCode::Down));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unlisted_current_model_can_still_change_what_new_conversations_use() {
+    let _env = crate::test_support::lock_test_env();
+    let mut picker = provider_picker("deepseek-old");
+    picker.model_rows[0].selectable = false;
+    picker.model_rows[0].need = Some(RowNeed::NotListed);
+    picker.saved_preferences.by_provider.insert(
+        "deepseek".into(),
+        ModelPreference::Pinned("deepseek-old".into()),
+    );
+    picker.handle_key(plain(KeyCode::Char('D')));
+    let screen = render_text(&picker, 120, 32);
+    assert!(screen.contains("Always deepseek-old"), "{screen}");
+    assert!(screen.contains("No longer listed"), "{screen}");
+    assert!(matches!(
+        picker.handle_key(plain(KeyCode::Enter)),
+        ViewAction::EmitAndClose(ViewEvent::ModelPreferenceSelected {
+            choice: ModelPreference::Recommended,
+            ..
+        })
+    ));
+    picker.preference_dialog = None;
+    picker.model_rows[0].need = Some(RowNeed::Key);
+    picker.handle_key(plain(KeyCode::Char('D')));
+    assert!(picker.preference_dialog.is_none());
+}
+
+#[test]
+fn a_missing_model_without_a_replacement_still_offers_another_choice() {
+    let _env = crate::test_support::lock_test_env();
+    let recommended = codewhale_engine::model_preference::resolve_preference(
+        &Config::default(),
+        &Config::default().test_identity_for_kind(ProviderKind::Deepseek),
+        &ModelPreference::Recommended,
+    )
+    .unwrap();
+    let mut picker = provider_picker(&recommended);
+    picker.model_rows[0].not_listed = Some(NotListed {
+        provider: "DeepSeek".into(),
+        checked: "2026-12-30".into(),
+    });
+    picker
+        .saved_preferences
+        .by_provider
+        .insert("deepseek".into(), ModelPreference::Legacy(recommended));
+    assert!(picker.offer_migration());
+    let screen = render_text(&picker, 120, 32);
+    assert!(screen.contains("Choose another model"), "{screen}");
+    assert!(!screen.contains("Use recommended"), "{screen}");
+    assert!(matches!(
+        picker.handle_key(plain(KeyCode::Enter)),
+        ViewAction::Redraw
+    ));
+    assert!(picker.editing_default);
+}
+
+#[test]
+fn every_preference_control_works_by_mouse_and_by_keyboard_at_every_width() {
+    let _env = crate::test_support::lock_test_env();
+    let open = |width, height| {
+        let mut picker = provider_picker("deepseek-v4-pro");
+        picker.saved_preferences.by_provider.insert(
+            "deepseek".into(),
+            ModelPreference::Pinned("deepseek-v4-pro".into()),
+        );
+        picker.handle_key(plain(KeyCode::Char('D')));
+        render_text(&picker, width, height);
+        picker
+    };
+    let chosen = |action: ViewAction| match action {
+        ViewAction::EmitAndClose(ViewEvent::ModelPreferenceSelected {
+            choice, resolved, ..
+        }) => (choice, resolved),
+        other => panic!("{other:?}"),
+    };
+    for (width, height) in [(40, 12), (40, 16), (80, 24), (100, 30)] {
+        for index in 0..3 {
+            let mut keyed = open(width, height);
+            for _ in 0..(index + 1) % 3 {
+                keyed.handle_key(plain(KeyCode::Down));
+            }
+            let by_key = chosen(keyed.handle_key(plain(KeyCode::Enter)));
+            let mut clicked = open(width, height);
+            let row = listed_row(&clicked, index);
+            assert_eq!(chosen(clicked.handle_mouse(click(row))), by_key);
+            let mut stepped = open(width, height);
+            for _ in 0..(index + 1) % 3 {
+                let down = offered(&stepped, KeyCode::Down).unwrap();
+                stepped.handle_mouse(click(down));
+                render_text(&stepped, width, height);
+            }
+            let enter = offered(&stepped, KeyCode::Enter).unwrap();
+            assert_eq!(chosen(stepped.handle_mouse(click(enter))), by_key);
+        }
+        let mut closed = open(width, height);
+        let esc = offered(&closed, KeyCode::Esc).unwrap();
+        closed.handle_mouse(click(esc));
+        assert!(closed.preference_dialog.is_none());
+    }
+}
+
+fn listed_row(picker: &ModelPickerView, index: usize) -> Rect {
+    picker
+        .hits
+        .borrow()
+        .keys
+        .iter()
+        .find_map(|(rect, id)| (*id == index).then_some(*rect))
+        .unwrap()
 }
