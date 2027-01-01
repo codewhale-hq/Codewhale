@@ -9,30 +9,44 @@
  * *definition-side* subset only.
  *
  * Lines between the VERBATIM markers are copied unchanged from
- * `@deepseek-ai/dsh-tools@0.2.2-rc.1` `lib/shared-DTdn5dXO.js` (lines 22-548 and
- * 566-596) and `lib/index.js` (lines 7-377), MIT License, Copyright (c) 2026 DeepSeek. See
+ * `@deepseek-ai/dsh-tools@0.4.0-rc.2` `lib/shared-C64KO75P.js` (lines 5-784, 883-884
+ * and 1113-1153) and `lib/index.js` (lines 7-379), MIT License, Copyright (c) 2026 DeepSeek. See
  * ../../LICENSES.txt. Everything outside the markers is Codewhale's.
  *
- * `ToolRuntime` is deliberately NOT exported: a plugin that tries to provide
- * or construct the DSH tool runtime fails to link, loudly.
+ * `ToolRuntime` and the registry and pipeline classes are deliberately NOT
+ * exported: a plugin that tries to provide or construct the DSH tool runtime
+ * fails to link, loudly.
  */
 import { assertNever, isJsonValue, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { HarnessError } from './dsh-message-compat.js'
 
 export { HarnessError }
 
-// ---- VERBATIM @deepseek-ai/dsh-tools@0.2.2-rc.1 lib/shared-DTdn5dXO.js:22-548 ----
+// ---- VERBATIM @deepseek-ai/dsh-tools@0.4.0-rc.2 lib/shared-C64KO75P.js:5-784 ----
+//#region lib/types/registry.js
+/** Composable tool registries and the batches `ctx.tools.execute()` runs. @module */
+/** A drained batch failed internally; only the included results are committed. */
+var ToolBatchExecutionError = class extends Error {
+	partial;
+	constructor(cause, partial) {
+		super("Tool batch execution failed", { cause });
+		this.partial = partial;
+		this.name = "ToolBatchExecutionError";
+	}
+};
+/** The selected root registry is missing or unloaded; another registry must not take its calls. */
+var ToolRegistryUnavailableError = class extends HarnessError {
+	constructor() {
+		super("The selected tool registry is unavailable. Load a native or PTC tool registry in this composition before running the agent.", "TOOL_REGISTRY_UNAVAILABLE");
+		this.name = "ToolRegistryUnavailableError";
+	}
+};
+//#endregion
 //#region lib/types/json-schema.js
 /**
-* Enforced JSON Schema subset shared by tool outputs, generated PTC mode
-* types, subagents, and workflows. The subset accepts any JSON root, an
-* annotation-only schema for unconstrained JSON, one scalar `type`, object
-* `properties`/`required`/boolean `additionalProperties`, array `items`,
-* type-correct scalar `enum`/`const`, and exact-one `oneOf`.
-*
-* Unsupported or misplaced keywords reject rather than being accepted without
-* enforcement. Consumers that require an object root apply
-* {@link assertObjectJsonSchema} before accepting input.
+* Validates the JSON Schema subset shared by tool inputs, outputs and PTC. Unsupported keywords
+* are rejected. Consumers requiring an object root must also apply {@link assertObjectJsonSchema}.
+* @see [Register a tool](../README.md#register-a-tool)
 * @module dsh-tools/json-schema
 */
 /**
@@ -343,15 +357,14 @@ function assertSupportedJsonSchema(schema) {
 	if (violations.length > 0) throw new JsonSchemaError(violations);
 }
 /**
-* Assert the enforced subset plus the object-root constraint retained by
-* subagent and workflow structured outputs.
+* Check that a supported schema requires an object at its root.
 * @param schema - untrusted caller-supplied schema.
 * @returns Assertion that the schema belongs to the supported subset and has an object root.
 */
 function assertObjectJsonSchema(schema) {
 	const violations = [];
 	checkSchemaNode(schema, "schema", violations, /* @__PURE__ */ new Set());
-	if (violations.length === 0 && (!isJsonSchemaRecord(schema) || !Object.hasOwn(schema, "type") || schema.type !== "object")) violations.push("schema.type must be \"object\" (structured output is object-rooted)");
+	if (violations.length === 0 && (!isJsonSchemaRecord(schema) || !Object.hasOwn(schema, "type") || schema.type !== "object")) violations.push("schema.type must be \"object\"");
 	if (violations.length > 0) throw new JsonSchemaError(violations);
 }
 /** Safely test the lossless JSON boundary when a getter may throw. */
@@ -549,9 +562,250 @@ function validateJsonSchemaValue(schema, value, path = "value") {
 	return checkValue(schema, value, path);
 }
 //#endregion
+//#region lib/types/error-codes.js
+/**
+* Error identities the registry records on failed tool results. The values are
+* persisted contract; the entry does not re-export them, and consumers compare
+* the recorded strings.
+* @module
+*/
+/** Error name the registry records when approval does not grant a call. */
+const APPROVAL_ERROR_NAME = "ApprovalError";
+/** Approval code for a call the user rejected. */
+const APPROVAL_REJECTED = "APPROVAL_REJECTED";
+/** Approval code for an approval request cancelled without a caller cancellation. */
+const APPROVAL_CANCELLED = "APPROVAL_CANCELLED";
+/** Approval code for a call that needs approval when no approval service, Agent, or channel can answer it. */
+const APPROVAL_UNAVAILABLE = "APPROVAL_UNAVAILABLE";
+/** Code of `ToolContextUnavailableError`. */
+const TOOL_CONTEXT_UNAVAILABLE = "TOOL_CONTEXT_UNAVAILABLE";
+/** Code of `HostUnsupportedError`. */
+const HOST_UNSUPPORTED = "HOST_UNSUPPORTED";
+/** Code of `HostUnavailableError`. */
+const HOST_UNAVAILABLE = "HOST_UNAVAILABLE";
+//#endregion
+//#region lib/types/contracts.js
+/** Tool definitions and invocation data shared by tool registries. @module */
+/** Reserved model-facing program transport name. */
+const RUN_CODE_NAME = "run_code";
+/**
+* A tool name resolves to more than one candidate in the scope that decides it,
+* or a registry inclusion reaches the registry that is being queried.
+*/
+var ToolCompositionError = class extends HarnessError {
+	/**
+	* @param message - names the ambiguous tool or the inclusion cycle.
+	*/
+	constructor(message) {
+		super(message, "INVALID_TOOL_COMPOSITION");
+		this.name = "ToolCompositionError";
+	}
+};
+/** A call targets a non-local host that its tool does not support. */
+var HostUnsupportedError = class extends HarnessError {
+	toolName;
+	host;
+	/**
+	* @param toolName - called tool.
+	* @param host - host the call targets.
+	*/
+	constructor(toolName, host) {
+		super(`tool "${toolName}" runs only on the local host, but this call targets host "${host}"; switch back to the local host or use a tool that supports execution hosts`, HOST_UNSUPPORTED);
+		this.toolName = toolName;
+		this.host = host;
+		this.name = "HostUnsupportedError";
+	}
+};
+/** A call targets a non-local host, but no execution host registry is loaded to run it. */
+var HostUnavailableError = class extends HarnessError {
+	host;
+	/** @param host - host the call targets. */
+	constructor(host) {
+		super(`host "${host}" is unavailable: no execution host registry is loaded`, HOST_UNAVAILABLE);
+		this.host = host;
+		this.name = "HostUnavailableError";
+	}
+};
+/** Canonical error code for cancellation after a tool body was invoked. */
+const TOOL_ABORTED = "ABORTED";
+/** Canonical error code for cancellation before a tool body was invoked. */
+const TOOL_ABORTED_BEFORE_DISPATCH = "ABORTED_BEFORE_DISPATCH";
+/**
+* Thrown (internally) when a call names no definition its caller may execute.
+* Extends {@link HarnessError} (`code: 'UNKNOWN_TOOL'`) so an unknown-tool
+* failure is as routable as a tool-thrown one — retry/sandbox/replay code can
+* distinguish it from a tool body's own error.
+*/
+var ToolNotFoundError = class extends HarnessError {
+	/**
+	* @param toolName - the name the caller asked for.
+	* @param callable - the entries the caller can call directly, which the message
+	*   lists; given when the name is a tool the caller can reach only from those
+	*   entries, such as a program binding, and omitted otherwise. An empty list
+	*   adds nothing to the message.
+	*/
+	constructor(toolName, callable = []) {
+		super(callable.length === 0 ? `unknown tool "${toolName}"` : `unknown tool "${toolName}"; tools you can call directly: ${callable.join(", ")}`, "UNKNOWN_TOOL");
+		this.name = "ToolNotFoundError";
+	}
+};
+/**
+* Thrown by a tool body when its composition or call lacks context the tool
+* requires, such as a calling Agent, an injected service, or an open turn.
+* The failure is not an argument the model can correct; `message` names the
+* missing context.
+*/
+var ToolContextUnavailableError = class extends HarnessError {
+	/**
+	* @param message - names the tool and the missing context.
+	* @param options - standard `cause` chaining.
+	*/
+	constructor(message, options) {
+		super(message, TOOL_CONTEXT_UNAVAILABLE, options);
+		this.name = "ToolContextUnavailableError";
+	}
+};
+/** Thrown when a tool body or post-policy value violates its declared output. */
+var ToolOutputError = class extends HarnessError {
+	/** Schema/value violations in validation order. */
+	violations;
+	constructor(toolName, violations) {
+		super(`tool "${toolName}" returned invalid output: ${violations.join("; ")}`, "INVALID_TOOL_OUTPUT");
+		this.name = "ToolOutputError";
+		this.violations = violations;
+	}
+};
+//#endregion
+//#region lib/types/entries.js
+/** Flat registrations and live inclusions shared by registry implementations. @module */
+/** Several different definitions that one place offers under one name. */
+var AmbiguousCandidate = class {
+	definitions;
+	/** @param definitions - the conflicting definitions in the order the place offers them. */
+	constructor(definitions) {
+		this.definitions = definitions;
+	}
+};
+/**
+* Add one definition to a place's candidate for its name; the same definition
+* reached twice stays one candidate, and different definitions conflict.
+* @param existing - the candidate collected so far, if any.
+* @param definition - a definition the place offers under the same name.
+* @returns the merged candidate.
+*/
+function mergeToolCandidate(existing, definition) {
+	if (existing === void 0 || existing === definition) return definition;
+	const definitions = existing instanceof AmbiguousCandidate ? existing.definitions : [existing];
+	return definitions.includes(definition) ? existing : new AmbiguousCandidate([...definitions, definition]);
+}
+/**
+* Validate one definition before a registry retains it.
+* @param definition - definition supplied to `register()`.
+* @throws TypeError when the output declaration or timeout is invalid.
+* @throws Error when the definition uses the reserved `run_code` name.
+*/
+function assertToolDefinition(definition) {
+	const name = definition.name;
+	const output = definition.output;
+	if (output === void 0 || typeof output !== "object" || typeof output.render !== "function" || output.presentationMeta !== void 0 && typeof output.presentationMeta !== "function") throw new TypeError(`tool "${name}" must declare output { schema, render, presentationMeta? }`);
+	assertSupportedJsonSchema(output.schema);
+	const timeoutMs = definition.timeoutMs;
+	if (timeoutMs !== void 0 && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) throw new TypeError(`tool "${name}" timeoutMs must be a positive finite number`);
+	if (name === "run_code") throw new Error(`tool name "${RUN_CODE_NAME}" is reserved for the PTC program entry and cannot be registered or shadowed`);
+}
+/**
+* Collect one place's candidates: its own registrations, then the entries of
+* each included registry for the viewing scope. The same definition reached
+* twice stays one candidate; different definitions under one name conflict.
+* @param own - definitions this place offers itself; a repeated name merges like an included one.
+* @param sources - registries included in this place.
+* @param scope - viewing scope passed to every included registry.
+* @returns candidates by name in first-seen order.
+*/
+function collectToolCandidates(own, sources, scope) {
+	const candidates = /* @__PURE__ */ new Map();
+	const add = (definition) => {
+		candidates.set(definition.name, mergeToolCandidate(candidates.get(definition.name), definition));
+	};
+	for (const definition of own) add(definition);
+	for (const source of sources) for (const definition of source.getAll(scope)) add(definition);
+	return candidates;
+}
+/**
+* Find one name among a place's registration and its included registries.
+* @param own - the place's own registration with the name, if any.
+* @param sources - registries included in the place.
+* @param name - tool name to find.
+* @param scope - viewing scope passed to every included registry.
+* @returns the definition, the conflicting definitions when several differ, or undefined.
+*/
+function findToolCandidate(own, sources, name, scope) {
+	let found = own;
+	for (const source of sources) {
+		const definition = source.get(name, scope);
+		if (definition !== void 0) found = mergeToolCandidate(found, definition);
+	}
+	return found;
+}
+/**
+* Resolve one deciding candidate.
+* @param name - tool name being resolved.
+* @param candidate - the deciding place's candidate, if any.
+* @returns the definition, or undefined when no place offers the name.
+* @throws ToolCompositionError when the deciding place offers several definitions.
+*/
+function resolveToolCandidate(name, candidate) {
+	if (candidate instanceof AmbiguousCandidate) throw ambiguousTool(name, candidate);
+	return candidate;
+}
+/**
+* Resolve every visible candidate.
+* @param candidates - deciding candidates by name.
+* @returns definitions in candidate order.
+* @throws ToolCompositionError when any visible name is ambiguous.
+*/
+function resolveToolCandidates(candidates) {
+	const definitions = [];
+	for (const [name, candidate] of candidates) {
+		if (candidate instanceof AmbiguousCandidate) throw ambiguousTool(name, candidate);
+		definitions.push(candidate);
+	}
+	return definitions;
+}
+/**
+* List every definition of the candidates, keeping each conflict's definitions
+* so a registry that includes this list decides the name in its own place.
+* @param candidates - candidates by name.
+* @returns definitions in candidate order.
+*/
+function listToolCandidates(candidates) {
+	return [...candidates.values()].flatMap((candidate) => candidate instanceof AmbiguousCandidate ? candidate.definitions : [candidate]);
+}
+/**
+* Resolve a registry listing to one definition per name.
+* @param definitions - a registry's `getAll()` result.
+* @returns definitions in first-seen order.
+* @throws ToolCompositionError when the listing offers several definitions under one name.
+*/
+function resolveToolList(definitions) {
+	return resolveToolCandidates(collectToolCandidates(definitions, [], void 0));
+}
+/**
+* Build the failure for a name with several definitions in the place that
+* decides it. The message quotes the first line of each definition's
+* description so a developer can find the plugins that register them.
+*/
+function ambiguousTool(name, candidate) {
+	return new ToolCompositionError(`tool "${name}" has several definitions in the scope that decides it (described as ${candidate.definitions.map((definition) => JSON.stringify(summaryLine(definition.description))).join(", ")}); register or include one definition per name`);
+}
+/** The first line of a description, shortened for a diagnostic. */
+function summaryLine(description) {
+	const line = description.split("\n", 1).join("");
+	return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+}
 // ---- END VERBATIM ----
 
-// ---- VERBATIM @deepseek-ai/dsh-tools@0.2.2-rc.1 lib/index.js:7-377 ----
+// ---- VERBATIM @deepseek-ai/dsh-tools@0.4.0-rc.2 lib/index.js:7-379 ----
 //#region lib/types/schema.js
 /** Unified JSON-value schema DSL, inference, compilation, and tool definition helpers. @module dsh-tools/schema */
 const ANNOTATION_KEYS = [
@@ -883,6 +1137,8 @@ function defineTool(options) {
 		},
 		...options.deferLoading === true ? { deferLoading: options.deferLoading } : {},
 		...options.timeoutMs !== void 0 ? { timeoutMs: options.timeoutMs } : {},
+		...options.guidance !== void 0 ? { guidance: options.guidance } : {},
+		...options.host !== void 0 ? { host: options.host } : {},
 		async execute(args, exec) {
 			const violations = validate(args);
 			if (violations.length > 0) throw new ToolArgsError(violations);
@@ -925,51 +1181,86 @@ function projectToolSchema(definition, detachParameters) {
 //#endregion
 // ---- END VERBATIM ----
 
-// ---- VERBATIM @deepseek-ai/dsh-tools@0.2.2-rc.1 lib/shared-DTdn5dXO.js:566-596 ----
-const TOOL_ABORTED = "ABORTED";
-/** Canonical error code for cancellation before a tool body was invoked. */
-const TOOL_ABORTED_BEFORE_DISPATCH = "ABORTED_BEFORE_DISPATCH";
-/**
-* Thrown (internally) when the model requests a tool that isn't registered.
-* Extends {@link HarnessError} (`code: 'UNKNOWN_TOOL'`) so an unknown-tool
-* failure is as routable as a tool-thrown one — retry/sandbox/replay code can
-* distinguish it from a tool body's own error.
-*/
-var ToolNotFoundError = class extends HarnessError {
-	/**
-	* @param toolName - the name the caller asked for.
-	* @param reachableFrom - how the model reaches this tool instead, when the
-	*   name IS visible and only the presentation denies calling it directly.
-	*   Omitted for a name that is registered nowhere.
-	*/
-	constructor(toolName, reachableFrom) {
-		super(reachableFrom === void 0 ? `unknown tool "${toolName}"` : `unknown tool "${toolName}": ${reachableFrom}`, "UNKNOWN_TOOL");
-		this.name = "ToolNotFoundError";
-	}
-};
-/** Thrown when a tool body or post-policy value violates its declared output. */
-var ToolOutputError = class extends HarnessError {
-	/** Schema/value violations in validation order. */
-	violations;
-	constructor(toolName, violations) {
-		super(`tool "${toolName}" returned invalid output: ${violations.join("; ")}`, "INVALID_TOOL_OUTPUT");
-		this.name = "ToolOutputError";
-		this.violations = violations;
-	}
-};
+// ---- VERBATIM @deepseek-ai/dsh-tools@0.4.0-rc.2 lib/shared-C64KO75P.js:883-884 ----
+/** Concurrency-safe calls of one batch that run at once when the batch sets no `maxParallelToolCalls`. */
+const DEFAULT_MAX_PARALLEL_TOOL_CALLS = 10;
 // ---- END VERBATIM ----
 
+// ---- VERBATIM @deepseek-ai/dsh-tools@0.4.0-rc.2 lib/shared-C64KO75P.js:1113-1153 ----
+//#region lib/types/step.js
+/**
+* The root entries one model step declares to its model. Calls from that step
+* execute only the exact declared entries; a PTC registry also pins the
+* program bindings it declared for the step. Additions and replacements made
+* while the model responds take effect in the next step; a declared tool that
+* is removed or withdrawn for the Agent fails the step's unstarted calls as
+* `UNKNOWN_TOOL`.
+*/
+var ToolStep = class ToolStep {
+	agent;
+	entries;
+	constructor(agent, declarations) {
+		this.agent = agent;
+		this.entries = new Map(declarations.map((definition) => [definition.name, definition]));
+	}
+	/**
+	* Capture the entries a registry offers an Agent now; `ctx.tools` answers from the Agent's selected root.
+	* @param tools - registry whose entries the step declares.
+	* @param agent - Agent whose model step this is.
+	* @returns the captured step.
+	* @throws ToolRegistryUnavailableError when `ctx.tools` has no available root for the Agent.
+	* @throws ToolCompositionError when the registry offers several definitions under one name.
+	*/
+	static capture(tools, agent) {
+		return new ToolStep(agent, resolveToolList(tools.getAll(agent)));
+	}
+	/** Declared root entries in declaration order. */
+	get declarations() {
+		return [...this.entries.values()];
+	}
+	/**
+	* Test whether this step declared one exact entry.
+	* @param definition - entry resolved by a registry.
+	* @returns whether the step declared this definition under its name.
+	*/
+	declares(definition) {
+		return this.entries.get(definition.name) === definition;
+	}
+};
+//#endregion
+// ---- END VERBATIM ----
+
+class AnyLineToolNotFoundError extends ToolNotFoundError {
+  constructor(toolName, callable) {
+    super(toolName, typeof callable === 'string' ? undefined : callable)
+    if (typeof callable === 'string') this.message = `unknown tool "${toolName}": ${callable}`
+  }
+}
+
 export {
+  AnyLineToolNotFoundError as ToolNotFoundError,
+  DEFAULT_MAX_PARALLEL_TOOL_CALLS,
+  HostUnavailableError,
+  HostUnsupportedError,
   JsonSchemaError,
+  RUN_CODE_NAME,
   TOOL_ABORTED,
   TOOL_ABORTED_BEFORE_DISPATCH,
   ToolArgsError,
-  ToolNotFoundError,
+  ToolBatchExecutionError,
+  ToolCompositionError,
+  ToolContextUnavailableError,
   ToolOutputError,
+  ToolRegistryUnavailableError,
+  ToolStep,
   assertObjectJsonSchema,
   assertSupportedJsonSchema,
   defineTool,
+  isJsonSchemaRecord,
+  isPlainJsonArray,
+  isPlainJsonRecord,
   parameterSchemaSpecToJsonSchema,
+  projectToolSchema,
   validateArgs,
   validateJsonSchemaValue,
   valueSchemaSpecToJsonSchema,

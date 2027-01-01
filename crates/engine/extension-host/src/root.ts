@@ -40,7 +40,7 @@ import { UserQuestionError } from './dsh/dsh-message-compat.js'
 import { explainImportError } from './dsh/resolve-hooks.ts'
 import { PROVIDED_SERVICES, REFUSED_SERVICES, describeMissingServices } from './dsh/missing-services.ts'
 import compatibility from './dsh/compatibility.json' with { type: 'json' }
-import { assertSupportedJsonSchema, validateJsonSchemaValue, ToolOutputError } from './dsh/dsh-tools-compat.js'
+import { validateJsonSchemaValue, ToolOutputError } from './dsh/dsh-tools-compat.js'
 import { isJson } from './json.ts'
 import { makeCoreApi } from './shims/core.ts'
 import { gitInvocations, installGitAdapter } from './shims/git.ts'
@@ -53,6 +53,9 @@ import {McpDefinitions,defineMcpService,type LocalMcp} from './shims/mcp.ts'
 import { AvatarPacks, defineAvatarsService, type LocalAvatarPack } from './shims/avatars.ts'
 import { SkillRoots, defineSkillsService, type LocalSkillRoot } from './shims/skills.ts'
 import { ownerTier, type HostTier } from './tier.ts'
+import { mountPlugin, pluginRuntimes, serviceLayer, settleFiber } from './dsh/cordis-api.ts'
+import { acceptEarlierContextCalls } from './dsh/earlier-line.ts'
+import { ToolGuidance, assertLocalHost, startToolTimeout, validateDefinition } from './dsh/tool-definition.ts'
 import {
   commandSpec,
   defineCommandsService,
@@ -163,6 +166,7 @@ export class HostRoot {
   private readonly shellRegistrations:OwnedRegistrations<OwnerRecord,LocalShellHook<OwnerRecord>>
   private readonly hookRegistrations: OwnedRegistrations<OwnerRecord, LocalHook<OwnerRecord>>
   private readonly promptSections: PromptSections<OwnerRecord>
+  private readonly toolGuidance: ToolGuidance<OwnerRecord>
   private readonly skillRoots: SkillRoots<OwnerRecord>
   private readonly avatarPacks: AvatarPacks<OwnerRecord>
   private readonly mcpDefinitions:McpDefinitions<OwnerRecord>
@@ -215,6 +219,7 @@ export class HostRoot {
       (message, owner) => this.log('warn', message, owner))
     this.promptSections = new PromptSections(rpc, (owner) => owner.promptSections,
       (message, owner) => this.log('warn', message, owner))
+    this.toolGuidance = new ToolGuidance((owner, section) => this.promptSections.register(owner, section))
     this.mcpDefinitions=new McpDefinitions(rpc,(owner)=>owner.mcpDefinitions,(message,owner)=>this.log('warn',message,owner))
     this.avatarPacks = new AvatarPacks(rpc, owner => owner.avatarPacks, (message, owner) => this.log('warn', message, owner))
     this.skillRoots = new SkillRoots(rpc, (owner) => owner.skillRoots,
@@ -228,13 +233,21 @@ export class HostRoot {
       'agent/pre-step', 'agent/turn-stopping',
       'subagent/start', 'subagent/end',
       'approval/request',
+      'webserver/authorize', 'webserver/request', 'webserver/upgrade',
     ])
+    const requestOutcomes = new Set(['agent/request-finish', 'agent/request-error'])
     root.on('internal/listener', function (this: any, name: string, callback: any, options: any) {
       const owner: OwnerRecord | undefined = this[OWNER]
+      if (unsupportedDshLifecycle.has(name) && name.startsWith('webserver/')) {
+        throw new Error(`DSH event ${name} never runs in Codewhale, so a plugin cannot use it to control access; declare \`auth\` on each route`)
+      }
       if (owner && unsupportedDshLifecycle.has(name)) {
         if (!(owner.bundledFirstParty && name === 'agent/pre-step')) {
           throw new Error(`DSH lifecycle ${name} is not projected by this host checkpoint`)
         }
+      }
+      if (owner && !owner.bundledFirstParty && requestOutcomes.has(name)) {
+        host.log('warn', `${name} listeners do not run: the Codewhale core decides model request retries`, owner)
       }
       if (name === 'agent/created' && options?.global) throw new Error('agent/created listeners are owner-scoped; global is unsupported')
       if (name !== 'tools/pre-execute' && name !== 'tools/post-execute' && name !== 'tools/result' && !(owner?.bundledFirstParty && name === 'agent/pre-step')) return
@@ -258,7 +271,7 @@ export class HostRoot {
     // exception is each host shim of its own name, provided once, below.
     const shimClasses = new Map<string, Function>()
     const shimsProvided = new Set<string>()
-    const reflect = root.reflect
+    const reflect = serviceLayer(root)
     const originalProvide = reflect.provide
     reflect.provide = function (this: any, name: string, value: unknown, ...rest: unknown[]) {
       if (REFUSED_SERVICES.has(name)) {
@@ -272,6 +285,8 @@ export class HostRoot {
       }
       return originalProvide.call(this, name, value, ...rest)
     }
+
+    acceptEarlierContextCalls(root)
 
     // Logger shim: every Cordis log line becomes a `log` notification.
     root.logger.exporter({
@@ -549,7 +564,7 @@ export class HostRoot {
     }
     for (const [name, shim] of [...shims, ...builtinExtras]) {
       shimClasses.set(name, shim)
-      root.plugin(shim)
+      mountPlugin(root, shim)
     }
     shimClasses.set('loader', ReviewedLoader)
     installCompositionLoader(root)
@@ -564,11 +579,22 @@ export class HostRoot {
   /** Called inside the owner's effect; returns the effect's cleanup. */
   private addTool(owner: OwnerRecord, definition: any): () => void {
     const local: LocalTool = { owner, name: definition.name, definition, disposed: false }
-    return this.toolRegistrations.add(local, {
+    const withdrawTool = this.toolRegistrations.add(local, {
       name: definition.name,
       description: String(definition.description ?? ''),
       input_schema: definition.parameters ?? { type: 'object', properties: {} },
     })
+    let withdrawGuidance: () => void
+    try {
+      withdrawGuidance = this.toolGuidance.add(owner, definition)
+    } catch (error) {
+      withdrawTool()
+      throw error
+    }
+    return () => {
+      withdrawTool()
+      withdrawGuidance()
+    }
   }
 
   private addCommand(owner: OwnerRecord, definition: NormalizedCommand): () => void {
@@ -669,7 +695,7 @@ export class HostRoot {
         Object.defineProperty(ownerCtx, 'subagents', {
           configurable: true,
           get: () => {
-            owner.subagentsView ??= createBundledSubagentsView(this.adapterHost, this.root.subagents, ownerCtx)
+            owner.subagentsView ??= createBundledSubagentsView(this.adapterHost, ownerCtx)
             return owner.subagentsView
           },
         })
@@ -681,9 +707,9 @@ export class HostRoot {
           },
         })
       }
-      const fiber = ownerStorage.run(owner, () => ownerCtx.plugin(plugin, params.config ?? {}))
+      const fiber = ownerStorage.run(owner, () => mountPlugin(ownerCtx, plugin, params.config ?? {}))
       owner.fibers.push(fiber)
-      await withDeadline(Promise.resolve(fiber.await()), this.activateDeadlineMs, 'activation')
+      await withDeadline(settleFiber(fiber), this.activateDeadlineMs, 'activation')
       const pending = pendingFibers(fiber)
       if (pending.length > 0) {
         throw new Error(`plugin fibers are waiting on services the host does not provide: ${pending.join(', ')}`)
@@ -882,10 +908,12 @@ export class HostRoot {
       throw new RpcError(ErrorCode.NotAvailable, `tool handle ${handle} is not live`)
     }
     const definition = local.definition
+    const timeout = startToolTimeout(definition)
+    const callSignal = timeout.signal === undefined ? signal : AbortSignal.any([signal, timeout.signal])
     // `workspace` is the calling session's workspace, per call; `dataDir` is
     // this plugin's own directory. Both are read-only strings.
     // `core` exists only when the core gave this call a ticket (`exec.core` in shims/core.ts).
-    const core = ticket === undefined ? {} : { core: makeCoreApi(this.rpc, local.owner.ref, ticket, signal) }
+    const core = ticket === undefined ? {} : { core: makeCoreApi(this.rpc, local.owner.ref, ticket, callSignal) }
     const delegated = identity?.agent_id !== undefined
     const id = identity?.agent_id ?? identity?.session_id
     const agent = workspace && identity?.session_id && id
@@ -894,7 +922,7 @@ export class HostRoot {
         : Object.freeze({ id, session: Object.freeze({ header: Object.freeze({ cwd: workspace }) }) })
       : undefined
     const exec = Object.freeze({
-      signal, callId, args: input, ...callContext(local.owner, workspace, identity), ...core,
+      signal: callSignal, callId, args: input, ...callContext(local.owner, workspace, identity), ...core,
       ...(agent === undefined ? {} : { agent }),
       ...(local.owner.bundledFirstParty && !delegated && identity?.team_roster_approved === true
         ? { teamRosterApproved: true } : {}),
@@ -915,7 +943,7 @@ export class HostRoot {
         : {}),
       delegated,
       ticket: identity?.checkpoint_ticket,
-      signal: AbortSignal.any([signal, closed.signal]),
+      signal: AbortSignal.any([callSignal, closed.signal]),
       active: true,
       pending: Promise.resolve(),
     }
@@ -928,6 +956,7 @@ export class HostRoot {
     const run = ownerStorage.run(local.owner, () => this.toolInvocations.run(invocation, () => gitInvocations.run(gitInvocation, async () => {
       const mail = local.owner.bundledFirstParty && identity?.agent_id && definition.name === 'agent_teams_status'
         ? teamMailForStep(local.owner, identity.agent_id) : undefined
+      assertLocalHost(definition, input, exec)
       const value = await definition.execute(input, exec)
       mail?.acknowledgeStatus(value)
       if (local.owner.bundledFirstParty && identity?.agent_id
@@ -937,8 +966,9 @@ export class HostRoot {
       return renderResult(definition, input, value)
     })))
     try {
-      return await Promise.race([run, abortedBy(signal)])
+      return await Promise.race([run, abortedBy(signal), timeout.expired])
     } finally {
+      timeout.clear()
       invocation.active = false
       closed.abort()
     }
@@ -1134,28 +1164,6 @@ function safeStringify(value: unknown): string {
   }
 }
 
-function validateDefinition(definition: any) {
-  if (!definition || typeof definition !== 'object') throw new TypeError('tool definition must be an object')
-  if (typeof definition.name !== 'string' || definition.name.length === 0) throw new TypeError('tool definition needs a name')
-  if (typeof definition.execute !== 'function') throw new TypeError(`tool \`${definition.name}\` needs an execute function`)
-  if (definition.parameters !== undefined && (typeof definition.parameters !== 'object' || definition.parameters === null)) {
-    throw new TypeError(`tool \`${definition.name}\` parameters must be a JSON schema object`)
-  }
-  if (definition.output !== undefined) {
-    if (!definition.output || typeof definition.output !== 'object' || typeof definition.output.render !== 'function') {
-      throw new TypeError(`tool \`${definition.name}\` output must declare a schema and render function`)
-    }
-    assertSupportedJsonSchema(definition.output.schema)
-  }
-  for (const field of ['when', 'projectContent', 'finalizeContent']) {
-    if (definition[field] !== undefined) throw new TypeError(`tool \`${definition.name}\` requires unsupported DSH execution field \`${field}\``)
-  }
-  if (definition.timeoutMs !== undefined && (typeof definition.timeoutMs !== 'number' || !Number.isFinite(definition.timeoutMs) || definition.timeoutMs <= 0)) {
-    throw new TypeError(`tool \`${definition.name}\` timeoutMs must be a finite positive number`)
-  }
-  if (definition.deferLoading !== undefined && typeof definition.deferLoading !== 'boolean') throw new TypeError(`tool \`${definition.name}\` deferLoading must be boolean`)
-}
-
 function pickPlugin(module: any): any {
   const candidate = module?.default ?? module
   if (typeof candidate === 'function') return candidate
@@ -1178,7 +1186,7 @@ function pendingFibers(fiber: any): string[] {
     }
   }
   visit(fiber)
-  for (const runtime of fiber.ctx?.registry?.values?.() ?? []) {
+  for (const runtime of pluginRuntimes(fiber.ctx)) {
     for (const child of runtime.fibers ?? []) {
       if (child.parent?.[OWNER] === fiber.ctx?.[OWNER]) visit(child)
     }

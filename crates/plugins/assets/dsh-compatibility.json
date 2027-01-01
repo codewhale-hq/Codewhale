@@ -1,6 +1,14 @@
 {
   "version": 3,
   "target_dsh_version": "0.2.2-rc.1",
+  "supported_dsh_versions": [
+    "0.2.2-rc.1",
+    "0.2.1-rc.5",
+    "0.2.2-rc.2",
+    "0.2.2-rc.3",
+    "0.2.2-rc.4",
+    "0.2.2-rc.5"
+  ],
   "provided_services": {
     "dsh": [
       "tools",
@@ -120,6 +128,8 @@
     "@deepseek-ai/cosmokit": "cosmokit",
     "cosmokit": "cosmokit",
     "@deepseek-ai/dsh-tools": "dsh-tools",
+    "@deepseek-ai/dsh-tools/types": "dsh-tools-types",
+    "@deepseek-ai/dsh-tools/pipeline": "dsh-tools-pipeline",
     "@deepseek-ai/dsh-error": "dsh-error",
     "@deepseek-ai/dsh-util-values": "dsh-util-values",
     "@deepseek-ai/dsh-commands/brand": "dsh-commands-brand",
@@ -141,40 +151,50 @@
   },
   "definition_api": {
     "package": "@deepseek-ai/dsh-tools",
-    "version": "0.2.2-rc.1",
+    "version": "0.4.0-rc.2",
     "license": "MIT",
-    "tarball": "https://registry.npmjs.org/@deepseek-ai/dsh-tools/-/dsh-tools-0.2.2-rc.1.tgz",
-    "integrity": "sha512-svB49dLPCHkKHgGwik3dTvEH0sL1vKwIzlQgqjE4qzEqFbSEROW8fByk3g2y2lxDv8TqgEUa0Vp2qFrVbm2lfw==",
+    "tarball": "https://registry.npmjs.org/@deepseek-ai/dsh-tools/-/dsh-tools-0.4.0-rc.2.tgz",
+    "integrity": "sha512-S4j9cFFg5QErj7liizlsib/IPdW/m2jw3NBC3IKkL3KrH2FsAJ9+DPScHf10Z0PFUUszDulUc3iXHR8zrieIEg==",
     "license_sha256": "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-    "tarball_sha256": "bb94ee037bd7d3efe2d0654c6a1fa7084b268b895fa0ca6ceeb7e65d4fd6da72",
+    "tarball_sha256": "898060b96a2c18ca5a8da84f6365e905f3d1f9da7219c02bc1975f552253515b",
     "sources": [
       {
-        "file": "lib/shared-DTdn5dXO.js",
-        "sha256": "d02f0d8f36878313b0dae3a1bba5b77f7db4cffc77a0b72772048a36bacf2cf0",
+        "file": "lib/shared-C64KO75P.js",
+        "sha256": "5b7366be0566dc6e0da1d0356aec0dfee8554750f3f17592aff3512cf5fb555b",
         "lines": [
           [
-            22,
-            548
+            5,
+            784
           ]
         ]
       },
       {
         "file": "lib/index.js",
-        "sha256": "1889cbf718d64518dd83245d4dba1e1f080b2c5326259c3ed5b1be7a7666a2bd",
+        "sha256": "eb3d4e10ef64681bb37c9a21d3756e58034779292d3a10f4b962e93da9950c87",
         "lines": [
           [
             7,
-            377
+            379
           ]
         ]
       },
       {
-        "file": "lib/shared-DTdn5dXO.js",
-        "sha256": "d02f0d8f36878313b0dae3a1bba5b77f7db4cffc77a0b72772048a36bacf2cf0",
+        "file": "lib/shared-C64KO75P.js",
+        "sha256": "5b7366be0566dc6e0da1d0356aec0dfee8554750f3f17592aff3512cf5fb555b",
         "lines": [
           [
-            566,
-            596
+            883,
+            884
+          ]
+        ]
+      },
+      {
+        "file": "lib/shared-C64KO75P.js",
+        "sha256": "5b7366be0566dc6e0da1d0356aec0dfee8554750f3f17592aff3512cf5fb555b",
+        "lines": [
+          [
+            1113,
+            1153
           ]
         ]
       }
@@ -358,19 +378,19 @@
       },
       {
         "package": "@deepseek-ai/dsh-util-values",
-        "version": "0.2.2-rc.1",
+        "version": "0.4.0-rc.2",
         "license": "MIT",
-        "tarball": "https://registry.npmjs.org/@deepseek-ai/dsh-util-values/-/dsh-util-values-0.2.2-rc.1.tgz",
-        "integrity": "sha512-UN4B/Fa9zAunYN3UuXDQ3QknxF/lMKNwTu2WxXKKEC+Ejz745po7I/JmsVFVa7+socfuwwTmVrfSsddRVU+lew==",
-        "tarball_sha256": "e5de9a3c2600c70d72dba702cd0dfc8097264b7b6a7f393f4cfa799c81ecf759",
+        "tarball": "https://registry.npmjs.org/@deepseek-ai/dsh-util-values/-/dsh-util-values-0.4.0-rc.2.tgz",
+        "integrity": "sha512-/uOwrnp+qd+SD/KYQaxxxiCA+MX89KbFxhcinnCoxBTbTTsxoP50Fa9Y8s88qmug0de/6+duIN7yb35NoCvUBA==",
+        "tarball_sha256": "2a9ab7433818bb8057b40ded6b9c8f518d90cd067bef48a8ece3c13a53c901df",
         "source_file": "lib/index.js",
-        "source_sha256": "8b4ffdf40126d48bd22017b4671f7e90612d01833fc865f7a0b60d3de4183e8b",
+        "source_sha256": "f0a19f9dea540d84f3c6048c35468d6530150d75e507f21aad66aec85f6d255f",
         "excerpts": [
           {
             "name": "deepFreeze",
             "lines": [
-              809,
-              845
+              909,
+              945
             ],
             "sha256": "66ee7f28877afa912496ba944a581ac74e7b87390e6a47c4c640d8f477bdc6e2"
           }
@@ -405,12 +425,12 @@
     ],
     "reuse": {
       "package": "@deepseek-ai/dsh-util-values",
-      "version": "0.2.2-rc.1",
+      "version": "0.4.0-rc.2",
       "file": "lib/index.js",
       "symbol": "deepFreeze",
       "lines": [
-        809,
-        845
+        909,
+        945
       ],
       "sha256": "66ee7f28877afa912496ba944a581ac74e7b87390e6a47c4c640d8f477bdc6e2"
     },
@@ -427,16 +447,23 @@
     "ask": "invocation-bound-root-agent-typed-answers-no-wait"
   },
   "subagent_methods": {
-    "getProvider": "spawn-only-independent-context",
-    "startActivation": "invocation-bound-caller-or-parent-delivery-text-prompt-model-persona-deny",
+    "getProvider": "spawn-and-fork-descriptors",
+    "startActivation": "invocation-bound-caller-or-parent-delivery-text-prompt-model-persona-deny-name",
     "result": "text-output-typed-stop-reason",
     "dispose": "exact-activation"
   },
-  "agents_methods": {},
+  "agents_methods": {
+    "create": "invocation-bound-root-caller-child-started-by-first-message"
+  },
   "system_prompt_methods": {
     "section": "child-persona-slot-in-agent-created-only"
   },
   "tool_definition_fields": {
-    "deferLoading": "boolean-presentation-noop-engine-controls-loading"
+    "deferLoading": "boolean-presentation-noop-engine-controls-loading",
+    "guidance": "literal-or-rendered-text-as-a-prompt-section",
+    "host": "validated-calls-run-on-the-local-host",
+    "origin": "validated-metadata",
+    "resolveHost": "asked-before-the-body-and-any-target-refuses-the-call",
+    "timeoutMs": "aborts-and-fails-the-call"
   }
 }

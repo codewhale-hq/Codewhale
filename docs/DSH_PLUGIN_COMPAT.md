@@ -1,9 +1,11 @@
 # DeepSeek Harness Plugin Compatibility
 
 Codewhale runs reviewed DeepSeek Harness (DSH) plugins in its experimental
-Native plugin host ([EXTENSIONS.md](EXTENSIONS.md)). The pinned target is DSH
-**0.2.2-rc.1** (accepting Cordis 4.1.0-compatible **0.2.1-rc.5** and **0.2.2-rc.1..rc.5**
-bundles) with Cordis **4.1.0**, pinned in `crates/engine/extension-host/src/dsh/compatibility.json`.
+Native plugin host ([EXTENSIONS.md](EXTENSIONS.md)). Install accepts bundles for
+DSH **0.2.1-rc.5** and **0.2.2-rc.1..rc.5**, listed as `supported_dsh_versions`
+in `crates/engine/extension-host/src/dsh/compatibility.json`. The host itself runs
+Cordis **4.3.0** and also understands the DSH **0.4.0-rc.2** plugin API
+([below](#dsh-04-plugins)).
 The Rust Engine keeps turns, sessions, approvals, credentials and receipts; a
 DSH service is offered only where it maps onto one of those existing owners.
 Everything else is refused by name when the plugin activates, never faked.
@@ -53,12 +55,11 @@ compatibility services, not services declared by DSH. This reclassification
 keeps the same injectable names. Its changed table digest requires fresh
 Native review and trust for previously reviewed plugins.
 
-The rc.1 update reuses loader 1.1.0, include 1.1.0 and group 1.1.0 while
-keeping reviewed module imports and non-writing composition: tree mutations
-now report through `commit(change)`, which a reviewed composition ignores, and
-bare specifiers keep the native import fallback instead of upstream's
-writable `.cordis/resolve.mjs` helper. The `dsh-tools` definition excerpt is
-taken from rc.1's split build with unchanged definition semantics. In
+The host reuses loader 1.3.0, include 1.3.0 and group 1.3.0 from
+`dsh-v0.4.0-rc.2` while keeping reviewed module imports and non-writing
+composition: tree mutations report through `commit(change)`, which a reviewed
+composition ignores, and the vendored tree has no import path of its own. The
+`dsh-tools` definition excerpt is taken from 0.4.0-rc.2. In
 `compatibility.json` v3, grant-gated brokered host services add `remote` and
 `workspace` under `codewhale` and `llm`, `credentials`, `settings`,
 `pluginManager`, `deepseekAccount`, and `terminal` under `dsh`; `row_bridges`
@@ -82,6 +83,43 @@ are not adopted. Node support remains `^22.19.0 || >=24.0.0`, and Bun remains
 this target, and local checks of this upgrade do not repeat the live
 walkthroughs below.
 
+## DSH 0.4 plugins
+
+The host can run a DSH 0.2 plugin and a DSH 0.4 plugin in one session, but
+install still refuses a bundle that supports only DSH 0.4. Focused plugin-host
+tests cover the behavior in this table; no published 0.4 package has been run.
+
+| DSH 0.4 API | In Codewhale |
+| --- | --- |
+| `ctx.root`, `ctx.on(name, fn, true)`, `Service.resolveConfig` from DSH 0.2 | still work beside the 0.4 forms |
+| `timer` and `std:timer` | a timer that a composition provides under either name answers to both |
+| `defineTool({ guidance })` | a prompt section for each section name; the Engine ignores `order` and `retirement` |
+| `host`, `resolveHost` | tools run on this machine; a call whose `resolveHost` names another one is refused before the tool runs |
+| `timeoutMs` | the call fails when the time is up, and `exec.signal` aborts |
+| `startActivation` with the flat 0.4 request, and `name` | accepted beside the 0.2 `request` object; `cwd` and `agentPreset` are refused |
+| `agents.create` | a child of the live calling agent that starts when it gets its first message and ends with the tool call; `meta` must match the caller |
+| `workspace/session-stop` | fires for the plugin's own child agents, with `sessionIds` and the 0.2 `sessionId` |
+| `workspaceRegistry.environments`, `defaultEnvironmentId` | read-only; `createdAt` and `updatedAt` are absent |
+| `agent/request-finish` | accepted with a warning and never called, like `agent/request-error`; the Engine decides retries |
+| route `auth` | enforced; see below |
+| `webserver/authorize`, `webserver/request`, `webserver/upgrade` listeners | refused, because they would never run |
+
+A route without `auth` is `'required'`. `'deny'`, an unknown value, and a
+selector that throws or returns anything else answer 403 without calling the
+handler. Every other route needs a loopback host and refuses cross-site
+requests, including `'anonymous'` ones. The Runtime API already accepts plugin
+route calls only from loopback and only with a current review revision. It does
+not pass `Host`, `Origin` or `Sec-Fetch-Site` on to the plugin host, so there
+the Runtime API does that part of the check. `connection.fetch.register` refuses
+`requestBody: 'streaming'`, and `connection.rpc.handle` refuses options other
+than `auth`.
+
+For `@deepseek-ai/dsh-mcp-client` rows, `startupTimeoutMs` becomes the connect
+timeout. `closeTimeoutMs`, `expandTemplates`, `reconnect` and `toolLoading` are
+accepted only at their DSH defaults, and `maxInstructionBytes` only from 4096,
+which is the Engine's own limit. `oauth` is refused; sign in to the server
+through Codewhale.
+
 ## Headless services
 
 | DSH service | In Codewhale | Status |
@@ -103,7 +141,7 @@ walkthroughs below.
 | Other upstream `ToolsService` methods (`view`, `executable`, `resolve`, `definitions`, `schemas`, `setExecutor`, `selectExecutor`, `execute`, `checkGuards`) | absent, so plugins that test for them can carry on without them; a plugin that calls one fails activation as not a function | Not implemented |
 | `subagents.getProvider('fork')` | supported (`inheritsParentContext: true`, `capabilities.depthLimit: true`); command `invocation.agent.session` remains not provided | Verified by focused plugin-host tests (`dsh-compat-022.test.mjs`) |
 | `@deepseek-ai/dsh-error` | module singleton exporting the unified `HarnessError` shared with `@deepseek-ai/dsh-llm`, `@deepseek-ai/dsh-tools`, and `AttachmentError` | Verified by focused plugin-host tests (`dsh-compat-022.test.mjs`) |
-| `agents`, `systemPrompt` | injectable so plugins that name them activate; `agents` offers nothing and `systemPrompt` methods refuse outside a child's `agent/created` context | Verified with the child-agent probe |
+| `agents`, `systemPrompt` | injectable so plugins that name them activate; `agents` offers `create` inside a root tool call and `systemPrompt` methods refuse outside a child's `agent/created` context | Verified with the child-agent probe |
 | `llm`, `credentials` | grant-gated brokered host services in `compatibility.json` v3 | Grant-gated brokered |
 | `sessionPersistence`, `storageDomain`, `invariants`, `permissionPresets` | read-only / owner-scoped `0.10.5` P1/P2 host services (bounded JSON-serializable `storageDomain` values at 64 KiB, 64-entry per-owner `invariants` cap, fail-closed on mutating/escalation paths; all 4 in `refused_services` so plugins cannot override them) | Verified by focused plugin-host tests (`e42ec6f09f0`, `e5571935a95`) |
 | `@deepseek-ai/dsh-agent`, `@deepseek-ai/dsh-app-boot` | `0.10.5` P1/P2 module singletons (`assembleContextFor`, `installModelSelection`, `getDshRuntimeVersion`; fail-closed `loadProfileDirectory`, `resolveBundleDir`, `createRuntimeResolution`) | Verified by focused plugin-host tests (`e42ec6f09f0`) |

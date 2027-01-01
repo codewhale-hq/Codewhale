@@ -80,6 +80,8 @@ writeFileSync(join(outdir, 'builtin-modules.json'), JSON.stringify({ modules: bu
 
 const compositionAlias = {
   '@deepseek-ai/cordis-plugin-loader': join(here, 'src/dsh/upstream/loader/src/index.ts'),
+  yaml: join(here, 'node_modules/yaml/browser/index.js'),
+  'yaml/util': join(here, 'node_modules/yaml/browser/dist/util.js'),
 }
 
 const hostBuild = await build({

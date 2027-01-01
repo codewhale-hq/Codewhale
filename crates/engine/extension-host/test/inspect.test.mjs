@@ -141,7 +141,7 @@ test('every slot and its seat equal the Engine seat table', () => {
 test('the refused events equal the list in root.ts', () => {
   const body = rootSource.slice(rootSource.indexOf('unsupportedDshLifecycle = new Set(['), rootSource.indexOf('])', rootSource.indexOf('unsupportedDshLifecycle = new Set([')))
   const refused = [...body.matchAll(/'([^']+)'/g)].map((m) => m[1])
-  assert.equal(refused.length, 5)
+  assert.equal(refused.length, 8)
   assert.deepEqual(catalog.host.events.filter((e) => e.status === 'refused').map((e) => e.name), refused)
   for (const name of catalog.host.events.filter((e) => e.status === 'supported').map((e) => e.name)) assert.ok(rootSource.includes(`'${name}'`) || text(src('dsh/agents.ts')).includes(`'${name}'`), name)
 })
@@ -157,7 +157,7 @@ test('the Service provider answers a directory, one contract, and refuses a name
 
 test('the Event provider separates supported from refused', async () => {
   const { events } = await ask('host', 'Event', 'listEvents')
-  assert.deepEqual(events.map((e) => e.status), ['supported', 'supported', 'supported', 'supported', 'refused', 'refused', 'refused', 'refused', 'refused'])
+  assert.deepEqual(events.map((e) => e.status), [...Array(5).fill('supported'), ...Array(8).fill('refused')])
   assert.equal((await ask('host', 'Event', 'listEvents', { event: 'tools/pre-execute' })).event.name, 'tools/pre-execute')
   await assert.rejects(ask('host', 'Event', 'listEvents', { event: 'subagent/start-x' }), /not known/)
 })

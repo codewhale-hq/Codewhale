@@ -344,3 +344,81 @@ test('profileContext fails closed without scoped dataDir, sessionTitle is owner-
     clearOwnerRoutes('tok-sec-b')
   }
 })
+
+test('every route kind enforces its access rule before the handler runs', async () => {
+  const { owners, makeOwner } = await createHarness()
+  const { owner, ctx } = makeOwner('plugin-auth', 'tok-auth', join(tmpdir(), 'plugin-auth'))
+  const called = []
+  const request = async (path, headers = {}, method = 'POST') => {
+    const before = called.length
+    const response = await dispatchPluginRoute(
+      { owners },
+      { owner: owner.ref, method, path, query: 'q=1', headers: Object.entries(headers).map(([name, value]) => ({ name, value })), deadline_ms: 5000 },
+      new AbortController().signal,
+    )
+    return { status: response.status, ran: called.length - before }
+  }
+  const served = { status: 200, ran: 1 }
+  const refused = { status: 403, ran: 0 }
+  const kinds = {
+    node: (path, auth) => ctx.webServer.register({ path, ...(auth === undefined ? {} : { auth }), handler: (_req, res) => { called.push(path); res.end('ok') } }),
+    fetch: (path, auth) => ctx.connection.fetch.register({ path, ...(auth === undefined ? {} : { auth }), requestBody: 'buffered', fetch: () => { called.push(path); return new Response('ok') } }),
+    rpc: (path, auth) => ctx.connection.rpc.handle(path, () => { called.push(path); return 'ok' }, auth === undefined ? undefined : { auth }),
+  }
+  try {
+    for (const [kind, register] of Object.entries(kinds)) {
+      const at = (name) => `/${kind}/${name}`
+      register(at('default'))
+      register(at('required'), 'required')
+      register(at('anonymous'), 'anonymous')
+      register(at('deny'), 'deny')
+      let seen
+      register(at('selector'), (req) => { seen = req; return req.url.searchParams.get('q') === '1' && req.headers['x-open'] === 'yes' ? 'anonymous' : 'deny' })
+      register(at('unknown'), () => 'optional')
+      register(at('missing'), () => undefined)
+      register(at('promise'), async () => 'anonymous')
+      register(at('throws'), () => { throw new Error('rule broke') })
+
+      for (const name of ['default', 'required', 'anonymous']) {
+        assert.deepEqual(await request(at(name)), served, `${kind} ${name}`)
+        assert.deepEqual(await request(at(name), { host: 'localhost:4319', 'sec-fetch-site': 'same-origin' }), served, `${kind} ${name}`)
+        assert.deepEqual(await request(at(name), { host: 'evil.example' }), refused, `${kind} ${name} foreign host`)
+        assert.deepEqual(await request(at(name), { 'sec-fetch-site': 'cross-site' }), refused, `${kind} ${name} cross-site`)
+      }
+      for (const name of ['deny', 'selector', 'unknown', 'missing', 'promise', 'throws']) assert.deepEqual(await request(at(name)), refused, `${kind} ${name}`)
+      assert.deepEqual(await request(at('selector'), { 'x-open': 'yes' }), served)
+      assert.deepEqual(await request(at('selector'), { 'x-open': 'yes', host: 'evil.example' }), refused)
+      assert.equal(seen.method, 'POST')
+      assert.equal(seen.transport, 'http')
+
+      for (const auth of ['optional', '', null, true, {}]) {
+        assert.throws(() => register(at('bad'), auth), /auth must be 'required', 'anonymous', 'deny'/, `${kind} ${String(auth)}`)
+      }
+    }
+    assert.throws(() => ctx.webServer.registerUpgrade({ path: '/socket', auth: 'optional', handler() {} }), /auth must be/)
+  } finally {
+    clearOwnerRoutes('tok-auth')
+  }
+})
+
+test('connection refuses body modes and RPC options it cannot honor, and gives handlers the owner peer', async () => {
+  const { owners, makeOwner } = await createHarness()
+  const { owner, ctx } = makeOwner('plugin-options', 'tok-options', join(tmpdir(), 'plugin-options'))
+  try {
+    const route = (requestBody) => ctx.connection.fetch.register({ path: '/upload', requestBody, fetch: () => new Response('ok') })
+    assert.throws(() => route('streaming'), /cannot stream request bodies/)
+    assert.throws(() => route('chunked'), /must be 'buffered'/)
+    assert.throws(() => ctx.connection.rpc.handle('/rpc', () => null, { authority: 'owner' }), /does not support the option authority/)
+    assert.throws(() => ctx.connection.rpc.handle('/rpc', () => null, 'deny'), /options must be an object/)
+    assert.equal(registeredRouteCount('tok-options'), 0)
+    ctx.connection.rpc.handle('/rpc', (endpoint, _payload, signal, peer) => ({ endpoint, live: !signal.aborted, principal: peer.principal.kind }))
+    const response = await dispatchPluginRoute(
+      { owners },
+      { owner: owner.ref, method: 'POST', path: '/rpc/read', headers: [], deadline_ms: 5000 },
+      new AbortController().signal,
+    )
+    assert.deepEqual(JSON.parse(Buffer.from(response.body_base64, 'base64')), { endpoint: 'read', live: true, principal: 'owner' })
+  } finally {
+    clearOwnerRoutes('tok-options')
+  }
+})

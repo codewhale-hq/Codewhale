@@ -1,7 +1,22 @@
-import { composeError, Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { isNonNullable, type Dict } from '@deepseek-ai/cosmokit'
 import { Entry, type EntryOptions } from './entry.ts'
 import { EntryGroup } from './group.ts'
+import { EntryValidationError, validateOptions, type SourceLocation } from './utils.ts'
+
+/** A configured plugin module that cannot be found, as opposed to a missing module imported by that plugin. */
+export class ModuleNotFoundError extends Error {
+  name = 'ModuleNotFoundError'
+  code = 'ERR_MODULE_NOT_FOUND'
+
+  /**
+   * @param specifier - Entry `name` that failed to resolve.
+   * @param message - Node's description and hints, without its importer.
+   */
+  constructor(public specifier: string, message: string) {
+    super(message)
+  }
+}
 
 /**
  * One tree-side mutation, reported to `EntryTree.commit()` synchronously after
@@ -124,6 +139,8 @@ export abstract class EntryTree {
   /** Create an entry in the root group or a nested group. */
   async create(options: Omit<EntryOptions, 'id'>, parent: string | null = null, position = Infinity) {
     const group = this.resolveGroup(parent)
+    const issues = validateOptions(options, EntryTree.sep, true)
+    if (issues.length) throw new EntryValidationError(issues)
     const id = group.tree.ensureId(options)
     group.data.splice(position, 0, options as EntryOptions)
     group.tree.commit({ id, group, options: options as EntryOptions })
@@ -144,6 +161,8 @@ export abstract class EntryTree {
     const entry = this.resolve(id)
     const source = entry.parent
     const legacy = { ...entry.options }
+    const issues = validateOptions(Entry.merge({ ...legacy }, options), EntryTree.sep, true)
+    if (issues.length) throw new EntryValidationError(issues)
     if (parent !== undefined) {
       const target = this.resolveGroup(parent)
       const moved = target.tree === source.tree ? [] : members(entry)
@@ -177,26 +196,25 @@ export abstract class EntryTree {
     return task
   }
 
-  /** Import a plugin module from a specifier or `cordis:` builtin. */
-  import(name: string, getOuterStack?: () => string[]) {
+  /** Resolve a `cordis:` builtin; the Codewhale host supplies every other module from its reviewed closure. */
+  import(name: string, _getOuterStack?: () => string[]): unknown {
     if (name.startsWith('cordis:')) {
       return this.ctx.loader.builtins[name.slice(7)]
     }
-    return composeError(async (info) => {
-      // ModuleJob.run
-      // onImport.tracePromise.__proto__
-      // internal.import
-      info.offset += 3
-      if (this.ctx.loader.internal) {
-        return await this.ctx.loader.internal.import(name, this.ctx.baseUrl!, {})
-      } else if (name.startsWith('.')) {
-        return await import(/* @vite-ignore */new URL(name, this.ctx.baseUrl).href)
-      } else {
-        return await import(/* @vite-ignore */name)
-      }
-    }, getOuterStack)
+    throw new ModuleNotFoundError(name, `Cannot find module ${JSON.stringify(name)} in the reviewed module closure`)
   }
 
   /** Report an applied mutation synchronously. In-memory trees may use a no-op. */
   abstract commit(change: EntryChange): void
+
+  /**
+   * Where a value of the entry options is written. A path that leaves the
+   * source falls back to its deepest written ancestor.
+   * @param _id - Tree-local entry id.
+   * @param _path - Path inside the entry options.
+   * @returns The source position, or undefined for trees without a source file.
+   */
+  getLocation(_id: string, _path: PropertyKey[]): SourceLocation | undefined {
+    return undefined
+  }
 }

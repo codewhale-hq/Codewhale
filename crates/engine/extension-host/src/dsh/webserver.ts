@@ -24,6 +24,7 @@ import {
 import type { HostRoot, OwnerRecord } from '../root.ts'
 import { RpcError } from '../rpc.ts'
 import type { DshAdapter } from './adapters.ts'
+import { rejectRoute, sourceRejection, webAuthRule, type WebAuthenticationRule } from './web-auth.ts'
 
 export const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024
 export const MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024
@@ -70,13 +71,21 @@ export interface NodeLikeResponse extends EventEmitter {
   ): this
 }
 
-export type NodeRouteHandler = (req: NodeLikeRequest, res: NodeLikeResponse) => void | Promise<void>
+export interface OwnerPeer {
+  readonly principal: { readonly kind: 'owner' }
+  readonly signal: AbortSignal
+}
+
+export type NodeRouteHandler = (req: NodeLikeRequest, res: NodeLikeResponse, peer?: OwnerPeer) => void | Promise<void>
+
+type RpcRouteHandler = (endpoint: string, payload: unknown, signal: AbortSignal, peer: OwnerPeer) => unknown | Promise<unknown>
 
 export interface WebRouteInput {
   kind?: 'exact' | 'prefix'
   path: string
   method?: string
   methods?: readonly string[]
+  auth?: WebAuthenticationRule
   handler: NodeRouteHandler
 }
 
@@ -84,6 +93,7 @@ export interface FetchRouteInput {
   path: string
   methods?: readonly string[]
   requestBody?: string
+  auth?: WebAuthenticationRule
   fetch: (request: Request) => Response | Promise<Response>
 }
 
@@ -94,9 +104,10 @@ interface StoredRoute {
   readonly path: string
   readonly methods: ReadonlySet<string> | undefined
   readonly mode: 'node' | 'fetch' | 'rpc'
+  readonly auth: WebAuthenticationRule
   readonly nodeHandler?: NodeRouteHandler
   readonly fetchHandler?: (request: Request) => Response | Promise<Response>
-  readonly rpcHandler?: (endpoint: string, payload: unknown) => unknown | Promise<unknown>
+  readonly rpcHandler?: RpcRouteHandler
 }
 
 let nextRouteId = 1
@@ -158,41 +169,6 @@ export function clearOwnerRoutes(ownerToken: string): void {
 
 export function registeredRouteCount(ownerToken: string): number {
   return routesByOwner.get(ownerToken)?.length ?? 0
-}
-
-function isLoopbackHostHeader(raw: string | undefined): boolean {
-  if (!raw) return true
-  const trimmed = raw.trim().toLowerCase()
-  if (trimmed === '') return true
-  let host = trimmed
-  if (host.startsWith('[')) {
-    const close = host.indexOf(']')
-    if (close < 0) return false
-    host = host.slice(1, close)
-  } else {
-    const colon = host.indexOf(':')
-    if (colon >= 0) host = host.slice(0, colon)
-  }
-  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1') return true
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
-  if (!match) return false
-  const octets = match.slice(1).map(Number)
-  return octets[0] === 127 && octets.every((n) => n >= 0 && n <= 255)
-}
-
-function checkRequestRejection(req: { headers?: Record<string, string | string[] | undefined> } | undefined): { status: number; message: string } | null {
-  if (!req || !req.headers) return null
-  const hostHeader = req.headers.host
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader
-  if (!isLoopbackHostHeader(host)) {
-    return { status: 403, message: 'forbidden: host is not loopback' }
-  }
-  const fetchSiteHeader = req.headers['sec-fetch-site']
-  const fetchSite = Array.isArray(fetchSiteHeader) ? fetchSiteHeader[0] : fetchSiteHeader
-  if (typeof fetchSite === 'string' && fetchSite.toLowerCase() === 'cross-site') {
-    return { status: 403, message: 'forbidden: cross-site request rejected' }
-  }
-  return null
 }
 
 function createNodeRequest(
@@ -447,6 +423,7 @@ async function runRpcRoute(
   route: StoredRoute,
   path: string,
   body: Buffer,
+  peer: OwnerPeer,
 ): Promise<PluginRouteDispatchResult> {
   let parsed: any = {}
   if (body.length > 0) {
@@ -465,7 +442,7 @@ async function runRpcRoute(
   const suffix = path.length > route.path.length ? path.slice(route.path.length + 1) : ''
   const endpoint = suffix || (typeof parsed?.endpoint === 'string' ? parsed.endpoint : '')
   const payload = suffix ? parsed : (parsed?.payload ?? {})
-  const result = await route.rpcHandler!(endpoint, payload)
+  const result = await route.rpcHandler!(endpoint, payload, peer.signal, peer)
   const outBuf = Buffer.from(JSON.stringify(result === undefined ? null : result), 'utf8')
   if (outBuf.length > MAX_RESPONSE_BODY_BYTES) {
     throw new RpcError(ErrorCode.ExecutionFailed, `plugin RPC response exceeded ${MAX_RESPONSE_BODY_BYTES} bytes`)
@@ -486,7 +463,7 @@ export function teamStateRequest(owner: OwnerRecord | undefined) {
   return request
 }
 
-function teamControlError(status: number, error: string, code?: string): PluginRouteDispatchResult {
+function routeError(status: number, error: string, code?: string): PluginRouteDispatchResult {
   return {
     matched: true,
     status,
@@ -547,27 +524,28 @@ export async function dispatchPluginRoute(
     if (!key) continue
     headers[key] = key in headers ? `${headers[key]}, ${h.value}` : h.value
   }
+  const access = { headers: Object.freeze({ ...headers }), method, url: new URL(`http://127.0.0.1${urlPath}`), transport: 'http' as const, signal }
+  const refusal = rejectRoute(route.auth, access)
+  if (refusal) return routeError(refusal.status, refusal.message)
   let control: Parameters<HostRoot['runTeamControl']>[1] | undefined
   const halt = normalizedPath === '/plugins/dsh-agent-teams/halt'
   if (route.owner.bundledFirstParty && (halt || normalizedPath === '/plugins/dsh-agent-teams/plan')) {
-    const refusal = checkRequestRejection({ headers })
-    if (refusal) return teamControlError(refusal.status, refusal.message)
-    if (method !== 'POST') return teamControlError(405, 'Use POST for team controls')
-    if (body.length > 1_000_000) return teamControlError(413, 'Request body is too large')
+    if (method !== 'POST') return routeError(405, 'Use POST for team controls')
+    if (body.length > 1_000_000) return routeError(413, 'Request body is too large')
     let payload: unknown
     try { payload = JSON.parse(body.toString('utf8')) }
-    catch { return teamControlError(400, 'Invalid JSON request body') }
+    catch { return routeError(400, 'Invalid JSON request body') }
     const { session_id: sessionId, workspace, model } = params
     if (!workspace || !isAbsolute(workspace) || !sessionId || sessionId.trim() !== sessionId
       || !payload || typeof payload !== 'object' || !('sessionId' in payload) || payload.sessionId !== sessionId
       || !('teamId' in payload) || typeof payload.teamId !== 'string' || !payload.teamId.trim()) {
-      return teamControlError(403, 'A team control requires the active conversation and workspace')
+      return routeError(403, 'A team control requires the active conversation and workspace')
     }
     const action = halt ? 'halt' : 'action' in payload ? payload.action : undefined
-    if (action === 'approve') return teamControlError(409, 'Approve this plan explicitly in the captain chat to start the team.', 'team_approval_turn_required')
-    if (action === 'continue') return teamControlError(409, 'Tell the captain what to change in the chat to continue planning.', 'team_feedback_turn_required')
+    if (action === 'approve') return routeError(409, 'Approve this plan explicitly in the captain chat to start the team.', 'team_approval_turn_required')
+    if (action === 'continue') return routeError(409, 'Tell the captain what to change in the chat to continue planning.', 'team_feedback_turn_required')
     if (typeof action !== 'string' || (!halt && !['discard', 'update_member', 'update_task', 'add_task', 'remove_task'].includes(action))) {
-      return teamControlError(400, 'Unknown team plan action')
+      return routeError(400, 'Unknown team plan action')
     }
     control = { action, sessionId, workspace, model }
   }
@@ -576,6 +554,7 @@ export async function dispatchPluginRoute(
   const timer = setTimeout(() => timeoutController.abort(), deadlineMs)
   timer.unref?.()
   const combinedSignal = AbortSignal.any([signal, timeoutController.signal])
+  const peer: OwnerPeer = Object.freeze({ principal: Object.freeze({ kind: 'owner' as const }), signal: combinedSignal })
   let onOuterAbort: (() => void) | undefined
 
   try {
@@ -584,7 +563,7 @@ export async function dispatchPluginRoute(
         return runFetchRoute(route, method, urlPath, headers, body, combinedSignal)
       }
       if (route.mode === 'rpc') {
-        return runRpcRoute(route, normalizedPath, body)
+        return runRpcRoute(route, normalizedPath, body, peer)
       }
       let resolveDone!: () => void
       const donePromise = new Promise<void>((resolve) => {
@@ -592,7 +571,7 @@ export async function dispatchPluginRoute(
       })
       const req = createNodeRequest(method, urlPath, headers, body)
       const { res, result } = createNodeResponse(resolveDone)
-      const dispatch = () => route.nodeHandler!(req, res)
+      const dispatch = () => route.nodeHandler!(req, res, peer)
       if (control) {
         await host.runTeamControl(route.owner, control, combinedSignal, async () => {
           await dispatch()
@@ -668,8 +647,9 @@ export const webServerAdapter: DshAdapter = {
         const kind = route.kind === 'prefix' ? 'prefix' : 'exact'
         const path = normalizePath(route.path)
         const methods = normalizeMethods(route.method, route.methods)
+        const auth = webAuthRule(route.auth, 'webServer.register')
         return (this.ctx as any).effect(
-          () => addOwnerRoute(owner, { kind, path, methods, mode: 'node', nodeHandler: route.handler }),
+          () => addOwnerRoute(owner, { kind, path, methods, mode: 'node', auth, nodeHandler: route.handler }),
           `webServer.register(${kind}:${path})`,
         )
       }
@@ -712,7 +692,8 @@ export const webServerAdapter: DshAdapter = {
         return this.register({ kind: 'prefix', path: pathOrHandler, handler: maybeHandler })
       }
 
-      registerUpgrade(_spec?: unknown): () => void {
+      registerUpgrade(spec?: { auth?: unknown }): () => void {
+        webAuthRule(spec?.auth, 'webServer.registerUpgrade')
         return () => {}
       }
 
@@ -723,6 +704,18 @@ export const webServerAdapter: DshAdapter = {
     Object.freeze(WebServerService.prototype)
     return WebServerService
   },
+}
+
+function rpcChannelAuth(options: unknown): WebAuthenticationRule {
+  if (options === undefined) return 'required'
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw new RpcError(ErrorCode.InvalidParams, 'connection.rpc.handle options must be an object')
+  }
+  const unsupported = Reflect.ownKeys(options).find((key) => key !== 'auth')
+  if (unsupported !== undefined) {
+    throw new RpcError(ErrorCode.NotAvailable, `connection.rpc.handle does not support the option ${String(unsupported)}`)
+  }
+  return webAuthRule((options as { auth?: unknown }).auth, 'connection.rpc.handle')
 }
 
 export const connectionAdapter: DshAdapter = {
@@ -738,7 +731,7 @@ export const connectionAdapter: DshAdapter = {
       }
 
       requestRejection(req?: { headers?: Record<string, string | string[] | undefined> }) {
-        const refusal = checkRequestRejection(req)
+        const refusal = sourceRejection(req?.headers)
         return host.ownerOf(this.ctx)?.bundledFirstParty ? refusal?.status : refusal
       }
 
@@ -753,8 +746,14 @@ export const connectionAdapter: DshAdapter = {
             }
             const path = normalizePath(route.path)
             const methods = normalizeMethods(undefined, route.methods)
+            const auth = webAuthRule(route.auth, 'connection.fetch.register')
+            if (route.requestBody !== undefined && route.requestBody !== 'buffered') {
+              throw route.requestBody === 'streaming'
+                ? new RpcError(ErrorCode.NotAvailable, `connection.fetch.register cannot stream request bodies; use requestBody 'buffered' (at most ${MAX_REQUEST_BODY_BYTES} bytes)`)
+                : new RpcError(ErrorCode.InvalidParams, "connection.fetch.register requestBody must be 'buffered'")
+            }
             return (ctx as any).effect(
-              () => addOwnerRoute(owner, { kind: 'prefix', path, methods, mode: 'fetch', fetchHandler: route.fetch }),
+              () => addOwnerRoute(owner, { kind: 'prefix', path, methods, mode: 'fetch', auth, fetchHandler: route.fetch }),
               `connection.fetch.register(${path})`,
             )
           },
@@ -766,8 +765,8 @@ export const connectionAdapter: DshAdapter = {
         return {
           handle: (
             channel: string,
-            handler: (endpoint: string, payload: unknown) => unknown | Promise<unknown>,
-            _options?: unknown,
+            handler: RpcRouteHandler,
+            options?: unknown,
           ): () => void => {
             const owner = host.ownerOf(ctx)
             if (!owner) throw new Error('connection.rpc.handle called outside a plugin owner')
@@ -775,8 +774,9 @@ export const connectionAdapter: DshAdapter = {
               throw new RpcError(ErrorCode.InvalidParams, 'connection.rpc.handle requires a handler function')
             }
             const path = normalizePath(channel)
+            const auth = rpcChannelAuth(options)
             return (ctx as any).effect(
-              () => addOwnerRoute(owner, { kind: 'prefix', path, methods: new Set(['POST']), mode: 'rpc', rpcHandler: handler }),
+              () => addOwnerRoute(owner, { kind: 'prefix', path, methods: new Set(['POST']), mode: 'rpc', auth, rpcHandler: handler }),
               `connection.rpc.handle(${path})`,
             )
           },

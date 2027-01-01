@@ -77,13 +77,17 @@ process.abort = (() => {
   throw new Error('process.abort() is not available to plugins')
 }) as typeof process.abort
 
+const { DEFAULT_MAX_PARALLEL_TOOL_CALLS, ToolStep, ...dshTools } = dshToolsCompat as unknown as Record<string, unknown>
+
 // 3. One Cordis, one schemastery, one cosmokit for every plugin.
 installResolveHooks({
   cordis: cordis as unknown as Record<string, unknown>,
   schemastery: schemastery as unknown as Record<string, unknown>,
   cosmokit: cosmokit as unknown as Record<string, unknown>,
   'dsh-util-values': dshUtilValues as unknown as Record<string, unknown>,
-  'dsh-tools': dshToolsCompat as unknown as Record<string, unknown>,
+  'dsh-tools': dshTools as unknown as Record<string, unknown>,
+  'dsh-tools-types': {},
+  'dsh-tools-pipeline': { DEFAULT_MAX_PARALLEL_TOOL_CALLS, ToolStep },
   'dsh-llm-values': { createUserMessage, HarnessError },
   'dsh-user-questions-values': { UserQuestionError },
   'dsh-session-values': { SessionId },

@@ -1,7 +1,11 @@
+import { createHash } from 'node:crypto'
+import { stat } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import { serialize as v8Serialize } from 'node:v8'
 import { Service } from '@deepseek-ai/cordis'
 import { ErrorCode } from '../protocol.ts'
 import { RpcError } from '../rpc.ts'
+import { HarnessError } from './dsh-message-compat.js'
 import { brokeredFetch } from './network.ts'
 import { teamStorageWorkspace } from './agents.ts'
 import { teamStateRequest } from './webserver.ts'
@@ -143,26 +147,75 @@ export const sessionProjectionsAdapter: DshAdapter = {
   },
 }
 
+async function refuseWorkspaceWrite(): Promise<never> {
+  throw new RpcError(ErrorCode.Refused, 'workspaceRegistry is read-only in Codewhale')
+}
+
+async function unavailableResources(resources: unknown): Promise<unknown[]> {
+  if (!Array.isArray(resources)) throw new RpcError(ErrorCode.InvalidParams, 'environment resources must be a list')
+  const present = await Promise.all(resources.map(async (resource) => {
+    if (resource?.kind !== 'dir' || typeof resource.path !== 'string' || !isAbsolute(resource.path)) {
+      throw new RpcError(ErrorCode.InvalidParams, 'an environment resource must be a directory with an absolute path')
+    }
+    return stat(resource.path).then((entry) => entry.isDirectory(), () => false)
+  }))
+  return resources.filter((_, index) => !present[index])
+}
+
 export const workspaceRegistryAdapter: DshAdapter = {
   service: 'workspaceRegistry',
   define(host: AdapterHost) {
     function currentWorkspace(ctx: unknown) {
       const invocation = host.liveInvocation(ctx)
       const owner = host.ownerOf(ctx)
-      const requested = teamStateRequest(owner)?.workspace
+      const request = teamStateRequest(owner)
+      const requested = request?.workspace
       const cwd = requested && owner
         ? teamStorageWorkspace(owner, requested)
         : (invocation?.session as { header?: { cwd?: string } } | undefined)?.header?.cwd
       if (!cwd) return undefined
+      const sessionId = request?.captain ?? (invocation?.agent as { id?: string } | undefined)?.id
       return Object.freeze({
         id: cwd,
         path: cwd,
+        defaultEnvironmentId: `codewhale-${createHash('sha256').update(cwd).digest('hex')}`,
         title: requested ?? cwd,
+        sessionIds: Object.freeze(sessionId === undefined ? [] : [sessionId]),
         status: async () => 'available' as const,
+        setTitle: refuseWorkspaceWrite,
+        attachSession: refuseWorkspaceWrite,
+        insertSessionBefore: refuseWorkspaceWrite,
+        detachSession: refuseWorkspaceWrite,
       })
+    }
+
+    function currentEnvironment(ctx: unknown, id: unknown) {
+      const ws = currentWorkspace(ctx)
+      if (!ws || id !== ws.defaultEnvironmentId) return undefined
+      return Object.freeze({
+        id: ws.defaultEnvironmentId,
+        resources: Object.freeze([Object.freeze({ kind: 'dir' as const, path: ws.path })]),
+      })
+    }
+
+    function requireEnvironment(ctx: unknown, id: unknown) {
+      const environment = currentEnvironment(ctx, id)
+      if (!environment) throw new HarnessError(`no environment has the id '${String(id)}'`, 'ENVIRONMENT_UNKNOWN')
+      return environment
     }
     class WorkspaceRegistryService extends Service {
       constructor(ctx: any) { super(ctx, 'workspaceRegistry') }
+
+      get environments() {
+        const ctx = this.ctx
+        return Object.freeze({
+          get: (id: unknown) => currentEnvironment(ctx, id),
+          require: (id: unknown) => requireEnvironment(ctx, id),
+          mainDirectory: (id: unknown) => requireEnvironment(ctx, id).resources[0]!.path,
+          setResources: refuseWorkspaceWrite,
+          unavailable: unavailableResources,
+        })
+      }
 
       get state() {
         return Object.freeze({ archivedSessionIds: Object.freeze([]) })
