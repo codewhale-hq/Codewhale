@@ -150,6 +150,7 @@ mod plugins;
 mod remote_control;
 mod remote_pairings;
 pub(crate) mod review;
+mod roles;
 mod secrets;
 mod snapshot_restore;
 pub use self::secrets::{SetAccountModelAccessRequest, install_account_model_access};
@@ -1853,6 +1854,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         fleet_local_target: true,
         fleet_worker_thread_executor: true,
         thread_goals: true,
+        session_roles: true,
         memory: true,
         mcp_server_management: true,
         skill_lifecycle: true,
@@ -3643,6 +3645,13 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
         .route("/v1/tasks/{id}/cancel", post(cancel_task))
         .route("/v1/skills", get(list_skills))
         .route("/v1/modes", get(list_modes))
+        .route("/v1/roles", get(roles::list_roles))
+        .route(
+            "/v1/roles/{id}",
+            get(roles::get_role)
+                .put(roles::save_role)
+                .delete(roles::delete_role),
+        )
         .route("/v1/commands", get(list_commands))
         .route("/v1/threads/{id}/commands", post(run_thread_command))
         .route(

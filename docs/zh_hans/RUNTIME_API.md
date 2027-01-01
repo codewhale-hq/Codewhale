@@ -995,7 +995,8 @@ Runtime 复用现有的 HTTP/SSE 表面提供宿主机管理与回环兑换（�
   只读窥视，而不是完整对话记录）。完整响应会在某个回合以 `Failed` 结束时携带
   `turn_outcomes`：每次失败一条 `{ status, error, ended_at,
   after_message_count }`，最旧的在前，最多 64 条，错误文本与对话记录中显示的一致，
-  且已对密钥脱敏
+  且已对密钥脱敏。完整详情还会在会话保存了角色时携带 `session_role`，
+  没有角色的会话则不带该字段
 - `PATCH /v1/sessions/{id}`（`{ "title"?: string, "archived"?: bool }`）
 - `DELETE /v1/sessions/{id}`
 - `POST /v1/sessions/{id}/resume-thread` 返回已经持有整个已保存会话的打开线程
@@ -1329,6 +1330,28 @@ Deny 选择 `reject_once`（设置 `remember` 时为 `reject_always`）；智能
 | `mode_unavailable` | `424` | 该行以 `available: false` 列出；消息即其 `reason`。 |
 | `mode_locked` | `409` | 线程已有回合，模式不可再更改。 |
 | `mode_not_supported_with_executor` | `400` | `agent_preset` 与 `executor`（其他厂商的智能体）同时出现。 |
+
+### 会话角色
+
+`GET /v1/roles` 列出客户端在当前工作区可以提供的会话角色：工作区与
+`$CODEWHALE_HOME` 能解析到的每个 `<id>.md` 角色文件和 `<id>.toml` 智能体配置，
+按来源优先级排列。每行包含解析后的角色（`id`、`display_name`、`text`、
+`source_path`、`sha256`），以及 `scope`（`workspace` 或 `personal`）和
+`kind`（`role` 或 `agent_profile`）。存在但无法使用的候选文件会被跳过并记入
+`warnings`，不会让整个列表失败。`GET /v1/roles/{id}` 按 id 解析单个角色：
+未知 id 返回 `404`，无效 id 或无法使用的文件返回 `400`。线程的 `role` /
+`role_text` 字段（见[会话角色](SESSION_ROLES.md)）接受该列表返回的任何 id；
+没有对应文件的角色仍可用 `role_text` 发送。由 `GET /v1/runtime/info` 的
+`capabilities.session_roles` 声明。
+
+`PUT /v1/roles/{id}` 创建或替换 Markdown 角色文件 `<id>.md`：请求体为
+`{ "text": "...", "scope": "workspace" | "personal" }`，`scope` 缺省为
+`workspace`。`workspace` 角色写入 `<workspace>/.codewhale/roles/<id>.md`，使用与
+读取相同的路径限制（工作区下方任何一级链接都会被拒绝）；`personal` 角色写入
+`$CODEWHALE_HOME/roles/<id>.md`，不会覆盖链接文件。id 规则与 4,096 字节文本上限
+与读取一致，被拒绝的请求不会写入任何内容。智能体配置（`.toml`）不能通过此路由
+编辑。`DELETE /v1/roles/{id}?scope=workspace|personal` 删除该作用域下的 Markdown
+角色文件（`204`，文件不存在时为 `404`）。
 
 ### 已读标记
 
@@ -1971,6 +1994,9 @@ direction 为空、等待 lead 计划、缺少凭据或有
 - `GET /v1/workspace/files?path=<dir>&limit=<1-2000>`、`GET /v1/workspace/files/read?path=<file>&offset=&limit=`
   与 `PUT /v1/workspace/files`（参见上文的工作区文件与会话产物）
 - `GET /v1/modes`（参见对话模式）
+- `GET /v1/roles` 与 `GET /v1/roles/{id}` — 当前工作区与 `$CODEWHALE_HOME`
+  能解析的会话角色；`PUT` / `DELETE /v1/roles/{id}` 创建、替换或删除对应的
+  Markdown 文件（参见会话角色）
 - `GET /v1/skills`
 - `GET /v1/skills/{name}` — 返回路由元数据（`source`、`invocation`、`aliases`、
   `bundled_tier`、`enabled`）及完整 `SKILL.md`，让客户端为自己的下一回合组成激活指令。

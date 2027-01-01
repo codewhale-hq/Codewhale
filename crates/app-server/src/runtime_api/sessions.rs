@@ -37,6 +37,11 @@ pub(super) struct SessionDetailResponse {
     /// showed. Absent when none did.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) turn_outcomes: Vec<codewhale_engine::session_manager::SavedTurnOutcome>,
+    /// The conversation-scoped session role saved with this session, when one
+    /// was set. Absent for sessions created without a role (and for older
+    /// session documents), so a client sees "no role" as a missing field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) session_role: Option<codewhale_engine::session_roles::SessionRole>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1125,6 +1130,7 @@ pub(super) fn session_to_detail(session: SavedSession) -> SessionDetailResponse 
         messages,
         system_prompt: session.system_prompt,
         turn_outcomes: session.turn_outcomes,
+        session_role: session.session_role,
     }
 }
 
