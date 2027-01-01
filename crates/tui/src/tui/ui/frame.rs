@@ -2334,6 +2334,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     if !pet_main {
         let light = crate::tui::work_surface::frame_light(app, size, bar_layout, tip);
         crate::tui::ocean::finish(app, &look, light, f.buffer_mut());
+        crate::tui::shore::illuminate(app, &look, water, cursor_pos, f.buffer_mut());
     }
     if app.view_stack.is_empty() {
         cursor_pos
