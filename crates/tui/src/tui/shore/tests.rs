@@ -64,7 +64,7 @@ fn each_kind_of_work_is_named_with_what_it_is_done_to() {
             shell_task_id: None,
             owner_agent_id: None,
             owner_agent_name: None,
-            started_at: None,
+            started_at: Some(Instant::now()),
             duration_ms: None,
             stale_elapsed_since_output_ms: None,
             waiting: None,
@@ -93,7 +93,27 @@ fn each_kind_of_work_is_named_with_what_it_is_done_to() {
     runs(&mut app, exec("ls -la", Some("See what is here\nand why")));
     assert_eq!(
         said(&mut app),
-        (WorkKind::Running, "See what is here".into(), String::new())
+        (
+            WorkKind::Running,
+            "Running a command".into(),
+            "See what is here".into()
+        )
+    );
+    app.turn_started_at = Some(Instant::now() - Duration::from_secs(2411));
+    runs(
+        &mut app,
+        exec("sleep 440; echo ready", Some("Wait for workers")),
+    );
+    tick(&mut app, Size::new(80, 23), false);
+    let rows = drawn(&app, 80, 3).join("\n");
+    assert!(rows.contains("Running a command  sleep 440s  0s"), "{rows}");
+    assert!(!rows.contains("Wait for workers") && !rows.contains("40m"));
+    assert_eq!(leading_sleep("sleep 10m"), None);
+    assert_eq!(leading_sleep("sleep 20.5"), None);
+    assert_eq!(leading_sleep("sleeping 20"), None);
+    assert_eq!(
+        leading_sleep("sleep 2s && echo ready"),
+        Some("sleep 2s".into())
     );
     let looks = |label: String, search| {
         ToolCell::Exploring(ExploringCell {

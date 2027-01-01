@@ -18791,6 +18791,8 @@ fn running_agent_count_unions_cache_and_progress() {
         .insert("agent_c".to_string(), "planning".to_string());
 
     assert_eq!(running_agent_count(&app), 2);
+    app.agent_progress.insert("agent_b".to_string(), "late".into());
+    assert_eq!(running_agent_count(&app), 2);
 }
 
 #[test]
