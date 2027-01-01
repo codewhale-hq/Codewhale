@@ -582,7 +582,7 @@ owner = "crates/tui/src/commands/groups/core/queue.rs"
 [[feature]]
 id = "composer-history-suggestions"
 name = "Complete from past prompts"
-summary = "Tab finishes a draft from prompts you sent in this workspace. Suggestions from history stay on this computer."
+summary = "Type at least three characters and press Tab to complete a draft from this workspace’s prompt history. Suggestions stay on this computer."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "unreleased"
@@ -592,7 +592,7 @@ owner = "crates/tui/src/tui/prompt_prediction.rs"
 [[feature]]
 id = "composer-next-message"
 name = "Next-message suggestion"
-summary = "Opt in to paid next-message suggestions for an empty composer. Codewhale skips them when a follow-up is queued."
+summary = "Opt in to paid suggestions for an empty composer. Codewhale skips requests while you type or paste and when a follow-up is queued."
 status = "flagged"
 surfaces = { tui = "preview" }
 since = "unreleased"
