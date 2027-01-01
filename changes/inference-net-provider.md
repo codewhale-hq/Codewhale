@@ -1,4 +1,6 @@
 ---
 section: Added
+prs: #7743
+credit: @atbe
 ---
-Connect Inference.net as a built-in provider with an `INFERENCE_API_KEY`. Its models load from the public listing (#7743). Thanks @atbe.
+Inference.net is now a built-in provider. Set `INFERENCE_API_KEY` and choose a model from its public list.

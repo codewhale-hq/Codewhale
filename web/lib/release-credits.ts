@@ -65,6 +65,7 @@ export const UNRELEASED_CONTRIBUTORS: string[] = [
   "@7jrxt42BxFZo4iAnN4CX",
   "@aakashpadhiyar",
   "@ahad-hossin",
+  "@atbe",
   "@Bleach4Ever",
   "@chronostrophe",
   "@Cowboy9110",
