@@ -661,7 +661,18 @@ async fn trust_mode_is_stripped_only_when_the_policy_lowers_the_permission() -> 
         (Some(ON_REQUEST), "full_access", false),
     ] {
         let rig = Rig::new()?;
-        let thread = rig.thread(posture).await?;
+        let workspace = rig.dir.path().join("project");
+        fs::create_dir(&workspace)?;
+        codewhale_runtime::config::set_workspace_trust(&workspace, true)?;
+        let thread = rig
+            .manager
+            .create_thread(CreateThreadRequest {
+                workspace: Some(workspace),
+                permission_posture: Some(posture.into()),
+                allow_shell: Some(true),
+                ..Default::default()
+            })
+            .await?;
         if let Some(requirements) = requirements {
             rig.require(requirements)?;
         }

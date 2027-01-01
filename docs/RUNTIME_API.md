@@ -2054,14 +2054,51 @@ token, `workspace_untrusted` until the thread's folder is trusted,
 agent answer `409` `external_agent` on both methods, because Codewhale does not
 control that agent's file access.
 
-Choosing `ask` resets file scope to `project`, even when the same update requests
-`trust_mode: true`. Switching back to Full Access leaves it there.
-Moving a thread to another `workspace` returns it to `project`. A fork starts
-in the project. Removing folder trust limits the next turn to the project.
 Thread creation, generic updates, history overrides and turn requests cannot
-grant machine access with `trust_mode: true`. Clients should check for
-`thread_file_scope`, confirm the choice with the user, then use the dedicated
-route and check `effective`. Narrowing with `trust_mode: false` remains supported.
+grant machine access. One that carries `trust_mode: true` is refused as a whole:
+none of its other fields is saved. For the owner, creation, `PATCH` and turn
+requests answer `403` `confirmation_required`. That includes
+`PATCH /v1/threads/{id}` with
+`{"mode": "agent", "permission_posture": "full_access", "trust_mode": true}`, and
+`{"permission_posture": "ask", "trust_mode": true}`, which leaves the saved
+permission and file scope as they were. Send the permission change without
+`trust_mode: true`. Narrowing with `trust_mode: false` remains supported.
+
+Clients should check for `thread_file_scope` and confirm the choice with the
+user. Then the owner, holding the Runtime token, uses the dedicated route on a
+thread whose folder is already trusted:
+
+```http
+PUT /v1/threads/thr_…/file-scope
+Authorization: Bearer <runtime token>
+Content-Type: application/json
+
+{"scope": "machine", "confirm_machine": true}
+```
+
+Read the scope back and check `effective`, not only `selected`:
+
+```http
+GET /v1/threads/thr_…/file-scope
+Authorization: Bearer <runtime token>
+```
+
+```json
+{
+  "thread_id": "thr_…",
+  "selected": "machine",
+  "effective": "machine",
+  "added_paths": []
+}
+```
+
+Choosing `ask` with `PATCH /v1/threads/{id}` and `{"permission_posture": "ask"}`
+resets file scope to `project`, so the next `GET` reports `project` for both
+`selected` and `effective`. Switching back to Full Access leaves it there until
+the owner sends the confirmed `PUT` again. Moving a thread to another
+`workspace` also returns it to `project`. A fork starts in the project. Removing
+folder trust limits the next turn to the project.
+
 Machine access does not enable unsandboxed retries. Automatic runtime retries
 require a separately configured `danger-full-access` sandbox and Full Access
 approval, subject to managed policy.
