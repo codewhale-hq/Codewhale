@@ -313,8 +313,13 @@ fn resolve_model_against_offerings(
         });
     }
 
+    let published_go = (provider == ProviderKind::OpencodeGo && matched_offering.is_none())
+        .then(|| crate::opencode_go::published_opencode_go_model_id(candidate))
+        .flatten();
+    let candidate = published_go.as_deref().unwrap_or(candidate);
+
     match rules.ids {
-        ModelIdsPolicy::Roster if matched_offering.is_none() => {
+        ModelIdsPolicy::Roster if matched_offering.is_none() && published_go.is_none() => {
             return Err(RouteError::UnsupportedModelProtocol {
                 provider: provider_id,
                 model: candidate.to_string(),

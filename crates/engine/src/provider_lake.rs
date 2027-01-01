@@ -269,7 +269,7 @@ fn provider_parse_memo() -> impl FnMut(&str) -> bool {
 }
 
 /// Canonicalize one OpenCode Go row onto its documented protocol roster.
-/// `None` means the row is not on that roster and must be dropped.
+/// `None` means the row is retired or not on that roster and must be dropped.
 fn canonicalize_opencode_go_row(offering: &mut CatalogOffering) -> Option<()> {
     if matches!(
         offering.source,
@@ -278,10 +278,13 @@ fn canonicalize_opencode_go_row(offering: &mut CatalogOffering) -> Option<()> {
     {
         return Some(());
     }
+    if offering.status.as_deref() == Some("deprecated") {
+        return None;
+    }
     let canonical = opencode_go_model_id(&offering.wire_model_id)?;
-    let endpoint_key = codewhale_config::opencode_go_endpoint_key(canonical)?;
+    let endpoint_key = codewhale_config::opencode_go_endpoint_key(&canonical)?;
     offering.provider = ProviderKind::OpencodeGo.as_str().to_string();
-    offering.wire_model_id = canonical.to_string();
+    offering.wire_model_id = canonical;
     offering.endpoint_key = endpoint_key.to_string();
     Some(())
 }
@@ -295,6 +298,9 @@ fn canonicalize_opencode_go_row(offering: &mut CatalogOffering) -> Option<()> {
 /// TelecomJS rows merged earlier.
 pub fn set_live_snapshot(snapshot: CatalogSnapshot, source: LiveSource) {
     if let Ok(mut guard) = LIVE_SNAPSHOT.write() {
+        if matches!(source, LiveSource::ModelsDev) {
+            roster::publish_opencode_go(&snapshot);
+        }
         let snapshot = apply_provider_model_cutlines(snapshot);
         let changed = match source {
             LiveSource::ModelsDev => {
@@ -388,6 +394,7 @@ pub fn clear_live_snapshot() {
     if let Ok(mut guard) = LIVE_SNAPSHOT.write() {
         guard.models_dev = None;
         guard.per_provider.clear();
+        codewhale_config::publish_opencode_go_roster([]);
         LIVE_GENERATION.fetch_add(1, Ordering::SeqCst);
     }
 }

@@ -70,7 +70,7 @@
 | --- | --- | --- |
 | `catalog` | 解析已声明的 `aliases` 并匹配该提供商的目录项（精确 wire/规范 ID、无歧义的 ASCII 大小写不敏感匹配，以及除 `zai` 外针对带命名空间聚合商的无歧义 `/` 尾部匹配）。未知 ID 原样透传，目录事实为空，除非在线 `/models` 发现或 `config.toml` 提供补充。这是兼容主机描述符的默认策略。 | `google`、`anthropic`、`openrouter`、`orcarouter`、`together`、`deepinfra`、`fireworks`、`nvidia-nim`、`siliconflow`、`moonshot`、`zai`、`minimax`、`mistral`、`stepfun`、`opencode-zen`，以及所有 `descriptors[]` 条目 |
 | `strict` | 仅接受已声明的 `aliases`、该提供商的已知目录项，或匹配任一 `accept` 通配符的 ID（在 `/` 分段内按大小写不敏感匹配）。其他任何 ID 都会被拒绝并返回 `RouteError::ForeignModelForDirectProvider`。 | `deepseek`、`deepseek-anthropic`（`accept: ["deepseek*", "*/deepseek*"]`） |
-| `roster` | 仅接受已声明的 `aliases` 以及该提供商精选名册（curated roster）中的目录项。即使设置了自定义 `base_url`，也会拒绝未经验证的 ID 并返回 `RouteError::UnsupportedModelProtocol`。 | `opencode-go` |
+| `roster` | 接受已声明的 `aliases`、公开模型列表已注明协议的模型，以及该列表未收录时内置名册中的模型。已停用的模型不会列出。即使设置了自定义 `base_url`，也会拒绝未经验证的 ID 并返回 `RouteError::UnsupportedModelProtocol`。 | `opencode-go` |
 | `verbatim` | 在裁剪空白并剥离 `strip_prefixes` 之后，绝不改写别名或折叠未知字符串的大小写。保留调用方原始的线协议拼写，同时在存在精确目录项时仍会附带目录元数据。 | `custom`、`codewhale`、`concentrate`、`openai`、`xai`、`meta`、`ollama`、`ollama-cloud`、`modelscope`、`qianfan`、`openmodel`、`atlascloud`、`telecomjs`、`edenai`、`zenmux`、`csdn`、`modelstudio-*` |
 
 ### `models` 中的辅助字段

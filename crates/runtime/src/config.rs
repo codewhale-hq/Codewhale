@@ -323,7 +323,7 @@ fn is_live_go_model_selector(provider: ProviderKind, model: &str) -> bool {
         && crate::catalog_cache::valid_catalog_model_id(model.trim())
 }
 
-pub fn opencode_go_model_id(model: &str) -> Option<&'static str> {
+pub fn opencode_go_model_id(model: &str) -> Option<String> {
     codewhale_config::opencode_go_model_id(model)
 }
 

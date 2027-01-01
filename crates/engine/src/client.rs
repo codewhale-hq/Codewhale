@@ -6883,8 +6883,7 @@ fn apply_provider_model_cutline(
     let mut models: Vec<_> = models
         .into_iter()
         .filter_map(|mut model| {
-            let canonical = codewhale_runtime::config::opencode_go_model_id(&model.id)?;
-            model.id = canonical.to_string();
+            model.id = codewhale_runtime::config::opencode_go_model_id(&model.id)?;
             Some(model)
         })
         .collect();
@@ -7305,7 +7304,7 @@ fn catalog_delta_from_models_body(
                 .into_iter()
                 .map(|(id, limit)| {
                     let canonical = codewhale_runtime::config::opencode_go_model_id(&id)
-                        .map_or_else(|| id.clone(), str::to_string);
+                        .unwrap_or_else(|| id.clone());
                     (canonical, limit)
                 })
                 .collect();
@@ -7313,7 +7312,7 @@ fn catalog_delta_from_models_body(
                 .into_iter()
                 .map(|(id, caps)| {
                     let canonical = codewhale_runtime::config::opencode_go_model_id(&id)
-                        .map_or_else(|| id.clone(), str::to_string);
+                        .unwrap_or_else(|| id.clone());
                     (canonical, caps)
                 })
                 .collect();

@@ -30,24 +30,37 @@ fn contains_secret(value: &Value, secret: &str) -> bool {
     }
 }
 
-fn chat_api(connection: &str, api: &Value) -> Option<(&'static str, String)> {
-    let endpoints = api.as_object()?;
-    if endpoints.len() != 1 {
-        return None;
+fn spoken_protocol(name: &str) -> Option<&'static str> {
+    match name {
+        "chat-completions" => Some("chat"),
+        "messages" => Some("messages"),
+        "responses" => Some("responses"),
+        "generate-content" => Some("generate-content"),
+        _ => None,
     }
-    let (name, endpoint) = endpoints.iter().next()?;
-    let key = match name.as_str() {
-        "chat-completions" => "chat",
-        "messages" => "messages",
-        "responses" => "responses",
-        "generate-content" => "generate-content",
-        _ => return None,
+}
+
+fn chat_api(
+    connection: &str,
+    api: &Value,
+    recommended: Option<&str>,
+) -> Option<(&'static str, String)> {
+    let spoken: Vec<_> = api
+        .as_object()?
+        .iter()
+        .filter_map(|(name, endpoint)| Some((name, spoken_protocol(name)?, endpoint)))
+        .collect();
+    let (_, key, endpoint) = match spoken.as_slice() {
+        [only] => only,
+        several => several
+            .iter()
+            .find(|(name, _, _)| recommended == Some(name.as_str()))?,
     };
     let url = codewhale_config::opencode_go_dispatch_base_url(
         connection,
         endpoint["base_url"].as_str()?,
     )?;
-    Some((key, url))
+    Some((*key, url))
 }
 
 pub(super) fn parse(
@@ -100,7 +113,7 @@ pub(super) fn parse(
         ) && row["disabled"].as_bool() != Some(true)
             && row["enabled"].as_bool() != Some(false);
         let route = if model_type == "chat" && active {
-            chat_api(base, &row["api"])
+            chat_api(base, &row["api"], row["recommended_api"].as_str())
         } else {
             None
         };
@@ -176,5 +189,51 @@ mod tests {
         .unwrap();
         assert_eq!(untyped[0].endpoint_key, "unproven");
         assert!(untyped[0].provider_api.is_none());
+    }
+
+    #[test]
+    fn a_model_with_two_protocols_uses_the_recommended_or_only_spoken_one() {
+        let base = "https://opencode.ai/inference/go/v1";
+        let api = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| {
+                    let url = format!("https://opencode.ai/inference/go/{name}/v1");
+                    ((*name).to_string(), serde_json::json!({"base_url": url}))
+                })
+                .collect::<serde_json::Map<_, _>>()
+        };
+        let body = serde_json::json!({"data": [
+            {"id": "minimax-m4", "type": "chat", "recommended_api": "chat-completions",
+             "api": api(&["messages", "chat-completions"])},
+            {"id": "gemini-4-argon", "type": "chat", "recommended_api": "interactions",
+             "api": api(&["interactions", "generate-content"])},
+            {"id": "ambiguous", "type": "chat", "api": api(&["messages", "chat-completions"])},
+            {"id": "unspoken", "type": "chat", "recommended_api": "interactions",
+             "api": api(&["interactions"])}
+        ]})
+        .to_string();
+        let rows = parse(&body, "opencode-go", base, "fingerprint", 1, &[])
+            .unwrap()
+            .unwrap();
+        let routes: Vec<_> = rows
+            .iter()
+            .map(|row| (row.endpoint_key.as_str(), row.provider_api.as_deref()))
+            .collect();
+        assert_eq!(
+            routes,
+            [
+                (
+                    "chat",
+                    Some("https://opencode.ai/inference/go/chat-completions/v1")
+                ),
+                (
+                    "generate-content",
+                    Some("https://opencode.ai/inference/go/generate-content/v1")
+                ),
+                ("unproven", None),
+                ("unproven", None),
+            ]
+        );
     }
 }
