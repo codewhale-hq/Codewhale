@@ -6885,8 +6885,6 @@ impl Engine {
                         deferred_unknown_outcome_error = Some((envelope, reason));
                     } else if transport_drop.is_some()
                         && stream_errors == 1
-                        && !current_text_visible.trim().is_empty()
-                        && tool_uses.is_empty()
                         && server_blocks.is_empty()
                         && refusal_text.is_empty()
                         && self.rlm_host.is_none()

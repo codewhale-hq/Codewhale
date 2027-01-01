@@ -3463,8 +3463,10 @@ deferred follow-up.
   than the rate-limit recovery budget or one hour, whichever is shorter.
   Both opt-in retries can be billed twice:
   a provider may have started or charged for work before it reported the error.
-  After a transport drop with visible text and no tool calls, Codewhale keeps
-  the partial reply as context for a fresh request. The limit is
+  After a transport drop partway through a step, Codewhale keeps any visible
+  text as context and asks for the rest in a fresh request. A tool call from the
+  dropped step never runs, even if it arrived whole. If only reasoning or a tool
+  call had arrived, the step is asked for again. The limit is
   `stream.partial_output_retries` (default 2, maximum 5, 0 disables). Each
   continuation reports `Retry attempt: stream-partial-output` and can incur
   additional charges. Cancellation stops continuation.
@@ -3555,7 +3557,7 @@ commands (`codewhale`, `exec`, `doctor`) only accept runtime `--set` keys
 | `open_timeout_secs` | 180 | Positive values clamp to 5–600; 0 or omission falls through to the environment/default | `stream_open_timeout_secs` |
 | `open_retries` | 1 | Times one request is sent again after it received no response headers within `open_timeout_secs`; 0 disables, maximum 3 | none |
 | `server_error_retries` | 0 | Opt-in times one request is sent again after the provider answered a 5xx before any output; waits for backoff or `Retry-After` between attempts, and the provider may bill both requests. 0 disables, maximum 3 | none |
-| `partial_output_retries` | 2 | Times a dropped stream is continued in a fresh request that keeps the already-streamed text as context; the request body is never re-sent. 0 disables, maximum 5 | none |
+| `partial_output_retries` | 2 | Times a step whose stream dropped partway is asked for again in a fresh request that keeps any already-streamed text as context; an unfinished tool call never runs. 0 disables, maximum 5 | none |
 | `unknown_outcome_retries` | 0 | Opt-in times one request is sent again after a pre-output transport failure or stream closed before `[DONE]`/`finish_reason` with unknown outcome; never replays after partial output or on quota/billing/auth errors; 0 disables, maximum 3 | none |
 | `chunk_timeout_secs` | 900 | 0 selects default; positive values clamp to 1–3600 | `stream_chunk_timeout_secs` |
 | `max_resumes` | 3 | Proven transient pre-dispatch recovery only; 0 disables, maximum 10 | `stream_max_resumes` |

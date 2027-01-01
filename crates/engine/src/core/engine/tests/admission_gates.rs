@@ -173,7 +173,8 @@ async fn terminal_stream_error_after_a_complete_tool_call_never_reaches_the_hand
 }
 
 #[tokio::test]
-async fn partial_text_followed_by_tool_call_never_retries_or_executes_after_drop() {
+async fn partial_text_followed_by_tool_call_retries_within_its_limit_and_never_executes_after_drop()
+{
     fn tool_then_drop(_call: usize) -> Vec<anyhow::Result<StreamEvent>> {
         vec![
             Ok(canned::message_start("tool-then-drop")),
@@ -213,7 +214,7 @@ async fn partial_text_followed_by_tool_call_never_retries_or_executes_after_drop
         0,
         "no attempt's batch may run"
     );
-    assert_eq!(client.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(client.calls.load(Ordering::SeqCst), 3);
     assert_eq!(status, TurnOutcomeStatus::Failed);
     assert!(
         error

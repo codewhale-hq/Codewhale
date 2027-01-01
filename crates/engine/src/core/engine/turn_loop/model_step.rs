@@ -1094,6 +1094,20 @@ impl Engine {
             self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                 .await;
             turn.stop_diagnostics.last_response_tool_calls_suppressed = Some(tool_uses.len());
+            if let Some(envelope) = deferred_partial_error {
+                if !prior_error
+                    && self
+                        .retry_dropped_step(
+                            turn,
+                            progress,
+                            "the unfinished tool call did not run; asking for the step again",
+                        )
+                        .await
+                {
+                    return PhaseResult::Retry;
+                }
+                let _ = self.send_stream_event(Event::error(envelope)).await;
+            }
             // The error (and its paired source, when the producer classified
             // it) was latched where the stream failed.
             if let Some(source) = progress.turn_error_source {
@@ -1328,32 +1342,16 @@ impl Engine {
             if self.cancel_token.is_cancelled() {
                 return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
             }
-            let keep_partial =
-                !prior_error && has_sendable_assistant_content && tool_uses.is_empty();
-            if keep_partial
-                && let Some(attempt) = progress.stream_partial_output_retry_budget.authorize()
-            {
-                let limit = progress.stream_partial_output_retry_budget.limit();
-                let _ = self
-                    .send_retry_status(format!(
-                        "Retry attempt: stream-partial-output {attempt}/{limit}; partial output was kept as context; continuing the response"
-                    ))
-                    .await;
-                if self.cancel_token.is_cancelled() {
-                    return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
-                }
-                turn.stop_diagnostics.stream_resumes =
-                    turn.stop_diagnostics.stream_resumes.saturating_add(1);
-                progress.turn_error = None;
+            let detail = if has_sendable_assistant_content {
+                "partial output was kept as context; continuing the response"
+            } else {
+                "no answer had arrived; asking for the step again"
+            };
+            if !prior_error && self.retry_dropped_step(turn, progress, detail).await {
                 return PhaseResult::Retry;
             }
-            let partial_retried = progress.stream_partial_output_retry_budget.spent();
-            if keep_partial && partial_retried > 0 {
-                let _ = self
-                    .send_retry_status(format!(
-                        "Retry exhaustion: stream-partial-output stopped after {partial_retried} retries; partial output stays in the conversation"
-                    ))
-                    .await;
+            if self.cancel_token.is_cancelled() {
+                return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
             }
             let _ = self.send_stream_event(Event::error(envelope)).await;
             return PhaseResult::Break;
@@ -1411,6 +1409,41 @@ impl Engine {
             prepared_output_tokens: stream_request.max_tokens,
         })
     }
+    async fn retry_dropped_step(
+        &self,
+        turn: &mut TurnContext,
+        progress: &mut TurnLoopProgress,
+        detail: &str,
+    ) -> bool {
+        if self.cancel_token.is_cancelled() {
+            return false;
+        }
+        let limit = progress.stream_partial_output_retry_budget.limit();
+        let Some(attempt) = progress.stream_partial_output_retry_budget.authorize() else {
+            let retried = progress.stream_partial_output_retry_budget.spent();
+            if retried > 0 {
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry exhaustion: stream-partial-output stopped after {retried} retries; partial output stays in the conversation"
+                    ))
+                    .await;
+            }
+            return false;
+        };
+        let _ = self
+            .send_retry_status(format!(
+                "Retry attempt: stream-partial-output {attempt}/{limit}; {detail}"
+            ))
+            .await;
+        if self.cancel_token.is_cancelled() {
+            return false;
+        }
+        turn.stop_diagnostics.stream_resumes =
+            turn.stop_diagnostics.stream_resumes.saturating_add(1);
+        progress.turn_error = None;
+        true
+    }
+
     async fn resume_after_model_steer(
         &mut self,
         turn: &mut TurnContext,

@@ -6,6 +6,8 @@ use codewhale_runtime::turn_budget::StreamRetryLimits;
 #[derive(Debug, Clone, Copy)]
 enum Reply {
     Partial,
+    ReasoningDrop,
+    ToolDrop,
     Empty,
     Reasoning,
     Server,
@@ -31,6 +33,29 @@ fn client_for(replies: &'static [Reply]) -> Arc<ScriptedStreamClient> {
                             "Stream read error: error decoding response body"
                         )),
                     ]);
+                }
+                ReasoningDrop | ToolDrop => {
+                    let mut events = vec![
+                        Ok(canned::message_start("dropped")),
+                        Ok(StreamEvent::ContentBlockStart {
+                            index: 0,
+                            content_block: codewhale_models::ContentBlockStart::Thinking {
+                                thinking: String::new(),
+                            },
+                        }),
+                        Ok(canned::thinking_delta(0, "planning the next command")),
+                    ];
+                    if matches!(replies[call], ToolDrop) {
+                        events.extend([
+                            Ok(canned::block_stop(0)),
+                            Ok(canned::tool_use_block_start(1, "cut-off", WRITE_TOOL)),
+                            Ok(canned::tool_input_delta(1, r#"{"path":"opt"#)),
+                        ]);
+                    }
+                    events.push(Err(anyhow::anyhow!(
+                        "Chat Completions stream closed before [DONE] or finish_reason"
+                    )));
+                    return Ok(events);
                 }
                 Empty => empty_clean_stop_turn(),
                 Reasoning => vec![
@@ -104,6 +129,39 @@ async fn run_step(
     );
     assert_eq!(executions.load(Ordering::SeqCst), writes, "{replies:?}");
     drain_events(&handle).await
+}
+
+#[tokio::test]
+async fn a_step_cut_off_before_any_answer_is_asked_again() {
+    for (replies, writes) in [
+        (&[ReasoningDrop, Answer][..], 0),
+        (&[ToolDrop, Answer], 0),
+        (&[ToolDrop, Write, Answer], 1),
+        (&[Write, ToolDrop, Answer], 1),
+        (&[ReasoningDrop, Write, ToolDrop, Answer], 1),
+    ] {
+        let events = run_step(replies, 1, TurnOutcomeStatus::Completed, writes).await;
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Status { message } if message.starts_with("Retry attempt: stream-partial-output 1/1;"))));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Error { .. })),
+            "{replies:?}: {events:?}"
+        );
+    }
+    for replies in [&[ReasoningDrop, ReasoningDrop][..], &[ToolDrop, ToolDrop]] {
+        let events = run_step(replies, 1, TurnOutcomeStatus::Failed, 0).await;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Event::Error { .. }))
+                .count(),
+            1,
+            "{replies:?}"
+        );
+    }
+    run_step(&[ToolDrop], 0, TurnOutcomeStatus::Failed, 0).await;
 }
 
 #[tokio::test]
