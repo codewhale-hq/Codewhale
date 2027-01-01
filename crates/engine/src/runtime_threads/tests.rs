@@ -8928,6 +8928,7 @@ fn enforce_lru_capacity_does_not_loop_when_all_threads_are_active() {
             hook_executor: None,
             client_preflight_required: false,
             plugin_creator_enabled: true,
+            search_config_stale: false,
         },
     );
     active.engines.insert(
@@ -8952,6 +8953,7 @@ fn enforce_lru_capacity_does_not_loop_when_all_threads_are_active() {
             hook_executor: None,
             client_preflight_required: false,
             plugin_creator_enabled: true,
+            search_config_stale: false,
         },
     );
     active.lru.push_back("thr_a".to_string());

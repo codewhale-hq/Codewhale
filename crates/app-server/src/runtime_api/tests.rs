@@ -41,6 +41,7 @@ mod native_runtime;
 mod owner_bootstrap;
 mod patch_undo_batch;
 mod quiet_hours;
+mod thread_search;
 mod web_search_config;
 use patch_undo_batch::span_receipt;
 mod plugin_audit;
