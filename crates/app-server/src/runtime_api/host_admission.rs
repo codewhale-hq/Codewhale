@@ -126,7 +126,7 @@ async fn admit(
     alternate_endpoints: Vec<PathBuf>,
 ) -> Result<RuntimeHostAdmission> {
     let deadline = Instant::now() + OWNER_WAIT;
-    let mut mismatch = None;
+    let mut mismatch: Option<OwnerConfigMismatch> = None;
     loop {
         if Instant::now() >= deadline {
             return Err(match mismatch {
