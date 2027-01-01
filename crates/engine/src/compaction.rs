@@ -4363,18 +4363,27 @@ mod tests {
         let messages = vec![image, mixed];
         let retained = retained_user_messages(&messages, 3_000);
         assert_eq!(retained, messages);
-        let saved = crate::session_manager::create_saved_session_with_mode(
-            &retained,
-            "test-model",
-            std::path::Path::new("."),
-            0,
-            None,
-            None,
+        let title = |messages: &[Message]| {
+            crate::session_manager::create_saved_session_with_mode(
+                messages,
+                "test-model",
+                std::path::Path::new("."),
+                0,
+                None,
+                None,
+            )
+            .metadata
+            .title
+        };
+        assert_eq!(
+            crate::session_manager::conversation_title_prompt(&retained),
+            None
         );
         assert_eq!(
-            saved.metadata.title,
+            title(&retained[..1]),
             crate::session_manager::DEFAULT_SESSION_TITLE
         );
+        assert_eq!(title(&retained), "Compare these views");
         assert!(retained_user_messages(&messages[..1], IMAGE_TOKEN_ESTIMATE - 1).is_empty());
     }
 
