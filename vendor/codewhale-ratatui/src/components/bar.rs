@@ -545,6 +545,7 @@ pub struct Bar<'a> {
     words: Cow<'a, BarWords>,
     whale: Option<Picture<'a>>,
     compact: bool,
+    strip_brand: bool,
     beyond: usize,
 }
 
@@ -583,6 +584,7 @@ impl<'a> Bar<'a> {
             words: Cow::Owned(BarWords::default()),
             whale: None,
             compact: false,
+            strip_brand: true,
             beyond: 0,
         }
     }
@@ -590,6 +592,12 @@ impl<'a> Bar<'a> {
     #[must_use]
     pub const fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
+        self
+    }
+
+    #[must_use]
+    pub const fn strip_brand(mut self, show: bool) -> Self {
+        self.strip_brand = show;
         self
     }
 
@@ -609,7 +617,9 @@ impl<'a> Bar<'a> {
     }
 
     fn name_width(&self, frame: Rect) -> u16 {
-        if self.whale.is_some() && self.show == LogoShow::Pictures {
+        if !self.strip_brand {
+            0
+        } else if self.whale.is_some() && self.show == LogoShow::Pictures {
             2
         } else if frame.width >= Self::NAME_NEEDS + if self.compact { 40 } else { 0 } {
             Self::NAME.len() as u16
