@@ -998,7 +998,7 @@ pub async fn plan_purge(
     let prompt = build_purge_prompt(messages);
 
     // 2. Clone messages and inject the prompt as a user message.
-    let mut request_messages = messages.to_vec();
+    let mut request_messages = crate::pressure_history::for_request(messages.to_vec());
     request_messages.push(Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
