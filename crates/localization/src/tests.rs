@@ -621,6 +621,7 @@ fn current_session_pod_worker_copy_has_complete_locale_and_placeholder_parity() 
         MessageId::SubagentsHeaderRoster,
         MessageId::SubagentsHeaderColumns,
         MessageId::SubagentsActionRefresh,
+        MessageId::SubagentsActionSaveInRole,
         MessageId::SubagentsActionRosterSetup,
         MessageId::SubagentsLabelReason,
         MessageId::SubagentsLabelRole,

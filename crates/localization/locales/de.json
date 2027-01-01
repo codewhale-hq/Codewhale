@@ -985,6 +985,7 @@
   "SubagentsHeaderColumns": "Live-Worker-Status · Rolle · Ziel · Modell · Dauer",
   "SubagentsActionRefresh": "aktualisieren",
   "SubagentsActionRosterSetup": "Besetzung/Setup",
+  "SubagentsActionSaveInRole": "in Rolle speichern",
   "SubagentsLabelReason": "    Grund: ",
   "SubagentsLabelRole": "    Rolle: ",
   "SubagentsLabelPosture": "    Berechtigungsprofil: ",

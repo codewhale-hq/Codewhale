@@ -985,6 +985,7 @@
   "SubagentsHeaderColumns": "estat del treballador actiu · rol · objectiu · model · temps transcorregut",
   "SubagentsActionRefresh": "actualitza",
   "SubagentsActionRosterSetup": "plantilla/configuració",
+  "SubagentsActionSaveInRole": "desa al rol",
   "SubagentsLabelReason": "    motiu: ",
   "SubagentsLabelRole": "    rol: ",
   "SubagentsLabelPosture": "    postura: ",

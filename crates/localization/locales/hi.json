@@ -985,6 +985,7 @@
   "SubagentsHeaderColumns": "लाइव वर्कर स्थिति · भूमिका · उद्देश्य · मॉडल · बीता समय",
   "SubagentsActionRefresh": "रीफ़्रेश करें",
   "SubagentsActionRosterSetup": "रोस्टर/सेटअप",
+  "SubagentsActionSaveInRole": "भूमिका में सहेजें",
   "SubagentsLabelReason": "    कारण: ",
   "SubagentsLabelRole": "    भूमिका: ",
   "SubagentsLabelPosture": "    मुद्रा: ",

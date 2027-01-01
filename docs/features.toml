@@ -944,7 +944,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 languages cover setup, model and project choices, history, Fleet, the workbar and recovery notices."
+summary = "All 15 languages cover setup, model and project choices, history, Fleet role saves, the workbar and recovery notices."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"

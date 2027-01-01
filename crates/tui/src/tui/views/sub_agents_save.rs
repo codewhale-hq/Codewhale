@@ -3,9 +3,9 @@
 //! Only an exact observed child route can be saved. A fallback, an operator
 //! replacement, or a saved-profile pin is not a stale source to overwrite.
 
+use crate::tui::views::{ActionHint, ViewAction, ViewEvent};
 use codewhale_engine::tools::subagent::SubAgentResult;
-
-use crate::tui::views::{ViewAction, ViewEvent};
+use codewhale_localization::{Locale, MessageId, tr};
 
 pub(crate) fn save_target(agent: &SubAgentResult) -> Option<(String, String, String)> {
     let route = agent.child_route.as_ref()?;
@@ -28,6 +28,14 @@ pub(crate) fn save_target(agent: &SubAgentResult) -> Option<(String, String, Str
         return None;
     }
     Some((provider.to_string(), model.to_string(), role.to_string()))
+}
+
+pub(super) fn save_hint(agent: Option<&SubAgentResult>, locale: Locale) -> Option<ActionHint> {
+    save_target(agent?)?;
+    Some(ActionHint::new(
+        "S",
+        tr(locale, MessageId::SubagentsActionSaveInRole),
+    ))
 }
 
 pub(crate) fn handle_save_in_role_key(agent: Option<&SubAgentResult>) -> ViewAction {
@@ -130,12 +138,22 @@ mod tests {
     fn workers_view_renders_save_hint_in_narrow_terminal() {
         let agent = worker("task.model", None);
         let mut view = SubAgentsView::new(vec![agent]);
-        for (width, height) in [(80, 24), (60, 16)] {
-            let area = Rect::new(0, 0, width, height);
-            let mut buffer = Buffer::empty(area);
-            view.render(area, &mut buffer);
-            let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
-            assert!(text.contains("save in role"), "{width}x{height}");
+        use codewhale_localization::{Locale, MessageId, tr};
+
+        let compact = |s: &str| s.split_whitespace().collect::<String>();
+        for &locale in Locale::shipped_complete() {
+            view.locale = locale;
+            let label = tr(locale, MessageId::SubagentsActionSaveInRole);
+            for (width, height) in [(80, 24), (60, 16), (40, 12)] {
+                let area = Rect::new(0, 0, width, height);
+                let mut buffer = Buffer::empty(area);
+                view.render(area, &mut buffer);
+                let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+                assert!(
+                    compact(&text).contains(&compact(&label)),
+                    "{locale:?} {width}x{height}: {text}"
+                );
+            }
         }
         let key = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
         assert!(matches!(

@@ -985,6 +985,7 @@
   "SubagentsHeaderColumns": "statut d’agent actif · rôle · objectif · modèle · durée",
   "SubagentsActionRefresh": "actualiser",
   "SubagentsActionRosterSetup": "équipe/configuration",
+  "SubagentsActionSaveInRole": "enregistrer dans le rôle",
   "SubagentsLabelReason": "    raison : ",
   "SubagentsLabelRole": "    rôle : ",
   "SubagentsLabelPosture": "    profil : ",

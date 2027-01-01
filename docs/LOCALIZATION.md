@@ -21,6 +21,10 @@ Customer-visible copy also follows the [Codewhale voice and terminal
 charter](VOICE.md); commands, key names, and glyphs remain code-owned around
 localized prose.
 
+In `/fleet workers`, the `S` key saves a worker's model to its role when the
+route is eligible. The hint and the save result use the interface language.
+A failed save also identifies the worker.
+
 Last updated: 2026-08-18 (docs/zh_hans/ restructure; docs translation
 status tracked outside this matrix, per #5482).
 Source-of-truth README: `README.md` (English, post-#3087).

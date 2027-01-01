@@ -123,7 +123,7 @@ pub(super) async fn apply(
             let receipt = tr(locale, MessageId::FleetAddFailed)
                 .replace("{error}", &FleetModelError::Store(error).message(locale));
             app.push_status_toast(
-                format!("Save in role failed for {agent_id}: {receipt}"),
+                format!("{agent_id} · {receipt}"),
                 StatusToastLevel::Error,
                 Some(6_000),
             );
@@ -140,19 +140,12 @@ pub(super) async fn apply(
         Some(&expected_source),
     )
     .await;
-    let receipt = outcome.receipt().to_string();
     let (level, label) = match outcome {
-        FleetAddOutcome::Written(_) => (
-            StatusToastLevel::Success,
-            format!("Saved in role · {receipt}"),
-        ),
-        FleetAddOutcome::Unchanged(_) => {
-            (StatusToastLevel::Info, format!("Save in role · {receipt}"))
+        FleetAddOutcome::Written(receipt) => (StatusToastLevel::Success, receipt),
+        FleetAddOutcome::Unchanged(receipt) => (StatusToastLevel::Info, receipt),
+        FleetAddOutcome::Rejected(receipt) => {
+            (StatusToastLevel::Error, format!("{agent_id} · {receipt}"))
         }
-        FleetAddOutcome::Rejected(_) => (
-            StatusToastLevel::Error,
-            format!("Save in role failed for {agent_id}: {receipt}"),
-        ),
     };
     app.push_status_toast(label, level, Some(6_000));
     app.needs_redraw = true;
@@ -224,6 +217,7 @@ mod tests {
         let _lock = crate::test_support::lock_test_env();
         let (_temp, _home, workspace, mut app, config) = workspace_app();
         let path = selected_fleet_path(&workspace, "Workers");
+        app.ui_locale = codewhale_localization::Locale::Ja;
         apply(
             &mut app,
             &config,
@@ -237,6 +231,44 @@ mod tests {
         let member = fleet.member("reviewer").expect("saved role");
         assert_eq!(member.provider.as_deref(), Some("openrouter"));
         assert_eq!(member.model.as_deref(), Some("qwen/qwen3.7-plus"));
+        let receipt = tr(app.ui_locale, MessageId::FleetModelAddedAs)
+            .replace("{roles}", "reviewer")
+            .replace("{route}", "openrouter/qwen/qwen3.7-plus")
+            .replace("{fleet}", "Workers");
+        assert_eq!(app.status_toasts.back().unwrap().text, receipt);
+        apply(
+            &mut app,
+            &config,
+            "openrouter",
+            "qwen/qwen3.7-plus",
+            "reviewer",
+            "worker-1",
+        )
+        .await;
+        let receipt = tr(app.ui_locale, MessageId::FleetModelUnchanged)
+            .replace(
+                "{reason}",
+                &tr(app.ui_locale, MessageId::FleetModelReasonAlreadyPresent),
+            )
+            .replace("{route}", "openrouter/qwen/qwen3.7-plus")
+            .replace("{fleet}", "Workers");
+        assert_eq!(app.status_toasts.back().unwrap().text, receipt);
+        apply(
+            &mut app,
+            &config,
+            "missing-provider",
+            "missing-model",
+            "reviewer",
+            "worker-1",
+        )
+        .await;
+        assert!(
+            app.status_toasts
+                .back()
+                .unwrap()
+                .text
+                .starts_with("worker-1 · ")
+        );
         assert!(app.fleet_roster_stale);
     }
 

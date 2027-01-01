@@ -1000,6 +1000,7 @@
   "SubagentsHeaderColumns": "trạng thái worker trực tiếp · vai trò · mục tiêu · mô hình · thời gian đã trôi qua",
   "SubagentsActionRefresh": "làm mới",
   "SubagentsActionRosterSetup": "đội hình/thiết lập",
+  "SubagentsActionSaveInRole": "lưu vào vai trò",
   "SubagentsLabelReason": "    lý do: ",
   "SubagentsLabelRole": "    vai trò: ",
   "SubagentsLabelPosture": "    cấu hình: ",
