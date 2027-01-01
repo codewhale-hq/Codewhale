@@ -1,32 +1,51 @@
 #[tokio::test]
 async fn rate_limit_unknown_quota_sender_and_billing_boundary() {
+    assert_quota_sender_and_billing_boundary(false).await;
+}
+
+#[tokio::test]
+async fn rate_limit_isolated_sender_respects_gateway_billing_boundary() {
+    assert_quota_sender_and_billing_boundary(true).await;
+}
+
+async fn assert_quota_sender_and_billing_boundary(isolated: bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    for (provider, message, detail, expected_wires) in [
-        ("custom", "TPM exceeded", "", 2),
-        ("custom", "Credit balance exhausted", "", 1),
-        ("openai", "TPM exceeded", "", 1),
+
+    let server = MockServer::start().await;
+    let local = server.uri();
+    let gateway = local.as_str();
+    for (provider, endpoint, message, detail, expected_wires) in [
+        ("custom", gateway, "TPM exceeded", "", 2),
+        ("custom", gateway, "Credit balance exhausted", "", 1),
+        ("openai", "https://api.openai.com/v1", "TPM exceeded", "", 1),
+        ("openai", "https://api.openai.com", "TPM exceeded", "", 1),
+        ("openai", gateway, "TPM exceeded", "", 2),
+        ("openai", gateway, "Credit balance exhausted", "", 1),
         (
             "custom",
+            gateway,
             "Too many requests",
             "Billing quota has been exhausted",
             1,
         ),
     ] {
-        let server = MockServer::start().await;
         let mut config = Config::default();
         config.provider = Some(provider.into());
         config.providers = Some(ProvidersConfig {
             openai: ProviderConfig {
                 api_key: Some("unknown-quota-fixture".into()),
-                base_url: Some(server.uri()),
+                base_url: Some(endpoint.into()),
                 ..Default::default()
             },
             ..Default::default()
         });
         let mut client = CodewhaleClient::new(
-            &config.with_legacy_root(Some("unknown-quota-fixture".into()), Some(server.uri())),
+            &config.with_legacy_root(Some("unknown-quota-fixture".into()), Some(endpoint.into())),
         )
         .unwrap();
+        client.catalog_connection_base = Some(server.uri());
+        client.isolated_request_state = isolated;
+        assert_eq!(client.api_provider.as_str(), provider);
         client.retry.rate_limit.initial_delay_secs = 1;
         client.retry.rate_limit.max_delay_secs = 1;
         let calls = AtomicUsize::new(0);
@@ -42,7 +61,11 @@ async fn rate_limit_unknown_quota_sender_and_billing_boundary() {
             };
             Ok(reqwest::Response::from(response))
         }, None, &ErrorBodyDisclosure::Full, crate::llm_client::RetryOperation::ReadOnly).await;
-        assert_eq!(calls.load(Ordering::SeqCst), expected_wires);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            expected_wires,
+            "{provider} {endpoint} {message} isolated={isolated}"
+        );
         if expected_wires == 2 {
             assert!(result.is_ok(), "{result:?}");
         } else {

@@ -2312,6 +2312,18 @@ impl CodewhaleClient {
         None
     }
 
+    fn rate_limit_error_provider(&self, status: u16) -> &'static str {
+        if status == 429
+            && self.api_provider == ProviderKind::Openai
+            && crate::pricing::billing_surface_for_route(self.api_provider, Some(&self.base_url))
+                != Some(crate::pricing::FIRST_PARTY_PAYG_BILLING_SURFACE)
+        {
+            ProviderKind::Custom.as_str()
+        } else {
+            self.api_provider.as_str()
+        }
+    }
+
     /// Map a failed HTTP response, naming the route, host and key source on
     /// authentication and unknown-model failures (#6528) so a rejected key
     /// explains which credential was sent where and how to replace it.
@@ -5250,7 +5262,7 @@ impl CodewhaleClient {
                         .max(crate::llm_client::rate_limit::body_delay(&raw));
                     let body = self.disclosed_http_error_body(disclosure, status.as_u16(), &raw);
                     let provider_error = crate::llm_client::rate_limit::provider_error(
-                        self.api_provider.as_str(),
+                        self.rate_limit_error_provider(status.as_u16()),
                         status.as_u16(),
                         &raw,
                         &body,
@@ -5428,7 +5440,7 @@ impl CodewhaleClient {
                         .max(crate::llm_client::rate_limit::body_delay(&raw));
                     let body = self.disclosed_http_error_body(disclosure, status.as_u16(), &raw);
                     let provider_error = crate::llm_client::rate_limit::provider_error(
-                        self.api_provider.as_str(),
+                        self.rate_limit_error_provider(status.as_u16()),
                         status.as_u16(),
                         &raw,
                         &body,
