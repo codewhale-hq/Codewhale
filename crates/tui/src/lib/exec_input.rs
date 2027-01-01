@@ -10,7 +10,6 @@ use codewhale_localization::{MessageId, resolve_locale, tr};
 use super::{
     EXEC_STDIN_GRACE, ExecArgs, MAX_EXEC_PROMPT_BYTES, exec_resume_busy_error,
     exec_resume_load_error, join_prompt_parts, read_capped_text, read_stdin_context,
-    resumes_from_the_cloud,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -149,9 +148,10 @@ fn missing_prompt(args: &ExecArgs, exec_message: &str) -> anyhow::Error {
         ),
     };
     if let Some(id) = &args.resume
-        && !session_exists(id)
+        && id != "latest"
+        && let Err(error) = check_local_session(id)
     {
-        return anyhow!(exec_resume_load_error(id));
+        return anyhow::Error::from(error).context(exec_resume_load_error(id));
     }
     anyhow!(
         tr(resolve_locale("auto"), MessageId::SessionNeedsTerminal)
@@ -160,20 +160,27 @@ fn missing_prompt(args: &ExecArgs, exec_message: &str) -> anyhow::Error {
     )
 }
 
-fn session_exists(selector: &str) -> bool {
-    if selector == "latest" || resumes_from_the_cloud(&[selector.to_string()]) {
-        return true;
-    }
-    let Some(root) = codewhale_runtime::artifacts::artifact_sessions_root() else {
-        return true;
-    };
-    match SessionManager::open_read_only(root) {
-        Ok(Some(manager)) => !matches!(
-            manager.resolve_recoverable_session_id_prefix(selector),
-            Err(error) if error.kind() == io::ErrorKind::NotFound
-        ),
-        Ok(None) => false,
-        Err(_) => true,
+fn check_local_session(selector: &str) -> io::Result<()> {
+    let root = codewhale_runtime::artifacts::artifact_sessions_root()
+        .ok_or_else(|| io::Error::other("could not locate the sessions directory"))?;
+    let manager = SessionManager::open_read_only(root)?.ok_or(io::ErrorKind::NotFound)?;
+    manager
+        .resolve_recoverable_session_id_prefix(selector)
+        .map(|_| ())
+        .map_err(|error| io::Error::from(error.kind()))
+}
+
+#[cfg(any(not(unix), test))]
+pub(super) fn receive_stdin(
+    started: std::sync::mpsc::Receiver<()>,
+    result: std::sync::mpsc::Receiver<Result<Option<String>>>,
+    grace: std::time::Duration,
+) -> Result<Option<String>> {
+    let stopped = || io::Error::other("stdin reader stopped unexpectedly");
+    match started.recv_timeout(grace) {
+        Ok(()) => result.recv().map_err(|_| stopped())?,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(stopped().into()),
     }
 }
 
