@@ -1172,11 +1172,24 @@ mod harness_notice_tests {
     use super::*;
 
     #[test]
-    fn high_context_notice_starts_at_half_the_window() {
-        assert_eq!(high_context_notice(99_999, Some(200_000), None, true), None);
-        assert_eq!(high_context_notice(99_999, None, None, true), None);
-        let notice = high_context_notice(110_000, Some(200_000), None, true).unwrap();
-        assert!(notice.starts_with("Context is 55% full (110000 / 200000 tokens)."));
+    fn high_context_notice_needs_an_actionable_limit_and_never_counts_down() {
+        for used in [99_999, 110_000, 189_999] {
+            assert_eq!(high_context_notice(used, Some(200_000), None, true), None);
+        }
+        assert_eq!(high_context_notice(200_000, None, None, true), None);
+        assert_eq!(high_context_notice(200_000, Some(0), None, true), None);
+        assert_eq!(
+            high_context_notice(347_711, Some(457_728), None, true),
+            None
+        );
+        assert_eq!(
+            high_context_notice(190_000, Some(200_000), None, false),
+            None
+        );
+        let notice = high_context_notice(190_000, Some(200_000), None, true).unwrap();
+        assert!(notice.starts_with("Context is limited."));
+        assert!(!notice.contains('%'));
+        assert!(!notice.contains("finish the current task"));
         assert!(notice.contains("`prune_context`"));
         assert!(notice.contains("without provider cache reuse"));
     }
@@ -1186,7 +1199,8 @@ mod harness_notice_tests {
         let warning = |used| high_context_notice(used, Some(200_000), Some(40_000), false);
         assert!(warning(35_999).is_none());
         let notice = warning(36_000).unwrap();
-        assert!(notice.starts_with("Context is 18% full"));
+        assert!(notice.starts_with("Context is limited."));
+        assert!(!notice.contains('%'));
         assert!(notice.contains("Automatic compaction"));
         assert!(!notice.contains("prune_context"));
         assert!(high_context_notice(120_000, Some(200_000), None, false).is_none());
