@@ -239,7 +239,7 @@ pub(super) fn dispatch(
             }
             Ok(())
         }));
-        let result = manager
+        let result = match manager
             .run_to_completion(
                 &run,
                 cap,
@@ -249,16 +249,25 @@ pub(super) fn dispatch(
                 Duration::from_secs(1),
             )
             .await
-            .map(|(status, _)| status);
+        {
+            Ok((status, _))
+                if status.completed == expected && status.failed == 0 && status.cancelled == 0 =>
+            {
+                owner_work(move || {
+                    let ledger = manager.rebuild_state()?;
+                    Ok(ledger.runs.get(&run.0).is_some_and(|row| {
+                        crate::fleet_results::comparison_delivered(&ledger, row, expected)
+                    }))
+                })
+                .await
+            }
+            Ok(_) => Ok(false),
+            Err(reason) => Err(reason),
+        };
         finished.send(Box::new(move |app, engine, _| {
             if same(app, engine) {
                 match result {
-                    Ok(status)
-                        if status.completed == expected
-                            && status.failed == 0
-                            && status.cancelled == 0
-                            && status.partial == 0 =>
-                    {
+                    Ok(true) => {
                         if app.input == draft {
                             app.clear_input_recoverable();
                         }
@@ -267,7 +276,7 @@ pub(super) fn dispatch(
                             StatusToastLevel::Success,
                         );
                     }
-                    Ok(_) => message(app, MessageId::FleetResultRetryTask),
+                    Ok(false) => message(app, MessageId::FleetResultRetryTask),
                     Err(reason) => error(app, reason),
                 }
                 app.needs_redraw = true;
@@ -377,7 +386,7 @@ printf '%s\n' '{"type":"done"}'
             ),
         )
         .await??;
-        let state = manager.rebuild_state()?;
+        let mut state = manager.rebuild_state()?;
         let run = &state.runs[&run_id.0];
         assert_eq!(run.task_specs.len(), 2);
         let report = crate::fleet_results::render(
@@ -401,8 +410,16 @@ printf '%s\n' '{"type":"done"}'
             );
         }
         for agent in ["codex", "claude"] {
-            assert!(report.contains(&format!("result from {agent}")), "{report}");
+            assert_eq!(
+                report.matches(&format!("result from {agent}")).count(),
+                1,
+                "{report}"
+            );
         }
+        assert!(crate::fleet_results::comparison_delivered(&state, run, 2));
+        assert!(!crate::fleet_results::comparison_delivered(&state, run, 3));
+        state.latest_events.clear();
+        assert!(!crate::fleet_results::comparison_delivered(&state, run, 2));
         Ok(())
     }
 }
