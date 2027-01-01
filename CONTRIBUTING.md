@@ -174,14 +174,14 @@ before starting a change; preserve any local work when updating your branch.
 
 ### Pre-push verification
 
-These are the Rust commands CI runs on Linux (the `Lint` check and the Linux
+These are the commands CI runs on Linux (the `Fast gates` and `Lint` checks and the Linux
 shards of `Sharded tests (ubuntu-latest)`). You do not need all of them before
 sharing a branch: run `cargo fmt`, then check and test the crates you touched
 (see [Fast local loop](#fast-local-loop)). Run the full set locally when a change
 spans many crates:
 
 ```bash
-cargo fmt --all -- --check
+python3 scripts/ci/fast-gates.py   # formatting, changelog, budgets, locales; compiles nothing
 cargo clippy --workspace --all-targets --all-features --locked -- \
   -D warnings \
   -A clippy::uninlined_format_args \
@@ -334,7 +334,9 @@ One entry, written for users. It may wrap across lines.
   touch the same file. Entries land in each section in file-name order.
 - `python3 scripts/release/compile-changelog.py --check` validates every
   fragment (an unknown section, empty body, bare issue number or second entry
-  fails). CI Lint and the landing gate run it.
+  fails). The fast gates run it in CI and on every landing.
+- An optional `highlight: One short line` lists the change in the nightly
+  highlights; `highlight.<locale>: ...` translates that line.
 
 At release time `scripts/release/prepare-release.sh X.Y.Z` (stable versions
 only; a prerelease leaves fragments pending) runs

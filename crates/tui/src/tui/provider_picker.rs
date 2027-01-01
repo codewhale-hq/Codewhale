@@ -245,7 +245,7 @@ pub struct ProviderPickerView {
     query: String,
     /// Explicit search keeps provider names from invoking legacy letter actions.
     search_mode: bool,
-    search_origin: Option<(usize, bool)>,
+    search_origin: Option<(String, bool)>,
     api_key_input: String,
     key_check: Option<key_entry::RunningKeyCheck>,
     connection_check: Option<key_entry::RunningKeyCheck>,
@@ -2531,6 +2531,8 @@ impl ProviderPickerView {
     fn show_local_routes(&mut self) {
         self.toggle_row_selected = false;
         self.view = ProviderListView::Local;
+        self.search_mode = false;
+        self.search_origin = None;
         self.query.clear();
         if !self.rows.is_empty() && !self.row_visible(self.selected_idx) {
             self.selected_idx = (0..self.rows.len())
@@ -2541,7 +2543,10 @@ impl ProviderPickerView {
 
     fn update_query(&mut self, next: String) {
         if self.query.is_empty() && !next.is_empty() {
-            self.search_origin = Some((self.selected_idx, self.toggle_row_selected));
+            self.search_origin = self
+                .rows
+                .get(self.selected_idx)
+                .map(|row| (row.provider_id.clone(), self.toggle_row_selected));
         }
         self.last_list_mouse_selected = None;
         self.hovered_list_idx = None;
@@ -2549,10 +2554,15 @@ impl ProviderPickerView {
         self.toggle_row_hitbox.borrow_mut().take();
         self.query = next;
         if self.query.is_empty()
-            && let Some((index, toggle)) = self.search_origin.take()
+            && let Some((provider_id, toggle)) = self.search_origin.take()
+            && let Some(index) = self
+                .rows
+                .iter()
+                .position(|row| row.provider_id == provider_id)
+            && self.row_visible(index)
         {
             self.selected_idx = index;
-            self.toggle_row_selected = toggle;
+            self.toggle_row_selected = toggle && self.last_row().is_some();
             return;
         }
         self.toggle_row_selected = false;
@@ -3649,7 +3659,9 @@ impl ProviderPickerView {
                     self.toggle_show_all_providers();
                     ViewAction::None
                 }
-                KeyCode::Char(' ') if key.modifiers.is_empty() && self.on_last_row() => {
+                KeyCode::Char(' ')
+                    if key.modifiers.is_empty() && self.on_last_row() && !self.search_mode =>
+                {
                     self.open_last_row();
                     ViewAction::None
                 }
@@ -4462,6 +4474,7 @@ fn select_preferred_model_option(
 #[cfg(test)]
 mod tests {
     mod chatgpt;
+    mod list_keys;
 
     use super::*;
     use crate::test_support::EnvVarGuard;
@@ -10554,105 +10567,6 @@ api_key = "fixture-moonshot-key"
         let config =
             Config::default().with_legacy_root(Some("existing-deepseek-key".to_string()), None);
         ProviderPickerView::new(ProviderKind::Deepseek, &config)
-    }
-
-    #[test]
-    fn letter_shortcuts_work_with_shift_in_every_view() {
-        for view in [ProviderListView::Configured, ProviderListView::Catalog] {
-            for modifiers in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
-                let mut picker = everyday_picker_with_saved_key();
-                if view == ProviderListView::Catalog {
-                    picker.toggle_view();
-                }
-                let code = 'M';
-                let action = picker.handle_key(KeyEvent::new(KeyCode::Char(code), modifiers));
-                assert!(
-                    !matches!(action, ViewAction::None) || picker.stage == Stage::ModelPick,
-                    "M must open the models in {view:?}: {action:?}"
-                );
-                assert!(picker.query.is_empty(), "{}", picker.query);
-
-                let mut picker = everyday_picker_with_saved_key();
-                if view == ProviderListView::Catalog {
-                    picker.toggle_view();
-                }
-                let code = 'R';
-                picker.handle_key(KeyEvent::new(KeyCode::Char(code), modifiers));
-                assert_eq!(picker.stage, Stage::KeyEntry, "R in {view:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn alt_shift_letters_match_alt_letters_while_filtering_and_in_the_key_list() {
-        for open_keys in [false, true] {
-            for (code, modifiers) in [
-                ('r', KeyModifiers::ALT),
-                ('R', KeyModifiers::ALT),
-                ('R', KeyModifiers::ALT | KeyModifiers::SHIFT),
-            ] {
-                let mut picker = everyday_picker_with_saved_key();
-                picker.handle_key(key(KeyCode::Char('/')));
-                for letter in "deep".chars() {
-                    picker.handle_key(key(KeyCode::Char(letter)));
-                }
-                if open_keys {
-                    picker.handle_key(key(KeyCode::Char('?')));
-                }
-                picker.handle_key(KeyEvent::new(KeyCode::Char(code), modifiers));
-                assert_eq!(
-                    picker.stage,
-                    Stage::KeyEntry,
-                    "{code} {modifiers:?} open_keys={open_keys}"
-                );
-                assert_eq!(picker.query, "deep");
-            }
-        }
-    }
-
-    #[test]
-    fn every_listed_provider_key_does_what_pressing_it_in_the_list_does() {
-        let _lock = crate::test_support::lock_test_env();
-        let state = |picker: &ProviderPickerView, action: ViewAction| {
-            format!(
-                "{action:?} {:?} {:?} {:?} {} {}",
-                picker.stage,
-                picker.view,
-                picker.selected_idx,
-                picker.search_mode,
-                picker.show_all_providers
-            )
-        };
-        let fresh = |view| {
-            let mut picker = everyday_picker_with_saved_key();
-            if view == ProviderListView::Catalog {
-                picker.toggle_view();
-            }
-            picker
-        };
-        for view in [ProviderListView::Configured, ProviderListView::Catalog] {
-            let count = fresh(view).list_key_rows().len();
-            assert!(count >= 9, "{count}");
-            for index in 0..count {
-                let mut direct = fresh(view);
-                let pressed = direct.list_key_rows()[index].key;
-                let action = direct.handle_key(pressed);
-                let expected = state(&direct, action);
-                let untouched = fresh(view);
-                assert_ne!(
-                    expected,
-                    state(&untouched, ViewAction::None),
-                    "{pressed:?} is listed in {view:?} and does nothing"
-                );
-                let mut listed = fresh(view);
-                listed.handle_key(key(KeyCode::Char('?')));
-                for _ in 0..index {
-                    listed.handle_key(key(KeyCode::Down));
-                }
-                let action = listed.handle_key(key(KeyCode::Enter));
-                assert_eq!(state(&listed, action), expected, "{pressed:?} in {view:?}");
-            }
-        }
     }
 
     #[test]

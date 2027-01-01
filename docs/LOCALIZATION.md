@@ -160,9 +160,9 @@ what the `(partial)` badge is honest about.
 
 | Check | Tool | Status |
 |-------|------|--------|
-| TUI pack key parity with `en.json` (complete packs) | `scripts/check-tui-locale-parity.py` + parity tests in `crates/localization/src/lib.rs` | **Shipped** (CI Lint job) |
-| README translations stay in sync with `README.md` | `scripts/check-readme-translations.py` | **Shipped** (CI Lint job) |
-| README locale links symmetric | `scripts/check-readme-locales.sh` | **Shipped** (CI Lint job) |
+| TUI pack key parity with `en.json` (complete packs) | `scripts/check-tui-locale-parity.py` + parity tests in `crates/localization/src/lib.rs` | **Shipped** (CI Fast gates job) |
+| README translations stay in sync with `README.md` | `scripts/check-readme-translations.py` | **Shipped** (CI Fast gates job) |
+| README locale links symmetric | `scripts/check-readme-locales.sh` | **Shipped** (CI Fast gates job) |
 | Website dictionaries cover every routed locale except the `en` reference | `npm run check:locales` + `web/lib/i18n/dictionaries.test.ts` | **Shipped** (#3091, extended to `zh` in #4934) |
 | No unmarked English prose survives in a non-English website dictionary | `leaves no unmarked English prose in any non-English dictionary` in `web/lib/i18n/dictionaries.test.ts` | **Shipped** (#4934) |
 | Nav/footer routes stay in locale-swap parity for every routed locale | `web/lib/docs-ia.test.ts` over `web/lib/i18n/links.ts` | **Shipped** (#4934) |

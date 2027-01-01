@@ -80,6 +80,7 @@ export const UNRELEASED_CONTRIBUTORS: string[] = [
   "@mariuszwsh-alt",
   "@MASHHOOD2019",
   "@NieZhuZhu",
+  "@problemsolver-web",
   "@ShikiSuen",
   "@SparkofSpike",
   "@tony-aikit",
