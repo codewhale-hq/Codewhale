@@ -81,6 +81,7 @@ pub mod session_secret_scrub;
 mod session_usage_persistence;
 mod session_usage_store;
 pub mod session_visibility;
+mod shared_service;
 pub mod superfast;
 pub mod task_manager;
 pub mod telemetry_notice;
