@@ -275,7 +275,7 @@ impl SetupRow {
 
     fn name_lines(&self, width: u16, tight: u8) -> Vec<String> {
         if tight >= SHORTEST && !self.short.is_empty() {
-            let room = usize::from(width).saturating_sub(self.lead_width());
+            let room = usize::from(width).saturating_sub(self.lead_width(usize::from(width)));
             return vec![semantic_truncate(&self.short, room)];
         }
         let status = self.status_text(width).width();
