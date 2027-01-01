@@ -65,9 +65,8 @@ pub(crate) use human_wait::question_asked;
 use message::{
     ANSWER_MARK, RenderedTranscriptLine, escape_note_backslashes, hard_break_copy_lines,
     message_body_style, render_message, render_message_with_copy_metadata_for_palette,
-    render_message_with_copy_metadata_for_palette_and_links, render_plain_message,
-    render_user_message, system_body_style, system_label_style, update_streaming_message_render,
-    user_body_style, user_label_style,
+    render_message_with_copy_metadata_for_palette_and_links, render_user_message,
+    system_body_style, system_label_style, update_streaming_message_render,
 };
 pub use notice::{NoticeCell, NoticeKind};
 pub(crate) use notice::{command_result_cell, display_error_code, normalize_error_code};
@@ -638,10 +637,7 @@ impl HistoryCell {
             HistoryCell::Tool(cell) => {
                 cell.lines_with_motion_and_locale(width, options.low_motion, options.locale)
             }
-            HistoryCell::User { content } => {
-                render_user_message(content, width, options.newest_user_turn)
-            }
-            HistoryCell::Answer { content } => {
+            HistoryCell::User { content } | HistoryCell::Answer { content } => {
                 render_user_message(content, width, options.newest_user_turn)
             }
             HistoryCell::Assistant { content, streaming } => {
@@ -698,6 +694,23 @@ impl HistoryCell {
         (lines, fold_action)
     }
 
+    pub(super) fn live_transcript_lines(
+        &self,
+        width: u16,
+        options: TranscriptRenderOptions,
+    ) -> Vec<RenderedTranscriptLine> {
+        match self {
+            Self::User { content } | Self::Answer { content } => {
+                message::prompt_for_live_transcript(
+                    content,
+                    options.prose_width(width),
+                    options.newest_user_turn,
+                )
+            }
+            _ => self.lines_with_copy_metadata(width, options),
+        }
+    }
+
     pub(crate) fn lines_with_copy_metadata(
         &self,
         width: u16,
@@ -728,16 +741,13 @@ impl HistoryCell {
             return (hard_break_copy_lines(lines), action);
         }
         let mut lines = match self {
-            HistoryCell::User { content } => hard_break_copy_lines(render_user_message(
-                content,
-                options.prose_width(width),
-                options.newest_user_turn,
-            )),
-            HistoryCell::Answer { content } => hard_break_copy_lines(render_user_message(
-                content,
-                options.prose_width(width),
-                options.newest_user_turn,
-            )),
+            HistoryCell::User { content } | HistoryCell::Answer { content } => {
+                hard_break_copy_lines(render_user_message(
+                    content,
+                    options.prose_width(width),
+                    options.newest_user_turn,
+                ))
+            }
             HistoryCell::Assistant { content, streaming } => {
                 let width = options.prose_width(width);
                 let resolver = if *streaming { None } else { link_resolver };
@@ -819,20 +829,9 @@ impl HistoryCell {
     /// Render the expanded transcript, including bounded tool-output previews.
     pub fn transcript_lines(&self, width: u16) -> Vec<Line<'static>> {
         match self {
-            HistoryCell::User { content } => render_plain_message(
-                USER_GLYPH,
-                user_label_style(),
-                user_body_style(),
-                content,
-                width,
-            ),
-            HistoryCell::Answer { content } => render_plain_message(
-                USER_GLYPH,
-                user_label_style(),
-                user_body_style(),
-                content,
-                width,
-            ),
+            HistoryCell::User { content } | HistoryCell::Answer { content } => {
+                render_user_message(content, width, false)
+            }
             HistoryCell::Assistant { content, .. } => render_message(
                 ANSWER_MARK,
                 message_body_style(),

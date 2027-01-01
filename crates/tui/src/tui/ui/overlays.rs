@@ -550,10 +550,6 @@ pub(crate) fn open_live_transcript_overlay(app: &mut App) {
     let mut overlay = LiveTranscriptOverlay::new();
     overlay.refresh_from_app(app);
     app.view_stack.push(overlay);
-    app.show_command_result(
-        "Live transcript: tailing (Esc to close)".to_string(),
-        StatusToastLevel::Info,
-    );
     app.needs_redraw = true;
 }
 

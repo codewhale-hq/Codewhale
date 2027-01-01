@@ -311,3 +311,50 @@ async fn paid_suggestions_retire_before_tab_or_dispatch_on_a_worker_or_queued_fo
         assert!(app.prediction.request.is_none());
     }
 }
+
+#[tokio::test]
+async fn raw_input_blocks_paid_requests_before_the_composer_flushes() {
+    for burst in [false, true] {
+        let mut app = app();
+        answered(&mut app, "Run the tests");
+        app.tick_prediction();
+        assert_eq!(app.ghost(), Some("Run the tests"));
+        let task = tokio::spawn(std::future::pending::<()>());
+        let (_sender, reply) = oneshot::channel();
+        app.prediction.request = Some(Request {
+            origin: Origin::of(&app),
+            reply,
+            task: task.abort_handle(),
+        });
+        let now = Instant::now();
+        let _ = app.paste_burst.on_plain_char('R', now);
+        if burst {
+            let _ = app.paste_burst.on_plain_char('u', now);
+            app.paste_burst.append_char_to_buffer('u', now);
+        }
+        assert!(app.paste_burst.is_active());
+        assert_eq!(app.paste_burst.is_buffering(), burst);
+        assert!(!app.accept_ghost(now));
+        app.tick_prediction();
+        assert!(app.input.is_empty());
+        assert!(app.prediction.request.is_none());
+        assert!(task.await.unwrap_err().is_cancelled());
+        app.request_prediction(SuggestionLaunch {
+            api_key: "fixture".into(),
+            base_url: "http://127.0.0.1:9".into(),
+            model: "fixture".into(),
+            openrouter_vendor: None,
+        });
+        assert!(app.prediction.request.is_none());
+        let input = app.paste_burst.flush_before_modified_input().unwrap();
+        app.insert_str(&input);
+        app.tick_prediction();
+        if burst {
+            assert_eq!(app.input, "Ru");
+            assert!(app.prediction.offered().is_none());
+        } else {
+            assert_eq!(app.input, "R");
+            assert_eq!(app.ghost(), Some("un the tests"));
+        }
+    }
+}

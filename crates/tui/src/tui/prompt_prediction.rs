@@ -229,10 +229,15 @@ impl App {
             && self.queued_draft.is_none()
             && self.preparing_steers.is_empty()
             && self.pending_paste.is_none()
+            && !self.paste_burst.is_buffering()
+    }
+
+    fn prediction_input_pending(&self) -> bool {
+        !self.input.is_empty() || self.paste_burst.is_active()
     }
 
     pub(crate) fn request_prediction(&mut self, launch: SuggestionLaunch) {
-        if !self.input.is_empty() || !self.can_offer_model_prediction() {
+        if self.prediction_input_pending() || !self.can_offer_model_prediction() {
             return;
         }
         let messages = self.api_messages.clone();
@@ -272,7 +277,7 @@ impl App {
             self.prediction.clear();
             self.needs_redraw = true;
         }
-        if !self.input.is_empty() {
+        if self.prediction_input_pending() {
             self.prediction.request = None;
             if self
                 .prediction

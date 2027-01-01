@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "7c4942ef30726ab431c96381da5998b8929fa4ab927cbfe76b41b07d9f5a93f8"
+    "sha256": "d7d770edfab82ce63bc47328b761637265e0d2a08a1ad6b628fcc031f3888550"
   },
   "features": [
     {
@@ -743,7 +743,7 @@
     {
       "id": "composer-history-suggestions",
       "name": "Complete from past prompts",
-      "summary": "Tab finishes a draft from prompts you sent in this workspace. Suggestions from history stay on this computer.",
+      "summary": "Type three characters and press Tab to finish a draft from this workspace’s history. Suggestions stay local.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -756,7 +756,7 @@
     {
       "id": "composer-next-message",
       "name": "Next-message suggestion",
-      "summary": "Opt in to paid next-message suggestions for an empty composer. Codewhale skips them when a follow-up is queued.",
+      "summary": "Paid suggestions are optional. Codewhale skips requests while you type or paste and when a follow-up is queued.",
       "status": "flagged",
       "surfaces": {
         "tui": "preview"
@@ -1962,7 +1962,7 @@
     {
       "id": "cloud-session-view",
       "name": "Cloud conversation in the terminal",
-      "summary": "Start a cloud conversation with codewhale --cloud or return to one with codewhale resume.",
+      "summary": "Start with codewhale --cloud or return with codewhale resume. Composer undo stays within the current cloud thread.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"

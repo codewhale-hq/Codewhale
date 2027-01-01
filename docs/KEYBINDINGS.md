@@ -21,6 +21,9 @@ Global key chords are not yet user-configurable — tracked for a future release
 | `Shift+Tab`          | Step the permission dial: Ask → Accept Edits → Plan → Auto-Review → Full Access → Ask. Plan is the Plan mode; every other stop is Work with that posture. Live regardless of composer contents or whether a turn is running (suppressed only while a modal other than Config is open). During a turn the change, including into or out of Plan, applies at the agent's next step; a call you already approved runs only if the new posture is equal or broader. Model, thinking level and provider stay locked until the turn ends |
 | `Ctrl-T`             | Cycle reasoning effort for the active model. Walks the same ladder as `/model` and `/effort` (catalog or documented route dialect). Always-thinking models omit `off`; Grok 4.6 includes `xhigh`. |
 | `Ctrl-Shift-T`       | Toggle live transcript overlay (sticky-tail auto-scroll)                       |
+| `/` in the live transcript | Search displayed text, including phrases across wrapped lines. Search ignores case and pauses live scrolling. |
+| `Enter`, then `n` or `N` | Keep the match, then move to the next or previous match. The count updates as replies arrive. |
+| `Esc` during search | Return to the previous position or resume following new text if you were already following it. Press `Esc` again to close the transcript. |
 | `Ctrl-R`             | Open the resume-session picker                                 |
 | `F7`                 | Switch between open sessions; press again to list every session |
 | `Ctrl-\`             | Open or toggle the Agent Board (`/dashboard`, alias `/board`)  |
@@ -51,7 +54,7 @@ Editing the message you're about to send.
 | `Shift-Enter` / `Alt-Enter` / `Ctrl-J` | Insert a newline without sending (idle or busy) |
 | `Ctrl-Enter` / `Cmd-Enter`  | Steer: send into the current turn, closing the in-flight model request at once (reasoning, text or tool call) and continuing the same turn with your message; send normally when idle (when the terminal reports it distinctly). Text already shown is kept; unfinished reasoning and partial tool calls are discarded, never run. An empty `Enter` with a queued follow-up while busy steers it too |
 | `Ctrl-U`                    | Clear the whole draft (recoverable — see `Ctrl-Z`)      |
-| `Ctrl-Z`                    | Restore the cleared draft (only while the composer is empty) |
+| `Ctrl-Z`                    | Undo a deletion or selection replacement, or restore a cleared draft |
 | `Ctrl-C`                    | Clear the whole draft when no turn is running (recoverable — see `Ctrl-Z`) |
 | `Ctrl-W` / `Ctrl-Backspace` / `Alt-Backspace` | Delete previous word        |
 | `Home` / `End`              | Move to the start / end of the line                     |
@@ -77,6 +80,12 @@ Editing the message you're about to send.
 | `Tab`                       | Complete a slash command or `@` mention, else accept the grey suggestion into the draft. It never sends. `Esc` dismisses the suggestion |
 | `Ctrl-Shift-O` / `F4`       | Open the composer draft in `$VISUAL` / `$EDITOR`; F4 works when the terminal cannot distinguish Ctrl-Shift-O from Ctrl-O |
 | `! command`                 | Run a shell command through normal approval, sandbox, and output surfaces |
+
+For drafts up to 64 KiB, press `Ctrl-Z` repeatedly to undo up to 32 recent
+deletions or selection replacements. Typing new text after a deletion
+ends that sequence. When the composer is empty, restoring an explicitly
+cleared draft takes priority. Both forms of undo stay in memory and apply
+only to the same workspace, session, thread and focused agent.
 
 Direct composer paste preserves headings, lists, links, tables and code from
 HTML clipboard content. Plain text stays literal, and configuration fields

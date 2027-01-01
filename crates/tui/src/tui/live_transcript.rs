@@ -8,9 +8,9 @@
 //! - Scroll up — `sticky_to_bottom` flips to `false`; subsequent refreshes
 //!   leave scroll position alone so the user can read history without being
 //!   yanked back down.
-//! - Scroll back to bottom (End / G / paging past the tail) — `sticky` flips
+//! - Scroll back to bottom (End / G / paging past the tail outside search) — `sticky` flips
 //!   to `true` again; auto-tail resumes.
-//! - Esc / `q` — close, returning to the normal view. The engine never
+//! - Esc outside search / `q` outside query entry — close, returning to the normal view. The engine never
 //!   pauses while the overlay is open; new chunks accumulate in the cells
 //!   exactly as they would on the normal screen.
 //!
@@ -37,9 +37,259 @@ use crate::tui::backtrack::Direction;
 use crate::tui::history::{HistoryCell, TranscriptRenderOptions};
 use crate::tui::transcript_cache::{CachedTranscriptLine, CellId, TranscriptCache};
 use crate::tui::views::{
-    ActionHint, ModalKind, ModalView, ViewAction, ViewEvent, render_modal_footer,
+    ActionHint, ModalKind, ModalView, ViewAction, ViewEvent, action_footer_lines,
+    render_modal_footer,
 };
+use codewhale_localization::{MessageId, tr};
 use codewhale_palette as palette;
+use codewhale_tui_kit::ui_text::CopyLineSeparator;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Clone, Copy)]
+struct Hit {
+    first: usize,
+    last: usize,
+    left: u16,
+    right: u16,
+    end_byte: u32,
+}
+
+impl Hit {
+    fn paint(self, flat: &FlattenedTranscript, scroll: usize, area: Rect, buf: &mut Buffer) {
+        let style = Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
+        for row in self.first.max(scroll)..(self.last + 1).min(scroll + usize::from(area.height)) {
+            let left = if row == self.first {
+                self.left
+            } else {
+                flat.search_body(row).1
+            };
+            let right = if row == self.last {
+                self.right
+            } else {
+                u16::try_from(flat.lines[row].width()).unwrap_or(u16::MAX)
+            };
+            if left < right.min(area.width) {
+                let y = area.y + u16::try_from(row - scroll).unwrap_or_default();
+                buf.set_style(
+                    Rect::new(area.x + left, y, right.min(area.width) - left, 1),
+                    style,
+                );
+            }
+        }
+    }
+}
+
+const MAX_QUERY_BYTES: usize = 256;
+
+struct TranscriptFind {
+    origin: usize,
+    was_sticky: bool,
+    query: String,
+    editing: bool,
+    pattern: Option<regex::Regex>,
+    scanned: usize,
+    #[cfg(test)]
+    rows_examined: usize,
+    hits: Vec<Hit>,
+    current: Option<usize>,
+    seek: bool,
+}
+
+impl TranscriptFind {
+    fn start(origin: usize, was_sticky: bool) -> Self {
+        Self {
+            origin,
+            was_sticky,
+            query: String::new(),
+            editing: true,
+            pattern: None,
+            scanned: 0,
+            #[cfg(test)]
+            rows_examined: 0,
+            hits: Vec::new(),
+            current: None,
+            seek: false,
+        }
+    }
+
+    fn edit(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Backspace => {
+                let Some((pos, _)) = self.query.grapheme_indices(true).next_back() else {
+                    return;
+                };
+                self.query.truncate(pos);
+            }
+            KeyCode::Char(ch)
+                if !ch.is_control() && self.query.len() + ch.len_utf8() <= MAX_QUERY_BYTES =>
+            {
+                self.query.push(ch)
+            }
+            _ => return,
+        }
+        self.pattern = None;
+        self.current = None;
+        self.scanned = 0;
+        self.hits.clear();
+        self.seek = true;
+    }
+
+    fn step(&mut self, backwards: bool) {
+        let total = self.hits.len();
+        if total == 0 {
+            return;
+        }
+        self.current = Some(match (self.current, backwards) {
+            (Some(idx), false) => (idx + 1) % total,
+            (Some(idx), true) => (idx + total - 1) % total,
+            (None, false) => 0,
+            (None, true) => total - 1,
+        });
+        self.seek = true;
+    }
+
+    fn invalidate_from(&mut self, row: usize) {
+        self.scanned = self.scanned.min(row);
+        self.hits
+            .truncate(self.hits.partition_point(|hit| hit.last < row));
+    }
+
+    fn scan(&mut self, flat: &FlattenedTranscript) {
+        let query = self.query.as_str();
+        if self.scanned == flat.lines.len() || query.trim().is_empty() {
+            return;
+        }
+        if self.pattern.is_none() {
+            self.pattern = regex::RegexBuilder::new(&regex::escape(query))
+                .case_insensitive(true)
+                .build()
+                .ok();
+        }
+        let Some(pattern) = self.pattern.as_ref() else {
+            return;
+        };
+        let mut text = String::new();
+        let mut starts = Vec::new();
+        let mut first = self.scanned;
+        let mut resume = 0;
+        let mut needed = query.chars().count().saturating_sub(1);
+        while first > 0 && needed > 0 && flat.joins[first - 1].1 != CopyLineSeparator::Newline {
+            first -= 1;
+            if let Some(hit) = self.hits.last().filter(|hit| hit.last == first) {
+                resume = hit.end_byte as usize;
+                break;
+            }
+            needed = needed.saturating_sub(flat.search_body(first).0.chars().count());
+        }
+        #[cfg(test)]
+        {
+            self.rows_examined += flat.lines.len() - first;
+        }
+        let scan_from = first;
+        for row in scan_from..flat.lines.len() {
+            let (body, prefix) = flat.search_body(row);
+            starts.push((text.len(), prefix));
+            text.push_str(&body);
+            let after = flat.joins[row].1;
+            if after != CopyLineSeparator::Newline {
+                text.push_str(after.as_str());
+                continue;
+            }
+            let mut cursor = (usize::MAX, 0, 0);
+            let mut column = |i: usize, byte: usize| {
+                if cursor.0 != i {
+                    cursor = (i, starts[i].0, usize::from(starts[i].1));
+                }
+                let segment = &text[cursor.1..byte];
+                cursor.2 += if segment
+                    .as_bytes()
+                    .iter()
+                    .all(|c| *c == b' ' || c.is_ascii_graphic())
+                {
+                    segment.len()
+                } else {
+                    codewhale_tui_kit::ui_text::text_visible_width(segment)
+                };
+                cursor.1 = byte;
+                u16::try_from(cursor.2).unwrap_or(u16::MAX)
+            };
+            for found in pattern.find_iter(&text[resume..]) {
+                let start = resume + found.start();
+                let stop = resume + found.end();
+                let begin = starts
+                    .partition_point(|&(byte, _)| byte <= start)
+                    .saturating_sub(1);
+                let end = starts
+                    .partition_point(|&(byte, _)| byte < stop)
+                    .saturating_sub(1);
+                self.hits.push(Hit {
+                    first: first + begin,
+                    last: first + end,
+                    left: column(begin, start),
+                    right: column(end, stop),
+                    end_byte: u32::try_from(stop - starts[end].0).unwrap_or_default(),
+                });
+            }
+            resume = 0;
+            first = row + 1;
+            text.clear();
+            starts.clear();
+        }
+        self.scanned = flat.lines.len();
+    }
+
+    fn locate(
+        &mut self,
+        flat: &FlattenedTranscript,
+        scroll: &Cell<usize>,
+        height: usize,
+    ) -> Option<Hit> {
+        self.scan(flat);
+        self.current = self
+            .current
+            .and_then(|i| self.hits.len().checked_sub(1).map(|last| i.min(last)));
+        if std::mem::take(&mut self.seek) {
+            if self.hits.is_empty() {
+                scroll.set(self.origin);
+            } else {
+                let index = *self.current.get_or_insert_with(|| {
+                    self.hits.partition_point(|hit| hit.last < self.origin) % self.hits.len()
+                });
+                let hit = self.hits[index];
+                let end = (hit.last + 1).min(hit.first + height);
+                scroll.set(scroll_to_show_range(
+                    scroll.get(),
+                    hit.first,
+                    end,
+                    height,
+                    flat.lines.len().saturating_sub(height),
+                ));
+            }
+        }
+        self.current.and_then(|i| self.hits.get(i)).copied()
+    }
+
+    fn prompt(&self, width: u16) -> String {
+        let count = format!("{}/{}", self.current.map_or(0, |i| i + 1), self.hits.len());
+        let suffix = if !self.editing && usize::from(width) >= count.len() + 11 {
+            format!("  {count}  n/N")
+        } else {
+            format!("  {count}")
+        };
+        let space = usize::from(width).saturating_sub(suffix.len() + 3);
+        let mut room = space;
+        let mut start = self.query.len();
+        for (i, g) in self.query.grapheme_indices(true).rev() {
+            let Some(rest) = room.checked_sub(g.width()) else {
+                break;
+            };
+            room = rest;
+            start = i;
+        }
+        format!(" /{}{} ", &self.query[start..], suffix)
+    }
+}
 
 /// Render mode for the overlay. `Tail` is the original sticky-tail
 /// behaviour (#94). `BacktrackPreview` (#133) highlights the Nth-from-tail
@@ -69,6 +319,33 @@ struct FlattenedTranscript {
     lines: Vec<Line<'static>>,
     line_links: Vec<Vec<codewhale_tui_kit::osc8::LineLink>>,
     highlighted_range: Option<(usize, usize)>,
+    joins: Vec<(u16, CopyLineSeparator)>,
+}
+
+impl FlattenedTranscript {
+    fn search_body(&self, row: usize) -> (String, u16) {
+        let mut text = codewhale_tui_kit::ui_text::line_to_plain(&self.lines[row]);
+        text.truncate(text.trim_end().len());
+        let prefix = self.joins[row].0;
+        let mut remaining = usize::from(prefix);
+        let mut bytes = 0;
+        for g in text.graphemes(true) {
+            if remaining == 0 {
+                break;
+            }
+            let Some(rest) =
+                remaining.checked_sub(codewhale_tui_kit::ui_text::text_visible_width(g))
+            else {
+                break;
+            };
+            remaining = rest;
+            bytes += g.len();
+        }
+        if bytes > 0 {
+            text.drain(..bytes);
+        }
+        (text, prefix - u16::try_from(remaining).unwrap_or(prefix))
+    }
 }
 
 pub struct LiveTranscriptOverlay {
@@ -95,6 +372,7 @@ pub struct LiveTranscriptOverlay {
     last_total_lines: Cell<usize>,
     /// Pending `gg` second keystroke for Vim-style jump-to-top.
     pending_g: bool,
+    find: Option<RefCell<TranscriptFind>>,
     /// Render mode — `Tail` is the live-stream mode; `BacktrackPreview`
     /// highlights the selected user message (#133).
     mode: Mode,
@@ -146,6 +424,7 @@ impl LiveTranscriptOverlay {
             last_visible_height: Cell::new(0),
             last_total_lines: Cell::new(0),
             pending_g: false,
+            find: None,
             mode: Mode::Tail,
             preview_pin_pending: Cell::new(false),
             snapshots_generation: Cell::new(0),
@@ -163,6 +442,7 @@ impl LiveTranscriptOverlay {
     /// underlying snapshot data hasn't changed — only the post-wrap
     /// highlight overlay does.
     pub fn set_backtrack_preview(&mut self, selected_idx: usize) {
+        self.find = None;
         self.mode = Mode::BacktrackPreview { selected_idx };
         self.sticky_to_bottom.set(false);
         self.preview_pin_pending.set(true);
@@ -380,13 +660,18 @@ impl LiveTranscriptOverlay {
 
     fn flatten_incremental(&self, previous: Option<FlatCache>, key: FlatKey) -> FlatCache {
         let width = key.width.max(1);
+        let reflow = previous
+            .as_ref()
+            .is_some_and(|prev| prev.key.width != width);
         let highlighted_cell_idx = self.resolve_highlighted_cell_idx();
+        let mut previous_tail = None;
 
         let (
             mut cell_keys,
             mut cell_line_offsets,
             mut out,
             mut out_links,
+            mut joins,
             mut highlighted_range,
             prefix_len,
         ) = match previous {
@@ -427,8 +712,19 @@ impl LiveTranscriptOverlay {
                 } else {
                     prev.cell_line_offsets[prefix]
                 };
+                if self
+                    .find
+                    .as_ref()
+                    .is_some_and(|find| find.borrow().scanned > keep_lines)
+                {
+                    previous_tail = Some((
+                        prev.flat.lines.split_off(keep_lines),
+                        prev.flat.joins.split_off(keep_lines),
+                    ));
+                }
                 prev.flat.lines.truncate(keep_lines);
                 prev.flat.line_links.truncate(keep_lines);
+                prev.flat.joins.truncate(keep_lines);
                 prev.cell_keys.truncate(prefix);
                 prev.cell_line_offsets.truncate(prefix);
                 let kept_highlight = if highlighted_cell_idx.is_some_and(|h| h < prefix) {
@@ -441,6 +737,7 @@ impl LiveTranscriptOverlay {
                     prev.cell_line_offsets,
                     prev.flat.lines,
                     prev.flat.line_links,
+                    prev.flat.joins,
                     kept_highlight,
                     prefix,
                 )
@@ -450,11 +747,13 @@ impl LiveTranscriptOverlay {
                 Vec::with_capacity(self.snapshots.len()),
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
                 None,
                 0,
             ),
         };
 
+        let stable_rows = out.len();
         let mut cache = self.cache.borrow_mut();
         cache.ensure_capacity(self.snapshots.len().saturating_mul(2));
         for (cell_idx, snap) in self.snapshots.iter().enumerate().skip(prefix_len) {
@@ -462,7 +761,15 @@ impl LiveTranscriptOverlay {
                 .set(self.flatten_rebuilt_cells.get() + 1);
             cell_keys.push((snap.id, snap.revision));
             cell_line_offsets.push(out.len());
-            let split = |cached: &[CachedTranscriptLine]| -> (Vec<Line<'static>>, Vec<_>) {
+            let mut split = |cached: &[CachedTranscriptLine]| -> (Vec<Line<'static>>, Vec<_>) {
+                joins.extend(
+                    cached
+                        .iter()
+                        .map(|line| (line.copy_prefix_width, line.copy_separator_after)),
+                );
+                if let Some((_, last)) = joins.last_mut() {
+                    *last = CopyLineSeparator::Newline;
+                }
                 cached
                     .iter()
                     .map(|rendered| (rendered.line.clone(), rendered.links.clone()))
@@ -474,11 +781,14 @@ impl LiveTranscriptOverlay {
                 None => {
                     let rendered = snap
                         .cell
-                        .lines_with_copy_metadata(width, self.options)
+                        .live_transcript_lines(width, self.options)
                         .into_iter()
                         .map(|rendered| CachedTranscriptLine {
                             line: rendered.line,
                             links: rendered.links,
+                            copy_prefix_width: u16::try_from(rendered.copy_prefix_width)
+                                .unwrap_or(u16::MAX),
+                            copy_separator_after: rendered.copy_separator_after,
                         })
                         .collect::<Vec<_>>();
                     let split_lines = split(&rendered);
@@ -504,6 +814,18 @@ impl LiveTranscriptOverlay {
                 out_links.extend(line_links);
             }
         }
+        if let Some(find) = &self.find {
+            let common = previous_tail.map_or(0, |(old_lines, old_joins)| {
+                let old = old_lines.iter().zip(&old_joins);
+                let updated = out[stable_rows..].iter().zip(&joins[stable_rows..]);
+                old.zip(updated)
+                    .take_while(|(before, after)| before == after)
+                    .count()
+            });
+            let mut state = find.borrow_mut();
+            state.invalidate_from(stable_rows + common);
+            state.seek |= reflow && state.current.is_some();
+        }
         FlatCache {
             key,
             cell_keys,
@@ -512,9 +834,85 @@ impl LiveTranscriptOverlay {
             flat: FlattenedTranscript {
                 lines: out,
                 line_links: out_links,
+                joins,
                 highlighted_range,
             },
         }
+    }
+
+    fn find_key(&mut self, key: KeyEvent) -> bool {
+        if self.mode != Mode::Tail
+            || key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER)
+        {
+            return false;
+        }
+        if let Some(find) = &mut self.find {
+            let state = find.get_mut();
+            if key.code == KeyCode::Esc
+                || (key.code == KeyCode::Enter && state.query.trim().is_empty())
+            {
+                self.scroll.set(if state.was_sticky {
+                    self.last_total_lines
+                        .get()
+                        .saturating_sub(self.last_visible_height.get())
+                } else {
+                    state.origin
+                });
+                self.sticky_to_bottom.set(state.was_sticky);
+                self.find = None;
+                return true;
+            }
+            if state.editing {
+                if key.code == KeyCode::Enter {
+                    state.editing = false;
+                } else {
+                    state.edit(key.code);
+                }
+                return true;
+            }
+            if matches!(key.code, KeyCode::Char('n' | 'N')) {
+                state.step(
+                    key.code == KeyCode::Char('N') || key.modifiers.contains(KeyModifiers::SHIFT),
+                );
+                self.sticky_to_bottom.set(false);
+                return true;
+            }
+            if key.code == KeyCode::Char('/') {
+                *state = TranscriptFind::start(state.origin, state.was_sticky);
+                return true;
+            }
+        }
+        if key.code == KeyCode::Char('/') {
+            self.find = Some(RefCell::new(TranscriptFind::start(
+                self.scroll.get(),
+                self.sticky_to_bottom.replace(false),
+            )));
+            return true;
+        }
+        false
+    }
+
+    fn find_bar(&self, popup: Rect, buf: &mut Buffer) {
+        if self.mode != Mode::Tail || popup.width < 5 || popup.height < 3 {
+            return;
+        }
+        let row = Rect::new(popup.x + 2, popup.bottom() - 1, popup.width - 4, 1);
+        let label = match &self.find {
+            Some(state) => state.borrow().prompt(row.width),
+            None => format!(
+                " / {} ",
+                tr(self.options.locale, MessageId::SessionsActionSearch)
+            ),
+        };
+        Line::styled(
+            label,
+            Style::default()
+                .fg(palette::TEXT_PRIMARY)
+                .add_modifier(Modifier::BOLD),
+        )
+        .render(row, buf);
     }
 
     fn page_height(&self) -> usize {
@@ -544,7 +942,7 @@ impl LiveTranscriptOverlay {
         let scroll = self.scroll.get().saturating_add(amount).min(max);
         self.scroll.set(scroll);
         self.preview_pin_pending.set(false);
-        if scroll >= max && matches!(self.mode, Mode::Tail) {
+        if scroll >= max && matches!(self.mode, Mode::Tail) && self.find.is_none() {
             self.sticky_to_bottom.set(true);
         }
     }
@@ -556,6 +954,7 @@ impl LiveTranscriptOverlay {
     }
 
     fn jump_to_bottom(&mut self) {
+        self.find = None;
         self.scroll.set(self.max_scroll());
         self.sticky_to_bottom.set(matches!(self.mode, Mode::Tail));
         self.preview_pin_pending.set(false);
@@ -644,6 +1043,10 @@ impl ModalView for LiveTranscriptOverlay {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
+        if self.find_key(key) {
+            self.pending_g = false;
+            return ViewAction::None;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
@@ -768,6 +1171,30 @@ impl ModalView for LiveTranscriptOverlay {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        let Some(find) = &mut self.find else {
+            return false;
+        };
+        let state = find.get_mut();
+        if !state.editing {
+            return false;
+        }
+        for g in text.trim_end_matches(['\r', '\n']).graphemes(true) {
+            let plain = if g.chars().any(char::is_control) {
+                " "
+            } else {
+                g
+            };
+            if state.query.len() + plain.len() > MAX_QUERY_BYTES {
+                break;
+            }
+            for ch in plain.chars() {
+                state.edit(KeyCode::Char(ch));
+            }
+        }
+        true
+    }
+
     fn render(&self, area: Rect, buf: &mut Buffer) {
         let popup_width = area.width.saturating_sub(2).max(1);
         let popup_height = area.height.saturating_sub(2).max(1);
@@ -808,19 +1235,38 @@ impl ModalView for LiveTranscriptOverlay {
 
         // Wrapping action footer along the bottom of the inner area; the body
         // fills the rows above it.
-        let content = render_modal_footer(
-            inner,
-            buf,
-            &[
-                ActionHint::new("j/k", "scroll"),
-                ActionHint::new("Space/C-b", "page"),
-                ActionHint::new("g/G", "top/bottom"),
-                ActionHint::new("End", "resume tail"),
-                ActionHint::new("q/Esc", "close"),
-            ],
-        );
-
-        let mut content = content;
+        let hints = [
+            ActionHint::new("j/k", "scroll"),
+            ActionHint::new("Space/C-b", "page"),
+            ActionHint::new("g/G", "top/bottom"),
+            ActionHint::new("End", "resume tail"),
+            ActionHint::new("q/Esc", "close"),
+        ];
+        let mut content = if let Some(find) = &self.find {
+            let height = u16::try_from(action_footer_lines(&hints, inner.width).len())
+                .unwrap_or(u16::MAX)
+                .min(inner.height);
+            let footer = Rect::new(inner.x, inner.bottom() - height, inner.width, height);
+            let action = if find.borrow().editing {
+                ActionHint::new(
+                    "Enter",
+                    tr(self.options.locale, MessageId::CtxInspActionSelect),
+                )
+            } else {
+                ActionHint::new(
+                    "/",
+                    tr(self.options.locale, MessageId::SessionsActionSearch),
+                )
+            };
+            let back = ActionHint::new("Esc", tr(self.options.locale, MessageId::SetupActionBack));
+            render_modal_footer(footer, buf, &[action, back]);
+            Rect {
+                height: inner.height - height,
+                ..inner
+            }
+        } else {
+            render_modal_footer(inner, buf, &hints)
+        };
         if let Mode::BacktrackPreview { selected_idx } = self.mode
             && !self.undo_selection
             && content.width >= 32
@@ -863,7 +1309,14 @@ impl ModalView for LiveTranscriptOverlay {
             lines,
             line_links,
             highlighted_range,
+            ..
         } = &*flat;
+        let hit = self.find.as_ref().and_then(|state| {
+            state
+                .borrow_mut()
+                .locate(&flat, &self.scroll, visible_height)
+        });
+        self.find_bar(popup_area, buf);
         let highlighted_range = *highlighted_range;
         self.last_total_lines.set(lines.len());
 
@@ -906,6 +1359,9 @@ impl ModalView for LiveTranscriptOverlay {
         let mut viewport = codewhale_ratatui::TranscriptViewport::new(&visible_lines);
         viewport.wrap = true;
         let plan = viewport.render(content, buf);
+        if let Some(hit) = hit {
+            hit.paint(&flat, scroll, plan.body_area, buf);
+        }
 
         // Targets stay beside the visible lines, so the popup never writes an
         // escape payload into the buffer. Replace the opaque popup's portion
@@ -970,6 +1426,363 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    fn press(v: &mut LiveTranscriptOverlay, code: KeyCode) -> ViewAction {
+        v.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn find_frame(v: &LiveTranscriptOverlay, w: u16, h: u16) -> Buffer {
+        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        v.render(buf.area, &mut buf);
+        buf
+    }
+
+    fn type_query(v: &mut LiveTranscriptOverlay, query: &str) {
+        press(v, KeyCode::Char('/'));
+        for ch in query.chars() {
+            press(v, KeyCode::Char(ch));
+        }
+    }
+
+    #[test]
+    fn find_wrapped_unicode_while_streaming_restores_each_reading_mode() {
+        for (w, h, sticky) in [(40, 12, true), (80, 24, false), (117, 47, true)] {
+            let mut v = LiveTranscriptOverlay::new();
+            let mut cells = vec![user("Blue"); 12];
+            cells.push(assistant(
+                "Sea xxxxxxxxxxxxxxxxxxxx ÉTOILE port 4317 right.",
+                false,
+            ));
+            cells.extend(vec![user("Red"); 52]);
+            cells.push(user("Second étoile PORT 4317."));
+            cells.extend(vec![user("Gold"); 52]);
+            cells.push(assistant("Writing", true));
+            install_snapshots(&mut v, cells);
+            find_frame(&v, w, h);
+            if !sticky {
+                v.scroll_up(v.max_scroll() - 5);
+            }
+            let origin = v.scroll_offset();
+            let page = v.page_height();
+            type_query(&mut v, "étoile port 4317");
+            let frame = find_frame(&v, w, h);
+            assert!(!v.is_sticky());
+            assert_eq!(page, v.page_height());
+            assert!(buffer_text(&frame).contains("/étoile port 4317  1/2"));
+            let marked: String = frame
+                .content
+                .iter()
+                .filter(|c| c.modifier.contains(Modifier::REVERSED))
+                .map(|c| c.symbol())
+                .collect();
+            assert!(
+                marked.contains("ÉTOILE") && marked.contains("port 4317"),
+                "{marked:?}"
+            );
+            if w == 40 {
+                let state = v.find.as_ref().unwrap().borrow();
+                assert!(state.hits[0].first < state.hits[0].last);
+            }
+            press(&mut v, KeyCode::Enter);
+            press(&mut v, KeyCode::Char('n'));
+            assert!(buffer_text(&find_frame(&v, w, h)).contains("2/2"));
+            press(&mut v, KeyCode::Char('N'));
+            let before = buffer_text(&find_frame(&v, w, h));
+            let position = v.scroll_offset();
+            let tail = v.snapshots.last_mut().unwrap();
+            tail.cell = assistant("Writing\na new étoile port 4317\nLater", true);
+            tail.revision += 1;
+            mark_snapshots_changed(&v);
+            let after = buffer_text(&find_frame(&v, w, h));
+            assert_eq!(v.scroll_offset(), position);
+            assert_eq!(before.replace("1/2", "1/3"), after);
+            v.scroll_down(v.max_scroll());
+            assert!(!v.is_sticky());
+            assert!(matches!(press(&mut v, KeyCode::Esc), ViewAction::None));
+            find_frame(&v, w, h);
+            assert_eq!(v.is_sticky(), sticky);
+            assert_eq!(
+                v.scroll_offset(),
+                if sticky { v.max_scroll() } else { origin }
+            );
+            assert!(matches!(press(&mut v, KeyCode::Esc), ViewAction::Close));
+        }
+    }
+
+    #[test]
+    fn find_limits_plain_paste_and_keeps_backtrack_keys_independent() {
+        let mut v = LiveTranscriptOverlay::new();
+        let mut cells = vec![
+            user("Summarize the sea survey readings from Sandcastle buoy 17."),
+            user("n.n"),
+            user("non"),
+            user("n."),
+            user("n"),
+        ];
+        cells.push(HistoryCell::Thinking {
+            content: "n.n".into(),
+            streaming: false,
+            duration_secs: None,
+        });
+        v.options.show_thinking = false;
+        install_snapshots(&mut v, cells);
+        assert!(!v.handle_paste("draft"));
+        type_query(&mut v, "");
+        assert!(v.handle_paste("readings\r\nfrom Sandcastle\n"));
+        assert!(buffer_text(&find_frame(&v, 40, 12)).contains("1/1"));
+        press(&mut v, KeyCode::Enter);
+        assert!(!v.handle_paste("draft"));
+        type_query(&mut v, "n.n");
+        assert!(buffer_text(&find_frame(&v, 40, 12)).contains("1/1"));
+        press(&mut v, KeyCode::Enter);
+        type_query(&mut v, "e\u{301}");
+        press(&mut v, KeyCode::Backspace);
+        assert!(v.find.as_ref().unwrap().borrow().query.is_empty());
+        assert!(v.handle_paste(&"海".repeat(1000)));
+        assert_eq!(v.find.as_ref().unwrap().borrow().query.len(), 255);
+        assert!(buffer_text(&find_frame(&v, 40, 12)).contains("0/0"));
+        press(&mut v, KeyCode::Esc);
+        assert!(v.is_sticky());
+        v.set_backtrack_preview(0);
+        type_query(&mut v, "nN");
+        assert!(v.find.is_none());
+        assert!(matches!(
+            press(&mut v, KeyCode::Esc),
+            ViewAction::EmitAndClose(ViewEvent::BacktrackCancel)
+        ));
+    }
+
+    #[test]
+    fn find_selection_survives_reflow_and_drops_removed_suffix() {
+        let mut v = LiveTranscriptOverlay::new();
+        let mut cells = vec![user("only match")];
+        cells.extend(vec![
+            user(
+                "An older message with enough text to wrap in a narrow terminal."
+            );
+            46
+        ]);
+        cells.push(user("second match"));
+        cells.extend(vec![user("after"); 15]);
+        install_snapshots(&mut v, cells);
+        v.jump_to_top();
+        type_query(&mut v, "match");
+        find_frame(&v, 117, 47);
+        press(&mut v, KeyCode::Enter);
+        press(&mut v, KeyCode::Char('n'));
+        find_frame(&v, 117, 47);
+        let body = buffer_text(&find_frame(&v, 40, 12));
+        assert!(body.contains("second match") && body.contains("2/2"));
+        press(&mut v, KeyCode::Char('N'));
+        press(&mut v, KeyCode::Char('n'));
+        assert!(buffer_text(&find_frame(&v, 40, 12)).contains("2/2"));
+        v.snapshots.truncate(1);
+        mark_snapshots_changed(&v);
+        assert!(buffer_text(&find_frame(&v, 40, 12)).contains("1/1"));
+        press(&mut v, KeyCode::End);
+        assert!(v.find.is_none() && v.is_sticky());
+    }
+
+    #[test]
+    fn find_skips_unchanged_history_and_only_rescans_the_changed_tail() {
+        use std::time::Instant;
+
+        let mut v = LiveTranscriptOverlay::new();
+        install_snapshots(
+            &mut v,
+            vec![user("Reef reading and a repeated marker."); 5000],
+        );
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        v.render(area, &mut buf);
+        type_query(&mut v, "marker");
+        let start = Instant::now();
+        v.render(area, &mut buf);
+        let initial = start.elapsed();
+        let rows = v.last_total_lines.get();
+        let reads = || v.find.as_ref().unwrap().borrow().rows_examined;
+        assert_eq!(reads(), rows);
+        let rebuilds = v.flatten_rebuilt_cells.get();
+        let start = Instant::now();
+        for _ in 0..30 {
+            v.render(area, &mut buf);
+        }
+        let unchanged = start.elapsed() / 30;
+        assert_eq!(reads(), rows);
+        assert_eq!(v.flatten_rebuilt_cells.get(), rebuilds);
+        let stop = v.flat_cache.borrow().as_ref().unwrap().cell_line_offsets[4999];
+        let last = v.snapshots.last_mut().unwrap();
+        last.revision += 1;
+        last.cell = user("last row");
+        mark_snapshots_changed(&v);
+        let start = Instant::now();
+        v.render(area, &mut buf);
+        let suffix = start.elapsed();
+        let state = v.find.as_ref().unwrap().borrow();
+        assert_eq!(v.flatten_rebuilt_cells.get(), rebuilds + 1);
+        assert_eq!(state.rows_examined - rows, v.last_total_lines.get() - stop);
+        assert_eq!(state.hits.len(), 4999);
+        let original = size_of::<(Line<'static>, Vec<codewhale_tui_kit::osc8::LineLink>)>();
+        let current = size_of::<CachedTranscriptLine>();
+        let joins = size_of::<(u16, CopyLineSeparator)>();
+        let hit = size_of::<Hit>();
+        tracing::info!(
+            "Find on {rows} rows: new query {initial:?}, unchanged mean {unchanged:?}, revised suffix {suffix:?}, cached line {original} -> {current} B plus {joins} B flattened, {hit} B/hit"
+        );
+    }
+
+    #[test]
+    fn live_prompt_projection_preserves_rendered_rows_and_exact_line_breaks() {
+        let mut v = LiveTranscriptOverlay::new();
+        for text in [
+            "",
+            "\n",
+            " a  b\tc\n",
+            "試験 ★ https://example.test/url",
+            "first\n**plain** and $x$\n",
+            "123456789\nend",
+        ] {
+            for width in [3, 12, 34, 111] {
+                for newest_user_turn in [false, true] {
+                    let options = TranscriptRenderOptions {
+                        newest_user_turn,
+                        ..Default::default()
+                    };
+                    for cell in [
+                        user(text),
+                        HistoryCell::Answer {
+                            content: text.into(),
+                        },
+                    ] {
+                        let live = cell.live_transcript_lines(width, options);
+                        let plain = cell.lines_with_copy_metadata(width, options);
+                        assert!(
+                            live.iter()
+                                .map(|r| &r.line)
+                                .eq(plain.iter().map(|r| &r.line)),
+                            "text={text:?} width={width} newest={newest_user_turn}"
+                        );
+                    }
+                }
+            }
+        }
+        let mut cells = vec![
+            user(&format!("{}\n海", "x".repeat(31))),
+            user(&format!("{}海", "x".repeat(30))),
+        ];
+        cells.push(user("app \nlevel"));
+        install_snapshots(&mut v, cells);
+        type_query(&mut v, "x海");
+        find_frame(&v, 40, 12);
+        {
+            let find = v.find.as_ref().unwrap().borrow();
+            assert_eq!(find.hits.len(), 1);
+            assert!(find.hits[0].last > find.hits[0].first);
+        }
+        press(&mut v, KeyCode::Enter);
+        type_query(&mut v, "app level");
+        assert!(buffer_text(&find_frame(&v, 40, 12)).contains("0/0"));
+    }
+
+    #[test]
+    fn find_empty_backspace_paste_cap_and_quit_follow_the_current_mode() {
+        let mut v = LiveTranscriptOverlay::new();
+        install_snapshots(&mut v, vec![user("private query"); 50]);
+        prime_layout(&mut v, 16);
+        let original = v.scroll_offset();
+        type_query(&mut v, "");
+        v.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        let paused = v.scroll_offset();
+        assert!(paused < original);
+        press(&mut v, KeyCode::Backspace);
+        prime_layout(&mut v, 16);
+        assert_eq!(v.scroll_offset(), paused);
+        assert!(v.handle_paste(&format!("{}e\u{301}", "a".repeat(254))));
+        assert_eq!(v.find.as_ref().unwrap().borrow().query.len(), 254);
+        press(&mut v, KeyCode::Esc);
+        type_query(&mut v, "q");
+        assert_eq!(v.find.as_ref().unwrap().borrow().query, "q");
+        press(&mut v, KeyCode::Enter);
+        assert!(matches!(
+            press(&mut v, KeyCode::Char('q')),
+            ViewAction::Close
+        ));
+    }
+
+    #[test]
+    fn find_highlight_offsets_use_only_columns_actually_removed() {
+        let flat = FlattenedTranscript {
+            lines: vec![Line::from("海abc"), Line::from("a".repeat(10000))],
+            joins: vec![
+                (1, CopyLineSeparator::Newline),
+                (0, CopyLineSeparator::Newline),
+            ],
+            line_links: vec![vec![], vec![]],
+            highlighted_range: None,
+        };
+        let mut find = TranscriptFind::start(0, false);
+        find.edit(KeyCode::Char('a'));
+        find.scan(&flat);
+        assert_eq!(find.hits.len(), 10001);
+        assert_eq!((find.hits[0].left, find.hits[0].right), (2, 3));
+        assert!(
+            find.hits[1..]
+                .iter()
+                .enumerate()
+                .all(|(i, h)| usize::from(h.left) == i && usize::from(h.right) == i + 1)
+        );
+    }
+
+    #[test]
+    fn find_reuses_a_growing_wrapped_reply_without_skipping_boundary_hits() {
+        use std::time::Instant;
+        let mut v = LiveTranscriptOverlay::new();
+        let mut reply = "reef ".repeat(4000);
+        install_snapshots(&mut v, vec![assistant(&reply, true)]);
+        let area = Rect::new(0, 0, 40, 12);
+        let mut buf = Buffer::empty(area);
+        v.render(area, &mut buf);
+        let rows = v.last_total_lines.get();
+        assert!(rows > 500);
+        type_query(&mut v, "reef reef");
+        let start = Instant::now();
+        v.render(area, &mut buf);
+        let cold = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..20 {
+            v.render(area, &mut buf);
+        }
+        let warm = start.elapsed() / 20;
+        assert_eq!(v.find.as_ref().unwrap().borrow().rows_examined, rows);
+        let mut changed = Vec::new();
+        for _ in 0..8 {
+            let previous = v.find.as_ref().unwrap().borrow().rows_examined;
+            reply.push_str("reef reef reef ");
+            v.snapshots[0].cell = assistant(&reply, true);
+            v.snapshots[0].revision += 1;
+            mark_snapshots_changed(&v);
+            v.render(area, &mut buf);
+            let state = v.find.as_ref().unwrap().borrow();
+            let examined = state.rows_examined - previous;
+            changed.push(examined);
+            let mut fresh = TranscriptFind::start(0, false);
+            for ch in state.query.chars() {
+                fresh.edit(KeyCode::Char(ch));
+            }
+            fresh.scan(&v.flat_cache.borrow().as_ref().unwrap().flat);
+            assert!(fresh.hits.len() > 1900);
+            assert_eq!(state.hits.len(), fresh.hits.len());
+            assert!(state.hits.iter().zip(fresh.hits.iter()).all(|(a, b)| (
+                a.first, a.last, a.left, a.right
+            ) == (
+                b.first, b.last, b.left, b.right
+            )));
+            assert!(examined < 10, "revisited {examined} of {rows} rows");
+        }
+        tracing::info!(
+            "Find on one active {rows}-line reply: cold {cold:?}, repeated mean {warm:?}, rows examined per append {changed:?}"
+        );
     }
 
     #[test]
