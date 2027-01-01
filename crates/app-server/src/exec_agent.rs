@@ -2161,7 +2161,7 @@ mod tests {
         let category = super::stream_error_frame_category;
         assert_eq!(category(&receipt), Some(ErrorCategory::Authentication));
         receipt["cause"]["category"] = json!("rate_limit");
-        for code in ["llm_quota_exhausted", "llm_rate_limited"] {
+        for code in ["llm_quota_exhausted", "llm_rate_limited", "llm_billing_error"] {
             receipt["cause"]["code"] = json!(code);
             assert_eq!(category(&receipt), Some(ErrorCategory::RateLimit));
         }
