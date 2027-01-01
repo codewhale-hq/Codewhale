@@ -1,0 +1,15 @@
+mod config_edit_dispatch;
+mod credential_handoff_dispatch;
+mod diagnostic_dispatch_read_only;
+mod doctor_effective_dispatch;
+mod external_agent_model_dispatch;
+mod mcp_connect_exit;
+mod mcp_server_proxy;
+mod model_resolve_provenance;
+mod notification_config;
+mod root_resume_dispatch;
+mod runtime_set_dispatch;
+mod session_archive_dispatch;
+mod session_search_recovery;
+mod settings_profile_dispatch;
+mod uninstall_yes_dispatch;

@@ -201,6 +201,9 @@ pub(crate) fn run_stateless(command: Option<&Commands>) -> Option<Result<()>> {
                 {
                     return None;
                 }
+                if matches!(command, Commands::Exec(_)) {
+                    codewhale_tui::write_exec_usage_failure(&argv, &outcome);
+                }
                 outcome.exit();
             }
             None

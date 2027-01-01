@@ -207,7 +207,7 @@ pub(super) fn load_exec_resume_session(session_id: &str) -> Result<session_manag
     }
 }
 
-pub(super) fn write_usage_failure(args: &[String], error: &clap::Error) {
+pub fn write_usage_failure(args: &[String], error: &clap::Error) {
     use clap::error::ErrorKind;
     if matches!(
         error.kind(),
