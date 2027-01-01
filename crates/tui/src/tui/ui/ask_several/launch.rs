@@ -37,7 +37,11 @@ fn worker(route: &Route) -> FleetTaskWorkerProfile {
     }
 }
 
-fn document(plan: &Plan, locale: Locale) -> anyhow::Result<FleetTaskSpecDocument> {
+fn document(
+    plan: &Plan,
+    locale: Locale,
+    created: &mut Vec<PathBuf>,
+) -> anyhow::Result<FleetTaskSpecDocument> {
     project_ready(&plan.workspace)?;
     let batch = uuid::Uuid::new_v4().simple().to_string();
     let mut tasks = Vec::new();
@@ -45,6 +49,12 @@ fn document(plan: &Plan, locale: Locale) -> anyhow::Result<FleetTaskSpecDocument
         let id = format!("ask-{}-{}", &batch[..12], i + 1);
         let root =
             crate::tui::worktree_manager::comparison_checkout(&plan.workspace, &plan.base, &id)?;
+        created.push(root.clone());
+        anyhow::ensure!(
+            crate::tui::worktree_manager::comparison_base(&plan.workspace.join(&root))?
+                == plan.base,
+            "Review the current base again"
+        );
         tasks.push(FleetTaskSpec {
             id,
             name: route.label(),
@@ -85,11 +95,53 @@ fn document(plan: &Plan, locale: Locale) -> anyhow::Result<FleetTaskSpecDocument
     })
 }
 
+#[derive(Debug)]
+struct RetainedCheckouts(Vec<String>);
+
+impl std::fmt::Display for RetainedCheckouts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "/worktree · {}", self.0.join(", "))
+    }
+}
+
 fn prepare(
     plan: Plan,
     locale: Locale,
     config: Config,
     max: usize,
+) -> anyhow::Result<(FleetManager, FleetRunId, FleetExecutor, usize)> {
+    let mut created = Vec::new();
+    prepare_run(&plan, locale, config, max, &mut created).map_err(|err| {
+        let retained = rollback(&plan, created);
+        if retained.is_empty() {
+            err
+        } else {
+            err.context(RetainedCheckouts(retained))
+        }
+    })
+}
+
+fn rollback(plan: &Plan, created: Vec<PathBuf>) -> Vec<String> {
+    created
+        .into_iter()
+        .filter(|path| {
+            crate::tui::worktree_manager::rollback_comparison_checkout(
+                &plan.workspace,
+                &plan.base,
+                path,
+            )
+            .is_err()
+        })
+        .map(|path| path.display().to_string())
+        .collect()
+}
+
+fn prepare_run(
+    plan: &Plan,
+    locale: Locale,
+    config: Config,
+    max: usize,
+    created: &mut Vec<PathBuf>,
 ) -> anyhow::Result<(FleetManager, FleetRunId, FleetExecutor, usize)> {
     let identity = config
         .active_provider_identity()
@@ -101,7 +153,7 @@ fn prepare(
     anyhow::ensure!(cap > 0, "Fleet is disabled");
     let workspace = plan.workspace.clone();
     let sessions = codewhale_engine::session_manager::default_sessions_dir()?;
-    let doc = document(&plan, locale)?;
+    let doc = document(plan, locale, created)?;
     let prepared = FleetManager::prepare_one_off_run(&workspace, &config, doc)?;
     let coordination = codewhale_engine::tools::subagent::new_shared_subagent_manager_with_timeout(
         workspace.clone(),
@@ -155,7 +207,11 @@ pub(super) fn dispatch(
                 Err(reason) => {
                     started.send(Box::new(move |app, engine, _| {
                         if same(app, engine) {
-                            error(app, reason);
+                            if let Some(paths) = reason.downcast_ref::<RetainedCheckouts>() {
+                                app.show_command_result(paths.to_string(), StatusToastLevel::Error);
+                            } else {
+                                error(app, reason);
+                            }
                         }
                         Ok(())
                     }));
@@ -227,10 +283,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    #[tokio::test]
-    async fn isolated_workers_receive_the_same_draft_once_and_report_separately()
-    -> anyhow::Result<()> {
-        let home = crate::test_support::SealedHome::new();
+    fn fixture(home: &crate::test_support::SealedHome) -> anyhow::Result<Plan> {
         let workspace = home.home().join("sample");
         crate::test_support::trust_workspace(&workspace);
         let workspace = workspace.canonicalize()?;
@@ -251,6 +304,54 @@ mod tests {
             );
         }
         let base = crate::tui::worktree_manager::comparison_base(&workspace)?;
+        Ok(Plan {
+            workspace: workspace.clone(),
+            session: None,
+            draft: "draft-marker".into(),
+            base,
+            routes: ["codex", "claude"]
+                .map(|id| Route::External {
+                    id: id.into(),
+                    transport: Some("cli".into()),
+                })
+                .to_vec(),
+        })
+    }
+
+    #[test]
+    fn setup_failure_removes_only_new_unchanged_worktrees() -> anyhow::Result<()> {
+        use crate::tui::worktree_manager::comparison_checkout;
+        let home = crate::test_support::SealedHome::new();
+        let mut plan = fixture(&home)?;
+        let workspace = plan.workspace.clone();
+        let first = comparison_checkout(&workspace, &plan.base, "ask-first")?;
+        let second = comparison_checkout(&workspace, &plan.base, "ask-second")?;
+        std::fs::write(workspace.join(&second).join("keep.txt"), "local edit")?;
+        assert!(comparison_checkout(&workspace, &plan.base, "ask-second").is_err());
+        assert_eq!(
+            rollback(&plan, vec![first.clone(), second.clone()]),
+            [second.display().to_string()]
+        );
+        assert!(!workspace.join(first).exists());
+        assert_eq!(
+            std::fs::read_to_string(workspace.join(&second).join("keep.txt"))?,
+            "local edit"
+        );
+        plan.routes.truncate(1);
+        let err = prepare(plan, Locale::En, Config::default(), 2)
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("at least two"), "{err}");
+        assert_eq!(workspace.join(".cw-worktrees").read_dir()?.count(), 1);
+        assert!(workspace.join(second).exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn isolated_workers_receive_the_same_draft_once_and_report_separately()
+    -> anyhow::Result<()> {
+        let home = crate::test_support::SealedHome::new();
+        let plan = fixture(&home)?;
         let executable = home.home().join("worker-fixture");
         std::fs::write(
             &executable,
@@ -263,18 +364,6 @@ printf '%s\n' '{"type":"done"}'
 "#,
         )?;
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))?;
-        let plan = Plan {
-            workspace: workspace.clone(),
-            session: None,
-            draft: "draft-marker".into(),
-            base,
-            routes: ["codex", "claude"]
-                .map(|id| Route::External {
-                    id: id.into(),
-                    transport: Some("cli".into()),
-                })
-                .to_vec(),
-        };
         let (manager, run_id, executor, cap) = prepare(plan, Locale::En, Config::default(), 2)?;
         tokio::time::timeout(
             Duration::from_secs(25),

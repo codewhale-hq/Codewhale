@@ -36,7 +36,9 @@ your draft available. Check which agents completed before sending again.
 This one-off choice leaves your saved team and current model unchanged.
 Workspace-selected teams and existing permission restrictions still apply.
 The initial comparison uses read-only workers. Review the individual checkouts
-in `/worktree` when you finish.
+in `/worktree` when you finish. If setup fails before launch, Codewhale
+removes the unchanged detached checkouts created for this attempt. It
+reports any retained paths so you can review local changes.
 
 ## Coordinate the current conversation
 

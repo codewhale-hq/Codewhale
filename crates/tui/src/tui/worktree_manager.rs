@@ -273,30 +273,60 @@ pub(crate) fn comparison_checkout(
             && comparison_base(workspace)? == base,
         "Review the current base again"
     );
-    let directory = workspace.join(".cw-worktrees");
-    if let Err(error) = std::fs::create_dir(&directory)
-        && error.kind() != std::io::ErrorKind::AlreadyExists
-    {
-        return Err(error.into());
-    }
-    anyhow::ensure!(
-        directory.symlink_metadata()?.is_dir()
-            && directory.canonicalize()? == workspace.canonicalize()?.join(".cw-worktrees"),
-        "Use a local .cw-worktrees directory"
-    );
-    let path = directory.join(name);
+    let relative = Path::new(".cw-worktrees").join(name);
+    let path = workspace.join(&relative);
+    codewhale_util::files::reject_linked_path(workspace, &path)?;
     anyhow::ensure!(!path.try_exists()?, "A checkout already exists here");
     let output = Git::review_command(workspace)?
-        .args(["worktree", "add", "-b", name, "--"])
+        .args(["worktree", "add", "--detach", "--"])
         .arg(&path)
         .arg(base)
         .output()?;
-    anyhow::ensure!(
-        output.status.success() && comparison_base(&path)? == base,
-        "Could not create worktree {name}"
-    );
+    anyhow::ensure!(output.status.success(), "Could not create worktree {name}");
     git_status::force_refresh(workspace);
-    Ok(Path::new(".cw-worktrees").join(name))
+    Ok(relative)
+}
+
+pub(crate) fn rollback_comparison_checkout(
+    workspace: &Path,
+    base: &str,
+    relative: &Path,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        relative.parent() == Some(Path::new(".cw-worktrees"))
+            && relative
+                .file_name()
+                .and_then(|v| v.to_str())
+                .is_some_and(|name| name.starts_with("ask-")),
+        "Unexpected worktree path"
+    );
+    let path = workspace.join(relative);
+    codewhale_util::files::reject_linked_path(workspace, &path.join(".git"))?;
+    let status = Git::status_command(&path)?
+        .args([
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+            "--ignore-submodules=none",
+        ])
+        .output()?;
+    let detached = Git::review_command(&path)?
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .output()?;
+    anyhow::ensure!(
+        status.status.success()
+            && status.stdout.is_empty()
+            && detached.status.code() == Some(1)
+            && comparison_base(&path)? == base,
+        "The comparison worktree changed"
+    );
+    let output = Git::review_command(workspace)?
+        .args(["worktree", "remove", "--"])
+        .arg(&path)
+        .output()?;
+    anyhow::ensure!(output.status.success(), "Could not remove worktree");
+    git_status::force_refresh(workspace);
+    Ok(())
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
