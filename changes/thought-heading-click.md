@@ -1,4 +1,4 @@
 ---
 section: Fixed
 ---
-Click a thought heading to expand it. Click the same heading again to collapse it, even while another reply is streaming.
+Click a thought heading to expand it. Long thoughts open at the start so you can click the same heading to collapse them, even while a reply is streaming.

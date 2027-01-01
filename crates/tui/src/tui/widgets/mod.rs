@@ -609,6 +609,7 @@ impl ChatWidget {
             );
         }
 
+        crate::tui::transcript::position_expanded_thought(app, visible_lines);
         let (mut total_lines, mut top, mut was_explicit_tail) =
             resolve_transcript_viewport_after_layout(&mut app.viewport, visible_lines);
 
