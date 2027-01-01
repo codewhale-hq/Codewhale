@@ -5,7 +5,8 @@ use codewhale_command_contract::elapsed::format_elapsed_secs;
 use codewhale_localization::MessageId;
 use codewhale_ratatui::color::mix_oklab;
 use codewhale_ratatui::{
-    LiveLine, MessageBox, MotionMode, Paint, PierFacts, PierState, PierView, Role, Theme, WorkKind,
+    LiveLine, MessageBox, MotionMode, Paint, PierFacts, PierState, PierView, Plane, Role, Theme,
+    WorkKind,
 };
 use ratatui::{
     buffer::Buffer,
@@ -40,6 +41,7 @@ pub(crate) struct ShoreView {
     hidden: bool,
     pub(crate) away: bool,
     pub(crate) quiet: bool,
+    pub(crate) cramped: bool,
     skipped: Duration,
     born: Option<Instant>,
     working: Option<String>,
@@ -591,7 +593,10 @@ fn live_rect(app: &App, shore: Rect) -> Rect {
 pub(super) fn paint(app: &App, water: &Water, buf: &mut Buffer) {
     let theme = super::ocean::frame_theme(app);
     let shore = water.shore;
-    if !water.pool.is_empty() && !shore.is_empty() {
+    if shore.is_empty() {
+        let ground = theme.fg(Role::Foreground).patch(theme.plane(Plane::Yours));
+        buf.set_style(water.pool.intersection(buf.area), ground);
+    } else if !water.pool.is_empty() {
         let ledge = Rect {
             y: water.pool.y - 1,
             height: water.pool.height + 1,

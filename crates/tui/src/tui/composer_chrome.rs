@@ -16,7 +16,7 @@ fn bare(app: &App) -> bool {
 
 pub(super) fn water(app: &App, area: Rect) -> Water {
     let foot = u16::from(area.height > 1 && area.width > 0);
-    let shore = if bare(app) || area.height < foot + 2 {
+    let shore = if bare(app) || app.shore.cramped || area.height < foot + 2 {
         0
     } else {
         1 + app.shore.rows().min(area.height - foot - 2)

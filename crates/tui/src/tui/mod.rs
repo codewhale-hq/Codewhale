@@ -109,6 +109,7 @@ pub mod shell_key_routing;
 pub(crate) mod shore;
 pub mod sidebar;
 pub mod slash_menu;
+pub(crate) mod small_window;
 pub mod startup_defaults;
 pub mod startup_input;
 pub mod streaming_thinking;
