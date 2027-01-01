@@ -17,9 +17,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $repo = 'codewhale-hq/Codewhale'
-$root = if ($env:CODEWHALE_NIGHTLY_ROOT) { $env:CODEWHALE_NIGHTLY_ROOT } else { Join-Path $env:USERPROFILE '.codewhale-nightly' }
+$root = if ($MyInvocation.MyCommand.Name -eq 'manage.ps1') {
+  Split-Path -Parent $PSScriptRoot
+} elseif ($env:CODEWHALE_NIGHTLY_ROOT) {
+  $env:CODEWHALE_NIGHTLY_ROOT
+} else {
+  Join-Path $env:USERPROFILE '.codewhale-nightly'
+}
 if ($root -notmatch '(^|[\\/])\.codewhale-nightly([\\/]|$)') { throw 'CODEWHALE_NIGHTLY_ROOT must contain a .codewhale-nightly folder' }
 $binDir = Join-Path $root 'bin'
+$launcherPath = Join-Path $binDir 'codewhale-nightly.cmd'
+$managerPath = Join-Path $binDir 'manage.ps1'
 $currentFile = Join-Path $root 'current.txt'
 $previousFile = Join-Path $root 'previous.txt'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -111,7 +119,8 @@ try {
   }
   $build = $manifest.build
   $installed = Join-Path $root "versions\$build"
-  if ($current -eq $build -and (Test-Path -LiteralPath (Join-Path $installed 'codewhale.exe'))) {
+  if ($current -eq $build -and (Test-Path -LiteralPath (Join-Path $installed 'codewhale.exe') -PathType Leaf) -and
+    (Test-Path -LiteralPath $launcherPath -PathType Leaf) -and (Test-Path -LiteralPath $managerPath -PathType Leaf)) {
     "Already on the newest nightly: $build"
     return
   }
@@ -130,9 +139,12 @@ try {
   if ($reported -ne "codewhale $($manifest.version) ($short)") { throw "the binary reports '$reported', not $build; nothing was installed" }
 
   New-Item -ItemType Directory -Force -Path $installed, $binDir, (Join-Path $root 'home') | Out-Null
-  Copy-Item -LiteralPath $binary -Destination (Join-Path $installed 'codewhale.exe') -Force
+  $installedBinary = Join-Path $installed 'codewhale.exe'
+  if (-not (Test-Path -LiteralPath $installedBinary -PathType Leaf) -or (Get-Digest $installedBinary) -ne $sums[$asset]) {
+    Copy-Item -LiteralPath $binary -Destination $installedBinary -Force
+  }
   Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $installed 'nightly.json') -Force
-  Copy-Item -LiteralPath $manager -Destination (Join-Path $binDir 'manage.ps1') -Force
+  Copy-Item -LiteralPath $manager -Destination $managerPath -Force
   if ($AllowUnsigned) { Write-Line $accept 'accepted' }
   $launcher = @'
 @echo off
@@ -150,7 +162,6 @@ if defined CODEWHALE_NIGHTLY_HOME (set "CODEWHALE_HOME=%CODEWHALE_NIGHTLY_HOME%"
 :status
 (goto) 2>nul & powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0manage.ps1" status
 '@
-  $launcherPath = Join-Path $binDir 'codewhale-nightly.cmd'
   $launcher = $launcher -replace "`r?`n", "`r`n"
   if (-not (Test-Path -LiteralPath $launcherPath) -or [IO.File]::ReadAllText($launcherPath) -ne $launcher) {
     [IO.File]::WriteAllText($launcherPath, $launcher, $utf8)

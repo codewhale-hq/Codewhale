@@ -168,7 +168,8 @@ case "$(field signature_status "${work}/nightly.json")" in
   *) die "${tag} is signed in a way this installer cannot check; download the current install-nightly.sh" ;;
 esac
 
-if [[ "$(current_build || true)" == "${build}" && -x "${root}/current/codewhale" ]]; then
+if [[ "$(current_build || true)" == "${build}" && -x "${root}/current/codewhale" &&
+      -x "${launcher}" && -f "${root}/manage.sh" ]]; then
   echo "Already on the newest nightly: ${build}"
   exit 0
 fi
