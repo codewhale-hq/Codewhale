@@ -172,8 +172,8 @@ SOFTWARE.
 
 The same bundle contains `@deepseek-ai/dsh-util-values` 0.4.0-rc.2, and
 `crates/engine/extension-host/src/dsh/dsh-tools-compat.js` contains verbatim
-excerpts of `@deepseek-ai/dsh-tools` 0.2.2-rc.1 (`lib/index.js` and its shared
-`lib/shared-DTdn5dXO.js` chunk), under the same licence text.
+excerpts of `@deepseek-ai/dsh-tools` 0.4.0-rc.2 (`lib/index.js` and its shared
+`lib/shared-C64KO75P.js` chunk), under the same licence text.
 `crates/engine/extension-host/src/dsh/dsh-message-compat.js` contains verbatim
 excerpts of `@deepseek-ai/dsh-brand` 0.2.2-rc.1,
 `@deepseek-ai/dsh-llm` 0.2.2-rc.1, `@deepseek-ai/dsh-session` 0.2.2-rc.1,

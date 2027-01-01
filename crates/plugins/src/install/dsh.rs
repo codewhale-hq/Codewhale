@@ -15,6 +15,9 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value as Json, json};
 
+use mcp_settings::{REMOTE_FIELDS, STDIO_FIELDS, server_options};
+
+mod mcp_settings;
 pub mod presets;
 
 pub const CONVERTER_VERSION: &str = "0.10.1";
@@ -1942,35 +1945,6 @@ pub fn lower_js(text: &str, label: &str) -> Result<String> {
     ))
 }
 
-fn timeout_seconds(value: &Value) -> Result<i64> {
-    match value {
-        Value::Int(ms) if (1000..=3_600_000).contains(ms) && ms % 1000 == 0 => Ok(ms / 1000),
-        _ => refuse(
-            "Timeouts must be whole seconds expressed in milliseconds (1000–3600000); port other values manually.",
-        ),
-    }
-}
-
-fn server_options(config: &Value) -> Result<serde_json::Map<String, Json>> {
-    let mut extension = serde_json::Map::new();
-    match config.get("failOnStartupError") {
-        None | Some(Value::Bool(false)) => {}
-        Some(Value::Bool(true)) => {
-            extension.insert("required".to_string(), json!(true));
-        }
-        Some(_) => {
-            return refuse("DSH startup-failure policy must be a boolean.");
-        }
-    }
-    if let Some(value) = config.get("toolCallTimeoutMs") {
-        extension.insert(
-            "execute_timeout".to_string(),
-            json!(timeout_seconds(value)?),
-        );
-    }
-    Ok(extension)
-}
-
 /// Parse a literal HTTP(S) endpoint the way the native reviewer will see it,
 /// returning the host as it enters the capability set.
 pub fn endpoint_host(url: &str) -> Result<String> {
@@ -2043,17 +2017,7 @@ fn remote_server(config: &Value) -> Result<(Json, String)> {
         config.get("transport").and_then(Value::str) == Some("streamable-http"),
         "Unsupported MCP transport.",
     )?;
-    mapping(
-        config,
-        Some(&[
-            "serverName",
-            "transport",
-            "url",
-            "headers",
-            "toolCallTimeoutMs",
-            "failOnStartupError",
-        ]),
-    )?;
+    mapping(config, Some(REMOTE_FIELDS))?;
     let extension = server_options(config)?;
     let Some(url) = config.get("url").and_then(Value::str) else {
         return refuse("MCP URL must be a literal endpoint without interpolation.");
@@ -2072,19 +2036,7 @@ fn remote_server(config: &Value) -> Result<(Json, String)> {
 }
 
 fn stdio_server(config: &Value, name: &str, root: &Path) -> Result<Json> {
-    mapping(
-        config,
-        Some(&[
-            "serverName",
-            "transport",
-            "command",
-            "args",
-            "env",
-            "cwd",
-            "toolCallTimeoutMs",
-            "failOnStartupError",
-        ]),
-    )?;
+    mapping(config, Some(STDIO_FIELDS))?;
     if let Some(env) = config.get("env") {
         require(
             mapping(env, None)?.is_empty(),

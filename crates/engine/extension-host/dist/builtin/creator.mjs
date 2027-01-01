@@ -1572,6 +1572,8 @@ function defineTool(options) {
     },
     ...options.deferLoading === true ? { deferLoading: options.deferLoading } : {},
     ...options.timeoutMs !== void 0 ? { timeoutMs: options.timeoutMs } : {},
+    ...options.guidance !== void 0 ? { guidance: options.guidance } : {},
+    ...options.host !== void 0 ? { host: options.host } : {},
     async execute(args, exec) {
       const violations = validate(args);
       if (violations.length > 0) throw new ToolArgsError(violations);
@@ -1718,6 +1720,8 @@ var compatibility_default = {
     "@deepseek-ai/cosmokit": "cosmokit",
     cosmokit: "cosmokit",
     "@deepseek-ai/dsh-tools": "dsh-tools",
+    "@deepseek-ai/dsh-tools/types": "dsh-tools-types",
+    "@deepseek-ai/dsh-tools/pipeline": "dsh-tools-pipeline",
     "@deepseek-ai/dsh-error": "dsh-error",
     "@deepseek-ai/dsh-util-values": "dsh-util-values",
     "@deepseek-ai/dsh-commands/brand": "dsh-commands-brand",
@@ -1739,40 +1743,50 @@ var compatibility_default = {
   },
   definition_api: {
     package: "@deepseek-ai/dsh-tools",
-    version: "0.2.2-rc.1",
+    version: "0.4.0-rc.2",
     license: "MIT",
-    tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-tools/-/dsh-tools-0.2.2-rc.1.tgz",
-    integrity: "sha512-svB49dLPCHkKHgGwik3dTvEH0sL1vKwIzlQgqjE4qzEqFbSEROW8fByk3g2y2lxDv8TqgEUa0Vp2qFrVbm2lfw==",
+    tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-tools/-/dsh-tools-0.4.0-rc.2.tgz",
+    integrity: "sha512-S4j9cFFg5QErj7liizlsib/IPdW/m2jw3NBC3IKkL3KrH2FsAJ9+DPScHf10Z0PFUUszDulUc3iXHR8zrieIEg==",
     license_sha256: "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-    tarball_sha256: "bb94ee037bd7d3efe2d0654c6a1fa7084b268b895fa0ca6ceeb7e65d4fd6da72",
+    tarball_sha256: "898060b96a2c18ca5a8da84f6365e905f3d1f9da7219c02bc1975f552253515b",
     sources: [
       {
-        file: "lib/shared-DTdn5dXO.js",
-        sha256: "d02f0d8f36878313b0dae3a1bba5b77f7db4cffc77a0b72772048a36bacf2cf0",
+        file: "lib/shared-C64KO75P.js",
+        sha256: "5b7366be0566dc6e0da1d0356aec0dfee8554750f3f17592aff3512cf5fb555b",
         lines: [
           [
-            22,
-            548
+            5,
+            784
           ]
         ]
       },
       {
         file: "lib/index.js",
-        sha256: "1889cbf718d64518dd83245d4dba1e1f080b2c5326259c3ed5b1be7a7666a2bd",
+        sha256: "eb3d4e10ef64681bb37c9a21d3756e58034779292d3a10f4b962e93da9950c87",
         lines: [
           [
             7,
-            377
+            379
           ]
         ]
       },
       {
-        file: "lib/shared-DTdn5dXO.js",
-        sha256: "d02f0d8f36878313b0dae3a1bba5b77f7db4cffc77a0b72772048a36bacf2cf0",
+        file: "lib/shared-C64KO75P.js",
+        sha256: "5b7366be0566dc6e0da1d0356aec0dfee8554750f3f17592aff3512cf5fb555b",
         lines: [
           [
-            566,
-            596
+            883,
+            884
+          ]
+        ]
+      },
+      {
+        file: "lib/shared-C64KO75P.js",
+        sha256: "5b7366be0566dc6e0da1d0356aec0dfee8554750f3f17592aff3512cf5fb555b",
+        lines: [
+          [
+            1113,
+            1153
           ]
         ]
       }
@@ -1956,19 +1970,19 @@ var compatibility_default = {
       },
       {
         package: "@deepseek-ai/dsh-util-values",
-        version: "0.2.2-rc.1",
+        version: "0.4.0-rc.2",
         license: "MIT",
-        tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-util-values/-/dsh-util-values-0.2.2-rc.1.tgz",
-        integrity: "sha512-UN4B/Fa9zAunYN3UuXDQ3QknxF/lMKNwTu2WxXKKEC+Ejz745po7I/JmsVFVa7+socfuwwTmVrfSsddRVU+lew==",
-        tarball_sha256: "e5de9a3c2600c70d72dba702cd0dfc8097264b7b6a7f393f4cfa799c81ecf759",
+        tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-util-values/-/dsh-util-values-0.4.0-rc.2.tgz",
+        integrity: "sha512-/uOwrnp+qd+SD/KYQaxxxiCA+MX89KbFxhcinnCoxBTbTTsxoP50Fa9Y8s88qmug0de/6+duIN7yb35NoCvUBA==",
+        tarball_sha256: "2a9ab7433818bb8057b40ded6b9c8f518d90cd067bef48a8ece3c13a53c901df",
         source_file: "lib/index.js",
-        source_sha256: "8b4ffdf40126d48bd22017b4671f7e90612d01833fc865f7a0b60d3de4183e8b",
+        source_sha256: "f0a19f9dea540d84f3c6048c35468d6530150d75e507f21aad66aec85f6d255f",
         excerpts: [
           {
             name: "deepFreeze",
             lines: [
-              809,
-              845
+              909,
+              945
             ],
             sha256: "66ee7f28877afa912496ba944a581ac74e7b87390e6a47c4c640d8f477bdc6e2"
           }
@@ -2025,17 +2039,24 @@ var compatibility_default = {
     ask: "invocation-bound-root-agent-typed-answers-no-wait"
   },
   subagent_methods: {
-    getProvider: "spawn-only-independent-context",
-    startActivation: "invocation-bound-caller-or-parent-delivery-text-prompt-model-persona-deny",
+    getProvider: "spawn-and-fork-descriptors",
+    startActivation: "invocation-bound-caller-or-parent-delivery-text-prompt-model-persona-deny-name",
     result: "text-output-typed-stop-reason",
     dispose: "exact-activation"
   },
-  agents_methods: {},
+  agents_methods: {
+    create: "invocation-bound-root-caller-child-started-by-first-message"
+  },
   system_prompt_methods: {
     section: "child-persona-slot-in-agent-created-only"
   },
   tool_definition_fields: {
-    deferLoading: "boolean-presentation-noop-engine-controls-loading"
+    deferLoading: "boolean-presentation-noop-engine-controls-loading",
+    guidance: "literal-or-rendered-text-as-a-prompt-section",
+    host: "validated-calls-run-on-the-local-host",
+    origin: "validated-metadata",
+    resolveHost: "asked-before-the-body-and-any-target-refuses-the-call",
+    timeoutMs: "aborts-and-fails-the-call"
   }
 };
 
@@ -2430,8 +2451,8 @@ var inspect_catalog_default = {
           },
           {
             name: "startActivation",
-            signature: "startActivation(options: { provider: 'spawn', childId: string, request: { parent: Agent, prompt: TextBlock[], agentOptions?: { model?: string } }, signal?: AbortSignal, delivery?: 'caller' | 'parent' }): Promise<{ childId: string, messageId: string, result: Promise<ChildResult>, dispose(): Promise<void> }>",
-            summary: "Start the child through the Engine's approval gate. Resolves to the activation handle { childId, messageId, result, dispose }. Prompts are text only; only the model option is accepted. Needs the live calling agent as parent and is not available inside a child."
+            signature: "startActivation(options: { provider: 'spawn', childId?: string, name?: string, parent: Agent, prompt: TextBlock[], agentOptions?: { model?: string }, maxDepth?: number, signal?: AbortSignal, delivery?: 'caller' | 'parent' }): Promise<{ childId: string, messageId: string, result: Promise<ChildResult>, dispose(): Promise<void>, name: string }>",
+            summary: "Start the child through the Engine's approval gate. Resolves to the activation handle { childId, messageId, result, dispose, name }. DSH 0.2 plugins may put parent, prompt and agentOptions inside request. name is unique within the tool call, and the host picks agent-N without one. Prompts are text only; only the model option is accepted. Needs the live calling agent as parent and is not available inside a child."
           },
           {
             name: "result",
@@ -2448,10 +2469,16 @@ var inspect_catalog_default = {
       {
         key: "agents",
         group: "dsh",
-        summary: "Reserved. The host offers no methods on agents.",
-        availability: "none",
-        availabilityText: "No methods.",
-        methods: []
+        summary: "Start a child agent of the calling agent and send it messages.",
+        availability: "tool-invocation",
+        availabilityText: "Answers only inside a live tool call of the plugin.",
+        methods: [
+          {
+            name: "create",
+            signature: "create(options?: { sessionId?: string, agentOptions?: { model?: string }, setup?: (agentCtx) => void | Promise<void>, signal?: AbortSignal }): Promise<{ agent: { id: string, followup(message): void, steer(message): void, whenIdle(): Promise<void> }, dispose(): Promise<void> }>",
+            summary: "Reserve a child of the live calling agent. The child starts through the Engine's approval gate when it gets its first message, and setup runs then. It works in the caller's workspace and ends with the tool call, so await whenIdle before returning. A failed start or message rejects whenIdle."
+          }
+        ]
       },
       {
         key: "systemPrompt",
@@ -2725,7 +2752,7 @@ var inspect_catalog_default = {
       {
         key: "workspaceRegistry",
         group: "dsh",
-        summary: "Read-only workspace metadata for the active invocation.",
+        summary: "Read-only workspace metadata for the active invocation. Each workspace names its own read-only environment: environments.get, require, mainDirectory and unavailable answer for it, and setResources is refused.",
         availability: "tool-invocation",
         availabilityText: "Answers only inside a live tool call of the plugin.",
         methods: [
@@ -2798,8 +2825,8 @@ var inspect_catalog_default = {
         methods: [
           {
             name: "register",
-            signature: "register(route: { kind?: 'exact' | 'prefix', path: string, method?: string, methods?: string[], handler: (req, res) => void | Promise<void> }): () => void",
-            summary: "Register an owner-scoped HTTP route dispatched through Engine plugin_route/dispatch."
+            signature: "register(route: { kind?: 'exact' | 'prefix', path: string, method?: string, methods?: string[], auth?: 'required' | 'anonymous' | 'deny' | ((request) => 'required' | 'anonymous' | 'deny'), handler: (req, res, peer) => void | Promise<void> }): () => void",
+            summary: "Register an owner-scoped HTTP route dispatched through Engine plugin_route/dispatch. auth defaults to required. deny, an unknown value or a failing function answers 403 and never calls the handler. Every route accepts only loopback hosts and refuses cross-site requests."
           },
           {
             name: "getOrigin",
@@ -2822,12 +2849,12 @@ var inspect_catalog_default = {
           },
           {
             name: "fetch.register",
-            signature: "fetch.register(route: { path: string, methods?: string[], fetch: (req: Request) => Response | Promise<Response> }): () => void",
+            signature: "fetch.register(route: { path: string, methods?: string[], requestBody?: 'buffered', auth?: WebAuth, fetch: (req: Request) => Response | Promise<Response> }): () => void",
             summary: "Register an owner-scoped Fetch-style route handler."
           },
           {
             name: "rpc.handle",
-            signature: "rpc.handle(channel: string, handler: (endpoint: string, payload: unknown) => unknown | Promise<unknown>): () => void",
+            signature: "rpc.handle(channel: string, handler: (endpoint: string, payload: unknown, signal: AbortSignal, peer) => unknown | Promise<unknown>, options?: { auth?: WebAuth }): () => void",
             summary: "Register an owner-scoped JSON RPC channel handler."
           }
         ]
@@ -3251,6 +3278,13 @@ var inspect_catalog_default = {
         options: "global is refused."
       },
       {
+        name: "workspace/session-stop",
+        status: "supported",
+        mode: "listeners of the owning plugin only, awaited, errors logged",
+        signature: "ctx.on('workspace/session-stop', async ({ sessionIds, sessionId }: { sessionIds: string[], sessionId: string }) => void)",
+        summary: "Fires after a child agent that this plugin started is disposed, once for each child. Release what the plugin holds for that session."
+      },
+      {
         name: "agent/pre-step",
         status: "refused",
         summary: "Not projected by this host: no core projection exists, so a listener would never fire."
@@ -3274,6 +3308,21 @@ var inspect_catalog_default = {
         name: "approval/request",
         status: "refused",
         summary: "Not projected by this host: no core projection exists, so a listener would never fire."
+      },
+      {
+        name: "webserver/authorize",
+        status: "refused",
+        summary: "Never runs in Codewhale, so it cannot control access. Declare auth on each route."
+      },
+      {
+        name: "webserver/request",
+        status: "refused",
+        summary: "Never runs in Codewhale, so it cannot control access. Declare auth on each route."
+      },
+      {
+        name: "webserver/upgrade",
+        status: "refused",
+        summary: "Never runs in Codewhale, so it cannot control access. Declare auth on each route."
       }
     ],
     cordisInternalEvents: "Cordis fires its own internal/* lifecycle events. They are not part of this host's supported contract and are not listed.",
@@ -3285,7 +3334,8 @@ var inspect_catalog_default = {
         summary: "An MCP server row. The Engine proposes the server and owns the connection.",
         limits: [
           "stdio rows name a command; streamable-http and sse rows name a url.",
-          "Reconnect and instruction bounds belong to the Engine and are not configurable here."
+          "Reconnect and instruction bounds belong to the Engine and are not configurable here.",
+          "oauth is refused: sign in to the server through Codewhale."
         ],
         example: {
           transport: "stdio",
@@ -3352,6 +3402,54 @@ var inspect_catalog_default = {
               minimum: 1e3,
               maximum: 864e5,
               multipleOf: 1e3
+            },
+            startupTimeoutMs: {
+              type: "integer",
+              minimum: 1e3,
+              maximum: 864e5,
+              multipleOf: 1e3,
+              description: "Becomes the Engine connect timeout."
+            },
+            closeTimeoutMs: {
+              const: 5e3,
+              description: "The Engine owns the close deadline."
+            },
+            expandTemplates: {
+              const: false,
+              description: "Credentials stay with the Engine."
+            },
+            maxInstructionBytes: {
+              type: "integer",
+              minimum: 4096,
+              description: "The Engine limits server instructions to 4096 bytes."
+            },
+            reconnect: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                enabled: {
+                  const: true
+                },
+                initialDelayMs: {
+                  const: 500
+                },
+                maxDelayMs: {
+                  const: 3e4
+                },
+                maxAttempts: {
+                  const: 10
+                }
+              },
+              description: "Only the DSH defaults; the Engine owns reconnection."
+            },
+            toolLoading: {
+              const: "eager",
+              description: "The Engine controls tool loading."
+            },
+            catalogDescriptionMaxLength: {
+              type: "integer",
+              minimum: 4,
+              description: "Has no effect with eager loading."
             },
             failOnStartupError: {
               type: "boolean",

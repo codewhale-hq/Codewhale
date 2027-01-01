@@ -20,7 +20,7 @@ Packages:
   @deepseek-ai/dsh-system-prompt@0.2.2-rc.1 (MIT)
   @deepseek-ai/dsh-system-prompt@0.2.2-rc.1 (MIT)
   @deepseek-ai/dsh-tool-cordis@0.2.2-rc.1 (MIT)
-  @deepseek-ai/dsh-tools@0.2.2-rc.1 (MIT)
+  @deepseek-ai/dsh-tools@0.4.0-rc.2 (MIT)
   @deepseek-ai/dsh-user-questions@0.2.2-rc.1 (MIT)
   @deepseek-ai/dsh-util-crypto@0.2.2-rc.1 (MIT)
   @deepseek-ai/dsh-util-values@0.4.0-rc.2 (MIT)
@@ -537,7 +537,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@deepseek-ai/dsh-tools@0.2.2-rc.1 (MIT)
+@deepseek-ai/dsh-tools@0.4.0-rc.2 (MIT)
 ========================================================================
 
 Verbatim excerpts of this package are in src/dsh/dsh-tools-compat.js, under the same licence text as @deepseek-ai/dsh-util-values above.

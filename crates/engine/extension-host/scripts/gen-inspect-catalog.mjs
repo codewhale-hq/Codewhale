@@ -66,15 +66,17 @@ const SERVICES = {
     availability: 'tool-invocation',
     methods: [
       { name: 'getProvider', signature: 'getProvider(id: \'spawn\'): Provider', summary: 'Describe the one provider: a fresh child with no inherited conversation.' },
-      { name: 'startActivation', signature: 'startActivation(options: { provider: \'spawn\', childId: string, request: { parent: Agent, prompt: TextBlock[], agentOptions?: { model?: string } }, signal?: AbortSignal, delivery?: \'caller\' | \'parent\' }): Promise<{ childId: string, messageId: string, result: Promise<ChildResult>, dispose(): Promise<void> }>', summary: 'Start the child through the Engine\'s approval gate. Resolves to the activation handle { childId, messageId, result, dispose }. Prompts are text only; only the model option is accepted. Needs the live calling agent as parent and is not available inside a child.' },
+      { name: 'startActivation', signature: 'startActivation(options: { provider: \'spawn\', childId?: string, name?: string, parent: Agent, prompt: TextBlock[], agentOptions?: { model?: string }, maxDepth?: number, signal?: AbortSignal, delivery?: \'caller\' | \'parent\' }): Promise<{ childId: string, messageId: string, result: Promise<ChildResult>, dispose(): Promise<void>, name: string }>', summary: 'Start the child through the Engine\'s approval gate. Resolves to the activation handle { childId, messageId, result, dispose, name }. DSH 0.2 plugins may put parent, prompt and agentOptions inside request. name is unique within the tool call, and the host picks agent-N without one. Prompts are text only; only the model option is accepted. Needs the live calling agent as parent and is not available inside a child.' },
       { name: 'result', signature: 'activation.result: Promise<{ stopReason: string, output: { type: \'text\', text: string }[], diagnostic?: string }>', summary: 'A getter, not a method: read the property, do not call it. Resolves when the child finishes, with its stop reason and its text output blocks; diagnostic notes dropped non-text blocks.' },
       { name: 'dispose', signature: 'activation.dispose(): Promise<void>', summary: 'Stop that exact child and its own descendants.' },
     ],
   },
   agents: {
-    summary: 'Reserved. The host offers no methods on agents.',
-    availability: 'none',
-    methods: [],
+    summary: 'Start a child agent of the calling agent and send it messages.',
+    availability: 'tool-invocation',
+    methods: [
+      { name: 'create', signature: 'create(options?: { sessionId?: string, agentOptions?: { model?: string }, setup?: (agentCtx) => void | Promise<void>, signal?: AbortSignal }): Promise<{ agent: { id: string, followup(message): void, steer(message): void, whenIdle(): Promise<void> }, dispose(): Promise<void> }>', summary: 'Reserve a child of the live calling agent. The child starts through the Engine\'s approval gate when it gets its first message, and setup runs then. It works in the caller\'s workspace and ends with the tool call, so await whenIdle before returning. A failed start or message rejects whenIdle.' },
+    ],
   },
   systemPrompt: {
     summary: 'The child agent\'s persona slot, reachable only inside an agent/created listener.',
@@ -261,7 +263,7 @@ const SERVICES = {
     ],
   },
   workspaceRegistry: {
-    summary: 'Read-only workspace metadata for the active invocation.',
+    summary: 'Read-only workspace metadata for the active invocation. Each workspace names its own read-only environment: environments.get, require, mainDirectory and unavailable answer for it, and setResources is refused.',
     availability: 'tool-invocation',
     methods: [
       { name: 'list', signature: 'list(): WorkspaceMeta[]', summary: 'List read-only workspace metadata visible to the live invocation.' },
@@ -290,7 +292,7 @@ const SERVICES = {
     summary: 'Sandboxed Engine-brokered in-memory HTTP route registry (no raw sockets).',
     availability: 'always',
     methods: [
-      { name: 'register', signature: 'register(route: { kind?: \'exact\' | \'prefix\', path: string, method?: string, methods?: string[], handler: (req, res) => void | Promise<void> }): () => void', summary: 'Register an owner-scoped HTTP route dispatched through Engine plugin_route/dispatch.' },
+      { name: 'register', signature: 'register(route: { kind?: \'exact\' | \'prefix\', path: string, method?: string, methods?: string[], auth?: \'required\' | \'anonymous\' | \'deny\' | ((request) => \'required\' | \'anonymous\' | \'deny\'), handler: (req, res, peer) => void | Promise<void> }): () => void', summary: 'Register an owner-scoped HTTP route dispatched through Engine plugin_route/dispatch. auth defaults to required. deny, an unknown value or a failing function answers 403 and never calls the handler. Every route accepts only loopback hosts and refuses cross-site requests.' },
       { name: 'getOrigin', signature: 'getOrigin(): string', summary: 'Return the loopback origin advertised to the plugin.' },
     ],
   },
@@ -299,8 +301,8 @@ const SERVICES = {
     availability: 'always',
     methods: [
       { name: 'requestRejection', signature: 'requestRejection(req?: { headers?: Record<string, string | string[] | undefined> }): { status: number, message: string } | null', summary: 'Verify loopback Host and non-cross-site Fetch metadata.' },
-      { name: 'fetch.register', signature: 'fetch.register(route: { path: string, methods?: string[], fetch: (req: Request) => Response | Promise<Response> }): () => void', summary: 'Register an owner-scoped Fetch-style route handler.' },
-      { name: 'rpc.handle', signature: 'rpc.handle(channel: string, handler: (endpoint: string, payload: unknown) => unknown | Promise<unknown>): () => void', summary: 'Register an owner-scoped JSON RPC channel handler.' },
+      { name: 'fetch.register', signature: 'fetch.register(route: { path: string, methods?: string[], requestBody?: \'buffered\', auth?: WebAuth, fetch: (req: Request) => Response | Promise<Response> }): () => void', summary: 'Register an owner-scoped Fetch-style route handler.' },
+      { name: 'rpc.handle', signature: 'rpc.handle(channel: string, handler: (endpoint: string, payload: unknown, signal: AbortSignal, peer) => unknown | Promise<unknown>, options?: { auth?: WebAuth }): () => void', summary: 'Register an owner-scoped JSON RPC channel handler.' },
     ],
   },
   sessionTitle: {
@@ -402,9 +404,17 @@ const EVENTS_SUPPORTED = [
     summary: 'Fires for a child agent that this plugin\'s own subagents.startActivation creates, before the child starts. The listener may set the child\'s persona and deny tools to it; the window closes when the listeners return.',
     options: 'global is refused.',
   },
+  {
+    name: 'workspace/session-stop',
+    status: 'supported',
+    mode: 'listeners of the owning plugin only, awaited, errors logged',
+    signature: 'ctx.on(\'workspace/session-stop\', async ({ sessionIds, sessionId }: { sessionIds: string[], sessionId: string }) => void)',
+    summary: 'Fires after a child agent that this plugin started is disposed, once for each child. Release what the plugin holds for that session.',
+  },
 ]
 
 const REFUSED_EVENT_REASON = 'Not projected by this host: no core projection exists, so a listener would never fire.'
+const REFUSED_WEB_EVENT_REASON = 'Never runs in Codewhale, so it cannot control access. Declare auth on each route.'
 
 const ROW_PACKAGES = {
   '@deepseek-ai/dsh-mcp-client': {
@@ -423,10 +433,17 @@ const ROW_PACKAGES = {
         url: { type: 'string', description: 'streamable-http and sse: the endpoint, with no credentials, query or fragment.' },
         headers: { type: 'object', maxProperties: 0, description: 'Must be empty or absent: credentials stay with the Engine.' },
         toolCallTimeoutMs: { type: 'integer', minimum: 1000, maximum: 86400000, multipleOf: 1000 },
+        startupTimeoutMs: { type: 'integer', minimum: 1000, maximum: 86400000, multipleOf: 1000, description: 'Becomes the Engine connect timeout.' },
+        closeTimeoutMs: { const: 5000, description: 'The Engine owns the close deadline.' },
+        expandTemplates: { const: false, description: 'Credentials stay with the Engine.' },
+        maxInstructionBytes: { type: 'integer', minimum: 4096, description: 'The Engine limits server instructions to 4096 bytes.' },
+        reconnect: { type: 'object', additionalProperties: false, properties: { enabled: { const: true }, initialDelayMs: { const: 500 }, maxDelayMs: { const: 30000 }, maxAttempts: { const: 10 } }, description: 'Only the DSH defaults; the Engine owns reconnection.' },
+        toolLoading: { const: 'eager', description: 'The Engine controls tool loading.' },
+        catalogDescriptionMaxLength: { type: 'integer', minimum: 4, description: 'Has no effect with eager loading.' },
         failOnStartupError: { type: 'boolean', description: 'When true, install and enable connect the server first and report failure if it cannot start; when false or absent, the Engine connects lazily and reports failures through /mcp.' },
       },
     },
-    limits: ['stdio rows name a command; streamable-http and sse rows name a url.', 'Reconnect and instruction bounds belong to the Engine and are not configurable here.'],
+    limits: ['stdio rows name a command; streamable-http and sse rows name a url.', 'Reconnect and instruction bounds belong to the Engine and are not configurable here.', 'oauth is refused: sign in to the server through Codewhale.'],
     example: { transport: 'stdio', serverName: 'docs', command: 'node', args: ['server.js'], cwd: '.' },
   },
   '@deepseek-ai/dsh-skill-filesystem': {
@@ -636,7 +653,7 @@ export function buildCatalog(paths = SOURCES) {
   const hookEvents = parseHookEvents(read(paths.shellHooks))
   const events = [
     ...EVENTS_SUPPORTED,
-    ...refusedEvents.map((name) => ({ name, status: 'refused', summary: REFUSED_EVENT_REASON })),
+    ...refusedEvents.map((name) => ({ name, status: 'refused', summary: name.startsWith('webserver/') ? REFUSED_WEB_EVENT_REASON : REFUSED_EVENT_REASON })),
   ]
 
   const rowPackages = Object.keys(compatibility.row_bridges)

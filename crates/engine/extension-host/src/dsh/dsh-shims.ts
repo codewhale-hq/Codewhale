@@ -329,8 +329,13 @@ export function WorkspaceId(id: string): string {
   return id
 }
 
+export function EnvironmentId(id: string): string {
+  return id
+}
+
 export const dshWorkspaceModule = Object.freeze({
   WorkspaceId,
+  EnvironmentId,
 })
 
 export function isSurfaceEligibleType(type: unknown): boolean {

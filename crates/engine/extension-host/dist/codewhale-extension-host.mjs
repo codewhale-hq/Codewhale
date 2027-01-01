@@ -19,7 +19,7 @@ var __export = (target, all) => {
 var define_BUILTIN_MODULE_DIGESTS_default;
 var init_define_BUILTIN_MODULE_DIGESTS = __esm({
   "<define:__BUILTIN_MODULE_DIGESTS__>"() {
-    define_BUILTIN_MODULE_DIGESTS_default = { creator: "e4d050614ba67502fdd5221e52d0b4c14eda9bfb6d39ce391d52fa4a70d702db", harness: "8fc9d68b0523d9f039cfbc855d45f9b1a646fe3403211dd28fb3032f97c453c4", mcp: "d413f71aa252a3a47ff9bf843ce15bb05619fa4ab5b8234c9a3921cd198999c2" };
+    define_BUILTIN_MODULE_DIGESTS_default = { creator: "3010c83c0661743fc3594112c5a8f2b2c55e082bd247683eea64b4506c3a23de", harness: "8fc9d68b0523d9f039cfbc855d45f9b1a646fe3403211dd28fb3032f97c453c4", mcp: "d413f71aa252a3a47ff9bf843ce15bb05619fa4ab5b8234c9a3921cd198999c2" };
   }
 });
 
@@ -4220,17 +4220,30 @@ var init_dsh_message_compat = __esm({
 // src/dsh/dsh-tools-compat.js
 var dsh_tools_compat_exports = {};
 __export(dsh_tools_compat_exports, {
+  DEFAULT_MAX_PARALLEL_TOOL_CALLS: () => DEFAULT_MAX_PARALLEL_TOOL_CALLS,
   HarnessError: () => HarnessError,
+  HostUnavailableError: () => HostUnavailableError,
+  HostUnsupportedError: () => HostUnsupportedError,
   JsonSchemaError: () => JsonSchemaError,
+  RUN_CODE_NAME: () => RUN_CODE_NAME,
   TOOL_ABORTED: () => TOOL_ABORTED,
   TOOL_ABORTED_BEFORE_DISPATCH: () => TOOL_ABORTED_BEFORE_DISPATCH,
   ToolArgsError: () => ToolArgsError,
-  ToolNotFoundError: () => ToolNotFoundError,
+  ToolBatchExecutionError: () => ToolBatchExecutionError,
+  ToolCompositionError: () => ToolCompositionError,
+  ToolContextUnavailableError: () => ToolContextUnavailableError,
+  ToolNotFoundError: () => AnyLineToolNotFoundError,
   ToolOutputError: () => ToolOutputError,
+  ToolRegistryUnavailableError: () => ToolRegistryUnavailableError,
+  ToolStep: () => ToolStep,
   assertObjectJsonSchema: () => assertObjectJsonSchema,
   assertSupportedJsonSchema: () => assertSupportedJsonSchema,
   defineTool: () => defineTool,
+  isJsonSchemaRecord: () => isJsonSchemaRecord,
+  isPlainJsonArray: () => isPlainJsonArray,
+  isPlainJsonRecord: () => isPlainJsonRecord,
   parameterSchemaSpecToJsonSchema: () => parameterSchemaSpecToJsonSchema,
+  projectToolSchema: () => projectToolSchema,
   validateArgs: () => validateArgs,
   validateJsonSchemaValue: () => validateJsonSchemaValue,
   valueSchemaSpecToJsonSchema: () => valueSchemaSpecToJsonSchema
@@ -4473,7 +4486,7 @@ function assertSupportedJsonSchema(schema4) {
 function assertObjectJsonSchema(schema4) {
   const violations = [];
   checkSchemaNode(schema4, "schema", violations, /* @__PURE__ */ new Set());
-  if (violations.length === 0 && (!isJsonSchemaRecord(schema4) || !Object.hasOwn(schema4, "type") || schema4.type !== "object")) violations.push('schema.type must be "object" (structured output is object-rooted)');
+  if (violations.length === 0 && (!isJsonSchemaRecord(schema4) || !Object.hasOwn(schema4, "type") || schema4.type !== "object")) violations.push('schema.type must be "object"');
   if (violations.length > 0) throw new JsonSchemaError(violations);
 }
 function safelyIsJsonValue(value) {
@@ -4651,6 +4664,38 @@ function checkValue(schema4, value, path2) {
 }
 function validateJsonSchemaValue(schema4, value, path2 = "value") {
   return checkValue(schema4, value, path2);
+}
+function mergeToolCandidate(existing, definition) {
+  if (existing === void 0 || existing === definition) return definition;
+  const definitions = existing instanceof AmbiguousCandidate ? existing.definitions : [existing];
+  return definitions.includes(definition) ? existing : new AmbiguousCandidate([...definitions, definition]);
+}
+function collectToolCandidates(own, sources, scope) {
+  const candidates = /* @__PURE__ */ new Map();
+  const add = (definition) => {
+    candidates.set(definition.name, mergeToolCandidate(candidates.get(definition.name), definition));
+  };
+  for (const definition of own) add(definition);
+  for (const source of sources) for (const definition of source.getAll(scope)) add(definition);
+  return candidates;
+}
+function resolveToolCandidates(candidates) {
+  const definitions = [];
+  for (const [name, candidate] of candidates) {
+    if (candidate instanceof AmbiguousCandidate) throw ambiguousTool(name, candidate);
+    definitions.push(candidate);
+  }
+  return definitions;
+}
+function resolveToolList(definitions) {
+  return resolveToolCandidates(collectToolCandidates(definitions, [], void 0));
+}
+function ambiguousTool(name, candidate) {
+  return new ToolCompositionError(`tool "${name}" has several definitions in the scope that decides it (described as ${candidate.definitions.map((definition) => JSON.stringify(summaryLine(definition.description))).join(", ")}); register or include one definition per name`);
+}
+function summaryLine(description) {
+  const line = description.split("\n", 1).join("");
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 }
 function authorError(message) {
   throw new JsonSchemaError([message]);
@@ -4931,6 +4976,8 @@ function defineTool(options) {
     },
     ...options.deferLoading === true ? { deferLoading: options.deferLoading } : {},
     ...options.timeoutMs !== void 0 ? { timeoutMs: options.timeoutMs } : {},
+    ...options.guidance !== void 0 ? { guidance: options.guidance } : {},
+    ...options.host !== void 0 ? { host: options.host } : {},
     async execute(args, exec) {
       const violations = validate(args);
       if (violations.length > 0) throw new ToolArgsError(violations);
@@ -4953,13 +5000,38 @@ function defineTool(options) {
   };
   return tool;
 }
-var JsonSchemaError, CONSTRAINT_KEYWORDS, ANNOTATION_KEYWORDS, SCHEMA_TYPES, ONE_OF_SIBLING_KEYWORDS, ANNOTATION_KEYS, ToolArgsError, TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH, ToolNotFoundError, ToolOutputError;
+function projectToolSchema(definition, detachParameters) {
+  const { name, description, parameters, deferLoading } = definition;
+  const detached = detachParameters ? snapshotJsonValue(parameters) : parameters;
+  if (detached === void 0) throw new Error(`tool "${name}" parameters must be lossless JSON before schema projection`);
+  return {
+    name,
+    description,
+    parameters: detached,
+    ...deferLoading === true ? { deferLoading } : {}
+  };
+}
+var ToolBatchExecutionError, ToolRegistryUnavailableError, JsonSchemaError, CONSTRAINT_KEYWORDS, ANNOTATION_KEYWORDS, SCHEMA_TYPES, ONE_OF_SIBLING_KEYWORDS, TOOL_CONTEXT_UNAVAILABLE, HOST_UNSUPPORTED, HOST_UNAVAILABLE, RUN_CODE_NAME, ToolCompositionError, HostUnsupportedError, HostUnavailableError, TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH, ToolNotFoundError, ToolContextUnavailableError, ToolOutputError, AmbiguousCandidate, ANNOTATION_KEYS, ToolArgsError, DEFAULT_MAX_PARALLEL_TOOL_CALLS, ToolStep, AnyLineToolNotFoundError;
 var init_dsh_tools_compat = __esm({
   "src/dsh/dsh-tools-compat.js"() {
     "use strict";
     init_define_BUILTIN_MODULE_DIGESTS();
     init_lib4();
     init_dsh_message_compat();
+    ToolBatchExecutionError = class extends Error {
+      partial;
+      constructor(cause, partial) {
+        super("Tool batch execution failed", { cause });
+        this.partial = partial;
+        this.name = "ToolBatchExecutionError";
+      }
+    };
+    ToolRegistryUnavailableError = class extends HarnessError {
+      constructor() {
+        super("The selected tool registry is unavailable. Load a native or PTC tool registry in this composition before running the agent.", "TOOL_REGISTRY_UNAVAILABLE");
+        this.name = "ToolRegistryUnavailableError";
+      }
+    };
     JsonSchemaError = class extends HarnessError {
       /** Individual schema violations in walk order. */
       violations;
@@ -5002,6 +5074,83 @@ var init_dsh_tools_compat = __esm({
       "enum",
       "const"
     ];
+    TOOL_CONTEXT_UNAVAILABLE = "TOOL_CONTEXT_UNAVAILABLE";
+    HOST_UNSUPPORTED = "HOST_UNSUPPORTED";
+    HOST_UNAVAILABLE = "HOST_UNAVAILABLE";
+    RUN_CODE_NAME = "run_code";
+    ToolCompositionError = class extends HarnessError {
+      /**
+      * @param message - names the ambiguous tool or the inclusion cycle.
+      */
+      constructor(message) {
+        super(message, "INVALID_TOOL_COMPOSITION");
+        this.name = "ToolCompositionError";
+      }
+    };
+    HostUnsupportedError = class extends HarnessError {
+      toolName;
+      host;
+      /**
+      * @param toolName - called tool.
+      * @param host - host the call targets.
+      */
+      constructor(toolName, host2) {
+        super(`tool "${toolName}" runs only on the local host, but this call targets host "${host2}"; switch back to the local host or use a tool that supports execution hosts`, HOST_UNSUPPORTED);
+        this.toolName = toolName;
+        this.host = host2;
+        this.name = "HostUnsupportedError";
+      }
+    };
+    HostUnavailableError = class extends HarnessError {
+      host;
+      /** @param host - host the call targets. */
+      constructor(host2) {
+        super(`host "${host2}" is unavailable: no execution host registry is loaded`, HOST_UNAVAILABLE);
+        this.host = host2;
+        this.name = "HostUnavailableError";
+      }
+    };
+    TOOL_ABORTED = "ABORTED";
+    TOOL_ABORTED_BEFORE_DISPATCH = "ABORTED_BEFORE_DISPATCH";
+    ToolNotFoundError = class extends HarnessError {
+      /**
+      * @param toolName - the name the caller asked for.
+      * @param callable - the entries the caller can call directly, which the message
+      *   lists; given when the name is a tool the caller can reach only from those
+      *   entries, such as a program binding, and omitted otherwise. An empty list
+      *   adds nothing to the message.
+      */
+      constructor(toolName, callable = []) {
+        super(callable.length === 0 ? `unknown tool "${toolName}"` : `unknown tool "${toolName}"; tools you can call directly: ${callable.join(", ")}`, "UNKNOWN_TOOL");
+        this.name = "ToolNotFoundError";
+      }
+    };
+    ToolContextUnavailableError = class extends HarnessError {
+      /**
+      * @param message - names the tool and the missing context.
+      * @param options - standard `cause` chaining.
+      */
+      constructor(message, options) {
+        super(message, TOOL_CONTEXT_UNAVAILABLE, options);
+        this.name = "ToolContextUnavailableError";
+      }
+    };
+    ToolOutputError = class extends HarnessError {
+      /** Schema/value violations in validation order. */
+      violations;
+      constructor(toolName, violations) {
+        super(`tool "${toolName}" returned invalid output: ${violations.join("; ")}`, "INVALID_TOOL_OUTPUT");
+        this.name = "ToolOutputError";
+        this.violations = violations;
+      }
+    };
+    AmbiguousCandidate = class {
+      definitions;
+      /** @param definitions - the conflicting definitions in the order the place offers them. */
+      constructor(definitions) {
+        this.definitions = definitions;
+      }
+    };
     ANNOTATION_KEYS = [
       "description",
       "title",
@@ -5017,27 +5166,42 @@ var init_dsh_tools_compat = __esm({
         this.violations = violations;
       }
     };
-    TOOL_ABORTED = "ABORTED";
-    TOOL_ABORTED_BEFORE_DISPATCH = "ABORTED_BEFORE_DISPATCH";
-    ToolNotFoundError = class extends HarnessError {
+    DEFAULT_MAX_PARALLEL_TOOL_CALLS = 10;
+    ToolStep = class ToolStep2 {
+      agent;
+      entries;
+      constructor(agent, declarations) {
+        this.agent = agent;
+        this.entries = new Map(declarations.map((definition) => [definition.name, definition]));
+      }
       /**
-      * @param toolName - the name the caller asked for.
-      * @param reachableFrom - how the model reaches this tool instead, when the
-      *   name IS visible and only the presentation denies calling it directly.
-      *   Omitted for a name that is registered nowhere.
+      * Capture the entries a registry offers an Agent now; `ctx.tools` answers from the Agent's selected root.
+      * @param tools - registry whose entries the step declares.
+      * @param agent - Agent whose model step this is.
+      * @returns the captured step.
+      * @throws ToolRegistryUnavailableError when `ctx.tools` has no available root for the Agent.
+      * @throws ToolCompositionError when the registry offers several definitions under one name.
       */
-      constructor(toolName, reachableFrom) {
-        super(reachableFrom === void 0 ? `unknown tool "${toolName}"` : `unknown tool "${toolName}": ${reachableFrom}`, "UNKNOWN_TOOL");
-        this.name = "ToolNotFoundError";
+      static capture(tools, agent) {
+        return new ToolStep2(agent, resolveToolList(tools.getAll(agent)));
+      }
+      /** Declared root entries in declaration order. */
+      get declarations() {
+        return [...this.entries.values()];
+      }
+      /**
+      * Test whether this step declared one exact entry.
+      * @param definition - entry resolved by a registry.
+      * @returns whether the step declared this definition under its name.
+      */
+      declares(definition) {
+        return this.entries.get(definition.name) === definition;
       }
     };
-    ToolOutputError = class extends HarnessError {
-      /** Schema/value violations in validation order. */
-      violations;
-      constructor(toolName, violations) {
-        super(`tool "${toolName}" returned invalid output: ${violations.join("; ")}`, "INVALID_TOOL_OUTPUT");
-        this.name = "ToolOutputError";
-        this.violations = violations;
+    AnyLineToolNotFoundError = class extends ToolNotFoundError {
+      constructor(toolName, callable) {
+        super(toolName, typeof callable === "string" ? void 0 : callable);
+        if (typeof callable === "string") this.message = `unknown tool "${toolName}": ${callable}`;
       }
     };
   }
@@ -14160,19 +14324,24 @@ var init_mcp = __esm({
 });
 
 // src/dsh/mcp.ts
+function refuse(field, reason) {
+  throw new Error(`MCP row uses unsupported ${field}; ${reason}`);
+}
+function seconds(timeout) {
+  if (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout < 1e3 || timeout > 864e5 || timeout % 1e3 !== 0) throw new Error("MCP timeout must be whole seconds within Core bounds");
+  return timeout / 1e3;
+}
 function reviewedMcpModule() {
   return {
     name: "codewhale-reviewed-mcp",
     inject: ["mcp"],
     apply(ctx, config) {
-      if (!config || Array.isArray(config) || Object.keys(config).some((k) => !["transport", "serverName", "command", "args", "env", "cwd", "url", "headers", "toolCallTimeoutMs", "failOnStartupError"].includes(k))) throw new Error("MCP row uses unsupported configuration; Core owns reconnect and instruction bounds");
+      if (!config || Array.isArray(config) || Object.keys(config).some((k) => !["transport", "serverName", "command", "args", "env", "cwd", "url", "headers", "toolCallTimeoutMs", "failOnStartupError", ...Object.keys(CORE_OWNED)].includes(k))) throw new Error("MCP row uses unsupported configuration; Core owns reconnect and instruction bounds");
+      for (const [field, check] of Object.entries(CORE_OWNED)) if (config[field] !== void 0) check(config[field]);
       if (typeof config.serverName !== "string") throw new Error("MCP serverName must be literal");
       const options = {};
-      if (config.toolCallTimeoutMs !== void 0) {
-        const timeout = config.toolCallTimeoutMs;
-        if (typeof timeout !== "number" || !Number.isInteger(timeout) || timeout < 1e3 || timeout > 864e5 || timeout % 1e3 !== 0) throw new Error("MCP timeout must be whole seconds within Core bounds");
-        options.execute_timeout = timeout / 1e3;
-      }
+      if (config.toolCallTimeoutMs !== void 0) options.execute_timeout = seconds(config.toolCallTimeoutMs);
+      if (config.startupTimeoutMs !== void 0) options.connect_timeout = seconds(config.startupTimeoutMs);
       if (config.failOnStartupError !== void 0 && typeof config.failOnStartupError !== "boolean") throw new Error("MCP startup gate must be a boolean");
       if (config.failOnStartupError === true) options.required = true;
       let server;
@@ -14187,11 +14356,39 @@ function reviewedMcpModule() {
     }
   };
 }
+var RECONNECT, CORE_INSTRUCTION_BYTES, CORE_OWNED;
 var init_mcp2 = __esm({
   "src/dsh/mcp.ts"() {
     "use strict";
     init_define_BUILTIN_MODULE_DIGESTS();
     init_mcp();
+    RECONNECT = { enabled: true, initialDelayMs: 500, maxDelayMs: 3e4, maxAttempts: 10 };
+    CORE_INSTRUCTION_BYTES = 4096;
+    CORE_OWNED = {
+      startupTimeoutMs() {
+      },
+      closeTimeoutMs(value) {
+        if (value !== 5e3) refuse("closeTimeoutMs", "Core owns the close deadline, so only the default 5000 is accepted");
+      },
+      expandTemplates(value) {
+        if (value !== false) refuse("expandTemplates", "Core owns credentials; give the server literal values and sign in through Codewhale");
+      },
+      maxInstructionBytes(value) {
+        if (!Number.isSafeInteger(value) || value < CORE_INSTRUCTION_BYTES) refuse("maxInstructionBytes", `Core limits server instructions to ${CORE_INSTRUCTION_BYTES} bytes and cannot lower that for one server`);
+      },
+      reconnect(value) {
+        if (value === null || typeof value !== "object" || Array.isArray(value) || Object.entries(value).some(([key, entry]) => !Object.hasOwn(RECONNECT, key) || entry !== RECONNECT[key])) refuse("reconnect", "Core owns reconnection, so only the default policy is accepted");
+      },
+      toolLoading(value) {
+        if (value !== "eager") refuse("toolLoading", "Core controls tool loading, so only 'eager' is accepted");
+      },
+      catalogDescriptionMaxLength(value) {
+        if (!Number.isSafeInteger(value) || value < 4) refuse("catalogDescriptionMaxLength", "it must be an integer of at least 4");
+      },
+      oauth() {
+        refuse("oauth", "sign in to the server through Codewhale");
+      }
+    };
   }
 });
 
@@ -14514,9 +14711,9 @@ function reviewedHookModule(dialect, root, files) {
       if (point === "Stop") ctx.logger.warn("Stop runs at the core TurnEnd observer; forced continuation is unsupported");
       for (const group of groups) for (const hook of group.hooks) {
         if (++count > 128) throw new Error("hook bridge exceeds 128 commands");
-        const seconds = hook.timeoutSec ?? (config.defaultTimeoutMs ?? 6e5) / 1e3;
-        if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 86400) throw new Error("hook timeout must be 1–86400 whole seconds");
-        ctx.shellHooks.register({ dialect, point, ...group.matcher === void 0 ? {} : { matcher: group.matcher }, hook: { event: EVENTS[point], command: hook.command, timeout_secs: seconds, background: false, continue_on_error: false, name: `${dialect}:${point}:${count}` } });
+        const seconds2 = hook.timeoutSec ?? (config.defaultTimeoutMs ?? 6e5) / 1e3;
+        if (!Number.isSafeInteger(seconds2) || seconds2 < 1 || seconds2 > 86400) throw new Error("hook timeout must be 1–86400 whole seconds");
+        ctx.shellHooks.register({ dialect, point, ...group.matcher === void 0 ? {} : { matcher: group.matcher }, hook: { event: EVENTS[point], command: hook.command, timeout_secs: seconds2, background: false, continue_on_error: false, name: `${dialect}:${point}:${count}` } });
       }
     }
     if (count === 0) throw new Error("reviewed hook config has no supported command hooks");
@@ -14538,7 +14735,7 @@ var init_shell_hooks = __esm({
 // src/runtime.ts
 import * as nodeModule from "node:module";
 import * as vm from "node:vm";
-function refuse(what) {
+function refuse2(what) {
   throw new Error(`${what} is not available to plugins`);
 }
 function applyMemoryLimit() {
@@ -14624,7 +14821,7 @@ function execUnderJetsamLimit(mib) {
 }
 function lockMethod(target, name, what) {
   Object.defineProperty(target, name, {
-    value: () => refuse(what),
+    value: () => refuse2(what),
     writable: false,
     configurable: false
   });
@@ -14632,7 +14829,7 @@ function lockMethod(target, name, what) {
 function lockExports(target, what) {
   for (const name of Object.keys(target)) {
     Object.defineProperty(target, name, {
-      get: () => refuse(what),
+      get: () => refuse2(what),
       enumerable: true,
       configurable: false
     });
@@ -14647,7 +14844,7 @@ function lockPrototype(target, what) {
     Object.defineProperty(
       prototype,
       key,
-      accessor?.get || accessor?.set ? { get: () => refuse(what), set: () => refuse(what), configurable: false } : { value: () => refuse(what), writable: false, configurable: false }
+      accessor?.get || accessor?.set ? { get: () => refuse2(what), set: () => refuse2(what), configurable: false } : { value: () => refuse2(what), writable: false, configurable: false }
     );
   }
   Object.freeze(prototype);
@@ -14684,7 +14881,7 @@ async function denyNativeCode() {
   lockMethod(process, "dlopen", "process.dlopen");
   if (typeof process.execve === "function") lockMethod(process, "execve", "process.execve");
   const denied2 = function Worker2() {
-    refuse("`Worker`");
+    refuse2("`Worker`");
   };
   const threads = require2("node:worker_threads");
   Object.defineProperty(threads, "Worker", { value: denied2, writable: false, configurable: false, enumerable: true });
@@ -22537,9 +22734,9 @@ function retireCaptainChildren(owner, captain, cwd) {
     }
   }
 }
-function createBundledSubagentsView(host2, base, ctx) {
+function createBundledSubagentsView(host2, ctx) {
   const setups = /* @__PURE__ */ new Set();
-  const startActivation = (request, denied2) => base.startActivation.call({ ctx, [BUNDLED_SETUP]: setups }, request, denied2);
+  const startActivation = (request, savedDenied) => startChild(host2, ctx, request, { setups, ...savedDenied && { savedDenied } });
   const provider = Object.freeze({ ...SPAWN_PROVIDER, prepareContinuable: startActivation });
   const providers = Object.freeze(["spawn"]);
   return {
@@ -22610,8 +22807,10 @@ function createBundledSubagentsView(host2, base, ctx) {
         }, invocation.signal);
         activeFor(invocation).delete(childId);
         const child = children.get(invocation.owner)?.get(childId);
-        if (!receipt?.retained) retireChild(invocation.owner, childId);
-        else if (child) {
+        if (!receipt?.retained) {
+          retireChild(invocation.owner, childId);
+          await stopSession(host2, ctx, childId);
+        } else if (child) {
           child.openAttempt = void 0;
           child.mail.clear();
         }
@@ -22621,6 +22820,211 @@ function createBundledSubagentsView(host2, base, ctx) {
       return this.drainChildren(parent, ids);
     }
   };
+}
+function claimChildName(invocation, requested) {
+  const taken = childNames.get(invocation) ?? /* @__PURE__ */ new Set();
+  childNames.set(invocation, taken);
+  let name = requested;
+  if (name === void 0) {
+    let ordinal = 1;
+    while (taken.has(`agent-${ordinal}`)) ordinal++;
+    name = `agent-${ordinal}`;
+  }
+  if (typeof name !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(name) || name === "lead") {
+    throw new RpcError(ErrorCode.InvalidParams, "child name must be 1-32 lower-case letters, digits or hyphens, start with a letter, and not be `lead`");
+  }
+  if (taken.has(name)) throw new RpcError(ErrorCode.InvalidParams, `child name ${name} is already in use`);
+  taken.add(name);
+  return name;
+}
+function activationRequest(input) {
+  const nested = input.request !== void 0;
+  const source = nested ? plain(input.request, ["parent", "prompt", "agentOptions", "maxDepth"], "spawn request") : input;
+  if (nested && ["parent", "prompt", "agentOptions", "maxDepth"].some((key) => input[key] !== void 0)) {
+    throw new RpcError(ErrorCode.InvalidParams, "give the child task once: inside `request` or beside `provider`");
+  }
+  const { maxDepth } = source;
+  if (maxDepth !== void 0 && (!Number.isSafeInteger(maxDepth) || maxDepth < 0)) {
+    throw new RpcError(ErrorCode.InvalidParams, "maxDepth must be a non-negative integer");
+  }
+  if (maxDepth === 0) throw new RpcError(ErrorCode.Refused, "maxDepth 0 does not allow a child agent");
+  return source;
+}
+async function stopSession(host2, ctx, sessionId) {
+  const owner = host2.ownerOf(ctx);
+  const request = Object.freeze({ sessionId, sessionIds: Object.freeze([sessionId]) });
+  await Promise.all(ownerListeners(host2, ctx, owner, "workspace/session-stop").map(async (callback) => {
+    try {
+      await callback(request);
+    } catch (error) {
+      host2.log("warn", `workspace/session-stop listener failed: ${error instanceof Error ? error.message : String(error)}`, owner);
+    }
+  }));
+}
+function ownerListeners(host2, ctx, owner, name) {
+  return (rootOf(ctx)?.events?._hooks?.[name] ?? []).filter((hook) => hook.ctx !== void 0 && host2.ownerOf(hook.ctx) === owner).map((hook) => hook.callback);
+}
+async function childResult(host2, call, childId) {
+  const value = await host2.rpc.request("subagent/result", { owner: call.owner.ref, ticket: call.subagentTicket, child_id: childId }, call.signal);
+  if (value === null || typeof value !== "object" || typeof value.stop_reason !== "string" || !Array.isArray(value.output)) {
+    throw new RpcError(ErrorCode.Internal, "invalid child result receipt");
+  }
+  return Object.freeze({
+    stopReason: value.stop_reason,
+    output: Object.freeze(value.output.map((block) => Object.freeze({ type: "text", text: String(block.text) }))),
+    ...value.omitted_blocks > 0 ? { diagnostic: `${value.omitted_blocks} non-text output block(s) are not supported` } : {}
+  });
+}
+async function startChild(host2, ctx, request, { setups, savedDenied, prepare } = {}) {
+  const owner = host2.ownerOf(ctx);
+  const input = plain(request, ["provider", "label", "name", "childId", "request", "parent", "prompt", "agentOptions", "maxDepth", "signal", "delivery"], "activation");
+  if (input.provider !== "spawn" && input.provider !== "fork") throw new RpcError(ErrorCode.NotAvailable, "only the spawn and fork providers are available");
+  const spawn = activationRequest(input);
+  const options = spawn.agentOptions === void 0 ? {} : plain(spawn.agentOptions, setups ? ["model", "provider", "reasoningEffort"] : ["model"], "agentOptions");
+  if (options.model !== void 0 && typeof options.model !== "string") throw new RpcError(ErrorCode.InvalidParams, "agentOptions.model must be a string");
+  const delivery = input.delivery === void 0 ? "parent" : input.delivery;
+  if (delivery !== "caller" && delivery !== "parent") throw new RpcError(ErrorCode.InvalidParams, "delivery must be caller or parent");
+  const childId = checkChildId(input.childId === void 0 ? randomUUID2() : input.childId);
+  const prompt = promptText(spawn.prompt);
+  if (input.signal !== void 0 && !(input.signal instanceof AbortSignal)) throw new RpcError(ErrorCode.InvalidParams, "signal must be an AbortSignal");
+  const invocation = host2.liveInvocation(ctx);
+  if (!invocation || invocation.agent === void 0 || spawn.parent !== invocation.agent) {
+    throw new RpcError(ErrorCode.NotAvailable, "startActivation requires the exact live calling agent as parent");
+  }
+  if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, "subagents service owner is no longer current");
+  if (invocation.delegated || invocation.subagentTicket === void 0) throw new RpcError(ErrorCode.NotAvailable, "child agents are only available to a root tool invocation");
+  const signal = input.signal === void 0 ? invocation.signal : AbortSignal.any([invocation.signal, input.signal]);
+  signal.throwIfAborted();
+  let member;
+  if (setups) {
+    const parent = invocation.agent;
+    if (!owner?.bundledFirstParty || input.provider !== "spawn" || delivery !== "parent" || typeof input.label !== "string" || !MEMBER_LABEL.test(input.label)) {
+      throw new RpcError(ErrorCode.NotAvailable, "expected a bundled Agent Teams spawn with parent delivery");
+    }
+    if (Object.keys(options).some((key) => options[key] !== parent.options?.[key])) {
+      throw new RpcError(ErrorCode.NotAvailable, "team members must use the approved parent model route");
+    }
+    if (children.get(owner)?.has(childId)) throw new RpcError(ErrorCode.InvalidParams, "member already exists");
+    member = { mail: /* @__PURE__ */ new Set(), stopped: false, openAttempt: assignmentId(prompt), session: memberSession(parent, childId, input.label), steps: /* @__PURE__ */ new Set(), disposers: /* @__PURE__ */ new Set() };
+    trackTeamMail(member, prompt);
+  }
+  let persona;
+  const denied2 = /* @__PURE__ */ new Set();
+  let open2 = true;
+  const sealed = () => {
+    if (!open2) throw new RpcError(ErrorCode.NotAvailable, "the child creation window has closed");
+  };
+  const child = Object.freeze({
+    id: childId,
+    ...member && { session: member.session },
+    ctx: Object.freeze({
+      ...member && {
+        on(name2, callback) {
+          sealed();
+          if (name2 !== "agent/pre-step") {
+            if (["agent/error", "agent/request-finish", "agent/request-error", "session/event"].includes(name2)) return () => void 0;
+            throw new RpcError(ErrorCode.NotAvailable, "unsupported child lifecycle event");
+          }
+          member.steps.add(callback);
+          return () => member.steps.delete(callback);
+        }
+      },
+      systemPrompt: Object.freeze({
+        getSectionOrder(name2) {
+          sealed();
+          if (name2 !== "DEPLOYMENT_PERSONA_PREFIX") throw new RpcError(ErrorCode.NotAvailable, "only the deployment persona slot is available");
+          return PERSONA_ORDER;
+        },
+        section(section) {
+          sealed();
+          const value = plain(section, ["name", "order", "text"], "system prompt section");
+          if (value.name !== PERSONA_PREFIX_SECTION || value.order !== PERSONA_ORDER || typeof value.text !== "string") {
+            throw new RpcError(ErrorCode.NotAvailable, "only the child deployment persona section is supported");
+          }
+          if (persona !== void 0) throw new RpcError(ErrorCode.InvalidParams, "the child persona is already set");
+          if (Buffer.byteLength(value.text) > 32 * 1024) throw new RpcError(ErrorCode.InvalidParams, "child persona exceeds 32768 bytes");
+          persona = value.text;
+          return () => void 0;
+        }
+      }),
+      tools: Object.freeze({
+        restrict(filter) {
+          sealed();
+          const value = plain(filter, ["deny"], "tool filter");
+          if (!Array.isArray(value.deny) || value.deny.some((name2) => typeof name2 !== "string" || name2 === "")) throw new RpcError(ErrorCode.InvalidParams, "deny must be a list of tool names");
+          for (const name2 of value.deny) denied2.add(name2);
+          return () => void 0;
+        },
+        guard() {
+          sealed();
+          throw new RpcError(ErrorCode.NotAvailable, "child tools.guard is not supported; use child.ctx.tools.restrict({ deny }) or root ctx.tools.guard");
+        }
+      })
+    })
+  });
+  const name = claimChildName(invocation, input.name);
+  const listeners = ownerListeners(host2, ctx, owner, "agent/created");
+  const call = invocation;
+  const rpc2 = (method, params, abort) => host2.rpc.request(method, { owner: call.owner.ref, ticket: call.subagentTicket, child_id: childId, ...params }, abort);
+  let started;
+  try {
+    if (member && setups) {
+      const records = children.get(call.owner) ?? /* @__PURE__ */ new Map();
+      children.set(call.owner, records);
+      records.set(childId, member);
+      const childCtx = Object.create(child.ctx, { agent: { value: child, enumerable: true } });
+      for (const setup of setups) member.disposers.add(setup(childCtx));
+      if (!persona || !denied2.size || !member.steps.size) {
+        throw new RpcError(ErrorCode.NotAvailable, "Agent Teams did not install the required member policy");
+      }
+      for (const tool of savedDenied ?? []) denied2.add(tool);
+      denied2.add("agent");
+    }
+    await prepare?.(child);
+    await Promise.all(listeners.map(async (callback) => callback({ agent: child })));
+    open2 = false;
+    signal.throwIfAborted();
+    const memberName = member ? input.label.replace(/^agent-teams:[^:]+:/, "").trim() : "";
+    started = await rpc2("subagent/start", {
+      prompt,
+      ...memberName && Buffer.byteLength(memberName) <= 256 && !new RegExp("\\p{Cc}", "u").test(memberName) && { member_name: memberName },
+      ...member || options.model === void 0 ? {} : { model: options.model },
+      ...persona === void 0 ? {} : { persona },
+      denied_tools: [...denied2],
+      delivery
+    }, signal);
+    if (started === null || typeof started !== "object" || started.child_id !== childId || typeof started.message_id !== "string") {
+      throw new RpcError(ErrorCode.Internal, "invalid child activation receipt");
+    }
+  } catch (error) {
+    childNames.get(call)?.delete(name);
+    if (member) retireChild(call.owner, childId, false);
+    throw error;
+  } finally {
+    open2 = false;
+  }
+  if (member) {
+    rememberMember(call.owner, childId, member.session, input.label, denied2);
+    activeFor(call).add(childId);
+  }
+  let result;
+  let disposed;
+  return Object.freeze({
+    childId,
+    name,
+    messageId: started.message_id,
+    get result() {
+      result ??= childResult(host2, call, childId);
+      return result;
+    },
+    dispose() {
+      disposed ??= rpc2("subagent/dispose", {}, call.signal).then(() => {
+        if (member) retireChild(call.owner, childId);
+        return stopSession(host2, ctx, childId);
+      });
+      return disposed;
+    }
+  });
 }
 function defineSubagents(host2) {
   class SubagentsShim extends Service {
@@ -22635,165 +23039,84 @@ function defineSubagents(host2) {
     listProviders() {
       return Object.freeze(["spawn", "fork"]);
     }
-    async startActivation(request, savedDenied) {
-      const owner = host2.ownerOf(this.ctx);
-      const input = plain(request, ["provider", "label", "childId", "request", "signal", "delivery"], "activation");
-      if (input.provider !== "spawn" && input.provider !== "fork") throw new RpcError(ErrorCode.NotAvailable, "only the spawn and fork providers are available");
-      const spawn = plain(input.request, ["parent", "prompt", "agentOptions"], "spawn request");
-      const setups = this[BUNDLED_SETUP];
-      const options = spawn.agentOptions === void 0 ? {} : plain(spawn.agentOptions, setups ? ["model", "provider", "reasoningEffort"] : ["model"], "agentOptions");
-      if (options.model !== void 0 && typeof options.model !== "string") throw new RpcError(ErrorCode.InvalidParams, "agentOptions.model must be a string");
-      const delivery = input.delivery === void 0 ? "parent" : input.delivery;
-      if (delivery !== "caller" && delivery !== "parent") throw new RpcError(ErrorCode.InvalidParams, "delivery must be caller or parent");
-      const childId = checkChildId(setups && input.childId === void 0 ? randomUUID2() : input.childId);
-      const prompt = promptText(spawn.prompt);
-      if (input.signal !== void 0 && !(input.signal instanceof AbortSignal)) throw new RpcError(ErrorCode.InvalidParams, "signal must be an AbortSignal");
-      const invocation = host2.liveInvocation(this.ctx);
-      if (!invocation || invocation.agent === void 0 || spawn.parent !== invocation.agent) {
-        throw new RpcError(ErrorCode.NotAvailable, "startActivation requires the exact live calling agent as parent");
-      }
-      if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, "subagents service owner is no longer current");
-      if (invocation.delegated || invocation.subagentTicket === void 0) throw new RpcError(ErrorCode.NotAvailable, "child agents are only available to a root tool invocation");
-      const signal = input.signal === void 0 ? invocation.signal : AbortSignal.any([invocation.signal, input.signal]);
-      signal.throwIfAborted();
-      let member;
-      if (setups) {
-        const parent = invocation.agent;
-        if (!owner?.bundledFirstParty || input.provider !== "spawn" || delivery !== "parent" || typeof input.label !== "string" || !MEMBER_LABEL.test(input.label)) {
-          throw new RpcError(ErrorCode.NotAvailable, "expected a bundled Agent Teams spawn with parent delivery");
-        }
-        if (Object.keys(options).some((key) => options[key] !== parent.options?.[key])) {
-          throw new RpcError(ErrorCode.NotAvailable, "team members must use the approved parent model route");
-        }
-        if (children.get(owner)?.has(childId)) throw new RpcError(ErrorCode.InvalidParams, "member already exists");
-        member = { mail: /* @__PURE__ */ new Set(), stopped: false, openAttempt: assignmentId(prompt), session: memberSession(parent, childId, input.label), steps: /* @__PURE__ */ new Set(), disposers: /* @__PURE__ */ new Set() };
-        trackTeamMail(member, prompt);
-      }
-      let persona;
-      const denied2 = /* @__PURE__ */ new Set();
-      let open2 = true;
-      const sealed = () => {
-        if (!open2) throw new RpcError(ErrorCode.NotAvailable, "the child creation window has closed");
-      };
-      const child = Object.freeze({
-        id: childId,
-        ...member && { session: member.session },
-        ctx: Object.freeze({
-          ...member && {
-            on(name, callback) {
-              sealed();
-              if (name !== "agent/pre-step") {
-                if (["agent/error", "agent/request-error", "session/event"].includes(name)) return () => void 0;
-                throw new RpcError(ErrorCode.NotAvailable, "unsupported child lifecycle event");
-              }
-              member.steps.add(callback);
-              return () => member.steps.delete(callback);
-            }
-          },
-          systemPrompt: Object.freeze({
-            getSectionOrder(name) {
-              sealed();
-              if (name !== "DEPLOYMENT_PERSONA_PREFIX") throw new RpcError(ErrorCode.NotAvailable, "only the deployment persona slot is available");
-              return PERSONA_ORDER;
-            },
-            section(section) {
-              sealed();
-              const value = plain(section, ["name", "order", "text"], "system prompt section");
-              if (value.name !== PERSONA_PREFIX_SECTION || value.order !== PERSONA_ORDER || typeof value.text !== "string") {
-                throw new RpcError(ErrorCode.NotAvailable, "only the child deployment persona section is supported");
-              }
-              if (persona !== void 0) throw new RpcError(ErrorCode.InvalidParams, "the child persona is already set");
-              if (Buffer.byteLength(value.text) > 32 * 1024) throw new RpcError(ErrorCode.InvalidParams, "child persona exceeds 32768 bytes");
-              persona = value.text;
-              return () => void 0;
-            }
-          }),
-          tools: Object.freeze({
-            restrict(filter) {
-              sealed();
-              const value = plain(filter, ["deny"], "tool filter");
-              if (!Array.isArray(value.deny) || value.deny.some((name) => typeof name !== "string" || name === "")) throw new RpcError(ErrorCode.InvalidParams, "deny must be a list of tool names");
-              for (const name of value.deny) denied2.add(name);
-              return () => void 0;
-            },
-            guard() {
-              sealed();
-              throw new RpcError(ErrorCode.NotAvailable, "child tools.guard is not supported; use child.ctx.tools.restrict({ deny }) or root ctx.tools.guard");
-            }
-          })
-        })
-      });
-      const listeners = (rootOf(this.ctx)?.events?._hooks?.["agent/created"] ?? []).filter((hook) => !hook.global && hook.ctx !== void 0 && host2.ownerOf(hook.ctx) === owner).map((hook) => hook.callback);
-      const call = invocation;
-      const rpc2 = (method, params, abort) => host2.rpc.request(method, { owner: call.owner.ref, ticket: call.subagentTicket, child_id: childId, ...params }, abort);
-      let started;
-      try {
-        if (member && setups) {
-          const records = children.get(call.owner) ?? /* @__PURE__ */ new Map();
-          children.set(call.owner, records);
-          records.set(childId, member);
-          const childCtx = Object.create(child.ctx, { agent: { value: child, enumerable: true } });
-          for (const setup of setups) member.disposers.add(setup(childCtx));
-          if (!persona || !denied2.size || !member.steps.size) {
-            throw new RpcError(ErrorCode.NotAvailable, "Agent Teams did not install the required member policy");
-          }
-          for (const tool of savedDenied ?? []) denied2.add(tool);
-          denied2.add("agent");
-        }
-        await Promise.all(listeners.map(async (callback) => callback({ agent: child })));
-        open2 = false;
-        signal.throwIfAborted();
-        const memberName = member ? input.label.replace(/^agent-teams:[^:]+:/, "").trim() : "";
-        started = await rpc2("subagent/start", {
-          prompt,
-          ...memberName && Buffer.byteLength(memberName) <= 256 && !new RegExp("\\p{Cc}", "u").test(memberName) && { member_name: memberName },
-          ...member || options.model === void 0 ? {} : { model: options.model },
-          ...persona === void 0 ? {} : { persona },
-          denied_tools: [...denied2],
-          delivery
-        }, signal);
-        if (started === null || typeof started !== "object" || started.child_id !== childId || typeof started.message_id !== "string") {
-          throw new RpcError(ErrorCode.Internal, "invalid child activation receipt");
-        }
-      } catch (error) {
-        if (member) retireChild(call.owner, childId, false);
-        throw error;
-      } finally {
-        open2 = false;
-      }
-      if (member) {
-        rememberMember(call.owner, childId, member.session, input.label, denied2);
-        activeFor(call).add(childId);
-      }
-      let result;
-      let disposed;
-      return Object.freeze({
-        childId,
-        messageId: started.message_id,
-        get result() {
-          result ??= rpc2("subagent/result", {}, call.signal).then((value) => {
-            if (value === null || typeof value !== "object" || typeof value.stop_reason !== "string" || !Array.isArray(value.output)) {
-              throw new RpcError(ErrorCode.Internal, "invalid child result receipt");
-            }
-            return Object.freeze({
-              stopReason: value.stop_reason,
-              output: Object.freeze(value.output.map((block) => Object.freeze({ type: "text", text: String(block.text) }))),
-              ...value.omitted_blocks > 0 ? { diagnostic: `${value.omitted_blocks} non-text output block(s) are not supported` } : {}
-            });
-          });
-          return result;
-        },
-        dispose() {
-          disposed ??= rpc2("subagent/dispose", {}, call.signal).then(() => {
-            if (member) retireChild(call.owner, childId);
-          });
-          return disposed;
-        }
-      });
+    startActivation(request) {
+      return startChild(host2, this.ctx, request);
     }
   }
   Object.freeze(SubagentsShim.prototype);
   return SubagentsShim;
+}
+async function createAgent(host2, ctx, options) {
+  const input = plain(options, ["sessionId", "meta", "agentOptions", "setup", "signal"], "agent creation");
+  const meta = input.meta === void 0 ? {} : plain(input.meta, ["cwd", "parentSession", "origin", "delegationDepth"], "agent metadata");
+  const agentOptions = input.agentOptions === void 0 ? void 0 : plain(input.agentOptions, ["model"], "agentOptions");
+  if (input.setup !== void 0 && typeof input.setup !== "function") throw new RpcError(ErrorCode.InvalidParams, "setup must be a function");
+  if (input.signal !== void 0 && !(input.signal instanceof AbortSignal)) throw new RpcError(ErrorCode.InvalidParams, "signal must be an AbortSignal");
+  const id = checkChildId(input.sessionId === void 0 ? randomUUID2() : input.sessionId);
+  const invocation = host2.liveInvocation(ctx);
+  const parent = invocation?.agent;
+  if (!invocation || parent === void 0 || invocation.delegated || invocation.subagentTicket === void 0) {
+    throw new RpcError(ErrorCode.NotAvailable, "agents.create is only available to a root tool invocation");
+  }
+  if (invocation.owner.bundledFirstParty) throw new RpcError(ErrorCode.NotAvailable, "bundled plugins start children through subagents.startActivation");
+  const cwd = parent.session.header.cwd;
+  for (const [key, expected] of Object.entries({ cwd, parentSession: parent.id, origin: "subagent", delegationDepth: 1 })) {
+    if (meta[key] !== void 0 && meta[key] !== expected) {
+      throw new RpcError(ErrorCode.NotAvailable, `agents.create starts a child of the calling agent in its workspace; ${key} must be omitted or ${JSON.stringify(expected)}`);
+    }
+  }
+  ;
+  input.signal?.throwIfAborted();
+  const setup = input.setup;
+  let activation;
+  let deliveries = Promise.resolve();
+  let pending = 0;
+  let closed = false;
+  const send = (message, mode) => {
+    if (closed) throw new RpcError(ErrorCode.NotAvailable, "the agent is disposed");
+    const content = message !== null && typeof message === "object" && !Array.isArray(message) ? message.content : message;
+    promptText(content);
+    pending++;
+    deliveries = deliveries.then(async () => {
+      if (activation) {
+        await deliverSubagentPrompt(host2, ctx, parent, id, content, mode);
+        return;
+      }
+      activation = await startChild(host2, ctx, {
+        provider: "spawn",
+        childId: id,
+        delivery: "caller",
+        ...input.signal === void 0 ? {} : { signal: input.signal },
+        request: { parent, prompt: content, ...agentOptions && { agentOptions } }
+      }, setup ? { prepare: (child) => setup(child.ctx, child) } : {});
+    });
+    deliveries.catch((error) => host2.log("warn", `agent ${id} did not receive a message: ${error instanceof Error ? error.message : String(error)}`, invocation.owner));
+  };
+  const settled = async () => {
+    for (let seen = -1; seen !== pending; ) {
+      seen = pending;
+      await deliveries;
+      if (activation) await childResult(host2, invocation, id);
+    }
+  };
+  const header = Object.freeze({ id, cwd, parentSession: parent.id, origin: "subagent", delegationDepth: 1 });
+  const agent = Object.freeze({
+    id,
+    session: Object.freeze({ id, header }),
+    options: Object.freeze({ ...agentOptions }),
+    followup: (message) => send(message, "followup"),
+    steer: (message) => send(message, "steer"),
+    whenIdle: settled
+  });
+  let disposal;
+  return Object.freeze({
+    agent,
+    dispose() {
+      closed = true;
+      disposal ??= deliveries.catch(() => void 0).then(() => activation?.dispose());
+      return disposal;
+    }
+  });
 }
 function defineAgents(host2) {
   class AgentsShim extends Service {
@@ -22826,11 +23149,14 @@ function defineAgents(host2) {
       }
       return void 0;
     }
+    async create(options = {}) {
+      return createAgent(host2, this.ctx, options);
+    }
   }
   Object.freeze(AgentsShim.prototype);
   return AgentsShim;
 }
-var MEMBER_LABEL, HOST_PROMPT_QUEUE, HOST_PROMPT_DELIVER, SPAWN_PROVIDER, FORK_PROVIDER, PERSONA_ORDER, children, BUNDLED_SETUP, activeMembers, DSH_AGENT_ADAPTERS;
+var MEMBER_LABEL, HOST_PROMPT_QUEUE, HOST_PROMPT_DELIVER, SPAWN_PROVIDER, FORK_PROVIDER, PERSONA_ORDER, children, activeMembers, childNames, DSH_AGENT_ADAPTERS;
 var init_agents = __esm({
   "src/dsh/agents.ts"() {
     "use strict";
@@ -22847,17 +23173,19 @@ var init_agents = __esm({
     SPAWN_PROVIDER = Object.freeze({
       name: "spawn",
       inheritsParentContext: false,
-      capabilities: Object.freeze({ persona: true, toolFilter: true, agentOptions: true, depthLimit: true })
+      continuable: true,
+      capabilities: Object.freeze({ persona: true, toolFilter: true, agentOptions: true, agentPreset: false, depthLimit: true })
     });
     FORK_PROVIDER = Object.freeze({
       name: "fork",
       inheritsParentContext: true,
-      capabilities: Object.freeze({ persona: true, toolFilter: true, agentOptions: true, depthLimit: true })
+      continuable: true,
+      capabilities: Object.freeze({ persona: true, toolFilter: true, agentOptions: true, agentPreset: false, depthLimit: true })
     });
     PERSONA_ORDER = 0;
     children = /* @__PURE__ */ new WeakMap();
-    BUNDLED_SETUP = /* @__PURE__ */ Symbol("bundledSetup");
     activeMembers = /* @__PURE__ */ new WeakMap();
+    childNames = /* @__PURE__ */ new WeakMap();
     DSH_AGENT_ADAPTERS = Object.freeze([
       { service: "subagents", define: defineSubagents },
       { service: "agents", define: defineAgents }
@@ -23895,7 +24223,23 @@ var init_attachments = __esm({
 });
 
 // src/dsh/host-services.ts
+import { createHash as createHash4 } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { isAbsolute as isAbsolute4 } from "node:path";
 import { serialize as v8Serialize } from "node:v8";
+async function refuseWorkspaceWrite() {
+  throw new RpcError(ErrorCode.Refused, "workspaceRegistry is read-only in Codewhale");
+}
+async function unavailableResources(resources) {
+  if (!Array.isArray(resources)) throw new RpcError(ErrorCode.InvalidParams, "environment resources must be a list");
+  const present = await Promise.all(resources.map(async (resource) => {
+    if (resource?.kind !== "dir" || typeof resource.path !== "string" || !isAbsolute4(resource.path)) {
+      throw new RpcError(ErrorCode.InvalidParams, "an environment resource must be a directory with an absolute path");
+    }
+    return stat(resource.path).then((entry) => entry.isDirectory(), () => false);
+  }));
+  return resources.filter((_, index) => !present[index]);
+}
 var agentPresetsAdapter, agentDefaultModelAdapter, sessionProjectionsAdapter, workspaceRegistryAdapter, typertGatewayAdapter, webAdapter, MAX_STORAGE_DOMAINS_PER_OWNER, MAX_STORAGE_TABLES_PER_DOMAIN, MAX_STORAGE_ENTRIES_PER_TABLE, MAX_STORAGE_VALUE_BYTES, MAX_INVARIANTS_PER_OWNER, sessionPersistenceAdapter, storageDomainAdapter, invariantsAdapter, READONLY_PERMISSION_PRESET_NAMES, READONLY_PERMISSION_PRESETS, permissionPresetsAdapter, DSH_HOST_SERVICE_ADAPTERS;
 var init_host_services = __esm({
   "src/dsh/host-services.ts"() {
@@ -23904,6 +24248,7 @@ var init_host_services = __esm({
     init_lib2();
     init_protocol();
     init_rpc();
+    init_dsh_message_compat();
     init_network();
     init_agents();
     init_webserver();
@@ -24037,19 +24382,50 @@ var init_host_services = __esm({
         function currentWorkspace(ctx) {
           const invocation = host2.liveInvocation(ctx);
           const owner = host2.ownerOf(ctx);
-          const requested = teamStateRequest(owner)?.workspace;
+          const request = teamStateRequest(owner);
+          const requested = request?.workspace;
           const cwd = requested && owner ? teamStorageWorkspace(owner, requested) : invocation?.session?.header?.cwd;
           if (!cwd) return void 0;
+          const sessionId = request?.captain ?? invocation?.agent?.id;
           return Object.freeze({
             id: cwd,
             path: cwd,
+            defaultEnvironmentId: `codewhale-${createHash4("sha256").update(cwd).digest("hex")}`,
             title: requested ?? cwd,
-            status: async () => "available"
+            sessionIds: Object.freeze(sessionId === void 0 ? [] : [sessionId]),
+            status: async () => "available",
+            setTitle: refuseWorkspaceWrite,
+            attachSession: refuseWorkspaceWrite,
+            insertSessionBefore: refuseWorkspaceWrite,
+            detachSession: refuseWorkspaceWrite
           });
+        }
+        function currentEnvironment(ctx, id) {
+          const ws = currentWorkspace(ctx);
+          if (!ws || id !== ws.defaultEnvironmentId) return void 0;
+          return Object.freeze({
+            id: ws.defaultEnvironmentId,
+            resources: Object.freeze([Object.freeze({ kind: "dir", path: ws.path })])
+          });
+        }
+        function requireEnvironment(ctx, id) {
+          const environment = currentEnvironment(ctx, id);
+          if (!environment) throw new HarnessError(`no environment has the id '${String(id)}'`, "ENVIRONMENT_UNKNOWN");
+          return environment;
         }
         class WorkspaceRegistryService extends Service {
           constructor(ctx) {
             super(ctx, "workspaceRegistry");
+          }
+          get environments() {
+            const ctx = this.ctx;
+            return Object.freeze({
+              get: (id) => currentEnvironment(ctx, id),
+              require: (id) => requireEnvironment(ctx, id),
+              mainDirectory: (id) => requireEnvironment(ctx, id).resources[0].path,
+              setResources: refuseWorkspaceWrite,
+              unavailable: unavailableResources
+            });
           }
           get state() {
             return Object.freeze({ archivedSessionIds: Object.freeze([]) });
@@ -24837,6 +25213,8 @@ var init_compatibility = __esm({
         "@deepseek-ai/cosmokit": "cosmokit",
         cosmokit: "cosmokit",
         "@deepseek-ai/dsh-tools": "dsh-tools",
+        "@deepseek-ai/dsh-tools/types": "dsh-tools-types",
+        "@deepseek-ai/dsh-tools/pipeline": "dsh-tools-pipeline",
         "@deepseek-ai/dsh-error": "dsh-error",
         "@deepseek-ai/dsh-util-values": "dsh-util-values",
         "@deepseek-ai/dsh-commands/brand": "dsh-commands-brand",
@@ -24858,40 +25236,50 @@ var init_compatibility = __esm({
       },
       definition_api: {
         package: "@deepseek-ai/dsh-tools",
-        version: "0.2.2-rc.1",
+        version: "0.4.0-rc.2",
         license: "MIT",
-        tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-tools/-/dsh-tools-0.2.2-rc.1.tgz",
-        integrity: "sha512-svB49dLPCHkKHgGwik3dTvEH0sL1vKwIzlQgqjE4qzEqFbSEROW8fByk3g2y2lxDv8TqgEUa0Vp2qFrVbm2lfw==",
+        tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-tools/-/dsh-tools-0.4.0-rc.2.tgz",
+        integrity: "sha512-S4j9cFFg5QErj7liizlsib/IPdW/m2jw3NBC3IKkL3KrH2FsAJ9+DPScHf10Z0PFUUszDulUc3iXHR8zrieIEg==",
         license_sha256: "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-        tarball_sha256: "bb94ee037bd7d3efe2d0654c6a1fa7084b268b895fa0ca6ceeb7e65d4fd6da72",
+        tarball_sha256: "898060b96a2c18ca5a8da84f6365e905f3d1f9da7219c02bc1975f552253515b",
         sources: [
           {
-            file: "lib/shared-DTdn5dXO.js",
-            sha256: "d02f0d8f36878313b0dae3a1bba5b77f7db4cffc77a0b72772048a36bacf2cf0",
+            file: "lib/shared-C64KO75P.js",
+            sha256: "5b7366be0566dc6e0da1d0356aec0dfee8554750f3f17592aff3512cf5fb555b",
             lines: [
               [
-                22,
-                548
+                5,
+                784
               ]
             ]
           },
           {
             file: "lib/index.js",
-            sha256: "1889cbf718d64518dd83245d4dba1e1f080b2c5326259c3ed5b1be7a7666a2bd",
+            sha256: "eb3d4e10ef64681bb37c9a21d3756e58034779292d3a10f4b962e93da9950c87",
             lines: [
               [
                 7,
-                377
+                379
               ]
             ]
           },
           {
-            file: "lib/shared-DTdn5dXO.js",
-            sha256: "d02f0d8f36878313b0dae3a1bba5b77f7db4cffc77a0b72772048a36bacf2cf0",
+            file: "lib/shared-C64KO75P.js",
+            sha256: "5b7366be0566dc6e0da1d0356aec0dfee8554750f3f17592aff3512cf5fb555b",
             lines: [
               [
-                566,
-                596
+                883,
+                884
+              ]
+            ]
+          },
+          {
+            file: "lib/shared-C64KO75P.js",
+            sha256: "5b7366be0566dc6e0da1d0356aec0dfee8554750f3f17592aff3512cf5fb555b",
+            lines: [
+              [
+                1113,
+                1153
               ]
             ]
           }
@@ -25075,19 +25463,19 @@ var init_compatibility = __esm({
           },
           {
             package: "@deepseek-ai/dsh-util-values",
-            version: "0.2.2-rc.1",
+            version: "0.4.0-rc.2",
             license: "MIT",
-            tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-util-values/-/dsh-util-values-0.2.2-rc.1.tgz",
-            integrity: "sha512-UN4B/Fa9zAunYN3UuXDQ3QknxF/lMKNwTu2WxXKKEC+Ejz745po7I/JmsVFVa7+socfuwwTmVrfSsddRVU+lew==",
-            tarball_sha256: "e5de9a3c2600c70d72dba702cd0dfc8097264b7b6a7f393f4cfa799c81ecf759",
+            tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-util-values/-/dsh-util-values-0.4.0-rc.2.tgz",
+            integrity: "sha512-/uOwrnp+qd+SD/KYQaxxxiCA+MX89KbFxhcinnCoxBTbTTsxoP50Fa9Y8s88qmug0de/6+duIN7yb35NoCvUBA==",
+            tarball_sha256: "2a9ab7433818bb8057b40ded6b9c8f518d90cd067bef48a8ece3c13a53c901df",
             source_file: "lib/index.js",
-            source_sha256: "8b4ffdf40126d48bd22017b4671f7e90612d01833fc865f7a0b60d3de4183e8b",
+            source_sha256: "f0a19f9dea540d84f3c6048c35468d6530150d75e507f21aad66aec85f6d255f",
             excerpts: [
               {
                 name: "deepFreeze",
                 lines: [
-                  809,
-                  845
+                  909,
+                  945
                 ],
                 sha256: "66ee7f28877afa912496ba944a581ac74e7b87390e6a47c4c640d8f477bdc6e2"
               }
@@ -25144,17 +25532,24 @@ var init_compatibility = __esm({
         ask: "invocation-bound-root-agent-typed-answers-no-wait"
       },
       subagent_methods: {
-        getProvider: "spawn-only-independent-context",
-        startActivation: "invocation-bound-caller-or-parent-delivery-text-prompt-model-persona-deny",
+        getProvider: "spawn-and-fork-descriptors",
+        startActivation: "invocation-bound-caller-or-parent-delivery-text-prompt-model-persona-deny-name",
         result: "text-output-typed-stop-reason",
         dispose: "exact-activation"
       },
-      agents_methods: {},
+      agents_methods: {
+        create: "invocation-bound-root-caller-child-started-by-first-message"
+      },
       system_prompt_methods: {
         section: "child-persona-slot-in-agent-created-only"
       },
       tool_definition_fields: {
-        deferLoading: "boolean-presentation-noop-engine-controls-loading"
+        deferLoading: "boolean-presentation-noop-engine-controls-loading",
+        guidance: "literal-or-rendered-text-as-a-prompt-section",
+        host: "validated-calls-run-on-the-local-host",
+        origin: "validated-metadata",
+        resolveHost: "asked-before-the-body-and-any-target-refuses-the-call",
+        timeoutMs: "aborts-and-fails-the-call"
       }
     };
   }
@@ -25480,8 +25875,8 @@ var init_hooks = __esm({
 // src/shims/storage.ts
 import { constants as constants2 } from "node:fs";
 import { lstat, mkdir, open, readdir, rename as rename2, unlink } from "node:fs/promises";
-import { isAbsolute as isAbsolute4, join as join3 } from "node:path";
-import { createHash as createHash4, randomUUID as randomUUID3 } from "node:crypto";
+import { isAbsolute as isAbsolute5, join as join3 } from "node:path";
+import { createHash as createHash5, randomUUID as randomUUID3 } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 function checkKey(key) {
   if (typeof key !== "string" || !key.length || key.includes("\0") || Buffer.byteLength(key) > STORAGE_LIMITS.keyBytes) {
@@ -25495,7 +25890,7 @@ function snapshot2(value) {
   return JSON.parse(encoded);
 }
 function recordName(key) {
-  return `${createHash4("sha256").update(key).digest("hex")}.json`;
+  return `${createHash5("sha256").update(key).digest("hex")}.json`;
 }
 function fsCode(error) {
   return error?.code;
@@ -25518,21 +25913,21 @@ async function readRecordOnce(directory, name) {
     const before = await lstat(path2);
     if (!before.isFile() || before.isSymbolicLink() || before.nlink > 1) throw new StorageError("corrupt", "plugin storage record is not a single-link regular file");
     file = await open(path2, constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0));
-    const stat = await file.stat();
+    const stat2 = await file.stat();
     const current2 = await lstat(path2).catch((error) => {
       if (fsCode(error) !== "ENOENT") throw error;
       return void 0;
     });
-    if (!stat.isFile() || stat.nlink > 1 || current2?.isSymbolicLink()) throw new StorageError("corrupt", "plugin storage record changed while opening");
-    if (stat.size > MAX_RECORD_BYTES) throw new StorageError("corrupt", "plugin storage record exceeds its byte limit");
-    const bytes = Buffer.alloc(stat.size + 1);
+    if (!stat2.isFile() || stat2.nlink > 1 || current2?.isSymbolicLink()) throw new StorageError("corrupt", "plugin storage record changed while opening");
+    if (stat2.size > MAX_RECORD_BYTES) throw new StorageError("corrupt", "plugin storage record exceeds its byte limit");
+    const bytes = Buffer.alloc(stat2.size + 1);
     let length = 0;
     while (length < bytes.length) {
       const read = await file.read(bytes, length, bytes.length - length, length);
       if (!read.bytesRead) break;
       length += read.bytesRead;
     }
-    if (length > stat.size) throw new StorageError("corrupt", "plugin storage record changed while reading");
+    if (length > stat2.size) throw new StorageError("corrupt", "plugin storage record changed while reading");
     const stored = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)));
     if (!stored || stored.version !== 1 || Object.keys(stored).length !== 3 || !Object.hasOwn(stored, "value")) throw new StorageError("corrupt", "plugin storage record format is invalid");
     checkKey(stored.key);
@@ -25548,7 +25943,7 @@ async function readRecordOnce(directory, name) {
   }
 }
 function createStorage({ dataDir, isActive, onWarning }) {
-  if (typeof dataDir !== "string" || !isAbsolute4(dataDir)) throw new StorageError("invalid", "plugin storage needs its assigned absolute dataDir");
+  if (typeof dataDir !== "string" || !isAbsolute5(dataDir)) throw new StorageError("invalid", "plugin storage needs its assigned absolute dataDir");
   function active() {
     if (!isActive()) throw new StorageError("not_available", "plugin storage owner is no longer active");
   }
@@ -25556,16 +25951,16 @@ function createStorage({ dataDir, isActive, onWarning }) {
     return retryWindowsSharing(() => readRecordOnce(directory2, name), active);
   }
   async function directory() {
-    const stat = await lstat(dataDir);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new StorageError("invalid", "plugin storage dataDir must be a real directory");
+    const stat2 = await lstat(dataDir);
+    if (!stat2.isDirectory() || stat2.isSymbolicLink()) throw new StorageError("invalid", "plugin storage dataDir must be a real directory");
     return join3(canonicalPath(dataDir), "storage-v1");
   }
   async function prepare(directory2) {
     await mkdir(directory2, { mode: 448 }).catch((error) => {
       if (fsCode(error) !== "EEXIST") throw error;
     });
-    const stat = await lstat(directory2);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new StorageError("corrupt", "plugin storage record directory must be a real directory");
+    const stat2 = await lstat(directory2);
+    if (!stat2.isDirectory() || stat2.isSymbolicLink()) throw new StorageError("corrupt", "plugin storage record directory must be a real directory");
     active();
   }
   async function syncDirectory(directory2) {
@@ -25668,12 +26063,12 @@ function createStorage({ dataDir, isActive, onWarning }) {
       return queue(async (dir) => {
         checkKey(key);
         const path2 = join3(dir, recordName(key));
-        const stat = await lstat(path2).catch((error) => {
+        const stat2 = await lstat(path2).catch((error) => {
           if (fsCode(error) !== "ENOENT") throw error;
           return void 0;
         });
-        if (!stat) return false;
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new StorageError("corrupt", "plugin storage record is not a single-link regular file");
+        if (!stat2) return false;
+        if (!stat2.isFile() || stat2.isSymbolicLink() || stat2.nlink !== 1) throw new StorageError("corrupt", "plugin storage record is not a single-link regular file");
         active();
         await unlink(path2);
         await syncDirectory(dir);
@@ -25800,6 +26195,122 @@ var init_tier = __esm({
     init_define_BUILTIN_MODULE_DIGESTS();
     HOST_OWNER_PREFIX = "host:";
     TIERS = ["plugin", "builtin"];
+  }
+});
+
+// src/dsh/tool-definition.ts
+function validateDefinition(definition) {
+  if (!definition || typeof definition !== "object") throw new TypeError("tool definition must be an object");
+  const { name } = definition;
+  if (typeof name !== "string" || name.length === 0) throw new TypeError("tool definition needs a name");
+  if (typeof definition.execute !== "function") throw new TypeError(`tool \`${name}\` needs an execute function`);
+  if (definition.parameters !== void 0 && (typeof definition.parameters !== "object" || definition.parameters === null)) {
+    throw new TypeError(`tool \`${name}\` parameters must be a JSON schema object`);
+  }
+  if (definition.output !== void 0) {
+    if (!definition.output || typeof definition.output !== "object" || typeof definition.output.render !== "function") {
+      throw new TypeError(`tool \`${name}\` output must declare a schema and render function`);
+    }
+    assertSupportedJsonSchema(definition.output.schema);
+  }
+  for (const field of ["when", "projectContent", "finalizeContent"]) {
+    if (definition[field] !== void 0) throw new TypeError(`tool \`${name}\` requires unsupported DSH execution field \`${field}\``);
+  }
+  if (definition.timeoutMs !== void 0 && (typeof definition.timeoutMs !== "number" || !Number.isFinite(definition.timeoutMs) || definition.timeoutMs <= 0)) {
+    throw new TypeError(`tool \`${name}\` timeoutMs must be a finite positive number`);
+  }
+  if (definition.deferLoading !== void 0 && typeof definition.deferLoading !== "boolean") throw new TypeError(`tool \`${name}\` deferLoading must be boolean`);
+  if (definition.host !== void 0 && !HOST_MODES.has(definition.host)) {
+    throw new TypeError(`tool \`${name}\` host must be 'bound', 'explicit' or 'independent'`);
+  }
+  if (definition.resolveHost !== void 0 && typeof definition.resolveHost !== "function") throw new TypeError(`tool \`${name}\` resolveHost must be a function`);
+  if (definition.origin !== void 0 && (typeof definition.origin !== "object" || definition.origin === null)) throw new TypeError(`tool \`${name}\` origin must be a tool definition`);
+  if (definition.guidance !== void 0) guidanceSection(name, definition.guidance, [name]);
+}
+function guidanceSection(name, guidance, tools) {
+  if (!guidance || typeof guidance !== "object" || Array.isArray(guidance)) throw new TypeError(`tool \`${name}\` guidance must be an object`);
+  const text3 = typeof guidance.text === "function" ? guidance.text([...tools].sort()) : guidance.text;
+  return normalizePromptSection({ id: guidanceId(name, guidance), text: text3 });
+}
+function guidanceId(name, guidance) {
+  const section = guidance.section ?? `tool:${name}`;
+  if (typeof section !== "string") throw new TypeError(`tool \`${name}\` guidance section must be a string`);
+  return section.toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+}
+function assertLocalHost(definition, input, exec) {
+  if (definition.resolveHost === void 0 || definition.host === "explicit" || definition.host === "independent") return;
+  const target = definition.resolveHost(input, exec);
+  if (target === void 0) return;
+  const id = String(target?.id);
+  throw definition.host === "bound" ? new HostUnavailableError(id) : new HostUnsupportedError(definition.name, id);
+}
+function startToolTimeout(definition) {
+  const { timeoutMs } = definition;
+  if (timeoutMs === void 0) return { signal: void 0, expired: new Promise(() => void 0), clear: () => void 0 };
+  const controller = new AbortController();
+  let clear = () => void 0;
+  const expired = new Promise((_, reject) => {
+    const timer = setTimeout(() => {
+      const error = new RpcError(ErrorCode.ExecutionFailed, `tool call timed out after ${timeoutMs}ms`);
+      reject(error);
+      controller.abort(error);
+    }, Math.min(timeoutMs, MAX_TIMER_MS));
+    timer.unref();
+    clear = () => clearTimeout(timer);
+  });
+  expired.catch(() => void 0);
+  return { signal: controller.signal, expired, clear: () => clear() };
+}
+var HOST_MODES, MAX_TIMER_MS, ToolGuidance;
+var init_tool_definition = __esm({
+  "src/dsh/tool-definition.ts"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_protocol();
+    init_rpc();
+    init_prompt();
+    init_dsh_tools_compat();
+    HOST_MODES = /* @__PURE__ */ new Set(["bound", "explicit", "independent"]);
+    MAX_TIMER_MS = 2 ** 31 - 1;
+    ToolGuidance = class {
+      owners = /* @__PURE__ */ new WeakMap();
+      register;
+      constructor(register) {
+        this.register = register;
+      }
+      add(owner, definition) {
+        const { name, guidance } = definition;
+        if (guidance === void 0) return () => void 0;
+        const sections = this.owners.get(owner) ?? /* @__PURE__ */ new Map();
+        this.owners.set(owner, sections);
+        const id = guidanceId(name, guidance);
+        const tool = { name, guidance };
+        this.render(owner, sections, id, [...sections.get(id)?.tools ?? [], tool]);
+        let disposed = false;
+        return () => {
+          if (disposed) return;
+          disposed = true;
+          const tools = sections.get(id)?.tools.filter((entry) => entry !== tool);
+          if (tools) this.render(owner, sections, id, tools);
+        };
+      }
+      render(owner, sections, id, tools) {
+        const current2 = sections.get(id);
+        const latest = tools.at(-1);
+        if (!latest) {
+          sections.delete(id);
+          current2?.dispose();
+          return;
+        }
+        const section = guidanceSection(latest.name, latest.guidance, tools.map((entry) => entry.name));
+        if (current2?.text === section.text) {
+          current2.tools = tools;
+          return;
+        }
+        current2?.dispose();
+        sections.set(id, { tools, text: section.text, dispose: this.register(owner, section) });
+      }
+    };
   }
 });
 
@@ -25963,7 +26474,7 @@ var init_commands = __esm({
 });
 
 // src/root.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { readFile as readFile2 } from "node:fs/promises";
 import { AsyncLocalStorage as AsyncLocalStorage3 } from "node:async_hooks";
 import { pathToFileURL as pathToFileURL5 } from "node:url";
@@ -26060,27 +26571,6 @@ function safeStringify(value) {
     return String(value);
   }
 }
-function validateDefinition(definition) {
-  if (!definition || typeof definition !== "object") throw new TypeError("tool definition must be an object");
-  if (typeof definition.name !== "string" || definition.name.length === 0) throw new TypeError("tool definition needs a name");
-  if (typeof definition.execute !== "function") throw new TypeError(`tool \`${definition.name}\` needs an execute function`);
-  if (definition.parameters !== void 0 && (typeof definition.parameters !== "object" || definition.parameters === null)) {
-    throw new TypeError(`tool \`${definition.name}\` parameters must be a JSON schema object`);
-  }
-  if (definition.output !== void 0) {
-    if (!definition.output || typeof definition.output !== "object" || typeof definition.output.render !== "function") {
-      throw new TypeError(`tool \`${definition.name}\` output must declare a schema and render function`);
-    }
-    assertSupportedJsonSchema(definition.output.schema);
-  }
-  for (const field of ["when", "projectContent", "finalizeContent"]) {
-    if (definition[field] !== void 0) throw new TypeError(`tool \`${definition.name}\` requires unsupported DSH execution field \`${field}\``);
-  }
-  if (definition.timeoutMs !== void 0 && (typeof definition.timeoutMs !== "number" || !Number.isFinite(definition.timeoutMs) || definition.timeoutMs <= 0)) {
-    throw new TypeError(`tool \`${definition.name}\` timeoutMs must be a finite positive number`);
-  }
-  if (definition.deferLoading !== void 0 && typeof definition.deferLoading !== "boolean") throw new TypeError(`tool \`${definition.name}\` deferLoading must be boolean`);
-}
 function pickPlugin(module) {
   const candidate = module?.default ?? module;
   if (typeof candidate === "function") return candidate;
@@ -26141,6 +26631,7 @@ var init_root = __esm({
     init_tier();
     init_cordis_api();
     init_earlier_line();
+    init_tool_definition();
     init_commands();
     OWNER = /* @__PURE__ */ Symbol.for("codewhale.extension-host.owner");
     CORDIS_SERVICES = new Set(compatibility_default.provided_services.cordis);
@@ -26180,6 +26671,7 @@ var init_root = __esm({
           (owner) => owner.promptSections,
           (message, owner) => this.log("warn", message, owner)
         );
+        this.toolGuidance = new ToolGuidance((owner, section) => this.promptSections.register(owner, section));
         this.mcpDefinitions = new McpDefinitions(rpc2, (owner) => owner.mcpDefinitions, (message, owner) => this.log("warn", message, owner));
         this.avatarPacks = new AvatarPacks(rpc2, (owner) => owner.avatarPacks, (message, owner) => this.log("warn", message, owner));
         this.skillRoots = new SkillRoots(
@@ -26192,14 +26684,24 @@ var init_root = __esm({
           "agent/turn-stopping",
           "subagent/start",
           "subagent/end",
-          "approval/request"
+          "approval/request",
+          "webserver/authorize",
+          "webserver/request",
+          "webserver/upgrade"
         ]);
+        const requestOutcomes = /* @__PURE__ */ new Set(["agent/request-finish", "agent/request-error"]);
         root.on("internal/listener", function(name, callback, options) {
           const owner = this[OWNER];
+          if (unsupportedDshLifecycle.has(name) && name.startsWith("webserver/")) {
+            throw new Error(`DSH event ${name} never runs in Codewhale, so a plugin cannot use it to control access; declare \`auth\` on each route`);
+          }
           if (owner && unsupportedDshLifecycle.has(name)) {
             if (!(owner.bundledFirstParty && name === "agent/pre-step")) {
               throw new Error(`DSH lifecycle ${name} is not projected by this host checkpoint`);
             }
+          }
+          if (owner && !owner.bundledFirstParty && requestOutcomes.has(name)) {
+            host2.log("warn", `${name} listeners do not run: the Codewhale core decides model request retries`, owner);
           }
           if (name === "agent/created" && options?.global) throw new Error("agent/created listeners are owner-scoped; global is unsupported");
           if (name !== "tools/pre-execute" && name !== "tools/post-execute" && name !== "tools/result" && !(owner?.bundledFirstParty && name === "agent/pre-step")) return;
@@ -26520,6 +27022,7 @@ var init_root = __esm({
       shellRegistrations;
       hookRegistrations;
       promptSections;
+      toolGuidance;
       skillRoots;
       avatarPacks;
       mcpDefinitions;
@@ -26543,11 +27046,22 @@ var init_root = __esm({
       /** Called inside the owner's effect; returns the effect's cleanup. */
       addTool(owner, definition) {
         const local = { owner, name: definition.name, definition, disposed: false };
-        return this.toolRegistrations.add(local, {
+        const withdrawTool = this.toolRegistrations.add(local, {
           name: definition.name,
           description: String(definition.description ?? ""),
           input_schema: definition.parameters ?? { type: "object", properties: {} }
         });
+        let withdrawGuidance;
+        try {
+          withdrawGuidance = this.toolGuidance.add(owner, definition);
+        } catch (error) {
+          withdrawTool();
+          throw error;
+        }
+        return () => {
+          withdrawTool();
+          withdrawGuidance();
+        };
       }
       addCommand(owner, definition) {
         const local = { owner, name: definition.name, definition, disposed: false };
@@ -26617,7 +27131,7 @@ var init_root = __esm({
         owner.entries.add(params.entry.path);
         try {
           const bytes = await readFile2(params.entry.path);
-          const digest2 = createHash5("sha256").update(bytes).digest("hex");
+          const digest2 = createHash6("sha256").update(bytes).digest("hex");
           if (digest2 !== params.entry.sha256) {
             throw new Error(`entry ${params.entry.path} changed after review (sha256 ${digest2.slice(0, 12)}…)`);
           }
@@ -26647,7 +27161,7 @@ var init_root = __esm({
             Object.defineProperty(ownerCtx, "subagents", {
               configurable: true,
               get: () => {
-                owner.subagentsView ??= createBundledSubagentsView(this.adapterHost, this.root.subagents, ownerCtx);
+                owner.subagentsView ??= createBundledSubagentsView(this.adapterHost, ownerCtx);
                 return owner.subagentsView;
               }
             });
@@ -26850,12 +27364,14 @@ var init_root = __esm({
           throw new RpcError(ErrorCode.NotAvailable, `tool handle ${handle} is not live`);
         }
         const definition = local.definition;
-        const core = ticket === void 0 ? {} : { core: makeCoreApi(this.rpc, local.owner.ref, ticket, signal) };
+        const timeout = startToolTimeout(definition);
+        const callSignal = timeout.signal === void 0 ? signal : AbortSignal.any([signal, timeout.signal]);
+        const core = ticket === void 0 ? {} : { core: makeCoreApi(this.rpc, local.owner.ref, ticket, callSignal) };
         const delegated = identity?.agent_id !== void 0;
         const id = identity?.agent_id ?? identity?.session_id;
         const agent = workspace && identity?.session_id && id ? local.owner.bundledFirstParty ? bundledAgent(local.owner, id, workspace, identity.model, delegated, identity.caller_tools) : Object.freeze({ id, session: Object.freeze({ header: Object.freeze({ cwd: workspace }) }) }) : void 0;
         const exec = Object.freeze({
-          signal,
+          signal: callSignal,
           callId,
           args: input,
           ...callContext(local.owner, workspace, identity),
@@ -26877,7 +27393,7 @@ var init_root = __esm({
           ...local.owner.bundledFirstParty && !delegated && identity?.team_active_members ? { teamActiveMembers: Object.freeze([...identity.team_active_members]) } : {},
           delegated,
           ticket: identity?.checkpoint_ticket,
-          signal: AbortSignal.any([signal, closed.signal]),
+          signal: AbortSignal.any([callSignal, closed.signal]),
           active: true,
           pending: Promise.resolve()
         };
@@ -26889,6 +27405,7 @@ var init_root = __esm({
         } : void 0;
         const run = ownerStorage.run(local.owner, () => this.toolInvocations.run(invocation, () => gitInvocations.run(gitInvocation, async () => {
           const mail = local.owner.bundledFirstParty && identity?.agent_id && definition.name === "agent_teams_status" ? teamMailForStep(local.owner, identity.agent_id) : void 0;
+          assertLocalHost(definition, input, exec);
           const value = await definition.execute(input, exec);
           mail?.acknowledgeStatus(value);
           if (local.owner.bundledFirstParty && identity?.agent_id && (definition.name === "agent_teams_claim_task" || definition.name === "agent_teams_update_task")) {
@@ -26897,8 +27414,9 @@ var init_root = __esm({
           return renderResult(definition, input, value);
         })));
         try {
-          return await Promise.race([run, abortedBy(signal)]);
+          return await Promise.race([run, abortedBy(signal), timeout.expired]);
         } finally {
+          timeout.clear();
           invocation.active = false;
           closed.abort();
         }
@@ -26991,7 +27509,7 @@ var init_root = __esm({
 // src/dsh/dsh-shims.ts
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { lstat as lstat2, mkdir as mkdir2, rename as rename3, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
-import { dirname as dirname2, isAbsolute as isAbsolute5, join as join4, resolve as resolve5 } from "node:path";
+import { dirname as dirname2, isAbsolute as isAbsolute6, join as join4, resolve as resolve5 } from "node:path";
 function activeDataDir(operation) {
   const owner = ownerStorage.getStore();
   if (!owner || typeof owner.dataDir !== "string" || owner.dataDir.length === 0) {
@@ -27032,7 +27550,7 @@ function confinePathToDataDir(targetPath, operation) {
     throw new TypeError(`${operation} requires a valid file path string`);
   }
   const dataRoot = activeDataDir(operation);
-  const resolved = isAbsolute5(targetPath) ? resolve5(targetPath) : resolve5(dataRoot, targetPath);
+  const resolved = isAbsolute6(targetPath) ? resolve5(targetPath) : resolve5(dataRoot, targetPath);
   const rel = insideKey(dataRoot, resolved);
   if (rel === void 0 || rel === "") {
     throw new Error(`${operation} refused path outside plugin dataDir`);
@@ -27073,7 +27591,7 @@ function resolveDshHome(...segments) {
   const dataRoot = activeDataDir("resolveDshHome");
   if (segments.length === 0) return dataRoot;
   for (const seg of segments) {
-    if (typeof seg !== "string" || seg.includes("\0") || isAbsolute5(seg)) {
+    if (typeof seg !== "string" || seg.includes("\0") || isAbsolute6(seg)) {
       throw new Error("resolveDshHome refused absolute or invalid path segment");
     }
   }
@@ -27173,6 +27691,9 @@ function renderSkillContent(skill, args) {
   return body.replaceAll("$ARGUMENTS", args);
 }
 function WorkspaceId(id) {
+  return id;
+}
+function EnvironmentId(id) {
   return id;
 }
 function isSurfaceEligibleType(type) {
@@ -27308,7 +27829,8 @@ var init_dsh_shims = __esm({
       TypertRemoteService
     });
     dshWorkspaceModule = Object.freeze({
-      WorkspaceId
+      WorkspaceId,
+      EnvironmentId
     });
     dshSessionSurfaceModule = Object.freeze({
       foldSurface,
@@ -27340,9 +27862,9 @@ var init_dsh_shims = __esm({
 
 // src/dsh/resolve-hooks.ts
 import * as nodeModule2 from "node:module";
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL6 } from "node:url";
-import { resolve as resolve6, isAbsolute as isAbsolute6, dirname as dirname3 } from "node:path";
+import { resolve as resolve6, isAbsolute as isAbsolute7, dirname as dirname3 } from "node:path";
 import { readFileSync as readFileSync3 } from "node:fs";
 function packageName(specifier) {
   const parts = specifier.split("/");
@@ -27416,7 +27938,7 @@ function installBunResolver(modules) {
         }
         if (!(closure.path in closure.receipt.files) || !unlinkedInside(closure.receipt, closure.path, args.path)) throw new Error("module was absent from reviewed composition closure or contains a symbolic link");
         const bytes = readFileSync3(args.path);
-        if (bytes.length > 256 * 1024 * 1024 || createHash6("sha256").update(bytes).digest("hex") !== closure.receipt.files[closure.path]) throw new Error("composition module bytes changed after review");
+        if (bytes.length > 256 * 1024 * 1024 || createHash7("sha256").update(bytes).digest("hex") !== closure.receipt.files[closure.path]) throw new Error("composition module bytes changed after review");
         if (closure.path.endsWith(".json")) return { contents: `export default JSON.parse(${JSON.stringify(bytes.toString("utf8"))});`, loader: "js" };
         let source;
         try {
@@ -27438,7 +27960,7 @@ function checkedBunSpecifier(specifier, closure, caller, require3) {
   }
   if (nodeModule2.isBuiltin(specifier)) return specifier.startsWith("node:") ? specifier : `node:${specifier}`;
   const callerPath = fileURLToPath4(caller);
-  const file = specifier.startsWith("file:") || specifier.startsWith(".") || isAbsolute6(specifier) ? new URL(specifier, caller) : void 0;
+  const file = specifier.startsWith("file:") || specifier.startsWith(".") || isAbsolute7(specifier) ? new URL(specifier, caller) : void 0;
   if (file?.search || file?.hash) throw new Error('Bun does not preserve reviewed module query or fragment identity; select [extension_host] runtime = "node" for this composition');
   let path2;
   if (file) path2 = require3 && !specifier.startsWith("file:") ? resolve6(dirname3(callerPath), specifier) : resolve6(fileURLToPath4(file));
@@ -27483,7 +28005,7 @@ function admitReviewedClosure(baseUrl, files) {
   const keys = Object.keys(files);
   if (keys.length > 16384) throw new Error("reviewed composition closure exceeds its file limit");
   for (const key of keys) {
-    if (!key || key.split("/").some((part) => !part || part === "." || part === "..") || key.includes("\\") || key.includes(":") || isAbsolute6(key) || !/^[a-f0-9]{64}$/.test(files[key])) throw new Error("invalid reviewed composition closure file");
+    if (!key || key.split("/").some((part) => !part || part === "." || part === "..") || key.includes("\\") || key.includes(":") || isAbsolute7(key) || !/^[a-f0-9]{64}$/.test(files[key])) throw new Error("invalid reviewed composition closure file");
     accepted[key] = files[key];
   }
   const existing = reviewedClosures.get(id);
@@ -27601,7 +28123,7 @@ function installResolveHooks(modules) {
         if (!(closure.path in closure.receipt.files) || result.source === void 0 || result.source === null) throw new Error("module was absent from reviewed composition closure");
         if (!unlinkedInside(closure.receipt, closure.path, fileURLToPath4(url))) throw new Error("module was absent from reviewed composition closure or contains a symbolic link");
         const source = typeof result.source === "string" ? Buffer.from(result.source) : Buffer.from(result.source);
-        if (source.length > 256 * 1024 * 1024 || createHash6("sha256").update(source).digest("hex") !== closure.receipt.files[closure.path]) throw new Error("composition module bytes changed after review");
+        if (source.length > 256 * 1024 * 1024 || createHash7("sha256").update(source).digest("hex") !== closure.receipt.files[closure.path]) throw new Error("composition module bytes changed after review");
       }
       return result;
     }
@@ -28136,15 +28658,15 @@ __export(composition_exports, {
   parsePresetComposition: () => parsePresetComposition,
   reviewComposition: () => reviewComposition
 });
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 import { readFile as readFile3 } from "node:fs/promises";
-import { isAbsolute as isAbsolute7, relative as relative2, resolve as resolve7, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute8, relative as relative2, resolve as resolve7, sep as sep2 } from "node:path";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 function digest(bytes) {
-  return createHash7("sha256").update(bytes).digest("hex");
+  return createHash8("sha256").update(bytes).digest("hex");
 }
 function plainRelative(path2) {
-  return typeof path2 === "string" && path2.length > 0 && path2.length <= 4096 && !isAbsolute7(path2) && !path2.startsWith("/") && !/[\\:\u0000-\u001f\u007f]/u.test(path2) && path2.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+  return typeof path2 === "string" && path2.length > 0 && path2.length <= 4096 && !isAbsolute8(path2) && !path2.startsWith("/") && !/[\\:\u0000-\u001f\u007f]/u.test(path2) && path2.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 function boundData(root) {
   let nodes = 0;
@@ -28479,7 +29001,7 @@ var init_composition = __esm({
         const root = fileURLToPath5(this.base);
         const path2 = resolve7(root, module.path);
         const inside = relative2(root, path2);
-        if (inside.startsWith(`..${sep2}`) || inside === ".." || isAbsolute7(inside)) throw new Error("module escapes reviewed bundle");
+        if (inside.startsWith(`..${sep2}`) || inside === ".." || isAbsolute8(inside)) throw new Error("module escapes reviewed bundle");
         if (this.spec.files[module.path] !== module.sha256 || digest(await readFile3(path2)) !== module.sha256) throw new Error("module changed after review");
         return importReviewedModule(this.base, module.path);
       }
@@ -28563,7 +29085,7 @@ init_rpc();
 init_root();
 init_runtime();
 init_tier();
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import { readFileSync as readFileSync4 } from "node:fs";
 import { createRequire as createRequire4 } from "node:module";
 import { fileURLToPath as fileURLToPath6 } from "node:url";
@@ -28734,12 +29256,15 @@ process.exit = ((code) => {
 process.abort = (() => {
   throw new Error("process.abort() is not available to plugins");
 });
+var { DEFAULT_MAX_PARALLEL_TOOL_CALLS: DEFAULT_MAX_PARALLEL_TOOL_CALLS2, ToolStep: ToolStep3, ...dshTools } = dsh_tools_compat_exports;
 installResolveHooks({
   cordis: lib_exports2,
   schemastery: lib_exports3,
   cosmokit: lib_exports,
   "dsh-util-values": lib_exports4,
-  "dsh-tools": dsh_tools_compat_exports,
+  "dsh-tools": dshTools,
+  "dsh-tools-types": {},
+  "dsh-tools-pipeline": { DEFAULT_MAX_PARALLEL_TOOL_CALLS: DEFAULT_MAX_PARALLEL_TOOL_CALLS2, ToolStep: ToolStep3 },
   "dsh-llm-values": { createUserMessage, HarnessError },
   "dsh-user-questions-values": { UserQuestionError },
   "dsh-session-values": { SessionId },
@@ -28754,7 +29279,7 @@ installResolveHooks({
 function bundleDigest() {
   if (typeof CODEWHALE_COMPILED_BUNDLE_SHA256 === "string") return CODEWHALE_COMPILED_BUNDLE_SHA256;
   try {
-    return createHash8("sha256").update(readFileSync4(fileURLToPath6(import.meta.url))).digest("hex");
+    return createHash9("sha256").update(readFileSync4(fileURLToPath6(import.meta.url))).digest("hex");
   } catch {
     return "unknown";
   }
