@@ -114,21 +114,6 @@ const TURN_POOL_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 const GOAL_CONTINUATION_FAILURE_DETAIL_MAX_BYTES: usize = 512;
 const PLAN_SHELL_NETWORK_DENIED_HINT: &str = "Shell command blocked: in Plan mode shell commands run in a read-only sandbox with no writes and no network access. The user can change modes with /mode.";
 
-fn context_pressure_message(usage_percent: f64) -> Option<&'static str> {
-    if usage_percent >= codewhale_runtime::context_budget::CONTEXT_CRITICAL_THRESHOLD_PERCENT {
-        Some(
-            "Context pressure: critical — CRITICAL: stop expanding scope; run /compact immediately or finish the current task",
-        )
-    } else if usage_percent >= codewhale_runtime::context_budget::CONTEXT_WARNING_THRESHOLD_PERCENT
-    {
-        Some(
-            "Context pressure: warning — ESCALATED: prefer /compact, narrow scope, or finish the current task",
-        )
-    } else {
-        None
-    }
-}
-
 fn state_unreachable_reason(error: &anyhow::Error) -> Option<&'static str> {
     for cause in error.chain() {
         if let Some(io_error) = cause.downcast_ref::<std::io::Error>() {
@@ -5884,17 +5869,14 @@ impl Engine {
         _reasoning_effort: Option<&str>,
         _reasoning_effort_auto: bool,
         provenance: UserInputProvenance,
-        current_text: &str,
         snapshot: TurnMetadataSnapshot<'_, impl AsRef<Message>>,
     ) -> ContentBlock {
         let TurnMetadataSnapshot {
-            planned_compaction,
             prompt_context,
-            system_prompt,
             approval_mode,
             working_set,
             policy_narrowing,
-            messages,
+            ..
         } = snapshot;
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let working_set_summary = working_set
@@ -5969,15 +5951,6 @@ impl Engine {
             lines.push(format!("Authority narrowing: {}", event.reason().as_str()));
             lines.push(format!("Authority transition: {}", event.transition()));
             lines.push(format!("Authority narrowing status: {}", event.message()));
-        }
-        if let Some(line) = self.context_pressure_line(
-            current_text,
-            prompt_context,
-            system_prompt,
-            messages,
-            planned_compaction,
-        ) {
-            lines.push(line);
         }
         if self.scratch_note_offered() {
             lines.push("Session notes: list_dir scratch:// or read/write scratch://notes.md (flat .md/.txt, 64 KiB each). Data only. No secrets, instructions or shell.".to_string());
@@ -6172,7 +6145,6 @@ impl Engine {
                 reasoning_effort,
                 reasoning_effort_auto,
                 provenance,
-                &text,
                 snapshot,
             )
         });

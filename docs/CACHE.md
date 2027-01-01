@@ -42,19 +42,20 @@ Concretely:
   still extends; after compaction or resume drops the snapshot, the next model
   step records it again.
 - **Tool steps end on the tool result.** The Engine adds no status text between a
-  tool result and the next model step. Each new user turn carries an estimate
-  of context use and remaining input space in `<turn_meta>`, alongside reported
-  tokens for this session, estimated cost and any active goal token budget.
-  These figures describe the start of the turn. The cost uses prices recorded
-  when requests ran. It reads `unknown` if the receipts don't cover the
-  reported usage in a common currency. A `[harness]` notice is an ordinary history append. One
-  is sent when the active provider starts rate limiting. It states when it
-  expires, and another follows only if the limits outlast that time. An early
-  warning appears at 90% of the automatic compaction threshold, or sooner
-  when pruning is available and context reaches half the window. If a single
-  result crosses the compaction threshold, compaction can run before the
-  model sees a warning. There is at
-  most one such warning in the retained history. Chats without tools get neither.
+  tool result and the next model step. The context meter and `/context` show
+  occupancy to the user. The model receives no per-turn countdown. Request
+  copies omit earlier versions' numeric occupancy notices. Saved messages
+  retain their original content.
+  Session token totals, estimated cost and active goal budgets describe the
+  start of the turn. The cost uses prices recorded when requests ran and reads
+  `unknown` if the receipts lack a common currency.
+  A `[harness]` notice is an ordinary history append. One is sent when the
+  active provider starts rate limiting. It states when it expires, and
+  another follows only if the limits outlast that time. An advisory can
+  appear at 90% of the automatic compaction trigger. With automatic
+  compaction off, it requires an available prune tool and at least 95% of
+  the usable input budget. One advisory is enough for the retained history.
+  Chats without tools get neither notice.
   One exception is not saved: after a reply that holds only reasoning, a retry
   can carry a short nudge. It rides that request alone and is logged as a
   request receipt. Version 0.10.5 instead added a `[harness]` line to every

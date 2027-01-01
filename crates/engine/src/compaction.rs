@@ -1809,7 +1809,7 @@ pub fn compaction_summary_request(
 ) -> MessageRequest {
     MessageRequest {
         model: config.model.clone(),
-        messages: history,
+        messages: crate::pressure_history::for_request(history),
         max_tokens,
         system: system_prompt.cloned(),
         tools: tools.map(<[Tool]>::to_vec),

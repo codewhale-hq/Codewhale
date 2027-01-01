@@ -49,6 +49,7 @@ pub mod profile_constitution;
 pub mod project_board;
 pub mod project_context;
 pub mod project_context_cache;
+mod pressure_history;
 pub mod prompts;
 pub mod provider_catalog_live;
 pub mod provider_lake;

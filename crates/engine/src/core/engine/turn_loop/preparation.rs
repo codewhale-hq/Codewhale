@@ -308,9 +308,7 @@ impl Engine {
             .and_then(|tokens| usize::try_from(tokens).ok())
             .unwrap_or(0)
             .max(rendered_input);
-        let mut route_window_tokens = self
-            .active_context_window
-            .map(|window| u64::from(window.tokens));
+        let mut input_ceiling = None;
         if let Some(budget) = crate::route_budget::route_context_budget_for_effort_with_window(
             self.api_provider,
             &self.session.model,
@@ -319,7 +317,7 @@ impl Engine {
             estimated_input,
             guard_effort.as_deref(),
         ) {
-            route_window_tokens = Some(budget.window_tokens);
+            input_ceiling = Some(budget.input_budget_ceiling);
             let input_budget = usize::try_from(
                 crate::route_budget::route_admission_input_ceiling_with_window(
                     self.api_provider,
@@ -551,7 +549,7 @@ impl Engine {
             let can_prune = progress.mode != AppMode::Plan
                 && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME)
                 && self.root_session_can_prune(Some(&tool_policy.registry));
-            self.record_harness_notices(estimated_input, route_window_tokens, can_prune)
+            self.record_harness_notices(estimated_input, input_ceiling, can_prune)
                 .await;
         }
 
@@ -1077,7 +1075,7 @@ impl Engine {
     async fn record_harness_notices(
         &mut self,
         estimated_input: usize,
-        window_tokens: Option<u64>,
+        input_ceiling: Option<u64>,
         can_prune: bool,
     ) {
         if harness_notices_disabled() {
@@ -1090,12 +1088,12 @@ impl Engine {
             .enabled
             .then_some(compaction.token_threshold as u64);
         if let Some(notice) =
-            high_context_notice(estimated_input as u64, window_tokens, trigger, can_prune)
+            high_context_notice(estimated_input as u64, input_ceiling, trigger, can_prune)
             && !self
                 .session
                 .messages
                 .iter()
-                .any(crate::runtime_handoff::is_high_context_notice)
+                .any(crate::pressure_history::is_retained_advice)
         {
             notices.push(notice);
         }
@@ -1131,8 +1129,6 @@ impl Engine {
     }
 }
 
-const HIGH_CONTEXT_NOTICE_PERCENT: u64 = 50;
-
 fn is_disabled_env_value(raw: &str) -> bool {
     matches!(
         raw.trim().to_ascii_lowercase().as_str(),
@@ -1146,21 +1142,22 @@ fn harness_notices_disabled() -> bool {
 
 fn high_context_notice(
     estimated_input: u64,
-    window_tokens: Option<u64>,
+    input_ceiling: Option<u64>,
     trigger: Option<u64>,
     can_prune: bool,
 ) -> Option<String> {
-    let window = window_tokens.filter(|&window| window > 0)?;
-    let percent = (estimated_input.saturating_mul(100) / window).min(100);
-    let near_trigger = trigger
-        .is_some_and(|tokens| tokens > 0 && estimated_input >= tokens.saturating_sub(tokens / 10));
-    if !near_trigger && (!can_prune || percent < HIGH_CONTEXT_NOTICE_PERCENT) {
+    let near_limit = match trigger {
+        Some(tokens) => tokens > 0 && estimated_input >= tokens - tokens / 10,
+        None => {
+            can_prune
+                && input_ceiling
+                    .is_some_and(|tokens| tokens > 0 && estimated_input >= tokens - tokens / 20)
+        }
+    };
+    if !near_limit {
         return None;
     }
-    let mut notice = format!(
-        "{}{percent}% full ({estimated_input} / {window} tokens).",
-        crate::runtime_handoff::HIGH_CONTEXT_NOTICE_PREFIX,
-    );
+    let mut notice = String::from("Context is limited. Keep tool results focused.");
     if trigger.is_some() {
         notice.push_str(" Automatic compaction may summarize earlier messages. Preserve key decisions and unfinished work.");
     }
