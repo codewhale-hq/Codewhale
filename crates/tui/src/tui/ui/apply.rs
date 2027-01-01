@@ -4883,7 +4883,7 @@ pub(crate) fn apply_loaded_session_with_goal(
         &session.metadata.workspace,
         session.work_state.as_ref(),
     )?;
-    install_queue_transition_parking_draft(app, queue_transition);
+    let restored_skill = install_queue_transition_parking_draft(app, queue_transition);
     // All fallible preflight is complete. Retire the old session's background
     // accounting atomically before mutating live state; any late old-scope
     // provider response is rejected by `cost_status::report`.
@@ -5016,6 +5016,10 @@ pub(crate) fn apply_loaded_session_with_goal(
     );
     app.update_model_compaction_budget();
     apply_workspace_runtime_state(app, config, session.metadata.workspace.clone());
+    if let Some((skill, provenance)) = restored_skill {
+        app.active_skill = Some(skill);
+        app.active_skill_provenance = provenance;
+    }
     if let Some(mode) = session.metadata.mode.as_deref().and_then(AppMode::parse) {
         app.set_mode(mode);
     }

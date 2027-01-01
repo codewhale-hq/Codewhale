@@ -402,14 +402,28 @@ impl FolderPickerView {
             picked: false,
         });
         self.edit(String::clear);
-        let history = self.history.clone();
-        let current = self.current.clone();
-        let started = self.load("folder-projects", move || {
-            let found = history.find(&current, &cancel);
-            Loaded::Projects { cancel, found }
-        });
-        if !started {
-            return self.leave_projects();
+        let inbox = Arc::clone(&self.inbox);
+        let worker =
+            self.history
+                .clone()
+                .spawn(self.current.clone(), Arc::clone(&cancel), move |found| {
+                    if let Ok(mut inbox) = inbox.lock() {
+                        inbox.push(Loaded::Projects { cancel, found });
+                    }
+                });
+        match worker {
+            Err(error) => {
+                tracing::warn!(%error, "project listing did not start");
+                return self.leave_projects();
+            }
+            Ok(handle) if tokio::runtime::Handle::try_current().is_err() => {
+                if handle.join().is_err() {
+                    tracing::warn!("project listing stopped unexpectedly");
+                    return self.leave_projects();
+                }
+                self.tick();
+            }
+            Ok(_) => {}
         }
         ViewAction::None
     }
