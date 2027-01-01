@@ -382,7 +382,8 @@ saves trust for the folder's `.env` keys, Fleet, project skills, commands and
 context. Project hooks and MCP servers still need `/hooks approve` and
 `/mcp approve`.
 
-Full Access decides which calls need approval. It does not change which files
+Choosing Ask returns file tools to the project. Switching back to Full Access
+does not restore machine access. Full Access does not change which files
 the file tools can reach, and starting Codewhale with a saved Full Access
 permission keeps them in the project until you run `/trust on`.
 (`codewhale exec --auto` is the exception described in

@@ -2046,6 +2046,8 @@ token, `workspace_untrusted` until the thread's folder is trusted,
 agent answer `409` `external_agent` on both methods, because Codewhale does not
 control that agent's file access.
 
+Choosing `ask` resets file scope to `project`, even when the same update requests
+`trust_mode: true`. Switching back to Full Access leaves it there.
 Moving a thread to another `workspace` returns it to `project`, unless the same
 `PATCH` sends `trust_mode: true`. `trust_mode` on existing requests keeps its
 meaning. Clients with a person present should use this route, which asks for the

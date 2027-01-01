@@ -48,20 +48,19 @@ async fn trust_on_opens_a_question_and_changes_nothing_until_it_is_confirmed() {
 }
 
 #[test]
-fn file_scope_does_not_follow_the_permission_in_either_direction() {
+fn ask_restores_project_scope_and_full_access_never_expands_it() {
     let _home = SettingsHomeGuard::new();
     for chosen in [FileScope::Project, FileScope::Machine] {
         let mut app = work_app();
         app.set_file_scope(chosen);
-        for permission in [
-            ApprovalMode::Bypass,
-            ApprovalMode::Auto,
-            ApprovalMode::Bypass,
-            ApprovalMode::Suggest,
-        ] {
+        for permission in [ApprovalMode::Bypass, ApprovalMode::Auto] {
             app.set_agent_approval_posture(permission);
             assert_eq!(app.trust_mode, chosen.trust_mode(), "{permission:?}");
         }
+        app.set_agent_approval_posture(ApprovalMode::Suggest);
+        assert_eq!(scope(&app), PROJECT);
+        app.set_agent_approval_posture(ApprovalMode::Bypass);
+        assert_eq!(scope(&app), PROJECT);
     }
 }
 

@@ -4515,13 +4515,11 @@ impl App {
         self.mode_prefs.agent_approval_mode
     }
 
-    /// Update the durable Act approval choice. File scope is chosen separately and does not follow
-    /// the permission. Plan remains read-only.
     pub fn set_agent_approval_posture(&mut self, next: ApprovalMode) {
         let permission_before = self.permission_receipt_label();
         self.set_agent_runtime_baseline(
             self.mode_prefs.agent_allow_shell,
-            self.agent_baseline().1,
+            self.agent_baseline().1 && !matches!(next, ApprovalMode::Suggest | ApprovalMode::Never),
             next,
         );
         self.record_permission_change(&permission_before);
@@ -4535,7 +4533,7 @@ impl App {
         }
         self.set_agent_runtime_baseline(
             self.mode_prefs.agent_allow_shell,
-            self.agent_baseline().1,
+            self.agent_baseline().1 && !matches!(next, ApprovalMode::Suggest | ApprovalMode::Never),
             next,
         );
         if !self.approval_policy_locked()

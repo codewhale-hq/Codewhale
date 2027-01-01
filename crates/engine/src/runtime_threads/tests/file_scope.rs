@@ -269,3 +269,27 @@ async fn moving_to_another_folder_returns_to_the_project() -> Result<()> {
     assert_eq!(rig.read(&thread.id).await?, PROJECT);
     Ok(())
 }
+
+#[tokio::test]
+async fn choosing_ask_clears_the_machine_grant_until_explicit_confirmation() -> Result<()> {
+    let rig = Rig::new()?;
+    let thread = rig.thread(rig.folder("project", true)?).await?;
+    rig.select(&thread.id, FileScope::Machine).await?;
+    for posture in ["ask", "full_access"] {
+        let saved = rig
+            .manager
+            .update_thread(
+                &thread.id,
+                UpdateThreadRequest {
+                    permission_posture: Some(posture.into()),
+                    trust_mode: (posture == "ask").then_some(true),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert!(!saved.trust_mode);
+        assert_eq!(rig.read(&thread.id).await?, PROJECT);
+    }
+    assert_eq!(rig.select(&thread.id, FileScope::Machine).await?, MACHINE);
+    Ok(())
+}

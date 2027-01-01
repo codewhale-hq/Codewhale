@@ -419,7 +419,7 @@ impl RuntimeThreadManager {
     async fn commit_thread_update(
         &self,
         id: &str,
-        req: UpdateThreadRequest,
+        mut req: UpdateThreadRequest,
         preset_selection: Option<crate::conversation_modes::ModeSelection>,
         executor_model: Option<String>,
         executor_thought_level: Option<String>,
@@ -657,6 +657,11 @@ impl RuntimeThreadManager {
             {
                 thread.allow_shell = allow_shell;
                 changes.insert("allow_shell".to_string(), json!(allow_shell));
+            }
+            if chooses_access
+                && policy_patch.is_some_and(|policy| policy.permission_wire() == "ask")
+            {
+                req.trust_mode = Some(false);
             }
             if let Some(trust_mode) = req.trust_mode
                 && thread.trust_mode != trust_mode
