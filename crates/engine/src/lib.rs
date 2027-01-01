@@ -78,6 +78,7 @@ pub mod session_resume;
 pub mod session_roles;
 pub mod session_secret_scrub;
 pub mod session_visibility;
+mod shared_service;
 pub mod superfast;
 pub mod task_manager;
 pub mod telemetry_notice;

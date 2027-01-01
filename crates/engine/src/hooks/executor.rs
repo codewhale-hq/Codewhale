@@ -1570,7 +1570,7 @@ pub struct HookExecutor {
     caller: Option<HookCaller>,
     fire_context: Option<Arc<HookContext>>,
     cancel: Option<tokio_util::sync::CancellationToken>,
-    host_manager: Arc<crate::extension_host::ExtensionHostManager>,
+    host_manager: crate::shared_service::SharedService<crate::extension_host::ExtensionHostManager>,
     engine_handle: Option<tokio::runtime::Handle>,
     native_policy: bool,
     tool_gates_only: bool,
@@ -1707,7 +1707,7 @@ impl HookExecutor {
             caller: None,
             fire_context: None,
             cancel: None,
-            host_manager: crate::extension_host::manager(),
+            host_manager: crate::extension_host::manager().into(),
             engine_handle: tokio::runtime::Handle::try_current().ok(),
             native_policy: codewhale_plugins::activation::extension_host_policy_enabled(),
             tool_gates_only: false,
@@ -1735,7 +1735,7 @@ impl HookExecutor {
                 .filter(|c| c.workspace == default_working_dir),
             fire_context: None,
             cancel: self.cancel.clone(),
-            host_manager: Arc::clone(&self.host_manager),
+            host_manager: self.host_manager.clone(),
             engine_handle: self.engine_handle.clone(),
             native_policy: self.native_policy,
             tool_gates_only: self.tool_gates_only,
@@ -2387,7 +2387,7 @@ impl HookExecutor {
         let Some(handle) = self.engine_handle.clone() else {
             return unavailable_hook(hook, "hook Engine scheduler is unavailable");
         };
-        let manager = Arc::clone(&self.host_manager);
+        let manager = self.host_manager.clone();
         manager.bind_engine_handle(handle.clone());
         let executor = self.clone();
         let owned_hook = hook.clone();
