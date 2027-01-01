@@ -937,9 +937,6 @@ impl Engine {
             // but cannot replace the last admitted answer or execute FINAL/REPL.
             state.last_response = current_text_visible.clone();
         }
-        if !response_stream_failed {
-            progress.child_request_retries = Default::default();
-        }
 
         // The injected Child transport owns its response grammar, including
         // an explicitly configured Custom wire or an approved replacement.
@@ -1363,6 +1360,7 @@ impl Engine {
         }
 
         if stream_errors == 0 && has_sendable_assistant_content {
+            progress.child_request_retries = Default::default();
             progress.stream_retry_budget.reset();
             let partial_output_retries = progress.stream_partial_output_retry_budget.spent();
             if partial_output_retries > 0 {
