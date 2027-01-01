@@ -844,13 +844,8 @@ pub fn evaluate_fleet_stall(
         }
     }
 
-    let coord_post_seq = board
-        .members
-        .get("coordinator")
-        .map_or(0, |m| m.last_post_seq);
-    if let Some(post) = worker_updates()
-        .find(|post| post.seq > coord_post_seq && board.is_unread("coordinator", post.seq))
-    {
+    // Posting does not acknowledge messages skipped by a filtered read.
+    if let Some(post) = worker_updates().find(|post| board.is_unread("coordinator", post.seq)) {
         if cooldown_active("coordinator") {
             return None;
         }
@@ -999,6 +994,17 @@ mod tests {
         assert_eq!(nudge.target, "coordinator");
         assert_eq!(nudge.head_seq, 2);
         assert_eq!(nudge.reason, "unread #1 — worker update while idle");
+
+        board.append_post(
+            "coordinator".into(),
+            None,
+            vec![],
+            "unrelated scheduling note".into(),
+            FleetBoardPostKind::Message,
+        );
+        let after_post = evaluate_fleet_stall(&board, false, u64::MAX).unwrap();
+        assert_eq!(after_post.head_seq, 3);
+        assert_eq!(after_post.reason, nudge.reason);
         for _ in 0..MAX_BOARD_POSTS {
             board.append_post(
                 "user".into(),

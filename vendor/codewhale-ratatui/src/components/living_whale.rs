@@ -213,14 +213,13 @@ impl Paint for LivingWhale<'_> {
         let (across, down) = (f32::from(area.width) * 2.0, f32::from(area.height) * 4.0);
         let [left, top, width, height] = room(self.pose.loose);
         // Turned on the page it needs as much room as it is long.
-        let (sin, cos) = self.pose.turn.roll.abs().sin_cos();
+        let (sin, cos) = self.pose.turn.roll.sin_cos();
         let (wide, tall) = (
-            width * cos.abs() + height * sin,
-            width * sin + height * cos.abs(),
+            width * cos.abs() + height * sin.abs(),
+            width * sin.abs() + height * cos.abs(),
         );
         let size = (across / wide).min(down / tall) * 0.98;
         let middle = (left + width / 2.0, top + height / 2.0);
-        let (sin, cos) = self.pose.turn.roll.sin_cos();
         let (mx, my) = (
             middle.0 * self.pose.turn.yaw.cos() * cos + middle.1 * sin,
             middle.1 * cos - middle.0 * sin,
