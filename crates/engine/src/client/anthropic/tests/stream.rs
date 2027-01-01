@@ -42,6 +42,7 @@ async fn anthropic_stream_preserves_the_rejection_after_partial_text() {
     for (label, code) in [
         ("rate_limit_error", "llm_rate_limited"),
         ("billing_hard_limit_reached", "llm_quota_exhausted"),
+        ("billing_error", "llm_billing_error"),
         ("invalid_api_key", "llm_auth_error"),
         ("unknown", "internal"),
     ] {

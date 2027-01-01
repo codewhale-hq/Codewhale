@@ -369,6 +369,10 @@ async fn responses_stream_retains_flat_and_nested_rejection_codes() {
             "llm_quota_exhausted",
         ),
         (
+            failed(json!({"type":"billing_error","message":"Fixture refusal"})),
+            "llm_billing_error",
+        ),
+        (
             failed(
                 json!({"type":"rate_limit_error","code":"invalid_api_key","message":"Fixture refusal"}),
             ),
