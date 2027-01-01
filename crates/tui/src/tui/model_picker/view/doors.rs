@@ -82,7 +82,7 @@ impl ModelPickerView {
         Some(logo.show(logo_show()))
     }
 
-    pub(super) fn door_label(&self) -> Option<Cow<'static, str>> {
+    pub(in crate::tui::model_picker) fn door_label(&self) -> Option<Cow<'static, str>> {
         if self.focus != Pane::Model {
             return None;
         }
