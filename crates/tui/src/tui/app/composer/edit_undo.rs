@@ -181,3 +181,86 @@ impl App {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::test_support::test_tui_options;
+    use codewhale_runtime::config::Config;
+
+    fn draft(text: &str) -> App {
+        let mut app = App::new(test_tui_options("."), &Config::default());
+        app.insert_str(text);
+        app
+    }
+
+    #[test]
+    fn successive_word_deletions_restore_each_cursor_in_order() {
+        let mut app = draft("one two three");
+        app.delete_word_backward();
+        let last = (app.input.clone(), app.cursor_position);
+        assert_eq!(last.0, "one two ");
+        app.delete_word_backward();
+        assert_eq!(app.input, "one ");
+        assert!(app.undo_composer_edit());
+        assert_eq!((&app.input, app.cursor_position), (&last.0, last.1));
+        assert!(app.undo_composer_edit());
+        assert_eq!(app.input, "one two three");
+        assert_eq!(app.cursor_position, 13);
+        assert!(!app.undo_composer_edit());
+    }
+
+    #[test]
+    fn selection_paste_undo_handles_shared_utf8_bytes_as_one_edit() {
+        let mut app = draft("a🐋e\u{301}雪z");
+        app.selection_anchor = Some(1);
+        app.cursor_position = 5;
+        app.insert_str("🐬é雨");
+        assert_eq!(app.input, "a🐬é雨z");
+        assert!(app.undo_composer_edit());
+        assert_eq!(app.input, "a🐋e\u{301}雪z");
+        assert_eq!(app.cursor_position, 5);
+        assert_eq!(app.selection_anchor, None);
+        assert!(!app.undo_composer_edit());
+    }
+
+    #[test]
+    fn undo_requires_the_same_owner_and_the_exact_draft() {
+        let mut app = draft("first");
+        app.delete_word_backward();
+        app.current_session_id = Some("second".into());
+        assert!(!app.undo_composer_edit());
+        app.current_session_id = None;
+        assert!(!app.undo_composer_edit());
+        app.insert_str("second");
+        app.delete_char();
+        app.input.push('!');
+        assert!(!app.undo_composer_edit());
+        assert_eq!(app.input, "secon!");
+        app.delete_word_backward();
+        app.clear_input();
+        assert!(!app.undo_composer_edit());
+        app.insert_str("third");
+        app.delete_char();
+        app.insert_char('d');
+        assert!(!app.undo_composer_edit());
+    }
+
+    #[test]
+    fn oversized_changes_and_older_steps_are_forgotten() {
+        let mut app = draft(&"a".repeat(MAX_UNDO_STEPS + 3));
+        for _ in 0..=MAX_UNDO_STEPS {
+            app.delete_char();
+        }
+        for _ in 0..MAX_UNDO_STEPS {
+            assert!(app.undo_composer_edit());
+        }
+        assert!(!app.undo_composer_edit());
+        assert_eq!(app.input.len(), MAX_UNDO_STEPS + 2);
+        app.input = "a".repeat(MAX_UNDO_BYTES + 1);
+        app.cursor_position = app.input.len();
+        app.delete_char();
+        assert_eq!(app.input.len(), MAX_UNDO_BYTES);
+        assert!(!app.undo_composer_edit());
+    }
+}
