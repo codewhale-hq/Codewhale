@@ -1119,7 +1119,9 @@ fn is_existing_real_dir(path: &Path) -> bool {
 
 fn direct_recovery_child(dir: &Path, stored: &Path) -> Option<PathBuf> {
     let raw = stored.as_os_str().as_encoded_bytes();
-    if raw.ends_with(b"/") || raw.ends_with(b"\\") || raw.ends_with(b"/.") || raw.ends_with(b"\\.")
+    if raw.ends_with(b"/")
+        || raw.ends_with(b"/.")
+        || (cfg!(windows) && (raw.ends_with(b"\\") || raw.ends_with(b"\\.")))
     {
         return None;
     }
