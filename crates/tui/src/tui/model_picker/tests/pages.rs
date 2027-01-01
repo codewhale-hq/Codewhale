@@ -336,3 +336,29 @@ fn returning_from_each_owner_restores_the_exact_route_after_reordering() {
         assert_eq!(picker.highlighted_route(), Some(original));
     }
 }
+
+#[test]
+fn escape_broadens_a_maker_search_without_losing_the_query() {
+    let mut picker = test_picker();
+    picker.view = ModelListView::Catalog;
+    picker.model_rows = vec![
+        offering(ProviderKind::Openai, "kimi-k3", "kimi", "2026-07-22"),
+        offering(ProviderKind::Anthropic, "qwen-plus", "qwen", "2026-07-21"),
+    ];
+    picker.update_query("kimi-k3".into());
+    picker.follow_maker(0);
+    assert_eq!(picker.maker_filter, Some("moonshot"));
+    picker.update_query("qwen-plus".into());
+    assert!(picker.broaden_search());
+    let screen = render_text(&picker, 100, 30);
+    assert!(screen.contains("No Moonshot models match"), "{screen}");
+    assert!(
+        screen.contains("Press Esc to search every provider"),
+        "{screen}"
+    );
+    assert!(matches!(key(&mut picker, KeyCode::Esc), ViewAction::None));
+    assert_eq!(picker.query, "qwen-plus");
+    assert!(picker.history.is_empty());
+    assert!(!picker.in_page());
+    assert_eq!(picker.resolved_model(), "qwen-plus");
+}

@@ -51,7 +51,7 @@ impl Sheet {
 }
 
 impl ModelPickerView {
-    fn page_maker(&self) -> Option<super::super::ModelMaker> {
+    pub(super) fn page_maker(&self) -> Option<super::super::ModelMaker> {
         let id = self.maker_filter?;
         self.model_rows
             .iter()
