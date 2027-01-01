@@ -2,4 +2,4 @@
 section: Fixed
 ---
 
-When a provider sends an authentication, quota or rate-limit error inside a response, the command-line result and request receipt retain that cause even if the HTTP request succeeded.
+Chat Completions, Anthropic Messages and Responses now keep recognized authentication, quota and rate-limit errors in the command result and request receipt, even when the provider returns HTTP 200 with a generic message.

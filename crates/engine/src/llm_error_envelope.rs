@@ -177,9 +177,14 @@ impl ProviderFailureCause {
         frame: &serde_json::Value,
         message: &str,
     ) -> anyhow::Error {
-        let Some(cause) = Self::stream_rejection(frame, message) else {
+        let Some(mut cause) = Self::stream_rejection(frame, message) else {
             return error;
         };
+        cause.transmission = Some(
+            error
+                .downcast_ref::<LlmError>()
+                .map_or(RequestTransmission::OutcomeUnknown, LlmError::transmission),
+        );
         let message = error.to_string();
         error.context(StreamRejection { message, cause })
     }
