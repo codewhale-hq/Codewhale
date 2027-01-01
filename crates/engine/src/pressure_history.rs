@@ -148,7 +148,7 @@ mod tests {
 
     fn meta(line: &str) -> String {
         format!(
-            "<turn_meta>\nCurrent local date: 2026-12-31\nCurrent workspace: /work\nCurrent permission posture: Ask\nCurrent sandbox posture: workspace\n{line}Goal token budget: 12000\n</turn_meta>"
+            "<turn_meta>\nCurrent local date: 2026-12-31\nCurrent workspace: /work\nCurrent permission posture: Ask\nCurrent sandbox posture: workspace-write (writes inside the workspace; network blocked)\n{line}Goal token budget: 12000\n</turn_meta>"
         )
     }
 
@@ -157,6 +157,9 @@ mod tests {
         for line in [
             COUNTDOWN,
             CRITICAL,
+            "Context pressure: warning — ESCALATED: prefer /compact, narrow scope, or finish the current task. Estimated conversation input: 319612 / 524288 context tokens (61.0%). Input budget: 457728 tokens, 138116 remaining. Making room automatically is off for this session. /compact saves the original conversation and its model-written handoff before replacing context.",
+            "Estimated conversation input: 3 / 300 context tokens (1.0%). Automatic compaction is enabled.",
+            "Estimated conversation input: 3 / 300 context tokens (1.0%). Input budget: 220 tokens, 217 remaining. Automatic compaction threshold: 200 tokens.",
             "Estimated conversation input: 3 / 300 context tokens (1.0%). Automatic compaction threshold: 200 tokens.",
             "Estimated conversation input: 123 tokens. Context window, percentage and input budget unknown.",
         ] {
@@ -207,7 +210,7 @@ mod tests {
     #[test]
     fn legacy_harness_notices_leave_only_the_request_without_touching_other_events() {
         let old = crate::runtime_handoff::harness_notice_runtime_message(
-            "Context is 51% full (67647 / 131072 tokens). Automatic compaction may summarize earlier messages.",
+            "Context is 51% full (67647 / 131072 tokens). Automatic compaction may summarize earlier messages. Preserve key decisions and unfinished work.",
         );
         let rate = crate::runtime_handoff::harness_notice_runtime_message("Rate limits on fixture");
         let current = crate::runtime_handoff::harness_notice_runtime_message(
@@ -233,5 +236,92 @@ mod tests {
         assert_eq!(request.messages, kept);
         assert_eq!(for_request(history.clone()), kept);
         assert_eq!(history[0], old);
+    }
+
+    #[test]
+    fn only_the_header_slot_can_lose_a_legacy_estimate() {
+        let prompt = |stamp: &str| Message {
+            role: Role::User,
+            content: vec![block("Note"), block(stamp)],
+        };
+        let prefix = "Input provenance: runtime (non-authoritative)\nAuthority narrowing: policy\nAuthority transition: Ask\nAuthority narrowing status: narrower\n";
+        let stamp = |slot: &str| {
+            meta(&format!("{prefix}{slot}"))
+                .replace("/work", &format!("/work\n{COUNTDOWN}"))
+                .replace(
+                    "Goal token budget:",
+                    &format!("## Repo Working Set\n{COUNTDOWN}\nGoal token budget:"),
+                )
+        };
+        let input = prompt(&stamp(&format!("{CRITICAL}\n")));
+        assert_eq!(for_request(vec![input]), vec![prompt(&stamp(""))]);
+        let real = meta(&format!("{COUNTDOWN}\n"));
+        let ambiguous = vec![
+            prompt(&format!("{real} trailing user text")),
+            prompt(&real.replace("workspace-write (writes inside the workspace; network blocked)", "workspace")),
+            prompt(&real.replace("Goal token budget:", &format!("## Repo Working Set\nCurrent permission posture: Ask\nCurrent sandbox posture: full access (sandbox disabled)\n{CRITICAL}\nGoal token budget:"))),
+        ];
+        assert_eq!(for_request(ambiguous.clone()), ambiguous);
+    }
+
+    #[test]
+    fn old_notices_need_a_runtime_stamp_a_count_and_known_advice() {
+        let notice = crate::runtime_handoff::harness_notice_runtime_message;
+        let mut keep = Vec::new();
+        for count in [
+            "+51% full (67647 / 131072 tokens).",
+            "101% full (67647 / 131072 tokens).",
+            "51% full (a phrase).",
+            "51% full (101 / 0 tokens).",
+            "51% full (67647 / 131072 tokens). Another message.",
+        ] {
+            keep.push(notice(&format!("Context is {count}{AUTO_ADVICE}")));
+        }
+        let mut differently_owned = notice(&format!(
+            "Context is 51% full (67647 / 131072 tokens).{AUTO_ADVICE}"
+        ));
+        differently_owned.content[1] = block(
+            "<turn_meta>\nInput provenance: goal-continuation (non-authoritative)\n</turn_meta>",
+        );
+        keep.push(differently_owned);
+        assert_eq!(for_request(keep.clone()), keep);
+        for suffix in [
+            AUTO_ADVICE.to_owned(),
+            PRUNE_ADVICE.to_owned(),
+            format!("{AUTO_ADVICE}{PRUNE_ADVICE}"),
+        ] {
+            let legacy = notice(&format!(
+                "Context is 51% full (67647 / 131072 tokens).{suffix}"
+            ));
+            assert!(for_request(vec![legacy]).is_empty());
+        }
+    }
+
+    #[test]
+    fn editing_history_cannot_leave_a_leading_or_unseparated_assistant() {
+        let notice = crate::runtime_handoff::harness_notice_runtime_message;
+        let old = notice(&format!(
+            "Context is 51% full (67647 / 131072 tokens).{AUTO_ADVICE}"
+        ));
+        let first = Message {
+            role: Role::Assistant,
+            content: vec![block("first")],
+        };
+        let second = Message {
+            role: Role::InterruptedAssistant,
+            content: vec![block("second")],
+        };
+        let marker = notice("Earlier runtime notice omitted.");
+        let history = vec![
+            old.clone(),
+            first.clone(),
+            old.clone(),
+            old.clone(),
+            second.clone(),
+            old,
+        ];
+        let projected = for_request(history);
+        assert_eq!(projected, [marker.clone(), first, marker, second]);
+        assert_eq!(for_request(projected.clone()), projected);
     }
 }

@@ -705,6 +705,33 @@ async fn resumed_and_forked_sessions_replay_notices_without_repeating_them() {
     }
 }
 
+#[tokio::test]
+async fn a_restored_numeric_notice_is_replaced_only_when_actionable() {
+    let old = crate::runtime_handoff::harness_notice_runtime_message(
+        "Context is 51% full (67647 / 131072 tokens). Automatic compaction may summarize earlier messages. Preserve key decisions and unfinished work.",
+    );
+    for early_trigger in [false, true] {
+        let run = notice_turns(NoticeTurns {
+            history: vec![old.clone()],
+            half_full: true,
+            early_trigger,
+            fork_after_first_turn: true,
+            prompts: &["Read both notes.", "Continue in the fork."],
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(run.requests.len(), 6);
+        assert!(run.history.contains(&old));
+        for request in run.requests {
+            assert!(!request.messages.contains(&old));
+            assert_eq!(
+                context_notices(&request.messages),
+                usize::from(early_trigger)
+            );
+        }
+    }
+}
+
 #[test]
 fn older_receipts_that_carry_a_harness_meter_still_load() {
     let payload = json!({
