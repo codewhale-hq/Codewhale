@@ -6731,10 +6731,7 @@ fn run_orcarouter_revoke(config_path: Option<&Path>) -> Result<()> {
 }
 
 fn latest_session_id_for_workspace(workspace: &Path) -> std::io::Result<Option<String>> {
-    let manager = SessionManager::default_location()?;
-    Ok(manager
-        .get_latest_session_for_workspace(workspace)?
-        .map(|session| session.id))
+    SessionManager::default_location()?.latest_saved_session_id_for_workspace(workspace)
 }
 
 /// A local mounted intent uses the same durable owner operation as HTTP. It
@@ -6816,8 +6813,8 @@ async fn prepare_mounted_session(
             MountedHistoryIntent::Fork => manager,
         };
         let id = if selector == "latest" {
-            manager.get_latest_session_for_workspace(&selection_workspace)?
-                .ok_or_else(|| anyhow!("No saved sessions found for this workspace"))?.id
+            manager.latest_saved_session_id_for_workspace(&selection_workspace)?
+                .ok_or_else(|| anyhow!("No saved sessions found for this workspace"))?
         } else {
             manager.resolve_recoverable_session_id_prefix(&selector)?
         };
