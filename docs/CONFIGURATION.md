@@ -3214,8 +3214,10 @@ deferred follow-up.
   `interactive_max_launch` key is accepted as an alias, with the new key
   winning when both are set). `[subagents] api_timeout_secs`
   controls the per-step API timeout for sub-agent model calls and is clamped to
-  `1..=3600`, with `0` or unset preserving the 600 second default. A timeout
-  after possible dispatch interrupts with a preserved checkpoint and unknown
+  `1..=3600`, with `0` or unset preserving the 600 second default. Active time
+  accumulates across HTTP attempts within one stream open. Admitted retry
+  waits use their own recovery budget. A timeout after possible dispatch
+  interrupts with a preserved checkpoint and unknown
   outcome. Only a transient connection timeout proven to precede dispatch uses
   exponential backoff, up to 5 retries.
   `[subagents] heartbeat_timeout_secs` controls stale running agent cleanup,

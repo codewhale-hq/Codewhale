@@ -205,16 +205,11 @@ impl Engine {
                             ));
                         }
                         if let Some(job) = child_job.as_ref() {
-                            tokio::time::timeout(
+                            open_with_child_budget(
                                 job.authority.runtime.step_api_timeout,
                                 client.create_message_stream(stream_request.clone()),
                             )
                             .await
-                            .unwrap_or_else(|_| {
-                                Err(anyhow::Error::new(LlmError::Timeout(
-                                    job.authority.runtime.step_api_timeout,
-                                )))
-                            })
                         } else {
                             client.create_message_stream(stream_request.clone()).await
                         }
@@ -1587,6 +1582,15 @@ impl Engine {
             }
         }
     }
+}
+
+async fn open_with_child_budget<T>(
+    limit: Duration,
+    opening: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    rate_limit::active_timeout_total(limit, opening)
+        .await
+        .unwrap_or_else(|()| Err(anyhow::Error::new(LlmError::Timeout(limit))))
 }
 
 async fn child_retry_elapsed(
