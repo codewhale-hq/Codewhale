@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/deepseek-ai/deepseek-harness",
-  "commit": "66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db",
+  "commit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
   "license": "MIT; Shigma 2021-present",
   "files": [
     {
@@ -13,34 +13,34 @@
     {
       "path": "loader/package.json",
       "upstream_path": "vendor/loader/package.json",
-      "upstream_sha256": "ab6b44d86747ab7f09756f7d2c0a93c60d1b913f565d2e5d00449edadf3c2b1b",
-      "sha256": "ab6b44d86747ab7f09756f7d2c0a93c60d1b913f565d2e5d00449edadf3c2b1b",
+      "upstream_sha256": "c0c07f1f00382e9a1c7ea22027516c63bf00c2c1f6f3f78e0509eee33881a0e9",
+      "sha256": "c0c07f1f00382e9a1c7ea22027516c63bf00c2c1f6f3f78e0509eee33881a0e9",
       "verbatim": true
     },
     {
       "path": "loader/src/config/entry.ts",
       "upstream_path": "vendor/loader/src/config/entry.ts",
-      "upstream_sha256": "650e4e1f3015bcca63c5a3474310f87a418add6249d9939d173a2b79f2ee7d9b",
-      "sha256": "8f0e7c06b4a3059bd890a75be96261111534ea5031781e592d522949ff7d32f8",
+      "upstream_sha256": "4765d3dacf697bbae179f02fd3c0c773f610ffa9755ebbab76ac98109af99ef3",
+      "sha256": "61bbd84ed3b3cef0c3fb75d7482980eb6884a71341bb064e4d9936e1a77445c4",
       "verbatim": false,
       "deltas": [
         "Explicit types and context casts for the host strict TypeScript configuration; no suppression or algorithm replacement.",
-        "Use the six exact Cordis 4.1.0 const-enum values from ../../../../fiber-state.ts because published JavaScript erases the enum.",
+        "Use the six exact Cordis 4.3.0 const-enum values from ../../../../fiber-state.ts because published JavaScript erases the enum.",
         "Set the framework filter symbol via Reflect.set because the published Context declarations do not expose its symbol index; runtime assignment is unchanged."
       ]
     },
     {
       "path": "loader/src/config/group.ts",
       "upstream_path": "vendor/loader/src/config/group.ts",
-      "upstream_sha256": "9f63daea792e38a106c841e2ca062ded8fb67177665e8dcee821992b2071c017",
-      "sha256": "9f63daea792e38a106c841e2ca062ded8fb67177665e8dcee821992b2071c017",
+      "upstream_sha256": "ba4e3c0858ea0fac040d68f08109c1bb9c3c9afb018b546cfbee1163b6dcc90d",
+      "sha256": "ba4e3c0858ea0fac040d68f08109c1bb9c3c9afb018b546cfbee1163b6dcc90d",
       "verbatim": true
     },
     {
       "path": "loader/src/config/isolate.ts",
       "upstream_path": "vendor/loader/src/config/isolate.ts",
-      "upstream_sha256": "70c7f8050a4fdc65031e956c5dae0a751d793ebdb51e5c955312666603c977a3",
-      "sha256": "988006c99c2bc5edfddf009c62bcd5f942d5707249aef79de5dced0780e92c10",
+      "upstream_sha256": "5835f07e6bbc33dc2b6d16d7418f69e2caf25660370c30e1ea8746ca3db68aed",
+      "sha256": "7c7ef9a4e0c7882d19334bc28ee2b3ba9b16352106d71f8db50dd12b2f469d86",
       "verbatim": false,
       "deltas": [
         "Explicit types and context casts for the host strict TypeScript configuration; no suppression or algorithm replacement."
@@ -49,18 +49,18 @@
     {
       "path": "loader/src/config/tree.ts",
       "upstream_path": "vendor/loader/src/config/tree.ts",
-      "upstream_sha256": "dd856ead27ac9b81e88dd51b13753f138d7951cc6d6bf3e5cfcbe206281aa503",
-      "sha256": "299635e1c9a09b5ef567d6c60a1d72f5b1ff78ae210beccfabf076e0f2b26abc",
+      "upstream_sha256": "2c1ae3996ea24cb897d6aa9847e5029d3679b95ddd475595de93106917d265af",
+      "sha256": "08c38982e184532ecb250801a64fa8aa6a4408b0cf872f7d5ef148f5ca41f75c",
       "verbatim": false,
       "deltas": [
-        "Bare specifiers keep the native import() fallback instead of upstream createResolve(), which writes a .cordis/resolve.mjs helper into the package scope and imports it; reviewed compositions resolve only through the Rust-approved module closure."
+        "EntryTree.import() serves cordis: builtins only and refuses every other specifier. Upstream's native import() and createResolve(), which writes a .cordis/resolve.mjs helper into the package scope and imports it, are removed along with resolve.ts; reviewed compositions resolve only through the Rust-approved module closure."
       ]
     },
     {
       "path": "loader/src/config/utils.ts",
       "upstream_path": "vendor/loader/src/config/utils.ts",
-      "upstream_sha256": "d85b8ac1693af4667e9c0395cd1d6b15ec28387073a81f0d00bd38d909a05f8e",
-      "sha256": "f3b8bae34be969b8a4c1af3db1677376d6746cd61fccc268ea4d8208ae5e735b",
+      "upstream_sha256": "2a8aa40037dac0e236add9f55c7fcb0212ff1fb930b4d52c19b633456a666a1e",
+      "sha256": "8e9b9a4c9cb317986c436c897a4ac4c99e694ad16ad819e599d7ef0ff82f9b04",
       "verbatim": false,
       "deltas": [
         "Explicit types and context casts for the host strict TypeScript configuration; no suppression or algorithm replacement."
@@ -69,12 +69,12 @@
     {
       "path": "loader/src/index.ts",
       "upstream_path": "vendor/loader/src/index.ts",
-      "upstream_sha256": "e2d04b34ef703e08d2e40f0ba41daa31ff564343cfeb018f102133fc62317050",
-      "sha256": "13e56d5065be15e0f5b0fe1be54c446b29e5323e4acb94796a6344eedcb1d00b",
+      "upstream_sha256": "292272bdd09519d71e697fb161ce98f0547c690dc1c1bd83e4df0610ea6d4542",
+      "sha256": "b87a12fc3a7fd5456981c2a8bbe8b32d37a65a60a24db769ab67bb6fe1fec04e",
       "verbatim": false,
       "deltas": [
         "Disable optional native-internals/addon probe; retain the upstream ESM fallback.",
-        "Use the six exact Cordis 4.1.0 const-enum values from ../../../fiber-state.ts because published JavaScript erases the enum.",
+        "Use the six exact Cordis 4.3.0 const-enum values from ../../../fiber-state.ts because published JavaScript erases the enum.",
         "Explicit types and context casts for the host strict TypeScript configuration; no suppression or algorithm replacement."
       ]
     },
@@ -112,15 +112,15 @@
     {
       "path": "include/package.json",
       "upstream_path": "vendor/include/package.json",
-      "upstream_sha256": "3b5cba7e54cf99b8e60f1b489abd14be2e0953f8145ae0d11051d2d1d239189e",
-      "sha256": "3b5cba7e54cf99b8e60f1b489abd14be2e0953f8145ae0d11051d2d1d239189e",
+      "upstream_sha256": "45270ff82fe4c90c40ab2d5acf5b3ff4eb662849459fbd8a41506fa60eeb4e1d",
+      "sha256": "45270ff82fe4c90c40ab2d5acf5b3ff4eb662849459fbd8a41506fa60eeb4e1d",
       "verbatim": true
     },
     {
       "path": "include/src/index.ts",
       "upstream_path": "vendor/include/src/index.ts",
-      "upstream_sha256": "43ddf01220a45fbbe8c0fd64d5d4944fe42dedcd0862127d6ede1d6086b9d053",
-      "sha256": "d103ea246ebdbd2859d8b926729ad489e3571f172ed90a0bc7d8121078b5250e",
+      "upstream_sha256": "2d6963d255577e05a573d2b34a6d08893f2c12d1f600439c560139f82b832c44",
+      "sha256": "af3ceb383811301ceb7ac4ddaa314ed53788e4ae65f652f766391d955371c844",
       "verbatim": false,
       "deltas": [
         "Explicit types and context casts for the host strict TypeScript configuration; no suppression or algorithm replacement."
@@ -146,8 +146,8 @@
     {
       "path": "group/package.json",
       "upstream_path": "vendor/group/package.json",
-      "upstream_sha256": "30f68079e1da306deec57272552301a3ca170079ecfcf600cc683f92071a36a0",
-      "sha256": "30f68079e1da306deec57272552301a3ca170079ecfcf600cc683f92071a36a0",
+      "upstream_sha256": "b32f79203b3a865a85b02fcd6fe6c8c97e62ee835e762867c7636fb58c2639c6",
+      "sha256": "b32f79203b3a865a85b02fcd6fe6c8c97e62ee835e762867c7636fb58c2639c6",
       "verbatim": true
     },
     {
@@ -177,8 +177,8 @@
     {
       "path": "include/src/patch.ts",
       "upstream_path": "vendor/include/src/patch.ts",
-      "upstream_sha256": "38281b6365faaca6d99027716644d58ee85cba133e1fe2c36afc017cf011ae57",
-      "sha256": "4579467d8b678880f566c23cfad78d6531cb0de1d445a8f45431e63916e8fc25",
+      "upstream_sha256": "34f28bb64d95d6be58fd649e43cfeec7b6cf0d037b0c77374b4245c8e1149d5b",
+      "sha256": "3871a0f6524d5c4777574c23cd1548b4c66f42d0611e146df4620f86bc6280b4",
       "verbatim": false,
       "deltas": [
         "Explicit types and context casts for the host strict TypeScript configuration; no suppression or algorithm replacement."
@@ -192,5 +192,5 @@
     "commit": "0d1f50007f9bca3f52b06e1c3074fa14d5fb0720"
   },
   "integration": "The existing host uses this loader for reviewed native composition; the offline reviewer shares its parser without executing plugin code.",
-  "tag": "dsh-v0.2.2-rc.1"
+  "tag": "dsh-v0.4.0-rc.2"
 }

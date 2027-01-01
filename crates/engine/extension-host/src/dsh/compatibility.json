@@ -405,12 +405,12 @@
     ],
     "reuse": {
       "package": "@deepseek-ai/dsh-util-values",
-      "version": "0.2.2-rc.1",
+      "version": "0.4.0-rc.2",
       "file": "lib/index.js",
       "symbol": "deepFreeze",
       "lines": [
-        809,
-        845
+        909,
+        945
       ],
       "sha256": "66ee7f28877afa912496ba944a581ac74e7b87390e6a47c4c640d8f477bdc6e2"
     },

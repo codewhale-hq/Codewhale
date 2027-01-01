@@ -24,8 +24,7 @@
 import { isBuiltin } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { load } from 'js-yaml'
-import { entryListSchema } from '../include/src/index.ts'
+import { parseEntryYaml } from '../include/src/index.ts'
 import { readPresetMetadata } from './metadata.ts'
 import { PRESET_ID, type AgentPreset, type PresetRoot } from './preset.ts'
 import { classifyRowSpecifier, type RowSpecifier } from './specifier.ts'
@@ -178,7 +177,7 @@ async function unresolvableRows(
 
 /**
  * Why the composition at `path` cannot mount, or undefined when it looks
- * loadable. Parsed with the loader's own YAML dialect ({@link entryListSchema},
+ * loadable. Parsed with the loader's own YAML dialect ({@link parseEntryYaml},
  * the one carrying `!!js`), so health can never call a composition broken
  * that the loader would accept.
  * A package-lookup failure becomes this composition's broken reason, so one
@@ -200,11 +199,11 @@ async function compositionProblem(
   }
   let rows: unknown
   try {
-    rows = load(content, { schema: entryListSchema })
+    rows = parseEntryYaml(content)
   } catch (error) {
-    /* v8 ignore next -- js-yaml throws YAMLException (an Error) for every parse failure; the fallback keeps a hostile value readable */
+    /* v8 ignore next -- yaml throws YAMLParseError (an Error) for every parse failure; the fallback keeps a hostile value readable */
     const full = error instanceof Error ? error.message : String(error)
-    // First line only: js-yaml appends a multi-line code-frame snippet, and
+    // First line only: yaml appends a multi-line code-frame snippet, and
     // the reason is displayed on a roster card, not in a terminal.
     return `the composition is not valid YAML: ${full.replace(/\n[\s\S]*$/, '')}`
   }

@@ -53,6 +53,8 @@ import {McpDefinitions,defineMcpService,type LocalMcp} from './shims/mcp.ts'
 import { AvatarPacks, defineAvatarsService, type LocalAvatarPack } from './shims/avatars.ts'
 import { SkillRoots, defineSkillsService, type LocalSkillRoot } from './shims/skills.ts'
 import { ownerTier, type HostTier } from './tier.ts'
+import { mountPlugin, pluginRuntimes, serviceLayer, settleFiber } from './dsh/cordis-api.ts'
+import { acceptEarlierContextCalls } from './dsh/earlier-line.ts'
 import {
   commandSpec,
   defineCommandsService,
@@ -258,7 +260,7 @@ export class HostRoot {
     // exception is each host shim of its own name, provided once, below.
     const shimClasses = new Map<string, Function>()
     const shimsProvided = new Set<string>()
-    const reflect = root.reflect
+    const reflect = serviceLayer(root)
     const originalProvide = reflect.provide
     reflect.provide = function (this: any, name: string, value: unknown, ...rest: unknown[]) {
       if (REFUSED_SERVICES.has(name)) {
@@ -272,6 +274,8 @@ export class HostRoot {
       }
       return originalProvide.call(this, name, value, ...rest)
     }
+
+    acceptEarlierContextCalls(root)
 
     // Logger shim: every Cordis log line becomes a `log` notification.
     root.logger.exporter({
@@ -549,7 +553,7 @@ export class HostRoot {
     }
     for (const [name, shim] of [...shims, ...builtinExtras]) {
       shimClasses.set(name, shim)
-      root.plugin(shim)
+      mountPlugin(root, shim)
     }
     shimClasses.set('loader', ReviewedLoader)
     installCompositionLoader(root)
@@ -681,9 +685,9 @@ export class HostRoot {
           },
         })
       }
-      const fiber = ownerStorage.run(owner, () => ownerCtx.plugin(plugin, params.config ?? {}))
+      const fiber = ownerStorage.run(owner, () => mountPlugin(ownerCtx, plugin, params.config ?? {}))
       owner.fibers.push(fiber)
-      await withDeadline(Promise.resolve(fiber.await()), this.activateDeadlineMs, 'activation')
+      await withDeadline(settleFiber(fiber), this.activateDeadlineMs, 'activation')
       const pending = pendingFibers(fiber)
       if (pending.length > 0) {
         throw new Error(`plugin fibers are waiting on services the host does not provide: ${pending.join(', ')}`)
@@ -1178,7 +1182,7 @@ function pendingFibers(fiber: any): string[] {
     }
   }
   visit(fiber)
-  for (const runtime of fiber.ctx?.registry?.values?.() ?? []) {
+  for (const runtime of pluginRuntimes(fiber.ctx)) {
     for (const child of runtime.fibers ?? []) {
       if (child.parent?.[OWNER] === fiber.ctx?.[OWNER]) visit(child)
     }

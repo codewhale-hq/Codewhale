@@ -10,8 +10,9 @@ import { readFile } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Loader, EntryTree, Group, type EntryOptions } from './upstream/loader/src/index.ts'
-import { applyEntryPatches, entryListSchema, type PatchOptions } from './upstream/include/src/index.ts'
-import { load as loadYaml } from 'js-yaml'
+import { applyEntryPatches, parseEntryYaml, type PatchOptions } from './upstream/include/src/index.ts'
+import { isDisposing, mountPlugin, rootOf, serviceLayer, settleFiber } from './cordis-api.ts'
+import { isolateTimerNames } from './earlier-line.ts'
 import {reviewedMcpModule} from './mcp.ts'
 import {reviewedSkillModule} from './skill-filesystem.ts'
 import {reviewedHookModule} from './shell-hooks.ts'
@@ -123,11 +124,25 @@ function checkRows(rows: EntryOptions[], depth = 0, count = { value: 0 }): void 
  * before the borrowed recursive discovery/inventory code sees them. */
 export function parsePresetComposition(source: string): EntryOptions[] {
   if (Buffer.byteLength(source) > MAX_SOURCE_BYTES) throw new Error('preset source exceeds its limit')
-  const rows = loadYaml(source, {schema:entryListSchema})
+  const rows = parseEntryYaml(source)
   boundData(rows)
   if (!Array.isArray(rows)) throw new Error('preset composition must be an entry list')
   checkRows(rows as EntryOptions[])
   return rows as EntryOptions[]
+}
+
+function collectIds(rows: EntryOptions[], ids: Set<string>): void {
+  for (const row of rows) {
+    if (typeof row?.id === 'string') ids.add(row.id)
+    if (Array.isArray(row?.config)) collectIds(row.config, ids)
+  }
+}
+
+function dropGeneratedIds(rows: EntryOptions[], explicit: ReadonlySet<string>): void {
+  for (const row of rows) {
+    if (row.id && !explicit.has(row.id)) delete (row as Partial<EntryOptions>).id
+    if (row.group && Array.isArray(row.config)) dropGeneratedIds(row.config, explicit)
+  }
 }
 
 /** Trusted pure reviewer: never imports row modules or evaluates expressions. */
@@ -144,7 +159,7 @@ export function reviewComposition(spec: ReviewedComposition): CompositionReview 
     sourceBytes += Buffer.byteLength(layer.source)
     if (sourceBytes > MAX_SOURCE_BYTES || digest(layer.source) !== layer.sha256) throw new Error('layer source changed or exceeds 1 MiB')
     let parsed: unknown
-    try { parsed = loadYaml(layer.source, { schema: entryListSchema }) } catch { throw new Error('invalid DSH patch data') }
+    try { parsed = parseEntryYaml(layer.source) } catch { throw new Error('invalid DSH patch data') }
     if (!Array.isArray(parsed)) throw new Error('DSH patch layer must be a list')
     boundData(parsed)
     for (const patch of parsed) {
@@ -163,14 +178,17 @@ export function reviewComposition(spec: ReviewedComposition): CompositionReview 
   const warnings: string[] = []
   const skipped: CompositionReview['skipped'] = []
   let entries: EntryOptions[] = []
+  const explicitIds = new Set<string>()
+  for (const patch of patches) for (const list of [patch.insert, patch.config]) if (Array.isArray(list)) collectIds(list, explicitIds)
   for (const [i,patch] of patches.entries()) {
     entries = applyEntryPatches(entries,[patch],(message,...args)=>{
       let index=0
       const reason=message.replace(/%C/g,()=>JSON.stringify(args[index++]))
       warnings.push(reason)
       skipped.push({...(typeof patch.id==='string'?{row:patch.id}:{}),...(typeof patch.name==='string'?{package:patch.name}:{}),reason,...locations[i]})
-    })
+    }).data
   }
+  dropGeneratedIds(entries, explicitIds)
   boundData(entries)
   checkRows(entries)
   return { version: 1, entries, warnings, skipped, layers }
@@ -205,7 +223,7 @@ const loaders = new WeakMap<Context, { ctx: Context; fiber: Fiber }>()
 export function installCompositionLoader(root: Context): void {
   if (loaders.has(root)) return
   const ctx = root.isolate('loader')
-  const fiber = ctx.plugin(ReviewedLoader, {})
+  const fiber = mountPlugin(ctx, ReviewedLoader, {})
   loaders.set(root, { ctx, fiber })
 }
 
@@ -359,13 +377,13 @@ class ReviewedCarrier {
     for (const entry of this.tree.entries()) {
       if (entry.disabled) continue
       const row = `composition row ${JSON.stringify(entry.options.id ?? entry.options.name)}`
-      if (!entry.fiber || entry.fiber.uid === null) {
+      if (!entry.fiber || isDisposing(entry.fiber)) {
         const failure = this.tree.importFailure(entry.options.name)
         throw new Error(failure !== undefined
           ? `${row} failed activation: ${describeCause(explainImportError(failure.error))}`
           : `${row} failed activation (${entry.fiber ? `fiber ${fiberStateName(entry.fiber.state)}` : 'no fiber'}); see the logged error above`, failure !== undefined ? { cause: failure.error } : undefined)
       }
-      await entry.fiber.await()
+      await settleFiber(entry.fiber)
       const missing = Object.keys(entry.fiber.inject).filter(name => entry.fiber!.ctx.get(name) === undefined)
       if (missing.length) throw new Error(`${row} requires ${describeMissingServices(missing)}`)
       if (entry.fiber.state !== FiberState.ACTIVE) throw new Error(`${row} is not active (fiber ${fiberStateName(entry.fiber.state)})`)
@@ -380,11 +398,11 @@ export async function mountReviewedComposition(ctx: Context, baseUrl: string, sp
   const review = reviewComposition(spec)
   // Anonymous legacy structural groups are explicit Group fibers; preserve the
   // source patch identity comparison and normalize only the mounted projection.
-  function groups(rows: EntryOptions[]) { for (const row of rows) { if (row.group===true && row.name===undefined) row.name='cordis:group'; if (row.name===AGENT_PRESETS) row.isolate = { ...row.isolate, agentPresets: true }; if ((row.group===true || row.name==='cordis:group' || row.name==='@deepseek-ai/cordis-plugin-group') && Array.isArray(row.config)) groups(row.config) } }
+  function groups(rows: EntryOptions[]) { for (const row of rows) { if (row.group===true && row.name===undefined) row.name='cordis:group'; if (row.name===AGENT_PRESETS) row.isolate = { ...row.isolate, agentPresets: true }; if (row.isolate) row.isolate = isolateTimerNames(row.isolate); if ((row.group===true || row.name==='cordis:group' || row.name==='@deepseek-ai/cordis-plugin-group') && Array.isArray(row.config)) groups(row.config) } }
   groups(review.entries)
-  const installed = loaders.get(ctx.root)
+  const installed = loaders.get(rootOf(ctx))
   if (!installed) throw new Error('composition loader was not installed by this host')
-  await installed.fiber.await()
+  await settleFiber(installed.fiber)
   const loaderCtx = ctx.extend({
     baseUrl,
     [Context.isolate]: Object.assign(Object.create(ctx[Context.isolate]), {
@@ -393,7 +411,7 @@ export async function mountReviewedComposition(ctx: Context, baseUrl: string, sp
     }),
   })
   const config: ReviewedMountConfig = { baseUrl, spec, review, releaseClosure: admitReviewedClosure(baseUrl, spec.files) }
-  const carrier = loaderCtx.plugin(ReviewedCarrier, config)
+  const carrier = mountPlugin(loaderCtx, ReviewedCarrier, config)
   let disposed = false
   const dispose = async () => {
     if (disposed) return
@@ -405,7 +423,7 @@ export async function mountReviewedComposition(ctx: Context, baseUrl: string, sp
   }
   ctx.effect(() => dispose, 'reviewed DSH composition teardown')
   try {
-    await carrier.await()
+    await settleFiber(carrier)
     const mount = mountedTrees.get(config)
     if (!mount || carrier.state !== FiberState.ACTIVE) throw new Error('reviewed composition carrier did not activate')
     return { tree: mount.tree, dispose }
@@ -417,10 +435,11 @@ export async function mountReviewedComposition(ctx: Context, baseUrl: string, sp
 
 /** Reused fiber-identity/root-realm audit from DSH agent-presets/src/mount.ts. */
 function leakedServices(ctx: Context, mount: Fiber): string[] {
-  const rootIsolate = ctx.root[Context.isolate]
+  const rootIsolate = rootOf(ctx)[Context.isolate]
   const leaked: string[] = []
-  for (const key of Object.getOwnPropertySymbols(ctx.reflect.store)) {
-    const impl = ctx.reflect.store[key]
+  const { store } = serviceLayer(ctx)
+  for (const key of Object.getOwnPropertySymbols(store)) {
+    const impl = store[key]
     if (impl === undefined) continue
     let current = impl.ctx.fiber
     while (current !== mount && current.parent.fiber !== current) current = current.parent.fiber

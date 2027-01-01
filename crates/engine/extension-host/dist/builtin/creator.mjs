@@ -636,10 +636,11 @@ function hasIntrinsicConstructor(prototype, name3) {
   }
 }
 function isIntrinsicObjectPrototype(value) {
-  return Object.getPrototypeOf(value) === null && hasIntrinsicConstructor(value, "Object");
+  return value === Object.prototype || Object.getPrototypeOf(value) === null && hasIntrinsicConstructor(value, "Object");
 }
 function hasPlainArrayPrototype(value) {
   const prototype = Object.getPrototypeOf(value);
+  if (prototype === Array.prototype) return true;
   if (!Array.isArray(prototype) || !hasIntrinsicConstructor(prototype, "Array")) return false;
   const objectPrototype = Object.getPrototypeOf(prototype);
   return typeof objectPrototype === "object" && objectPrototype !== null && isIntrinsicObjectPrototype(objectPrototype);
@@ -2002,12 +2003,12 @@ var compatibility_default = {
     ],
     reuse: {
       package: "@deepseek-ai/dsh-util-values",
-      version: "0.2.2-rc.1",
+      version: "0.4.0-rc.2",
       file: "lib/index.js",
       symbol: "deepFreeze",
       lines: [
-        809,
-        845
+        909,
+        945
       ],
       sha256: "66ee7f28877afa912496ba944a581ac74e7b87390e6a47c4c640d8f477bdc6e2"
     },

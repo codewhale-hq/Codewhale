@@ -8,6 +8,7 @@ import { ErrorCode } from '../protocol.ts'
 import { RpcError } from '../rpc.ts'
 import { PERSONA_PREFIX_SECTION } from './dsh-message-compat.js'
 import type { AdapterHost, DshAdapter } from './adapters.ts'
+import { rootOf } from './cordis-api.ts'
 
 export function teamStorageWorkspace(owner: OwnerRecord, workspace: string) {
   if (!owner.bundledFirstParty || !owner.dataDir || !isAbsolute(owner.dataDir) || !isAbsolute(workspace)) {
@@ -490,7 +491,7 @@ function defineSubagents(host: AdapterHost): new (ctx: any) => Service {
           }),
         }),
       })
-      const listeners = (((this.ctx as any).root?.events?._hooks?.['agent/created']) ?? [])
+      const listeners = ((rootOf(this.ctx)?.events?._hooks?.['agent/created']) ?? [])
         .filter((hook: any) => !hook.global && hook.ctx !== undefined && host.ownerOf(hook.ctx) === owner)
         .map((hook: any) => hook.callback)
       const call = invocation
