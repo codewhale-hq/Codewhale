@@ -158,19 +158,18 @@ impl ProviderFailureCause {
     }
 
     pub(crate) fn from_stream_error(error: &serde_json::Value, display: &ErrorEnvelope) -> Self {
-        let has_label = |labels: &[&str]| {
-            ["code", "type", "error_code"]
-                .into_iter()
-                .filter_map(|key| error.get(key)?.as_str())
-                .any(|label| labels.contains(&label))
-        };
-        let typed = if has_label(&["invalid_api_key", "authentication_error"]) {
+        let mut labels = ["code", "type", "error_code"]
+            .into_iter()
+            .filter_map(|key| error.get(key)?.as_str());
+        let typed = if labels
+            .clone()
+            .any(|label| matches!(label, "invalid_api_key" | "authentication_error"))
+        {
             LlmError::authentication_error(&display.message)
-        } else if has_label(&[
-            "insufficient_quota",
-            "rate_limit_error",
-            "rate_limit_exceeded",
-        ]) {
+        } else if labels.any(|label| {
+            matches!(label, "rate_limit_error" | "rate_limit_exceeded")
+                || crate::llm_client::is_explicit_quota_code(label)
+        }) {
             crate::llm_client::rate_limit::stream_limit(error, &display.message)
         } else {
             return Self::from_envelope(display, Some("stream"));
