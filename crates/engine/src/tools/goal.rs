@@ -1125,7 +1125,7 @@ impl ToolSpec for CreateGoalTool {
     }
 
     fn description(&self) -> &'static str {
-        "Propose a persistent goal for a verifiable multi-turn objective. The user's goal confirmation preference governs whether the objective and optional budget require review. Never propose goals for questions or one-shot edits. Keep the full objective. Only one unfinished goal at a time. The user can /goal pause or /goal clear."
+        "Propose a persistent goal for a verifiable multi-turn objective. The user chooses whether to review the objective and optional budget. Never propose goals for questions or one-shot edits. Keep the full objective. Only one unfinished goal at a time. The user can /goal pause or /goal clear."
     }
 
     fn input_schema(&self) -> Value {
