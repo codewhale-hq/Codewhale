@@ -92,7 +92,6 @@ export class ThreadStore {
     this.queuedOps = [];
     this.saveRunning = false;
     this.inFlightSerialized = null;
-    this.pendingFinishCondition = null;
     this.handlingMessages = new Map();
     this.ensureShape();
   }
@@ -313,16 +312,13 @@ export class ThreadStore {
     });
   }
 
-  async patchChat(chatId, patch) {
-    const finishCondition = this.pendingFinishCondition?.chatId === chatId
-      ? this.pendingFinishCondition
-      : null;
-    if (finishCondition) this.pendingFinishCondition = null;
+  async patchChat(chatId, patch, expectedTurn = null) {
     return this.runMutation((data) => {
       const current = data.chats[chatId];
-      if (finishCondition &&
-          (!current || current.threadId !== finishCondition.threadId || current.activeTurnId !== finishCondition.turnId)) {
-        return { dirty: false, value: current || null };
+      // A queued chat rebind can take effect while the preceding save is in flight.
+      if (expectedTurn && (!current || current.threadId !== expectedTurn.threadId ||
+          current.activeTurnId !== expectedTurn.turnId)) {
+        return { dirty: false, value: null };
       }
       const hadChat = Object.hasOwn(data.chats, chatId);
       const prevChat = hadChat ? data.chats[chatId] : undefined;
@@ -457,20 +453,10 @@ export class ThreadStore {
 
   async finishObservedTurn(chatId, threadId, turnId) {
     if (!turnId) return;
-    if (!this.saveRunning && this.queuedOps.length === 0) {
-      const current = this.data.chats[chatId];
-      if (!current || current.threadId !== threadId || current.activeTurnId !== turnId) return;
-    }
-    const prev = this.pendingFinishCondition;
-    const condition = { chatId, threadId, turnId };
-    this.pendingFinishCondition = condition;
-    try {
-      await this.patchChat(chatId, { activeTurnId: null, updatedAt: new Date().toISOString() });
-    } finally {
-      if (this.pendingFinishCondition === condition) {
-        this.pendingFinishCondition = prev;
-      }
-    }
+    await this.patchChat(chatId, {
+      activeTurnId: null,
+      updatedAt: new Date().toISOString()
+    }, { threadId, turnId });
   }
 
   /**

@@ -386,8 +386,8 @@ test("Telegram and Feishu shipping inbound events retain the actual admitted hum
         markCleared = () => { clearTimeout(timer); resolve(); };
       });
       const patchChat = store.patchChat.bind(store);
-      store.patchChat = async (chat, patch) => {
-        const result = await patchChat(chat, patch);
+      store.patchChat = async (chat, patch, expectedTurn) => {
+        const result = await patchChat(chat, patch, expectedTurn);
         if (patch?.activeTurnId === null && runtime.state.accepted.length) {
           const reopened = await ThreadStore.open(store.filePath, { actions: true });
           assert.equal((await reopened.getChat(chat)).activeTurnId, null, `${bridge} clear must be durable before fixture cleanup`);
