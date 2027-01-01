@@ -977,7 +977,7 @@ With `--copy`, tool results that mention a saved file by its full path still
 name the original session.
 
 Checksums show that an archive is intact, not who made it. Import only archives
-that you trust. Archives from 0.10.6 and earlier have no checksums, so import
+that you trust. Archives written by 0.10.6 or earlier have no checksums, so import
 checks their sizes and the xz integrity check instead. Import refuses links,
 unsafe paths, repeated files and archives that expand to far more data than a
 session holds.

@@ -42,10 +42,10 @@ export interface RepoFacts {
 }
 
 export const FACTS: RepoFacts = {
-  "generatedAt": "2026-12-30T02:08:50.774Z",
+  "generatedAt": "2027-01-01T22:14:17.376Z",
   "sourceRevision": null,
   "sourceCommittedAt": null,
-  "version": "0.10.6",
+  "version": "0.10.7",
   "crates": [
     "account-cli",
     "agent-contract",

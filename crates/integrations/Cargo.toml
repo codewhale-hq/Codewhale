@@ -14,10 +14,10 @@ workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true
-codewhale-config = { path = "../config", version = "0.10.6" }
-codewhale-engine = { path = "../engine", version = "0.10.6" }
-codewhale-palette = { path = "../palette", version = "0.10.6" }
-codewhale-runtime = { path = "../runtime", version = "0.10.6" }
+codewhale-config = { path = "../config", version = "0.10.7" }
+codewhale-engine = { path = "../engine", version = "0.10.7" }
+codewhale-palette = { path = "../palette", version = "0.10.7" }
+codewhale-runtime = { path = "../runtime", version = "0.10.7" }
 dirs.workspace = true
 ratatui = { version = "=0.30.2", features = ["unstable-rendered-line-info"] }
 semver.workspace = true

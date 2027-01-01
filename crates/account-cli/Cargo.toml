@@ -14,12 +14,12 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 chrono.workspace = true
-codewhale-config = { path = "../config", version = "0.10.6" }
-codewhale-dependencies = { path = "../dependencies", version = "0.10.6" }
-codewhale-localization = { path = "../localization", version = "0.10.6" }
-codewhale-release = { path = "../release", version = "0.10.6" }
-codewhale-runtime = { path = "../runtime", version = "0.10.6" }
-codewhale-secrets = { path = "../secrets", version = "0.10.6" }
+codewhale-config = { path = "../config", version = "0.10.7" }
+codewhale-dependencies = { path = "../dependencies", version = "0.10.7" }
+codewhale-localization = { path = "../localization", version = "0.10.7" }
+codewhale-release = { path = "../release", version = "0.10.7" }
+codewhale-runtime = { path = "../runtime", version = "0.10.7" }
+codewhale-secrets = { path = "../secrets", version = "0.10.7" }
 console = "0.16.3"
 reqwest = { workspace = true, features = ["blocking"] }
 serde.workspace = true

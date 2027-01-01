@@ -33,7 +33,7 @@ Run `codewhale doctor` in the same environment. The
 compares top-level session filenames and metadata. An explicit
 `CODEWHALE_HOME` keeps state isolated from the old home.
 
-Starting with 0.10.6, the first normal startup migrates state from
+After the 0.10.6 rename, the first normal startup migrates state from
 `~/.deepseek/` to `~/.codewhale/` and reports what moved. After backing up
 both directories, run `codewhale sessions`. If both session directories exist,
 the migration copies missing entries without overwriting existing sessions
