@@ -30651,42 +30651,35 @@ async fn runtime_api_owner_composers_record_person_messages_while_mobile_device_
         .await?;
     assert_eq!(smuggled.status(), StatusCode::BAD_REQUEST);
 
-    let wait_turn_done = |turn_id: String| {
-        let client = client.clone();
-        let token = token.clone();
-        let origin = origin.clone();
-        let thread_id = thread_id.clone();
-        async move {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut events = runtime_threads.subscribe_events();
+    let mut wait_turn_done = async |turn_id: String| -> Result<String> {
+        tokio::time::timeout(ci_scaled(Duration::from_secs(15)), async {
             loop {
-                let detail: Value = client
-                    .get(format!("{origin}/v1/threads/{thread_id}"))
-                    .bearer_auth(&token)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
-                let status = detail["turns"]
-                    .as_array()
-                    .and_then(|turns| turns.iter().find(|turn| turn["id"] == turn_id))
-                    .and_then(|turn| turn.get("status"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                if matches!(
-                    status.as_str(),
-                    "completed" | "failed" | "interrupted" | "canceled"
-                ) {
-                    return Ok::<String, anyhow::Error>(status);
+                let event = events.recv().await?;
+                if event.thread_id == thread_id
+                    && event.turn_id.as_deref() == Some(turn_id.as_str())
+                    && event.event == "turn.completed"
+                {
+                    break Ok::<_, anyhow::Error>(());
                 }
-                anyhow::ensure!(
-                    tokio::time::Instant::now() < deadline,
-                    "timed out waiting for turn {turn_id}"
-                );
-                sleep(Duration::from_millis(20)).await;
             }
-        }
+        })
+        .await
+        .with_context(|| format!("no completion event for turn {turn_id}"))??;
+        let detail: Value = client
+            .get(format!("{origin}/v1/threads/{thread_id}"))
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        detail["turns"]
+            .as_array()
+            .and_then(|turns| turns.iter().find(|turn| turn["id"] == turn_id))
+            .and_then(|turn| turn["status"].as_str())
+            .map(str::to_owned)
+            .with_context(|| format!("turn {turn_id} missing after completion"))
     };
 
     let non_owner_requests = vec![
