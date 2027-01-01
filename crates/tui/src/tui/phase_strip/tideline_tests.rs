@@ -342,6 +342,56 @@ fn cycle_keys_explain_at_zero_and_one_use_and_go_bare_at_two() {
     );
 }
 
+#[test]
+fn working_composer_keeps_whole_interrupt_hints_beside_the_draft() {
+    use codewhale_localization::Locale;
+    let mut app = session_app();
+    app.ui_locale = Locale::En;
+    app.posture_bar = codewhale_runtime::config::ChromeRowPreset::Full;
+    app.is_loading = true;
+    app.turn_started_at = Some(Instant::now());
+    app.viewport.last_composer_area = Some(Rect::new(0, 16, 80, 8));
+    crate::tui::shore::tick(&mut app, ratatui::layout::Size::new(80, 24), false);
+    assert!(app.shore.says_work());
+    for (width, expected) in [(9, "Esc"), (14, "Esc stop"), (19, "Esc to interrupt")] {
+        let mut facts = tideline_footer_from_app(&mut app, width);
+        facts.settle_in_foot(&app);
+        let text = draw(width, 1, &facts.widget(&app.ui_theme, false));
+        assert_eq!(text.trim(), expected);
+    }
+    crate::tui::model_wait::begin_for_test(&mut app, Duration::from_secs(12));
+    let mut facts = tideline_footer_from_app(&mut app, 14);
+    facts.settle_in_foot(&app);
+    assert_eq!(
+        draw(14, 1, &facts.widget(&app.ui_theme, false)).trim(),
+        "Esc, /model"
+    );
+}
+
+#[test]
+fn interrupt_hints_respect_localized_cell_widths() {
+    use codewhale_localization::{Locale, MessageId};
+    use unicode_width::UnicodeWidthStr;
+    let mut app = session_app();
+    for &locale in Locale::shipped() {
+        app.ui_locale = locale;
+        for action in [
+            MessageId::FooterHintEscInterrupt,
+            MessageId::FooterHintSwitchModel,
+        ] {
+            let full = app.tr(action);
+            for width in 9..=48 {
+                let hint = super::interrupt_hint(&app, action, Some(width));
+                let room = usize::from(width - 3);
+                assert!(hint.width() <= room, "{locale:?} {room} {hint}");
+                if full.width() <= room {
+                    assert_eq!(hint, full);
+                }
+            }
+        }
+    }
+}
+
 /// A running turn advertises the interrupt affordance until Esc has been
 /// used to interrupt twice.
 #[test]

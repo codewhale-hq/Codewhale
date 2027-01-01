@@ -3317,6 +3317,7 @@ pub(crate) async fn run_event_loop(
                         }
                     }
                     EngineEvent::TurnStarted { turn_id, route, .. } => {
+                        app.retire_turn_receipt();
                         app.prune_settled_workflow_runs();
                         // A prior turn that died without its `TurnComplete`
                         // must not leak its provisional estimate into this one.
@@ -3928,16 +3929,7 @@ pub(crate) async fn run_event_loop(
                                     let _ = write!(receipt, " · {}: {summary}", evidence.tool_name);
                                 }
                             }
-                            app.set_receipt_text(receipt.clone());
-                            // Mirror as a persistent status toast (10s TTL).
-                            // The footer bar visibly shows status toasts,
-                            // which is more glanceable than the composer
-                            // border receipt alone.
-                            app.push_status_toast(
-                                receipt,
-                                crate::tui::app::StatusToastLevel::Info,
-                                Some(10_000),
-                            );
+                            app.show_turn_receipt(receipt);
                         }
 
                         // Auto-save completed turn and clear crash checkpoint.
