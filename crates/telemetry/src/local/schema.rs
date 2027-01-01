@@ -298,9 +298,9 @@ closed_enum! {
 closed_enum! {
     /// Why a top-level turn failed.
     FailureClass {
-        /// The provider answered 4xx or 5xx.
+        /// Non-auth HTTP 4xx or 5xx response, rate limit or exhausted quota.
         Provider => "provider",
-        /// No HTTP response: connect, TLS or timeout.
+        /// Failure to connect or receive headers, or a network error reading the response.
         Network => "network",
         /// Credentials were missing or rejected.
         Auth => "auth",

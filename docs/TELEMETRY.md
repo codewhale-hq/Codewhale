@@ -974,11 +974,13 @@ is a whole number from 0 to 1000000. The sums are sent once and are not retried.
 
 - A turn is a top-level turn. `turns_interrupted` counts an explicit
   interruption by the person or by the runtime.
-- A failed turn has one failure class. `provider`: the provider answered with
-  a 4xx or 5xx status. `network`: there was no HTTP response (connect, TLS or
-  timeout). `auth`: credentials were missing or rejected. `other`: anything
-  else. Only the class is counted, never the status, the message or the
-  provider.
+- Each failed turn has one recovery class. Missing or rejected credentials
+  count as `auth`, including an explicit sign-in failure in a stream. Other
+  HTTP 4xx and 5xx responses and reported rate or quota limits count as
+  `provider`. Connection failures before a response and network errors while
+  reading it count as `network`. Remaining failures, including local runtime
+  errors and a stream that simply went idle, count as `other`. These counters
+  record only the class. They omit the status, message and provider.
 - Recovery is decided inside the same session. After a failed turn, if the
   next top-level turn starts within 10 minutes and succeeds, the count goes to
   `recovered_` and the class. If it fails, to `repeat_failure_` and the class.
