@@ -53,6 +53,7 @@ members = [
     "tests/portable-session",
     "tests/portable-config",
     "tests/portable-core-navigation",
+    "tests/terminal-acceptance",
 ]
 default-members = ["crates/cli"]
 resolver = "2"
