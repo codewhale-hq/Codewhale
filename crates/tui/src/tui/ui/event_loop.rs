@@ -2268,7 +2268,7 @@ pub(crate) async fn run_event_loop(
         }
 
         if let Ok(acknowledge) = signal_checkpoint.try_recv() {
-            persist_offline_queue_state(app);
+            persist_offline_queue_on_exit(app);
             if super::session_shutdown::turn_unsettled_for_shutdown(app) {
                 app.cancel_in_flight_dispatch();
                 engine_handle

@@ -4343,6 +4343,7 @@ fn collect_clean_targets(checkpoints_dir: &Path) -> CleanPlan {
                             !codewhale_engine::session_manager::is_offline_queue_file(name)
                         })
                 })
+                .filter(|p| !codewhale_engine::session_manager::is_cold_guard(p))
                 .collect()
         })
         .unwrap_or_default();

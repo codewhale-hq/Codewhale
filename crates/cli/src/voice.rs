@@ -246,6 +246,7 @@ fn offer_local_pack(
         return Ok(false);
     }
     let installed = packs::installed_pack_for(&language);
+    let pack = installed.as_ref().map_or(pack, |installed| &installed.pack);
     if let Some(installed) = &installed {
         if voice_core::check_pack(installed).is_ok() {
             return Ok(false);

@@ -442,5 +442,8 @@ fn removing_the_last_pack_also_removes_the_detector() {
     assert_eq!(installed_in(root.path())[0].pack, *second);
     assert!(remove_from(root.path(), second).unwrap());
     assert!(!dir.exists());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{PARTIAL_PREFIX}interrupted")), PLAIN).unwrap();
     assert!(!remove_from(root.path(), second).unwrap());
+    assert!(!dir.exists());
 }

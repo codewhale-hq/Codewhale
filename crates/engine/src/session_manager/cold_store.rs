@@ -345,7 +345,7 @@ fn guard_path(sessions_dir: &Path) -> PathBuf {
         .join(format!("{COLD_GUARD_ID}.json"))
 }
 
-pub(crate) fn is_cold_guard(path: &Path) -> bool {
+pub fn is_cold_guard(path: &Path) -> bool {
     path.file_stem()
         .is_some_and(|stem| stem.eq_ignore_ascii_case(COLD_GUARD_ID))
         && path

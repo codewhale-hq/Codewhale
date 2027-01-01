@@ -52,7 +52,7 @@ mod snapshot;
 mod store_tests;
 pub(crate) use catalog::stored_documents_until;
 pub use catalog::{IndexBackfillReport, stored_documents};
-pub(crate) use cold_store::is_cold_guard;
+pub use cold_store::is_cold_guard;
 pub use cold_store::{
     COLD_SESSIONS_DIR, DocumentReader, StoredDocument, cold_document_id, document_exists,
     open_document, unshadowed_cold_documents,

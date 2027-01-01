@@ -886,7 +886,7 @@ fn probe_status_inner(
             Ok(info) => {
                 let name = repository_name_from_common_dir(&info.root, &info.common_dir);
                 (
-                    info.root,
+                    PathBuf::from(crate::mcp::strip_windows_verbatim_for_child(&info.root)),
                     name,
                     info.linked,
                     info.origin.as_deref().and_then(normalize_observed_git_repo),

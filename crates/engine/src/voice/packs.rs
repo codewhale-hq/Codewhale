@@ -407,13 +407,13 @@ fn remove_from(root: &Path, pack: &Pack) -> Result<bool> {
     with_packs_locked(root, || {
         let mut removed = false;
         for dir in std::fs::read_dir(root)?.flatten().map(|entry| entry.path()) {
+            sweep_partials(&dir);
             let path = dir.join(pack.file.name);
-            if !path.is_file() {
-                continue;
+            if path.is_file() {
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("cannot remove {}", path.display()))?;
+                removed = true;
             }
-            std::fs::remove_file(&path)
-                .with_context(|| format!("cannot remove {}", path.display()))?;
-            removed = true;
             let last = !PACKS.iter().any(|other| dir.join(other.file.name).exists());
             if last {
                 let _ = std::fs::remove_file(dir.join(VAD.file.name));
