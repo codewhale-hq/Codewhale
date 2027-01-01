@@ -70,6 +70,7 @@ mod purge_preview;
 mod remote_queue;
 mod runtime_store_binding;
 mod session_role;
+mod session_switcher;
 mod trust_step;
 
 #[test]

@@ -35,6 +35,8 @@ use codewhale_models::Role;
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
 
+mod open_rows;
+
 fn section_block(title: &str, active: bool, width: u16) -> Block<'static> {
     rounded_titled_block(title, None, active, palette::COMPOSER_BG, width)
         .padding(Padding::new(1, 1, 0, 0))
@@ -126,6 +128,7 @@ pub struct SessionPickerView {
     /// Screen rows owned by the visible session list. Keeping this local to
     /// the view gives mouse and keyboard the same selection/resume contract.
     last_row_hitboxes: RefCell<Vec<(u16, usize)>>,
+    open_rows: open_rows::OpenRows,
     /// UI locale captured from the app at construction (#4057 wave 2).
     locale: Locale,
 }
@@ -144,6 +147,7 @@ impl SessionPickerView {
     /// there is no loop to stall, so it loads inline.
     fn load(workspace: &Path, locale: Locale, select: Option<String>) -> Self {
         let mut view = Self::from_session_list(workspace, locale, Vec::new());
+        view.open_rows = open_rows::OpenRows::load();
         if tokio::runtime::Handle::try_current().is_err() {
             view.apply_session_list(list_session_store(), select);
             return view;
@@ -205,6 +209,7 @@ impl SessionPickerView {
         };
         let select = self.pending_list.take().and_then(|pending| pending.select);
         self.apply_session_list(listed, select);
+        self.finish_switching();
         true
     }
 
@@ -262,6 +267,7 @@ impl SessionPickerView {
             hide_empty_sessions: true,
             current_session_id: None,
             last_row_hitboxes: RefCell::new(Vec::new()),
+            open_rows: open_rows::OpenRows::default(),
             locale,
         };
         view.apply_sort_and_filter();
@@ -325,6 +331,7 @@ impl SessionPickerView {
     #[must_use]
     pub fn with_current_session(mut self, session_id: Option<&str>) -> Self {
         self.current_session_id = session_id.map(str::to_string);
+        self.adopt_open_current();
         self
     }
 
@@ -356,6 +363,7 @@ impl SessionPickerView {
             query = query.without_empty_auto_created();
         }
         if !self.show_all_workspaces
+            && !self.open_rows.only
             && let Some(scope) = self.workspace_scope.as_deref()
         {
             query = query.scoped_to(scope);
@@ -447,6 +455,9 @@ impl SessionPickerView {
             &self.sessions,
             &query,
             |session| {
+                if !self.open_rows.admits(session) {
+                    return false;
+                }
                 if !self.recovery_sessions.contains(&session.id)
                     && (self.recovery_only
                         || (hide_empty
@@ -462,6 +473,7 @@ impl SessionPickerView {
         .into_iter()
         .cloned()
         .collect();
+        self.open_rows.order(&mut self.filtered);
 
         if let Some(index) = keep.and_then(|id| self.filtered.iter().position(|row| row.id == id)) {
             self.selected = index;
@@ -1034,6 +1046,9 @@ impl ModalView for SessionPickerView {
         if self.confirm_delete {
             return ViewAction::None;
         }
+        if let Some(action) = self.handle_open_mouse(&mouse) {
+            return action;
+        }
         match mouse.kind {
             MouseEventKind::ScrollUp => {
                 self.apply_motion(codewhale_tui_kit::list_nav::Motion::Prev);
@@ -1147,6 +1162,9 @@ impl ModalView for SessionPickerView {
             }
         }
 
+        if let Some(action) = self.handle_open_key(&key) {
+            return action;
+        }
         // Shift-modified paging belongs to the preview pane (#6014) and must
         // be claimed before the shared vocabulary sees the bare keys.
         if key.modifiers.contains(KeyModifiers::SHIFT) {
@@ -1268,6 +1286,7 @@ impl ModalView for SessionPickerView {
             count_meta.push_str(&format!(" · {}", recovery_badge()));
         }
         let active = self.search_mode || self.rename_mode || self.confirm_delete;
+        let cues = self.open_cues();
         let surface = render_rounded_surface(
             area,
             buf,
@@ -1291,6 +1310,8 @@ impl ModalView for SessionPickerView {
                 hint("Enter", MessageId::SessionsActionResume),
                 hint("Esc", MessageId::PickerActionCancel),
             ]
+        } else if self.open_rows.only {
+            self.open_hints()
         } else {
             let mut hints = vec![
                 hint("Enter", MessageId::SessionsActionResume),
@@ -1305,6 +1326,7 @@ impl ModalView for SessionPickerView {
             if !self.recovery_sessions.is_empty() {
                 hints.push(ActionHint::new("Ctrl+R", "recovery"));
             }
+            hints.extend(self.open_sessions_hint());
             hints.push(hint("Esc", MessageId::SessionsActionClose));
             hints
         };
@@ -1352,6 +1374,7 @@ impl ModalView for SessionPickerView {
                 self.list_notice(),
                 self.current_session_id.as_deref(),
                 &self.recovery_sessions,
+                &cues,
                 self.locale,
             );
             *self.last_row_hitboxes.borrow_mut() = (0..visible_rows)
@@ -1430,6 +1453,7 @@ impl ModalView for SessionPickerView {
             self.list_notice(),
             self.current_session_id.as_deref(),
             &self.recovery_sessions,
+            &cues,
             self.locale,
         );
         *self.last_row_hitboxes.borrow_mut() = (0..visible_rows)
@@ -1494,6 +1518,7 @@ fn build_list_lines(
     notice: Option<ListNotice<'_>>,
     current_session_id: Option<&str>,
     recovery_sessions: &HashSet<String>,
+    cues: &HashMap<String, String>,
     locale: Locale,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
@@ -1585,6 +1610,7 @@ fn build_list_lines(
         } else {
             "   ".to_string()
         };
+        let prefix = prefix + cues.get(&session.id).map_or("", String::as_str);
         let is_current = current_session_id == Some(session.id.as_str());
         let is_interrupted = recovery_sessions.contains(&session.id);
         if idx == selected {
@@ -2298,6 +2324,7 @@ mod tests {
             hide_empty_sessions: true,
             current_session_id: None,
             last_row_hitboxes: RefCell::new(Vec::new()),
+            open_rows: open_rows::OpenRows::default(),
             locale: Locale::En,
         };
         view.apply_sort_and_filter();
@@ -2700,6 +2727,7 @@ mod tests {
             None,
             Some("session-01"),
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
         let row_for = |needle: &str| {
@@ -3008,6 +3036,7 @@ mod tests {
             None,
             None,
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
 
@@ -3063,6 +3092,7 @@ mod tests {
             None,
             None,
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
 
@@ -3285,6 +3315,7 @@ mod tests {
             None,
             None,
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
 
@@ -3321,6 +3352,7 @@ mod tests {
             None,
             None,
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
 
@@ -3356,6 +3388,7 @@ mod tests {
             None,
             None,
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
 
@@ -3518,6 +3551,7 @@ mod tests {
             hide_empty_sessions: false,
             current_session_id: None,
             last_row_hitboxes: RefCell::new(Vec::new()),
+            open_rows: open_rows::OpenRows::default(),
             locale: Locale::En,
         };
 
@@ -3881,6 +3915,7 @@ mod tests {
             view.list_notice(),
             None,
             &HashSet::new(),
+            &HashMap::new(),
             Locale::En,
         );
         let text = lines
@@ -3934,5 +3969,6 @@ mod tests {
         assert!(cjk.ends_with("..."), "{cjk:?}");
     }
 
+    mod open_rows;
     mod search;
 }

@@ -4883,7 +4883,7 @@ pub(crate) fn apply_loaded_session_with_goal(
         &session.metadata.workspace,
         session.work_state.as_ref(),
     )?;
-    install_offline_queue_transition(app, queue_transition);
+    install_queue_transition_parking_draft(app, queue_transition);
     // All fallible preflight is complete. Retire the old session's background
     // accounting atomically before mutating live state; any late old-scope
     // provider response is rejected by `cost_status::report`.

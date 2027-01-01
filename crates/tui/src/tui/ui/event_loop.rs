@@ -1564,7 +1564,7 @@ pub async fn run_tui(
     if let Some((handle, task)) = persistence_runtime {
         // A quit key can leave the frame before its usual queue comparison.
         // Capture the final edited draft before the shutdown durability barrier.
-        persist_offline_queue_state(&app);
+        persist_offline_queue_on_exit(&mut app);
         let turn_in_flight = super::session_shutdown::turn_unsettled_for_shutdown(&app);
         if turn_in_flight {
             tracing::info!(
@@ -7255,10 +7255,8 @@ pub(crate) async fn run_event_loop(
                     // never restores a different project's history by
                     // surprise (#1395). Press `a` inside the picker to
                     // broaden to every saved session.
-                    app.view_stack.push(
-                        SessionPickerView::new(&app.workspace, app.ui_locale)
-                            .with_current_session(app.current_session_id.as_deref()),
-                    );
+                    let picker = SessionPickerView::for_app(app);
+                    app.view_stack.push(picker);
                     continue;
                 }
                 KeyCode::Char('c') | KeyCode::Char('C')

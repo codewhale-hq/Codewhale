@@ -974,27 +974,16 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         let mut app = self.host.app.borrow_mut();
         // Materialize the picker inputs before mutating the view stack so the
         // `RefCell` borrow of `App` is not simultaneously mutable and shared.
-        let workspace = app.workspace.clone();
-        let ui_locale = app.ui_locale;
-        let current_id = app.current_session_id.clone();
-        match preselected {
-            Some(session_id) => {
-                app.view_stack.push(
-                    crate::tui::session_picker::SessionPickerView::new_selecting(
-                        &workspace,
-                        ui_locale,
-                        &session_id,
-                    )
-                    .with_current_session(current_id.as_deref()),
-                );
-            }
-            None => {
-                app.view_stack.push(
-                    crate::tui::session_picker::SessionPickerView::new(&workspace, ui_locale)
-                        .with_current_session(current_id.as_deref()),
-                );
-            }
-        }
+        let picker = match preselected {
+            Some(session_id) => crate::tui::session_picker::SessionPickerView::new_selecting(
+                &app.workspace,
+                app.ui_locale,
+                &session_id,
+            )
+            .with_live_session(&app),
+            None => crate::tui::session_picker::SessionPickerView::for_app(&app),
+        };
+        app.view_stack.push(picker);
     }
 
     fn set_archived(
@@ -1293,9 +1282,7 @@ impl CommandSessionControlContext for SessionControlAdapter<'_> {
 
     fn open_resume_picker(&mut self) {
         let mut app = self.host.app.borrow_mut();
-        let picker =
-            crate::tui::session_picker::SessionPickerView::new(&app.workspace, app.ui_locale)
-                .with_current_session(app.current_session_id.as_deref());
+        let picker = crate::tui::session_picker::SessionPickerView::for_app(&app);
         app.view_stack.push(picker);
     }
 
@@ -1816,7 +1803,7 @@ pub(crate) fn import_session_container(
         app.ui_locale,
         &new_id,
     )
-    .with_current_session(app.current_session_id.as_deref());
+    .with_live_session(app);
     app.view_stack.push(picker);
     Ok(ResumeImportReceipt {
         truncated_id: codewhale_engine::session_manager::truncate_id(&new_id).to_string(),

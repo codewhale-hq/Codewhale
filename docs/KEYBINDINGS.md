@@ -22,6 +22,7 @@ Global key chords are not yet user-configurable — tracked for a future release
 | `Ctrl-T`             | Cycle reasoning effort for the active model. Walks the same ladder as `/model` and `/effort` (catalog or documented route dialect). Always-thinking models omit `off`; Grok 4.6 includes `xhigh`. |
 | `Ctrl-Shift-T`       | Toggle live transcript overlay (sticky-tail auto-scroll)                       |
 | `Ctrl-R`             | Open the resume-session picker                                 |
+| `F7`                 | Switch between open sessions; press again to list every session |
 | `Ctrl-\`             | Open or toggle the Agent Board (`/dashboard`, alias `/board`)  |
 | `F6`                 | Open or close Agent View (`/view`): every conversation and Fleet worker beside the selected conversation |
 | `Ctrl-L`             | Compact the conversation context (status line shows progress; no-op while a compaction is already running) |
@@ -264,7 +265,26 @@ panel and placement. `Alt-!`/`Alt-@`/`Alt-#`/`Alt-$` switch panels.
 | `e`                  | Archive / restore the selected session             |
 | `x`                  | Show or hide archived sessions                     |
 | `d`                  | Delete selected session after confirmation         |
+| `p`                  | Pin or unpin (shared with the Agent Board and Agent View) |
+| `o`                  | Close the selected open session, or keep a closed one open |
+| `u`                  | Reopen the last closed session                     |
+| `Shift+↑` / `Shift+↓` / `[` / `]` | Move the selected open session        |
+| `F7`                 | Show only open sessions, or every session          |
 | `Esc` / `q`          | Close the picker                                   |
+
+Open sessions lead the list, pinned ones first. A session joins them when you
+open it. `F7` opens this picker on the open sessions of every workspace, with
+the previous one selected, so `F7` `Enter` goes back to it. Closing a session
+only takes it out of the open group: its history stays and running work
+continues. Rows say **Needs you**, **Working** or **Unread** when that applies.
+
+With the mouse, click a row to select it and click it again to open it.
+Middle-click closes or keeps open, right-click pins, and dragging an open
+session moves it.
+
+Each session keeps its own unsent text, cursor and text selection when you
+switch. A window runs one session at a time, so switching waits until the
+current turn and background tasks finish.
 
 Archive (`e`) is undestructive and needs no confirmation: the session stays on
 disk and stays loadable, it just leaves the default list and stops being an
@@ -280,6 +300,8 @@ destructive one and keeps its confirmation.
 | `w` / `Ctrl-W`       | Toggle isolated git worktree posture for new-agent launches     |
 | `n`                  | Insert a new `/agent` launch into the composer (honors worktree)|
 | `p`                  | Pin or unpin the selected entry (persisted across sessions)     |
+| `o` / `u`            | Close or keep open the selected session / reopen the last closed one |
+| `Shift+↑` / `Shift+↓` / `[` / `]` | Move the selected open session within its state group |
 | `/`                  | Filter entries by text (supports clipboard paste)               |
 | `c`                  | Copy a Markdown catch-up digest of the board to the clipboard   |
 | `Esc` / `q` / `Ctrl-\`| Close the board                                                |
