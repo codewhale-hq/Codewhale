@@ -2162,7 +2162,7 @@ pub(crate) fn git_panel_visible(app: &App) -> bool {
             != crate::tui::work_surface::WorkSurfacePlacement::Off
 }
 
-fn names_a_builtin_command(input: &str) -> bool {
+pub(crate) fn names_a_builtin_command(input: &str) -> bool {
     input
         .strip_prefix('/')
         .and_then(|rest| rest.split_whitespace().next())
@@ -5922,6 +5922,12 @@ pub(crate) async fn run_event_loop(
             .front()
             .map_or_else(Instant::now, |event| event.observed_at);
         flush_paste_burst_before_composer(app, paste_now);
+        if let Some(pressed_at) = app.paste_burst.take_due_enter(paste_now) {
+            pending_terminal_events.push_front(ObservedTerminalEvent::new(
+                Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                pressed_at,
+            ));
+        }
         let now = Instant::now();
         crate::tui::work_surface::poll_terminal(app);
         app.prune_expired_status_toasts(Instant::now());
