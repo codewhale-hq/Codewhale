@@ -2663,6 +2663,7 @@ pub async fn drive_child_actor(
 ) -> Result<SubAgentResult> {
     let runtime = job.authority.runtime.clone();
     let agent_id = job.authority.owner_agent_id.clone();
+    let mut attach_heartbeat = true;
     let mut actor = tokio::spawn(Box::pin(core.run_child()));
     let mut guard = ChildActorGuard {
         handle: handle.clone(),
@@ -2723,6 +2724,14 @@ pub async fn drive_child_actor(
                 let _ = (&mut actor).await;
                 guard.joined = true;
                 break Err(anyhow!(UnsettledChildCancellation("child cancellation settlement deadline elapsed".into())));
+            },
+            mut manager = runtime.manager.write(), if attach_heartbeat => {
+                attach_heartbeat = false;
+                if let Some(agent) = manager.agents.get_mut(&agent_id)
+                    && agent.started_at == job.started_at
+                {
+                    agent.retry_heartbeat = Arc::downgrade(handle.turn_heartbeat());
+                }
             },
             input = input_rx.recv(), if input_open && pending_input.is_none() => match input {
                 Some(input) => pending_input = Some(InputSettlement(input)),
