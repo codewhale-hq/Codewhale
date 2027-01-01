@@ -8,9 +8,9 @@
 //! - Scroll up — `sticky_to_bottom` flips to `false`; subsequent refreshes
 //!   leave scroll position alone so the user can read history without being
 //!   yanked back down.
-//! - Scroll back to bottom (End / G / paging past the tail) — `sticky` flips
+//! - Scroll back to bottom (End / G / paging past the tail outside search) — `sticky` flips
 //!   to `true` again; auto-tail resumes.
-//! - Esc / `q` — close, returning to the normal view. The engine never
+//! - Esc / `q` outside search — close, returning to the normal view. The engine never
 //!   pauses while the overlay is open; new chunks accumulate in the cells
 //!   exactly as they would on the normal screen.
 //!
@@ -37,8 +37,10 @@ use crate::tui::backtrack::Direction;
 use crate::tui::history::{HistoryCell, TranscriptRenderOptions};
 use crate::tui::transcript_cache::{CachedTranscriptLine, CellId, TranscriptCache};
 use crate::tui::views::{
-    ActionHint, ModalKind, ModalView, ViewAction, ViewEvent, render_modal_footer,
+    ActionHint, ModalKind, ModalView, ViewAction, ViewEvent, action_footer_lines,
+    render_modal_footer,
 };
+use codewhale_localization::{MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::ui_text::CopyLineSeparator;
 use unicode_segmentation::UnicodeSegmentation;
@@ -77,6 +79,8 @@ impl Hit {
     }
 }
 
+const MAX_QUERY_BYTES: usize = 256;
+
 struct TranscriptFind {
     origin: usize,
     was_sticky: bool,
@@ -111,7 +115,9 @@ impl TranscriptFind {
                     self.query.truncate(pos);
                 }
             }
-            KeyCode::Char(ch) if !ch.is_control() && self.query.len() + ch.len_utf8() <= 256 => {
+            KeyCode::Char(ch)
+                if !ch.is_control() && self.query.len() + ch.len_utf8() <= MAX_QUERY_BYTES =>
+            {
                 self.query.push(ch)
             }
             _ => return,
@@ -164,15 +170,20 @@ impl TranscriptFind {
             let (prefix, after) = flat.joins[row];
             starts.push(text.len());
             let source = codewhale_tui_kit::ui_text::line_to_plain(&flat.lines[row]);
-            if prefix == 0 {
-                text.push_str(source.trim_end());
-            } else {
-                text.push_str(&codewhale_tui_kit::ui_text::slice_visible_columns(
-                    source.trim_end(),
-                    usize::from(prefix),
-                    usize::MAX,
-                ));
+            let mut body = source.trim_end();
+            let mut skip = usize::from(prefix);
+            while skip > 0
+                && let Some(g) = body.graphemes(true).next()
+            {
+                let Some(rest) =
+                    skip.checked_sub(codewhale_tui_kit::ui_text::text_visible_width(g))
+                else {
+                    break;
+                };
+                body = &body[g.len()..];
+                skip = rest;
             }
+            text.push_str(body);
             if after != CopyLineSeparator::Newline {
                 text.push_str(after.as_str());
                 continue;
@@ -202,7 +213,6 @@ impl TranscriptFind {
             starts.clear();
         }
         self.scanned = flat.lines.len();
-        self.current = self.current.filter(|&i| i < self.hits.len());
     }
 
     fn locate(
@@ -212,6 +222,7 @@ impl TranscriptFind {
         height: usize,
     ) -> Option<Hit> {
         self.scan(flat);
+        self.current = self.current.filter(|&i| i < self.hits.len());
         if std::mem::take(&mut self.seek) {
             if self.hits.is_empty() {
                 scroll.set(self.origin);
@@ -235,11 +246,10 @@ impl TranscriptFind {
 
     fn prompt(&self, width: u16) -> String {
         let count = format!("{}/{}", self.current.map_or(0, |i| i + 1), self.hits.len());
-        let keys = if self.editing { "Enter Esc" } else { "n/N Esc" };
-        let suffix = if usize::from(width) >= count.len() + keys.len() + 8 {
-            format!("  {count}  {keys}")
+        let suffix = if !self.editing && usize::from(width) >= count.len() + 11 {
+            format!("  {count}  n/N")
         } else {
-            format!(" {count}")
+            format!("  {count}")
         };
         let space = usize::from(width).saturating_sub(suffix.len() + 3);
         let mut room = space;
@@ -598,6 +608,9 @@ impl LiveTranscriptOverlay {
 
     fn flatten_incremental(&self, previous: Option<FlatCache>, key: FlatKey) -> FlatCache {
         let width = key.width.max(1);
+        let reflow = previous
+            .as_ref()
+            .is_some_and(|prev| prev.key.width != width);
         let highlighted_cell_idx = self.resolve_highlighted_cell_idx();
 
         let (
@@ -678,7 +691,9 @@ impl LiveTranscriptOverlay {
         };
 
         if let Some(find) = &self.find {
-            find.borrow_mut().invalidate_from(out.len());
+            let mut state = find.borrow_mut();
+            state.invalidate_from(out.len());
+            state.seek |= reflow && state.current.is_some();
         }
         let mut cache = self.cache.borrow_mut();
         cache.ensure_capacity(self.snapshots.len().saturating_mul(2));
@@ -717,7 +732,8 @@ impl LiveTranscriptOverlay {
                                 snap.cell,
                                 HistoryCell::User { .. } | HistoryCell::Answer { .. }
                             ) {
-                                prefix = 2;
+                                let rail = codewhale_tui_kit::glyphs::USER.width() + 1;
+                                prefix = u16::try_from(rail).unwrap_or(u16::MAX);
                                 if let Some(body) = rendered
                                     .line
                                     .spans
@@ -727,7 +743,9 @@ impl LiveTranscriptOverlay {
                                 {
                                     if body.content.ends_with(char::is_whitespace) {
                                         after = CopyLineSeparator::Space;
-                                    } else if UnicodeWidthStr::width(body.content.as_ref()) + 3
+                                    } else if UnicodeWidthStr::width(body.content.as_ref())
+                                        + rail
+                                        + 1
                                         >= usize::from(self.options.prose_width(width))
                                     {
                                         after = CopyLineSeparator::None;
@@ -812,6 +830,10 @@ impl LiveTranscriptOverlay {
                 self.sticky_to_bottom.set(false);
                 return true;
             }
+            if key.code == KeyCode::Char('/') {
+                *state = TranscriptFind::start(state.origin, state.was_sticky);
+                return true;
+            }
         }
         if key.code == KeyCode::Char('/') {
             self.find = Some(RefCell::new(TranscriptFind::start(
@@ -832,10 +854,7 @@ impl LiveTranscriptOverlay {
             Some(state) => state.borrow().prompt(row.width),
             None => format!(
                 " / {} ",
-                codewhale_localization::tr(
-                    self.options.locale,
-                    codewhale_localization::MessageId::SessionsActionSearch
-                )
+                tr(self.options.locale, MessageId::SessionsActionSearch)
             ),
         };
         Line::styled(
@@ -874,7 +893,7 @@ impl LiveTranscriptOverlay {
         let scroll = self.scroll.get().saturating_add(amount).min(max);
         self.scroll.set(scroll);
         self.preview_pin_pending.set(false);
-        if scroll >= max && matches!(self.mode, Mode::Tail) {
+        if scroll >= max && matches!(self.mode, Mode::Tail) && self.find.is_none() {
             self.sticky_to_bottom.set(true);
         }
     }
@@ -1103,6 +1122,28 @@ impl ModalView for LiveTranscriptOverlay {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        let Some(find) = &mut self.find else {
+            return false;
+        };
+        let state = find.get_mut();
+        if !state.editing {
+            return false;
+        }
+        let input: String = text.chars().take(MAX_QUERY_BYTES).collect();
+        let plain = input
+            .trim_end_matches(['\r', '\n'])
+            .replace("\r\n", "\n")
+            .replace(char::is_control, " ");
+        for ch in plain.chars() {
+            if state.query.len() + ch.len_utf8() > MAX_QUERY_BYTES {
+                break;
+            }
+            state.edit(KeyCode::Char(ch));
+        }
+        true
+    }
+
     fn render(&self, area: Rect, buf: &mut Buffer) {
         let popup_width = area.width.saturating_sub(2).max(1);
         let popup_height = area.height.saturating_sub(2).max(1);
@@ -1143,19 +1184,38 @@ impl ModalView for LiveTranscriptOverlay {
 
         // Wrapping action footer along the bottom of the inner area; the body
         // fills the rows above it.
-        let content = render_modal_footer(
-            inner,
-            buf,
-            &[
-                ActionHint::new("j/k", "scroll"),
-                ActionHint::new("Space/C-b", "page"),
-                ActionHint::new("g/G", "top/bottom"),
-                ActionHint::new("End", "resume tail"),
-                ActionHint::new("q/Esc", "close"),
-            ],
-        );
-
-        let mut content = content;
+        let hints = [
+            ActionHint::new("j/k", "scroll"),
+            ActionHint::new("Space/C-b", "page"),
+            ActionHint::new("g/G", "top/bottom"),
+            ActionHint::new("End", "resume tail"),
+            ActionHint::new("q/Esc", "close"),
+        ];
+        let mut content = if let Some(find) = &self.find {
+            let height = u16::try_from(action_footer_lines(&hints, inner.width).len())
+                .unwrap_or(u16::MAX)
+                .min(inner.height);
+            let footer = Rect::new(inner.x, inner.bottom() - height, inner.width, height);
+            let action = if find.borrow().editing {
+                ActionHint::new(
+                    "Enter",
+                    tr(self.options.locale, MessageId::CtxInspActionSelect),
+                )
+            } else {
+                ActionHint::new(
+                    "/",
+                    tr(self.options.locale, MessageId::SessionsActionSearch),
+                )
+            };
+            let back = ActionHint::new("Esc", tr(self.options.locale, MessageId::SetupActionBack));
+            render_modal_footer(footer, buf, &[action, back]);
+            Rect {
+                height: inner.height - height,
+                ..inner
+            }
+        } else {
+            render_modal_footer(inner, buf, &hints)
+        };
         if let Mode::BacktrackPreview { selected_idx } = self.mode
             && !self.undo_selection
             && content.width >= 32
