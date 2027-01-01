@@ -7,9 +7,7 @@
 //! - Proper cancellation support
 //! - Tool execution orchestration
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -11802,30 +11800,6 @@ fn configure_plugin_tools(
     (&names_after - &builtin_names, refused)
 }
 
-fn system_prompt_hash(prompt: Option<&SystemPrompt>) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    match prompt {
-        Some(SystemPrompt::Text(text)) => {
-            0u8.hash(&mut hasher);
-            text.hash(&mut hasher);
-        }
-        Some(SystemPrompt::Blocks(blocks)) => {
-            1u8.hash(&mut hasher);
-            for block in blocks {
-                block.block_type.hash(&mut hasher);
-                block.text.hash(&mut hasher);
-                if let Some(cache_control) = &block.cache_control {
-                    cache_control.cache_type.hash(&mut hasher);
-                }
-            }
-        }
-        None => {
-            2u8.hash(&mut hasher);
-        }
-    }
-    hasher.finish()
-}
-
 fn normalized_goal_objective(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -13148,11 +13122,13 @@ mod approval;
 mod approval_publication;
 mod compaction;
 mod context;
+mod prompt_hash;
 mod purge;
 mod recorded_guidance;
 mod restore_point_batch;
 mod search_consent;
 pub(crate) use context::offers_retrieval;
+use prompt_hash::system_prompt_hash;
 pub mod handle;
 pub use handle::AutoReviewRetryApprovalError;
 mod run_completion;

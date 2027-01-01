@@ -8482,26 +8482,7 @@ pub use chat::CACHE_WARMUP_MAX_TOKENS;
 pub use chat::is_reasoning_replay_placeholder;
 
 #[cfg(test)]
-mod tests {
-    include!("client/rate_limit_tests.rs");
-    include!("client/test_cases_01.rs");
-
-    include!("client/test_cases_02.rs");
-
-    include!("client/test_cases_03.rs");
-
-    include!("client/test_cases_04.rs");
-
-    include!("client/test_cases_05.rs");
-
-    include!("client/test_cases_06.rs");
-
-    include!("client/test_cases_07.rs");
-
-    include!("client/test_cases_08.rs");
-
-    include!("client/test_cases_09.rs");
-}
+mod tests;
 
 #[cfg(test)]
 mod configured_model_client_tests {
