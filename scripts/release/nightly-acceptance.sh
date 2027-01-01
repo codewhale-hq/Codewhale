@@ -40,6 +40,14 @@ grep -Fq 'codewhale-nightly update' <<< "${stable_update}" || fail "the binary d
 step "update is a no-op on the newest build"
 "${command}" update --from "${files}" | grep -Fq 'Already on the newest nightly' || fail "update reinstalled the same build"
 
+step "reinstall restores a missing command or manager"
+for missing in "${command}" "${root}/manage.sh"; do
+  rm -f "${missing}"
+  bash "${installer}" --from "${files}"
+  channel="$("${command}" channel)"
+  grep -Fq "current: ${version}+${commit:0:12}" <<< "${channel}" || fail "reinstall did not repair ${missing}"
+done
+
 step "a corrupted download changes nothing"
 bad="${home}/bad"
 cp -R "${files}" "${bad}"

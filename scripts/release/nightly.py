@@ -145,12 +145,28 @@ def fragments_since(since: str, commit: str) -> list:
                 entries[path] = meta.split()[2]
         return entries
 
-    before, after = tree(since), tree(commit)
+    before = tree(since)
+    pending = set()
+    releases = git(
+        "log", "--first-parent", "--reverse", "--format=%H", "--diff-filter=D",
+        f"{since}..{commit}", "--", "changes/",
+    )
+    for release in releases.splitlines():
+        patch = git("diff", "--unified=0", f"{release}^", release, "--", "CHANGELOG.md")
+        if not re.search(r"^\+## \[\d+\.\d+\.\d+", patch, re.M):
+            continue
+        previous, remaining = tree(f"{release}^"), tree(release)
+        for path, blob in previous.items():
+            if path not in remaining and before.get(path) != blob:
+                pending.add((path, blob))
+    for path, blob in tree(commit).items():
+        if before.get(path) != blob:
+            pending.add((path, blob))
     fragments = []
     with tempfile.TemporaryDirectory() as temp:
-        for path in sorted(name for name, blob in after.items() if before.get(name) != blob):
+        for path, blob in sorted(pending):
             copy = Path(temp) / Path(path).name
-            copy.write_text(git("show", f"{commit}:{path}"), encoding="utf-8")
+            copy.write_text(git("cat-file", "blob", blob), encoding="utf-8")
             fragments.append(changelog.parse_fragment(copy))
     return fragments
 

@@ -177,6 +177,17 @@ os.execv({shutil.which('rm')!r}, ['rm', *sys.argv[1:]])
 
 
 class CiWiringTests(unittest.TestCase):
+    def test_uploads_allow_retries_or_include_the_attempt(self) -> None:
+        for workflow in ("ci-test-suite.yml", "nightly.yml"):
+            text = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
+            uploads = re.findall(r"uses: actions/upload-artifact@[^\n]+\n        with:\n((?:          .+\n)+)", text)
+            self.assertGreater(len(uploads), 0)
+            self.assertEqual(len(uploads), text.count("uses: actions/upload-artifact@"))
+            for options in uploads:
+                if "github.run_attempt" not in options:
+                    self.assertIn("overwrite: true", options, (workflow, options))
+
+
     def test_boundary_and_migration_gates_run_their_self_test_then_the_live_scan(self) -> None:
         self.assertEqual(fast_gate("command-boundary"), [
             "python3 scripts/test_check_command_crate_boundaries.py",

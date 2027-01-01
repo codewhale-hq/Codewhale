@@ -157,6 +157,25 @@ class NightlyTests(unittest.TestCase):
         for name in ("grace", "reporter", "Claude"):
             self.assertNotIn(name, thanks)
 
+    def test_stable_release_preserves_new_fragments_only(self) -> None:
+        self.repo.write("changes/dropped.md", fragment("Dropped before release."))
+        self.repo.write("changes/new.md", fragment("Recovered fix.", "credit: @helper\nhighlight: Recovered highlight\n"))
+        self.repo.commit("Add pending changes")
+        self.repo.git("rm", "changes/dropped.md")
+        self.repo.commit("Withdraw a change")
+        self.repo.git("rm", "changes/old.md", "changes/new.md")
+        self.repo.write("CHANGELOG.md", "## [1.2.4] - 2027-01-01\n\n- Recovered fix.\n")
+        self.repo.commit("Fold changes into the stable release")
+        (self.repo.root / "changes").mkdir(exist_ok=True)
+        self.repo.write("changes/new.md", fragment("Later fix."))
+        self.repo.commit("Reuse a fragment path")
+        notes = (self.repo.assemble(self.repo.plan()) / "NIGHTLY.md").read_text(encoding="utf-8")
+        self.assertIn("Recovered fix. Thanks [@helper]", notes)
+        self.assertIn("Recovered highlight", notes)
+        self.assertIn("Later fix.", notes)
+        self.assertNotIn("Old fix.", notes)
+        self.assertNotIn("Dropped before release.", notes)
+
     def test_a_rebuild_of_a_tagged_nightly_compares_with_the_one_before(self) -> None:
         sha = self.repo.commit("Work")
         self.repo.git("tag", f"nightly-20270101-{sha[:12]}")
