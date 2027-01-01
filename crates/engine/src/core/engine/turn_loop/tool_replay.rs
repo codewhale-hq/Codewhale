@@ -1,67 +1,55 @@
-use super::{ContentBlock, Message, Role, ToolUseState};
+use super::ToolUseState;
 use crate::tools::ToolRegistry;
 use std::collections::HashSet;
+use std::hash::{BuildHasher, RandomState};
 
-pub(super) fn repeats_completed_action(
-    messages: &[std::sync::Arc<Message>],
-    calls: &[ToolUseState],
-    registry: &ToolRegistry,
-) -> bool {
-    let writes: Vec<_> = calls
-        .iter()
-        .filter(|call| {
-            !registry
-                .get(&call.name)
-                .is_some_and(|tool| tool.is_read_only_for(&call.input))
-        })
-        .collect();
-    if writes.is_empty() {
-        return false;
+#[derive(Default)]
+pub(super) struct CompletedActions {
+    key: RandomState,
+    writes: HashSet<u64>,
+    provider_ids: HashSet<u64>,
+}
+
+impl CompletedActions {
+    fn provider_id(&self, id: &str) -> Option<u64> {
+        if id.is_empty()
+            || ["call_missing_", "xml_tool_", "text_tool_"]
+                .iter()
+                .any(|prefix| id.starts_with(prefix))
+        {
+            return None;
+        }
+        Some(self.key.hash_one(id))
     }
 
-    let mut completed = HashSet::new();
-    for message in messages.iter().rev() {
-        if message.role == Role::User {
-            let mut results = false;
-            for block in &message.content {
-                if let ContentBlock::ToolResult {
-                    execution_id,
-                    is_error,
-                    ..
-                } = block
-                {
-                    results = true;
-                    if let Some(key) = execution_id
-                        && *is_error == Some(false)
-                    {
-                        completed.insert(key);
-                    }
-                }
-            }
-            if !results {
-                break;
-            }
-        } else if message.role == Role::Assistant {
-            for block in &message.content {
-                if let ContentBlock::ToolUse {
-                    execution_id: Some(key),
-                    id,
-                    name,
-                    input,
-                    ..
-                } = block
-                    && completed.contains(key)
-                    && writes.iter().any(|call| {
-                        (call.name == *name && call.input == *input)
-                            || (!id.is_empty()
-                                && !id.starts_with("call_missing_")
-                                && call.id == *id)
-                    })
-                {
-                    return true;
-                }
+    fn write_key(&self, call: &ToolUseState, registry: &ToolRegistry) -> Option<u64> {
+        if registry
+            .get(&call.name)
+            .is_some_and(|spec| spec.is_read_only_for(&call.input))
+        {
+            return None;
+        }
+        Some(self.key.hash_one((&call.name, &call.input)))
+    }
+
+    pub(super) fn record(&mut self, call: &ToolUseState, registry: &ToolRegistry) {
+        if let Some(key) = self.write_key(call, registry) {
+            self.writes.insert(key);
+            if let Some(id) = self.provider_id(&call.id) {
+                self.provider_ids.insert(id);
             }
         }
     }
-    false
+
+    pub(super) fn overlaps(&self, calls: &[ToolUseState], registry: &ToolRegistry) -> bool {
+        !self.writes.is_empty()
+            && calls.iter().any(|call| {
+                self.write_key(call, registry).is_some_and(|key| {
+                    self.writes.contains(&key)
+                        || self
+                            .provider_id(&call.id)
+                            .is_some_and(|id| self.provider_ids.contains(&id))
+                })
+            })
+    }
 }

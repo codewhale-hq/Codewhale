@@ -39,6 +39,7 @@ const MAX_IMAGE_COUNT_RECOVERIES: u8 = 3;
 // Private bookkeeping for this one outer loop. The existing TurnContext,
 // Engine session, clocks, event queue, prompt and approval owners remain authoritative.
 struct TurnLoopProgress {
+    completed_actions: tool_replay::CompletedActions,
     prune_anchor: Option<UnansweredUserMessage>,
     turn_error: Option<String>,
     /// Set and cleared exactly where `turn_error` is, so the paired source
@@ -1909,6 +1910,7 @@ impl Engine {
         let limits = &self.config.stream_retry_limits;
         let budget = StreamRetryBudget::with_limit;
         let mut progress = TurnLoopProgress {
+            completed_actions: Default::default(),
             prune_anchor: turn.unanswered_user_message.clone(),
             turn_error,
             turn_error_source: None,
