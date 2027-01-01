@@ -266,7 +266,7 @@ impl ToolSpec for AutomationTool {
         }
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(AutomationTool, self, input, context, {
         crate::tools::execution_envelope::enforce_tool_denial(
             context,
             self.name(),
@@ -287,7 +287,7 @@ impl ToolSpec for AutomationTool {
                 "automation: invalid action `{action}`"
             ))),
         }
-    }
+    });
 }
 
 impl AutomationTool {

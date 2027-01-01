@@ -52,7 +52,7 @@ impl ToolSpec for PresentTool {
         vec![ToolCapability::ReadOnly]
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(PresentTool, self, input, context, {
         let paths = match input.get("files") {
             Some(Value::Array(paths)) => paths,
             Some(other) => {
@@ -135,7 +135,7 @@ impl ToolSpec for PresentTool {
         }
 
         Ok(ToolResult::success(summary).with_metadata(metadata))
-    }
+    });
 }
 
 async fn hash_verified_file(

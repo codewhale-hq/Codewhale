@@ -46,7 +46,7 @@ impl ToolSpec for RememberTool {
     fn is_read_only_for(&self, input: &Value) -> bool {
         input.get("action").and_then(Value::as_str) == Some("list")
     }
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(RememberTool, self, input, context, {
         let input: Input = serde_json::from_value(input).map_err(|error| {
             ToolError::invalid_input(format!("invalid memory proposal: {error}"))
         })?;
@@ -111,7 +111,7 @@ impl ToolSpec for RememberTool {
         }).await.map_err(|_|ToolError::execution_failed("memory worker stopped"))??;
         Ok(ToolResult::success(format!("Memory candidate #{} is available for review in Context Lens. It is not active context; existing knowledge is unchanged.",hit.id))
             .with_metadata(json!({"memory_backend":"native","memory_schema":2,"memory_id":hit.id,"candidate":true,"untrusted":true})))
-    }
+    });
 }
 #[cfg(test)]
 mod tests {

@@ -1346,11 +1346,11 @@ Deny 选择 `reject_once`（设置 `remember` 时为 `reject_always`）；智能
 `capabilities.session_roles` 声明。
 
 `PUT /v1/roles/{id}` 创建或替换 Markdown 角色文件 `<id>.md`：请求体为
-`{ "text": "...", "scope": "workspace" | "personal" }`，`scope` 缺省为
+`{ "text": "...", "scope": "workspace" | "personal" }`，`scope` 默认为
 `workspace`。`workspace` 角色写入 `<workspace>/.codewhale/roles/<id>.md`，使用与
 读取相同的路径限制（工作区下方任何一级链接都会被拒绝）；`personal` 角色写入
-`$CODEWHALE_HOME/roles/<id>.md`，不会覆盖链接文件。id 规则与 4,096 字节文本上限
-与读取一致，被拒绝的请求不会写入任何内容。智能体配置（`.toml`）不能通过此路由
+`$CODEWHALE_HOME/roles/<id>.md`，不会覆盖链接文件。读写时采用相同的 ID 规则，文本上限均为
+4,096 字节。请求被拒绝时不会写入任何内容。智能体配置（`.toml`）不能通过此路由
 编辑。`DELETE /v1/roles/{id}?scope=workspace|personal` 删除该作用域下的 Markdown
 角色文件（`204`，文件不存在时为 `404`）。
 

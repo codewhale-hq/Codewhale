@@ -1626,11 +1626,7 @@ impl ToolSpec for TerminalRunTool {
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"command":{"type":"string"},"session":{"type":"string","default":"term-1"},"timeout_secs":{"type":"integer","default":120}},"required":["command"]})
     }
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(TerminalRunTool, self, input, context, {
         shell_allowed(context, self.name())?;
         #[cfg(unix)]
         {
@@ -1667,7 +1663,7 @@ impl ToolSpec for TerminalRunTool {
             let _ = input;
             Ok(unsupported())
         }
-    }
+    });
 }
 
 pub struct TerminalSendTool;
@@ -1680,11 +1676,7 @@ impl ToolSpec for TerminalSendTool {
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"},"text":{"type":"string"},"wait_ms":{"type":"integer","default":250}},"required":["session","text"]})
     }
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(TerminalSendTool, self, input, context, {
         shell_allowed(context, self.name())?;
         #[cfg(unix)]
         {
@@ -1728,7 +1720,7 @@ impl ToolSpec for TerminalSendTool {
             let _ = input;
             Ok(unsupported())
         }
-    }
+    });
 }
 
 pub struct TerminalWaitTool;
@@ -1741,11 +1733,7 @@ impl ToolSpec for TerminalWaitTool {
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"},"timeout_secs":{"type":"integer","default":120}},"required":["session"]})
     }
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(TerminalWaitTool, self, input, context, {
         shell_allowed(context, self.name())?;
         #[cfg(unix)]
         {
@@ -1768,7 +1756,7 @@ impl ToolSpec for TerminalWaitTool {
             let _ = input;
             Ok(unsupported())
         }
-    }
+    });
 }
 
 pub struct TerminalCancelTool;
@@ -1781,11 +1769,7 @@ impl ToolSpec for TerminalCancelTool {
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})
     }
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(TerminalCancelTool, self, input, context, {
         shell_allowed(context, self.name())?;
         #[cfg(unix)]
         {
@@ -1816,7 +1800,7 @@ impl ToolSpec for TerminalCancelTool {
             let _ = input;
             Ok(unsupported())
         }
-    }
+    });
 }
 
 pub struct TerminalResetTool;
@@ -1829,11 +1813,7 @@ impl ToolSpec for TerminalResetTool {
     fn input_schema(&self) -> serde_json::Value {
         json!({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})
     }
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(TerminalResetTool, self, input, context, {
         shell_allowed(context, self.name())?;
         #[cfg(unix)]
         {
@@ -1882,7 +1862,7 @@ impl ToolSpec for TerminalResetTool {
             let _ = input;
             Ok(unsupported())
         }
-    }
+    });
 }
 
 #[cfg(all(test, unix))]

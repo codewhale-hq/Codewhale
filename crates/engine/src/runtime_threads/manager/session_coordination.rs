@@ -144,7 +144,7 @@ impl ToolSpec for Coordinator {
         true
     }
 
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(Coordinator, self, input, ctx, {
         if ctx.runtime.active_thread_id.as_ref() != Some(&self.source)
             || ctx.owner_agent_id.is_some()
             || ctx.child_host.is_some()
@@ -166,7 +166,7 @@ impl ToolSpec for Coordinator {
             )
         })?;
         ToolResult::json(&result).map_err(|e| ToolError::execution_failed(e.to_string()))
-    }
+    });
 }
 
 impl Coordinator {

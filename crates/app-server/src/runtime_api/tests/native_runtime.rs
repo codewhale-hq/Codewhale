@@ -148,6 +148,50 @@ where
 }
 
 #[test]
+fn listener_rebind_keeps_config_shared_and_old_requests_on_their_port() -> Result<()> {
+    run_on_product_stack(async move {
+        let rig = Rig::new().await?;
+        let original = rig.state.bind_port;
+        let mut listener = rig.state.clone();
+        assert!(Arc::ptr_eq(&listener.0, &rig.state.0));
+        listener.bind_port = original.wrapping_add(1);
+        assert_eq!(rig.state.bind_port, original);
+        assert_ne!(listener.bind_port, original);
+        assert!(!Arc::ptr_eq(&listener.0, &rig.state.0));
+        assert!(Arc::ptr_eq(&listener.config, &rig.state.config));
+        Ok(())
+    })
+}
+
+#[test]
+fn cancelling_a_queued_account_read_releases_the_listener() -> Result<()> {
+    let pool = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()?;
+    let handle = pool.handle().clone();
+    run_on_product_stack(async move {
+        let rig = Rig::new().await?;
+        let mut listener = rig.state.clone();
+        listener.bind_port = listener.bind_port.wrapping_add(1);
+        let weak = Arc::downgrade(&listener.0);
+        let _scope = handle.enter();
+        let (release, wait) = std::sync::mpsc::channel();
+        let _busy =
+            handle.spawn_blocking(move || wait.recv_timeout(std::time::Duration::from_secs(10)));
+        let mut request = Box::pin(super::super::secrets::get_account_model_access(
+            axum::extract::State(listener),
+        ));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(request.as_mut(), &mut cx).is_pending());
+        drop(request);
+        let released = weak.upgrade().is_none();
+        release.send(())?;
+        assert!(released);
+        Ok(())
+    })
+}
+
+#[test]
 fn native_real_owner_rejects_bypass_aliases_and_scopes_lists_before_limit() -> Result<()> {
     run_on_product_stack(async move {
         let rig = Rig::new().await?;
