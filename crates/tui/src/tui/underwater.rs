@@ -60,6 +60,7 @@ pub enum LaunchAction {
     ShowRecent,
     /// Inspect and manage the servers counted by the MCP summary.
     McpManager,
+    ChangeFolder,
     /// Put one worked example in the composer without sending it.
     Example(crate::tui::discovery::Example),
     Help,
@@ -310,6 +311,16 @@ fn launch_extension_rows(app: &App) -> Vec<LaunchCardRow> {
     rows
 }
 
+fn launch_folder_row(locale: Locale) -> LaunchCardRow {
+    LaunchCardRow {
+        id: crate::tui::app::LaunchRowId::ChangeFolder,
+        label: tr(locale, MessageId::WorkspacePickerTitle).into_owned(),
+        detail: "/cd".into(),
+        prominent: false,
+        warning: false,
+    }
+}
+
 /// The way into the list of what Codewhale can do.
 fn launch_guide_row(locale: Locale) -> LaunchCardRow {
     LaunchCardRow {
@@ -363,6 +374,7 @@ pub fn launch_rows_for_app(app: &App) -> Vec<LaunchCardRow> {
         app.onboarding_needs_api_key && !app.launch.return_to_session,
     );
     superset.extend(launch_extension_rows(app));
+    superset.push(launch_folder_row(app.ui_locale));
     superset.push(launch_guide_row(app.ui_locale));
     superset.extend(launch_example_rows(
         crate::tui::discovery::launch_examples(app),
@@ -426,6 +438,7 @@ pub fn launch_row_click_action(id: &crate::tui::app::LaunchRowId) -> LaunchActio
         crate::tui::app::LaunchRowId::SeeAll => LaunchAction::BrowseSessions,
         crate::tui::app::LaunchRowId::ShowRecent => LaunchAction::ShowRecent,
         crate::tui::app::LaunchRowId::McpManager => LaunchAction::McpManager,
+        crate::tui::app::LaunchRowId::ChangeFolder => LaunchAction::ChangeFolder,
         crate::tui::app::LaunchRowId::Capabilities => LaunchAction::Help,
         crate::tui::app::LaunchRowId::Example(example) => LaunchAction::Example(*example),
     }
@@ -1539,6 +1552,7 @@ struct LaunchFit {
     shown: usize,
     see_all: bool,
     extensions: usize,
+    folder: bool,
     guide: bool,
     examples: usize,
     /// The blank row and heading above the examples.
@@ -1566,6 +1580,7 @@ impl LaunchFit {
             + self.shown
             + (self.see_all as usize)
             + self.extensions
+            + (self.folder as usize)
             + (self.guide as usize)
             + self.examples
             + 2 * (self.examples_heading as usize)
@@ -1613,6 +1628,7 @@ fn launch_fit(
         shown: recent,
         see_all: has_more,
         extensions,
+        folder: true,
         guide: true,
         examples,
         examples_heading: examples_heading && examples > 0,
@@ -1648,7 +1664,10 @@ fn launch_fit(
             11 => fit.brand = false,
             // F1 still opens the guide. Keep the actual recent session and
             // connector controls clickable for as long as they fit.
-            12 => fit.guide = false,
+            12 => {
+                fit.guide = false;
+                fit.folder = fit.rows() <= height;
+            }
             13 => {
                 while fit.shown > 0 && fit.rows() > height {
                     fit.shown -= 1;
@@ -1807,6 +1826,9 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
         card_rows.extend(see_all);
     }
     card_rows.extend(extensions.into_iter().take(fit.extensions));
+    if fit.folder {
+        card_rows.push(launch_folder_row(locale));
+    }
     if fit.guide {
         card_rows.push(launch_guide_row(locale));
     }
@@ -2487,6 +2509,7 @@ mod launch_card_tests {
                     LaunchRowId::NewSession,
                     LaunchRowId::ShowRecent,
                     LaunchRowId::McpManager,
+                    LaunchRowId::ChangeFolder,
                     LaunchRowId::Capabilities,
                 ]
             );
@@ -2499,6 +2522,10 @@ mod launch_card_tests {
             );
             assert_eq!(
                 run_launch_card_row(&launch_rows_for_app(&app), Some(3)),
+                LaunchAction::ChangeFolder
+            );
+            assert_eq!(
+                run_launch_card_row(&launch_rows_for_app(&app), Some(4)),
                 LaunchAction::Help
             );
             for hidden in [
@@ -2741,7 +2768,7 @@ mod launch_card_tests {
                 if keyless {
                     expected.insert(0, LaunchRowId::ConnectModel);
                 }
-                expected.push(LaunchRowId::Capabilities);
+                expected.extend([LaunchRowId::ChangeFolder, LaunchRowId::Capabilities]);
                 assert_eq!(row_ids(&app), expected, "{width}x{height}");
 
                 let state = launch_empty_state(&app, Rect::new(0, 0, width, height));
@@ -2803,7 +2830,11 @@ mod launch_card_tests {
         refresh_launch_row_hitboxes(&mut app, area);
         assert_eq!(
             row_ids(&app),
-            [LaunchRowId::NewSession, LaunchRowId::Capabilities]
+            [
+                LaunchRowId::NewSession,
+                LaunchRowId::ChangeFolder,
+                LaunchRowId::Capabilities
+            ]
         );
     }
 
@@ -2884,7 +2915,11 @@ mod launch_card_tests {
         app.launch.has_scoped_sessions = true;
         let mut expected = vec![LaunchRowId::ConnectModel];
         expected.extend(crate::tui::discovery::Example::LAUNCH.map(LaunchRowId::Example));
-        expected.extend([LaunchRowId::SeeAll, LaunchRowId::Capabilities]);
+        expected.extend([
+            LaunchRowId::SeeAll,
+            LaunchRowId::ChangeFolder,
+            LaunchRowId::Capabilities,
+        ]);
         refresh_launch_row_hitboxes(&mut app, Rect::new(0, 0, 100, 30));
         assert_eq!(row_ids(&app), expected);
         let rows = launch_rows_for_app(&app);

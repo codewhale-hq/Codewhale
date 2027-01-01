@@ -352,37 +352,6 @@ fn current_session_fleet_workers_status(
     .replace("{count}", &count.to_string())
 }
 
-/// A turn is unsettled until its authoritative terminal event lands. A local
-/// cancel clears `is_loading` at once, but the engine's `TurnComplete` is still
-/// owed: until it arrives the recovery checkpoint is the only complete record
-/// of that turn, so shutdown must not declare the session settled (U02-09).
-fn turn_unsettled_for_shutdown(app: &App) -> bool {
-    app.is_loading || app.dispatch_in_flight || app.suppress_stream_events_until_turn_complete
-}
-
-/// Host state can change without a model turn, including learning the Runtime
-/// binding of a resumed legacy session. Save that state through its captured
-/// source; the shutdown snapshot retains its recovery checkpoint.
-pub(super) fn persist_settled_session_on_shutdown(
-    app: &mut App,
-    handle: &persistence_actor::PersistActorHandle,
-) -> Result<bool, String> {
-    if turn_unsettled_for_shutdown(app)
-        || app.current_session_id.is_none()
-        || (app.pending_launch.is_some() || app.cloud_thread.is_some())
-    {
-        return Ok(false);
-    }
-    let manager = SessionManager::default_location().map_err(|error| error.to_string())?;
-    let session = build_session_snapshot(app, &manager)?;
-    let mut request = PersistRequest::SessionSnapshot(session);
-    super::session_state::prepare_session_publication(app, &mut request)?;
-    if !handle.try_send(request) {
-        return Err("persistence actor is unavailable during shutdown".into());
-    }
-    Ok(true)
-}
-
 #[derive(Debug)]
 struct TranslationAccountingContext {
     source: codewhale_engine::cost_status::NativeUsageSource,
@@ -1379,7 +1348,10 @@ pub async fn run_tui(
     // Repair the session store in the background now that this host holds
     // its own Runtime store — and any store it resumed or recovered into — so
     // those read as in use, never as candidates (#6144).
-    codewhale_engine::session_reconcile::spawn_background_reconcile(app.current_session_id.clone());
+    codewhale_engine::session_reconcile::spawn_background_reconcile(
+        app.current_session_id.clone(),
+        startup_cleanup.housekeeping(),
+    );
     let mut automation_service = AutomationManager::default_location()?;
     automation_service.bind_task_manager(&task_manager)?;
     let automations = std::sync::Arc::new(tokio::sync::Mutex::new(automation_service));
@@ -1491,8 +1463,10 @@ pub async fn run_tui(
     // Spawn the persistence actor so checkpoint/session-save I/O stays off
     // the UI thread.  The actor serialises + writes to disk in a dedicated
     // task; the UI just `try_send`s a request and returns immediately.
+    let housekeeping = startup_cleanup.housekeeping();
     let persistence_runtime = SessionManager::default_location()
         .ok()
+        .map(|manager| manager.for_resume().with_housekeeping(housekeeping.clone()))
         .map(|persist_manager| {
             let (handle, task) = persistence_actor::spawn_persistence_actor(persist_manager);
             persistence_actor::init_actor(handle.clone());
@@ -1537,6 +1511,7 @@ pub async fn run_tui(
         startup_cleanup,
     ))
     .await;
+    housekeeping.stop();
     crate::tui::app::fleet_journal::flush().await;
     automation_cancel.cancel();
     automation_scheduler.abort();
@@ -1635,13 +1610,15 @@ pub async fn run_tui(
         // A quit key can leave the frame before its usual queue comparison.
         // Capture the final edited draft before the shutdown durability barrier.
         persist_offline_queue_state(&app);
-        let turn_in_flight = turn_unsettled_for_shutdown(&app);
+        let turn_in_flight = super::session_shutdown::turn_unsettled_for_shutdown(&app);
         if turn_in_flight {
             tracing::info!(
                 target: "persistence",
                 "shutdown preserves the in-flight checkpoint for recovery review"
             );
-        } else if let Err(error) = persist_settled_session_on_shutdown(&mut app, &handle) {
+        } else if let Err(error) =
+            super::session_shutdown::persist_settled_session_on_shutdown(&mut app, &handle)
+        {
             tracing::warn!(
                 target: "persistence",
                 %error,
@@ -1666,25 +1643,6 @@ pub async fn run_tui(
         let _ = task.await;
     }
 
-    // A host that never bound a document to its own store leaves it empty
-    // (#6144 P1b). Set it aside on the way out. A document binding it, work
-    // in it, or anything in this process still holding it keeps it; the next
-    // launch's repair applies the same exact rule to whatever remains.
-    if let Some(store) = own_store {
-        app.runtime_services.task_manager = None;
-        drop(task_manager);
-        let _ = tokio::task::spawn_blocking(move || {
-            if let Ok(manager) = SessionManager::default_location() {
-                codewhale_engine::session_reconcile::retire_unbound_store(
-                    &manager,
-                    &store.data_dir,
-                    "host exited without binding its store",
-                );
-            }
-        })
-        .await;
-    }
-
     terminal.backend_mut().clear_graphics()?;
     cleanup_guard.defused = true;
     codewhale_tui_kit::cursor_accent::restore_cursor_accent();
@@ -1703,6 +1661,12 @@ pub async fn run_tui(
     }
     terminal.show_cursor()?;
     drop(terminal);
+
+    if let Some(store) = own_store {
+        app.runtime_services.task_manager = None;
+        drop(task_manager);
+        super::session_shutdown::retire_own_store(&app, store).await;
+    }
 
     // Back on the primary screen, so this is somewhere the user can actually
     // read. A settings write that did not land would otherwise be invisible
@@ -2351,7 +2315,7 @@ pub(crate) async fn run_event_loop(
 
         if let Ok(acknowledge) = signal_checkpoint.try_recv() {
             persist_offline_queue_state(app);
-            if turn_unsettled_for_shutdown(app) {
+            if super::session_shutdown::turn_unsettled_for_shutdown(app) {
                 app.cancel_in_flight_dispatch();
                 engine_handle
                     .cancel_with_reason(codewhale_engine::core::engine::CancelReason::External);

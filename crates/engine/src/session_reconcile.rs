@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::housekeeping::Housekeeping;
 use crate::runtime_threads::{RuntimeStoreBinding, ThreadRecord};
 use crate::session_manager::{
     SavedSession, SessionManager, is_offline_queue_file, is_runtime_store_dir_name,
@@ -106,6 +107,8 @@ pub struct ReconcileSummary {
     /// The per-run action limit stopped this run; the next one continues.
     #[serde(default)]
     pub limit_reached: bool,
+    #[serde(default)]
+    pub stopped: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_aside_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -170,7 +173,7 @@ impl ReconcileSummary {
             self.stores_in_use,
             self.stores_kept_with_work,
         );
-        if self.limit_reached {
+        if self.limit_reached || self.stopped {
             line.push_str("; more remains for the next run");
         }
         if let Some(path) = &self.set_aside_path {
@@ -201,6 +204,7 @@ pub struct ReconcileOptions {
     pub skip_session: Option<String>,
     /// How long a document-less artifact directory must sit untouched.
     pub artifact_idle: Duration,
+    pub housekeeping: Housekeeping,
 }
 
 impl Default for ReconcileOptions {
@@ -210,6 +214,7 @@ impl Default for ReconcileOptions {
             limit: DEFAULT_ACTION_LIMIT,
             skip_session: None,
             artifact_idle: ARTIFACT_DIR_IDLE,
+            housekeeping: Housekeeping::default(),
         }
     }
 }
@@ -231,13 +236,14 @@ pub fn take_pending_notice() -> Option<String> {
 /// Reconcile the default sessions store on a blocking worker. Called once a
 /// host holds its own Runtime store, so that store and any store the launch
 /// just opened read as in use rather than as candidates.
-pub fn spawn_background_reconcile(skip_session: Option<String>) {
+pub fn spawn_background_reconcile(skip_session: Option<String>, housekeeping: Housekeeping) {
     tokio::task::spawn_blocking(move || {
         let Ok(manager) = SessionManager::default_location() else {
             return;
         };
         let options = ReconcileOptions {
             skip_session,
+            housekeeping,
             ..ReconcileOptions::default()
         };
         match reconcile(&manager, &options) {
@@ -282,7 +288,7 @@ pub fn reconcile(
     };
     run.execute();
     let summary = run.summary;
-    if !options.dry_run {
+    if !options.dry_run && (!summary.stopped || summary.changed()) {
         let dir = sessions.sessions_dir().join(RECONCILE_DIR);
         fs::create_dir_all(&dir)?;
         let bytes = serde_json::to_vec_pretty(&summary).map_err(io::Error::other)?;
@@ -334,7 +340,11 @@ pub fn retire_unbound_store(
     if !store.is_dir() {
         return None;
     }
-    let references = collect_document_references(sessions.sessions_dir(), None);
+    let references =
+        collect_document_references(sessions.sessions_dir(), None, sessions.housekeeping());
+    if references.stopped {
+        return None;
+    }
     if !references.incomplete.is_empty() {
         tracing::warn!(store = %store.display(), error = %references.incomplete[0], "released store kept because reference inspection is incomplete");
         return None;
@@ -491,6 +501,7 @@ struct References {
     /// Candidate artifact directories mentioned by a document or checkpoint.
     mentioned: HashSet<String>,
     incomplete: Vec<String>,
+    stopped: bool,
 }
 
 impl References {
@@ -528,6 +539,7 @@ fn document_id(path: &Path) -> Option<String> {
 fn collect_document_references(
     sessions_dir: &Path,
     artifacts: Option<&[(String, PathBuf)]>,
+    housekeeping: &Housekeeping,
 ) -> References {
     let mut references = References::default();
     let candidates = artifacts.unwrap_or_default();
@@ -567,6 +579,10 @@ fn collect_document_references(
             }
         };
         for entry in entries {
+            if housekeeping.stopped() {
+                references.stopped = true;
+                return;
+            }
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -634,7 +650,15 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    fn stop_requested(&mut self) -> bool {
+        self.summary.stopped |= self.options.housekeeping.stopped();
+        self.summary.stopped
+    }
+
     fn budget_left(&mut self) -> bool {
+        if self.stop_requested() {
+            return false;
+        }
         if self.summary.actions() >= self.options.limit {
             self.summary.limit_reached = true;
             return false;
@@ -654,20 +678,31 @@ impl Run<'_> {
 
     fn execute(&mut self) {
         self.repair_documents();
+        if self.stop_requested() {
+            return;
+        }
         let artifacts = self.artifact_candidates();
-        let mut references = collect_document_references(&self.sessions_dir, Some(&artifacts));
+        let mut references = collect_document_references(
+            &self.sessions_dir,
+            Some(&artifacts),
+            &self.options.housekeeping,
+        );
         let stores = self.store_dirs(&mut references);
         self.collect_thread_references(&stores, &mut references);
+        if references.stopped || self.stop_requested() {
+            self.summary.stopped = true;
+            return;
+        }
         self.summary
             .errors
             .extend(references.incomplete.iter().cloned());
         for store in &stores {
             if !self.budget_left() {
-                return;
+                break;
             }
             self.repair_store(store, &references);
         }
-        if self.summary.sessions_recovered == 0 {
+        if self.summary.sessions_recovered == 0 && !self.stop_requested() {
             self.repair_artifact_dirs(&references, artifacts);
         }
         if let Some(dir) = &self.set_aside.run_dir {
@@ -693,6 +728,9 @@ impl Run<'_> {
         }
         paths.sort();
         for path in paths {
+            if self.stop_requested() {
+                return;
+            }
             let Some(id) = document_id(&path) else {
                 continue;
             };
@@ -819,6 +857,10 @@ impl Run<'_> {
             Err(error) => references.failed(&tasks, error),
         }
         for root in roots {
+            if self.options.housekeeping.stopped() {
+                references.stopped = true;
+                return;
+            }
             let threads = root.join("threads");
             let entries = match fs::read_dir(&threads) {
                 Ok(entries) => entries,

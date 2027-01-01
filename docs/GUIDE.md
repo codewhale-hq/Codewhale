@@ -294,8 +294,8 @@ The available keys are `mode`, `model`, `context_percent`, `cost`, `balance`,
 OpenRouter and SiliconFlow. Omit `status_items` to keep the built-in
 selection or set it to `[]` to clear that selection.
 
-`workspace` and `git_branch` are opt-in. The workspace chip shows the folder
-name; linked worktrees include its parent to distinguish repeated names. The
+`workspace` is on by default and `git_branch` is opt-in. The workspace chip shows
+the folder name, and clicking it opens the folder picker; linked worktrees include its parent to distinguish repeated names. The
 branch chip shows the current branch or a short detached HEAD SHA, with `(wt)`
 for linked worktrees. Both keep the last 24 display columns when long. Git
 metadata refreshes in the background on the existing 15-second cadence and
@@ -319,7 +319,7 @@ Try `/config posture_bar compact` to reduce hints. Use
 `/config metrics_line hidden` to give that row back to the conversation.
 These presets preserve your `/statusline` selection.
 
-The default selection includes mode, model, context and cost. Open `/status` for
+The default selection includes mode, model, context, cost and the folder. Open `/status` for
 session diagnostics. Use `/statusline` to add `ttft`, `output_rate`, `cache`
 or `tokens`. Both timing readings work in full and compact rows. For cache
 and token counts, choose `/config metrics_line full`. Space previews changes
@@ -449,6 +449,7 @@ Common commands for first-time users:
 | `/fleet context` | List shared project notes or read one with `/fleet context read <name>` |
 | `/fleet board` | Inspect missions. Use `/fleet board list` for the shared task list and `add`, `claim`, or `done` to update it |
 | `/view-plan` | Open the session plan. Use `save`, `edit`, or `build` for that plan |
+| `/cd [path]` | Change folder. Bare `/cd` opens the folder picker; `/workspace` is the same command |
 | `/worktree` | Open the Git worktree manager. `/workspace worktrees` opens the same view |
 | `/context limit <tokens>` | Set the model’s context window. `/context limit reset` restores automatic sizing |
 | `/goal` | Set a persistent objective the agent works toward across turns; bare `/goal` shows progress |
@@ -858,6 +859,19 @@ Use `/model auto` for routing, choose a fixed model when you need a strict
 profile, and compact long sessions. For larger tasks, ask Codewhale to plan
 before implementing so you do not spend tokens on the wrong path.
 
+### How do I work in another folder?
+
+Type `/cd`, click the folder name in the footer, or choose Change folder on the
+launch screen. The picker lists recent folders and the folders inside the
+current one. Enter switches, Tab looks inside or completes a typed path, and
+Shift+Tab goes up. `/cd ~/code/app` switches directly.
+
+The conversation and your draft come with you, and the session is then saved
+under the new folder. A switch is refused while a turn, task or agent is
+running. A folder you have not trusted keeps its own settings, skills and hooks
+off until you run `/trust on --save`. Its approval, sandbox and shell limits
+apply at once; its other settings apply the next time you start Codewhale there.
+
 ### How do I continue previous work?
 
 Codewhale saves sessions. Use the session picker or resume/continue CLI paths
@@ -875,7 +889,10 @@ hidden from `codewhale sessions`, the session picker, and the default
 opens it by id and makes it visible. Pass `include_non_interactive=true` to
 list the hidden sessions through the Runtime API.
 
-Use `/rename <name>` to change the saved session name shown in the picker.
+Codewhale names a session with a short phrase from your first real request. It
+does this locally, without a model call, and keeps the name afterwards.
+Use `/rename <name>` to choose your own name; it is never replaced. A session
+with no messages, name or draft is not saved.
 Use `/title <name>` to set the terminal tab title for the current session.
 Run `/title` to see the effective title or `/title off` to clear the session
 setting. The configured default applies again if one exists.

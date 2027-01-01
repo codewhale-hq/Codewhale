@@ -871,11 +871,10 @@ impl WorktreeManagerView {
                         self.set_status("Already in this worktree", false);
                         ViewAction::None
                     } else {
-                        ViewAction::Emit(ViewEvent::StatusToast {
-                            level: crate::tui::app::StatusToastLevel::Info,
-                            message: format!(
-                                "Switch: open a new session in {path} (cwd switch is session-scoped)"
-                            ),
+                        ViewAction::EmitAndClose(ViewEvent::CommandPaletteSelected {
+                            action: crate::tui::views::CommandPaletteAction::ExecuteCommand {
+                                command: format!("/cd {path}"),
+                            },
                         })
                     }
                 } else {

@@ -142,6 +142,7 @@ tokio.workspace = true
 tokio-util = { version = "0.7.16", features = ["io"] }
 unicode-width = "0.2"
 unicode-normalization = "0.1"
+unicode-segmentation = "1.12"
 urlencoding = "2.1"
 # Structcopy uses the URL parser directly so its portable closure needs no HTTP client.
 url = "2.5"

@@ -539,6 +539,10 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
                 InteractionAction::OpenUpdate => {
                     apply_sidebar_row_action(app, SidebarRowAction::Command("/update".to_string()))
                 }
+                InteractionAction::OpenFolderPicker => {
+                    crate::tui::folder_picker::open_from_app(app);
+                    Vec::new()
+                }
                 InteractionAction::ShowDockPanel(_) | InteractionAction::DismissDock => {
                     unreachable!("dock targets defer to the strip")
                 }

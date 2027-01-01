@@ -675,6 +675,16 @@ docs = "docs/GUIDE.md#how-do-i-continue-previous-work"
 owner = "crates/engine/src/session_manager.rs"
 
 [[feature]]
+id = "folder-picker"
+name = "Folder picker"
+summary = "/cd changes folder from recent folders, browsing or a typed path. The conversation and draft come along; running work blocks the switch."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "0.10.7"
+docs = "docs/GUIDE.md#how-do-i-work-in-another-folder"
+owner = "crates/tui/src/tui/folder_picker.rs"
+
+[[feature]]
 id = "memory"
 name = "User memory"
 summary = "Keep preferences across sessions with opt-in local memory. Reuse expired checkpoint names without resetting revisions."

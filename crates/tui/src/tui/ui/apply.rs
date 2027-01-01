@@ -2795,6 +2795,7 @@ async fn apply_command_result_inner(
                     crate::tui::worktree_manager::open_from_app(app);
                 }
             }
+            AppAction::OpenFolderPicker => crate::tui::folder_picker::open_from_app(app),
             AppAction::OpenAgentBoard => crate::tui::agent_board::open_from_app(app),
             AppAction::OpenAgentView => crate::tui::agent_view::open_from_app(app),
             AppAction::OpenPlanArtifact { arg } => {
@@ -3396,7 +3397,8 @@ async fn apply_command_result_inner(
                 handle_mcp_ui_action(app, engine_handle, config, action).await;
             }
             AppAction::SwitchWorkspace { workspace } => {
-                switch_workspace(app, engine_handle, config, workspace).await;
+                super::workspace_switch::switch_workspace(app, engine_handle, config, workspace)
+                    .await;
             }
             AppAction::SwitchProfile { profile } => {
                 switch_profile(app, engine_handle, config, profile).await;

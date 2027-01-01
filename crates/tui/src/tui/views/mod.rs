@@ -93,7 +93,7 @@ pub enum ModalKind {
     SkillsManager,
     /// Read-only extensions inventory; changes go to each command's controller.
     Extensions,
-    /// Native git worktree manager (list / create / switch / compare).
+    FolderPicker,
     WorktreeManager,
     /// Live workflow run dashboard (`/workflows`), with host-side cancel.
     WorkflowsManager,

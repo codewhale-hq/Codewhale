@@ -1003,7 +1003,7 @@ pub enum StatusItem {
     /// Provider output tokens divided by measured request time.
     OutputRate,
     /// Leaf directory of the session workspace, left-truncated when long.
-    /// Opt-in (#6112); off the default footer.
+    /// On by default: clicking it opens the folder picker.
     Workspace,
     /// Current git branch from the cached workspace context — the short SHA
     /// when HEAD is detached, absent outside a repository. Opt-in (#6112);
@@ -1023,6 +1023,7 @@ impl StatusItem {
             StatusItem::Model,
             StatusItem::ContextPercent,
             StatusItem::Cost,
+            StatusItem::Workspace,
         ]
     }
 

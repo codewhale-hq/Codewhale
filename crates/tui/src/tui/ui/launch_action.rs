@@ -63,7 +63,10 @@ pub(super) async fn apply_launch_action(
     app.needs_redraw = true;
     if matches!(
         action,
-        LaunchAction::NewSession | LaunchAction::ResumeSession(_) | LaunchAction::BrowseSessions
+        LaunchAction::NewSession
+            | LaunchAction::ResumeSession(_)
+            | LaunchAction::BrowseSessions
+            | LaunchAction::ChangeFolder
     ) && let Some(reason) = switch_blocked(app)
     {
         let stop = crate::tui::shell_key_routing::display_chord("Esc");
@@ -96,6 +99,9 @@ pub(super) async fn apply_launch_action(
         }
         LaunchAction::ShowRecent => {
             app.launch.expand_recent();
+        }
+        LaunchAction::ChangeFolder => {
+            crate::tui::folder_picker::open_from_app(app);
         }
         LaunchAction::BrowseSessions => {
             app.launch.dissolve_card(app.ambient_clock_ms);

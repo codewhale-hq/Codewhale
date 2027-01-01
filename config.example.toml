@@ -1278,7 +1278,7 @@ osc8_links = true            # emit OSC 8 escapes around URLs (Cmd+click in iTer
 # Retired in 0.9.13: status, agents, reasoning_replay, prefix_stability,
 # last_tool_elapsed, rate_limit — they drove nothing. Old files
 # keep loading; the retired keys are ignored.
-# status_items = ["mode", "model", "context_percent", "cost", "tokens"]
+# status_items = ["mode", "model", "context_percent", "cost", "workspace", "tokens"]
 # Size presets preserve your status_items selection.
 # posture_bar = "full"          # full | compact | hidden (default full)
 # metrics_line = "compact"      # full | compact | hidden (default compact)

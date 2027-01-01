@@ -46,6 +46,7 @@ fn host_result(result: CoreNavigationCommandResult) -> CommandResult {
             CoreNavigationAction::OpenWorktreeManager => AppAction::OpenWorktreeManager,
             CoreNavigationAction::OpenAgentBoard => AppAction::OpenAgentBoard,
             CoreNavigationAction::OpenAgentView => AppAction::OpenAgentView,
+            CoreNavigationAction::OpenFolderPicker => AppAction::OpenFolderPicker,
             CoreNavigationAction::SwitchWorkspace { workspace } => {
                 AppAction::SwitchWorkspace { workspace }
             }

@@ -2514,7 +2514,7 @@ pub async fn run_http_server(
 
     // Repair the saved-session store once per server start (#6144); this
     // server's own store is open by now, so it reads as in use.
-    codewhale_engine::session_reconcile::spawn_background_reconcile(None);
+    codewhale_engine::session_reconcile::spawn_background_reconcile(None, Default::default());
     let runtime_token_env = runtime_token_environment(&runtime_env_var);
     let runtime_token_alias_warning =
         runtime_token_alias_warning(options.auth_token.as_deref(), &runtime_token_env);
