@@ -46,6 +46,7 @@ pub mod fleet_list;
 pub(crate) mod fleet_missions;
 pub mod fleet_roster;
 pub mod fleet_setup;
+pub(crate) mod goal_preference;
 pub mod mode_picker;
 mod provider_picker_access;
 pub(crate) mod rounded;
@@ -1102,6 +1103,7 @@ pub enum ViewEvent {
         content: String,
     },
     OpenPermissionSettings,
+    OpenGoalSettings,
     ApprovalDecision {
         tool_id: String,
         tool_name: String,
@@ -3040,6 +3042,7 @@ impl ConfigView {
                 facts: ConfigRowFacts::session_setting(),
             },
             saved_permission_row,
+            goal_preference::row(app),
             ConfigRow {
                 key: "default_mode".to_string(),
                 value: settings.default_mode.clone(),
@@ -3684,20 +3687,6 @@ impl ConfigView {
         }
     }
 
-    pub(crate) fn open_permission_choices(app: &App) -> Self {
-        let mut view = Self::new_for_app(app);
-        if let Some(key) = ["approval_mode", "approval_policy"]
-            .into_iter()
-            .find(|key| view.rows.iter().any(|row| row.key == *key && row.editable))
-        {
-            view.focus_key(key);
-            view.start_edit();
-        } else {
-            view.focus_key("managed_approval_policy");
-        }
-        view
-    }
-
     /// Snapshot the active search so live config updates can rebuild the
     /// modal without making the user's filtered result set jump away.
     pub(crate) fn filter_query(&self) -> &str {
@@ -4248,6 +4237,9 @@ impl ConfigView {
 
     fn winning_source(&self, row: &ConfigRow) -> Cow<'static, str> {
         use codewhale_runtime::config::PreferenceConfigSource;
+        if row.key == goal_preference::KEY && row.facts.explicit_preference {
+            return Cow::Borrowed("preferences/goal-confirmation");
+        }
         if row.facts.authority_detail == Some("Fleet [operator].reasoning") {
             return Cow::Borrowed("Fleet [operator].reasoning");
         }
@@ -10141,8 +10133,14 @@ max_spawn_depth = 2
 
         view.clear_filter();
         type_filter(&mut view, "goal");
-        assert_eq!(visible_section_labels(&view), vec!["Session"]);
-        assert_eq!(visible_row_keys(&view), vec!["goal_command"]);
+        assert_eq!(
+            visible_section_labels(&view),
+            vec!["Session", "Permissions"]
+        );
+        assert_eq!(
+            visible_row_keys(&view),
+            vec!["goal_command", "auto_start_goals"]
+        );
 
         // The `workflow` row keeps its key and its name; #4751 only moved it
         // out of Fleet into its own Workflow section.
@@ -10670,6 +10668,7 @@ base_url = "https://api.xiaomimimo.com/v1"
         // Non-action rows outside `settings.toml`: report a fact or persist
         // to config.toml through `set_config_value`.
         const NOT_SETTINGS_TOML: &[&str] = &[
+            super::goal_preference::KEY,
             "fleet.exec.max_spawn_depth",
             "goal_command",
             "workflow",

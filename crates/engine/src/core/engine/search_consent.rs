@@ -380,7 +380,14 @@ impl Engine {
         };
         let mut binding = None;
         let answer = self
-            .request_bound_approval(&card.id, tool_name, event, withdraw, Some(&mut binding))
+            .request_bound_approval(
+                &card.id,
+                tool_name,
+                event,
+                withdraw,
+                Some(&mut binding),
+                false,
+            )
             .await;
         let expected = binding
             .and_then(|source| source.search_choice())

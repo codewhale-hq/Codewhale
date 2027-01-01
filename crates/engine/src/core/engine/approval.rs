@@ -327,6 +327,7 @@ impl Engine {
         mut event: Event,
         withdraw: Option<&CancellationToken>,
         binding: Option<&mut Option<super::NativeApprovalPublication>>,
+        allow_goal_preference: bool,
     ) -> Result<ApprovalResult, ToolError> {
         let _timing = codewhale_runtime::logging::PhaseTimer::start("approval_wait");
         let ask = match &event {
@@ -343,6 +344,12 @@ impl Engine {
         };
         self.commit_approval_receipt(ask).await?;
         let (publication, mut _producer) = super::NativeApprovalPublication::new(tool_id);
+        if allow_goal_preference
+            && tool_name == crate::tools::goal::CREATE_GOAL_NAME
+            && let Event::ApprovalRequired { input, .. } = &event
+        {
+            publication.offer_goal_preference(input);
+        }
         if let Some(binding) = binding {
             *binding = Some(publication.clone());
         }

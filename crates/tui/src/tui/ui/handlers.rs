@@ -1476,6 +1476,11 @@ pub(crate) async fn handle_config_updated(
     value: String,
     persist: bool,
 ) -> Result<bool> {
+    if key == crate::tui::views::goal_preference::KEY {
+        let saved = crate::tui::views::goal_preference::update(app, &value, persist);
+        refresh_config_view_after_commit(app, &key, !saved);
+        return Ok(false);
+    }
     let result = prepare_config_update_result(
         commands::set_config_value(app, &key, &value, persist),
         persist,
@@ -1996,6 +2001,7 @@ pub(crate) async fn handle_view_events(
                     app.view_stack.refresh_extensions(snapshot);
                 }
             }
+            ViewEvent::OpenGoalSettings => crate::tui::views::goal_preference::open(app),
             ViewEvent::OpenPermissionSettings => {
                 app.note_footer_hint_used(crate::tui::footer_hints::PERMISSION_CYCLE);
                 app.view_stack

@@ -3629,6 +3629,18 @@ Notes:
 
 ### Goal loop (`[goal]`)
 
+Codewhale asks before starting a goal proposed by the model. To skip that
+question for future goals, press **g** on the goal card or open `/config`
+and search for **Start goals automatically**. Turn it on and save, then
+answer the current card. Turn it off in the same place to restore prompts.
+Use `/goal pause` or `/goal clear` to stop a running goal.
+
+This personal terminal preference applies across local workspaces. It is
+saved in the Codewhale home under `preferences/goal-confirmation`. Project
+configuration, prompt text and session grants cannot set it. Tool approvals,
+policy holds, configured spending limits and unattended runs stay unchanged.
+Child agents and remote turns cannot use this preference.
+
 Goals run to their completion gate with no default token, time, or
 continuation ceiling (#5052). A token budget, when supplied, is telemetry
 unless `[goal] enforce_token_budget` is set. Users who want a circuit breaker

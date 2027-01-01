@@ -2824,6 +2824,15 @@ impl Engine {
                 || registered_spec
                     .as_deref()
                     .is_some_and(|spec| spec.approval_scope().is_some());
+            let mut goal_preference_eligible = tool_name == crate::tools::goal::CREATE_GOAL_NAME
+                && source == ToolCallSource::Model
+                && caller_type_for_tool_use(tool_caller.as_ref()) == "direct"
+                && self.child_host.is_none()
+                && owner_can_prompt
+                && self.turn_run_origin == crate::core::authority::RunOrigin::Interactive
+                && !self.is_acp_turn()
+                && !hook_requires_approval
+                && !is_extension_invocation;
             let mut typed_narrow_allow = false;
             if blocked_error.is_none() {
                 let ask_rule_eval = exec_shell_ask_rule_evaluation(
@@ -2874,6 +2883,7 @@ impl Engine {
                             }
                         }
                         ToolAskRuleDecision::Prompt(reason) => {
+                            goal_preference_eligible = false;
                             if !self.session.auto_approve {
                                 if batch_approval_mode == ApprovalMode::Auto && !owner_can_prompt {
                                     approval_required = false;
@@ -3058,6 +3068,7 @@ impl Engine {
                                 if batch_approval_mode != ApprovalMode::Auto
                                     || owner_can_prompt =>
                             {
+                                goal_preference_eligible = false;
                                 approval_required = true;
                                 if is_creator_changing {
                                     approval_description = format!(
@@ -3077,6 +3088,7 @@ impl Engine {
                                     && forced_human_prompt
                                     && !hard_auto_review_block =>
                             {
+                                goal_preference_eligible = false;
                                 approval_required = true;
                                 approval_force_prompt = true;
                                 if approval_description == "Tool execution requires approval" {
@@ -3189,6 +3201,7 @@ impl Engine {
                                         }
                                     }
                                     Ok(Some(kind)) => {
+                                        goal_preference_eligible = false;
                                         approval_required = true;
                                         approval_force_prompt = true;
                                         approval_description = format!(
@@ -3250,6 +3263,7 @@ impl Engine {
                 .await;
                 match decision {
                     crate::repo_law::RepoLawPlanDecision::ForcePrompt(reason) => {
+                        goal_preference_eligible = false;
                         if repo_law_must_block_without_prompt(
                             batch_approval_mode,
                             self.session.auto_approve,
@@ -3368,8 +3382,6 @@ impl Engine {
                 }
             }
 
-            // Consent is an exact human decision, never a standing grant or
-            // autonomous approval. Keep existing hard blocks authoritative.
             if blocked_error.is_none()
                 && crate::tools::approval_cache::needs_person(&tool_name, &tool_input)
             {
@@ -3381,20 +3393,7 @@ impl Engine {
                     approval_required = true;
                     approval_force_prompt = true;
                     if tool_name == "create_goal" {
-                        let objective = tool_input
-                            .get("objective")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default();
-                        let budget = tool_input
-                            .get("token_budget")
-                            .and_then(|v| v.as_u64())
-                            .map_or_else(
-                                || "no token budget".to_owned(),
-                                |n| format!("{n} tokens"),
-                            );
-                        approval_description = format!(
-                            "Start a persistent goal ({budget})? Work can continue across turns until stopped. Use /goal pause or /goal clear.\n{objective}"
-                        );
+                        approval_description = crate::tools::goal::goal_prompt(&tool_input);
                     } else if crate::tools::approval_cache::deepseek_fetch(&tool_name, &tool_input)
                     {
                         approval_description = "Share this exact public URL with DeepSeek for Markdown extraction. Only approve if the URL contains no private data.".into();
@@ -3507,6 +3506,7 @@ impl Engine {
                 grants_outside_workspace_read,
                 creator_gate,
                 search_consent,
+                goal_preference_eligible,
             });
         }
         let cache = &mut self.session.tool_activation_cache;
@@ -4507,32 +4507,20 @@ impl Engine {
                             "tool_name": tool_name.clone(),
                         }))
                         .await;
-                        let (approval_key, approval_grouping_key) =
-                            crate::tools::approval_cache::approval_keys_for_call(
-                                tool_registry,
-                                &tool_name,
-                                &tool_input,
-                            );
-                        let (approval_key, approval_grouping_key) =
-                            (approval_key.0, approval_grouping_key.0);
-                        let approval_event = Event::ApprovalRequired {
-                            publication: None,
-                            id: tool_id.clone(),
-                            tool_name: tool_name.clone(),
-                            input: tool_input.clone(),
-                            description: plan.approval_description.clone(),
-                            approval_key,
-                            approval_grouping_key,
-                            intent_summary: if plan.read_only {
-                                None
-                            } else {
-                                intent_summary.clone()
-                            },
-                            approval_force_prompt: plan.approval_force_prompt,
-                        };
-
+                        let approval_event =
+                            plan.model_approval_event(tool_registry, intent_summary.as_deref());
+                        let mut binding = None;
+                        let offer =
+                            plan.goal_preference_eligible && model_requested_policy.is_none();
                         match self
-                            .request_tool_approval(&tool_id, &tool_name, approval_event)
+                            .request_bound_approval(
+                                &tool_id,
+                                &tool_name,
+                                approval_event,
+                                None,
+                                Some(&mut binding),
+                                offer,
+                            )
                             .await
                         {
                             Ok(ApprovalResult::Approved(by)) => {
@@ -4577,6 +4565,21 @@ impl Engine {
                                         None,
                                         elevated_context,
                                         Some(ToolApprovalStamp::ApprovedWithPolicy),
+                                    )
+                                } else if by == crate::approval_log::ApprovalDecider::Posture
+                                    && offer
+                                    && let Some(goal) =
+                                        binding.and_then(|source| source.accepted_goal())
+                                {
+                                    let decided_context =
+                                        batch_tool_context.clone().map(|mut context| {
+                                            context.approved_goal = Some(goal);
+                                            context
+                                        });
+                                    (
+                                        None,
+                                        decided_context,
+                                        Some(ToolApprovalStamp::ApprovedByGoalPreference),
                                     )
                                 } else if by == crate::approval_log::ApprovalDecider::User
                                     && plan.approval_force_prompt

@@ -688,6 +688,11 @@ impl ModalView for ApprovalView {
                 ViewAction::Close
             }
             KeyCode::Esc => self.emit_decision(ReviewDecision::Abort, false),
+            KeyCode::Char('g') | KeyCode::Char('G')
+                if self.request.is_goal() && self.request.owner.is_none() =>
+            {
+                ViewAction::Emit(ViewEvent::OpenGoalSettings)
+            }
             KeyCode::Char('g') | KeyCode::Char('G') => match self.request.owner.as_ref() {
                 Some(owner) if !self.request.once_only => {
                     ViewAction::Emit(ViewEvent::OpenAgentTranscript {
