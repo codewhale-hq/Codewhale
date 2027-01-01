@@ -949,6 +949,35 @@ async fn stream_error_frame_receipts_keep_typed_causes_without_replay_or_credent
             "authentication",
         ),
         (
+            json!({"code": "billing_hard_limit_reached", "message": "Fixture upstream error"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"type": "credit_balance_exhausted", "message": "Fixture upstream error"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"error_code": "usage_not_included", "message": "Fixture upstream error"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "quota_exhausted", "message": "Fixture upstream error"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({
+                "code": "quota_exhausted",
+                "type": "authentication_error",
+                "message": "Fixture upstream error"
+            }),
+            "llm_auth_error",
+            "authentication",
+        ),
+        (
             json!({"code": "insufficient_quota", "message": "Credit balance exhausted"}),
             "llm_quota_exhausted",
             "rate_limit",
