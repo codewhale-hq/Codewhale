@@ -1,6 +1,6 @@
 use super::*;
 
-async fn collect_anthropic_stream(body: &'static str) -> Vec<Result<StreamEvent>> {
+async fn collect_anthropic_stream(body: &str) -> Vec<Result<StreamEvent>> {
     use futures_util::StreamExt;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -13,6 +13,7 @@ async fn collect_anthropic_stream(body: &'static str) -> Vec<Result<StreamEvent>
                 .insert_header("Content-Type", "text/event-stream")
                 .set_body_string(body),
         )
+        .expect(1)
         .mount(&server)
         .await;
     let client = deepseek_test_client(&server.uri());
@@ -27,6 +28,44 @@ async fn collect_anthropic_stream(body: &'static str) -> Vec<Result<StreamEvent>
     tokio::time::timeout(std::time::Duration::from_secs(5), stream.collect())
         .await
         .expect("stream ends")
+}
+
+#[tokio::test]
+async fn anthropic_stream_preserves_the_rejection_after_partial_text() {
+    use crate::llm_client::RequestTransmission;
+    use crate::llm_error_envelope::ProviderFailureCause;
+
+    let delta = serde_json::json!({
+        "type":"content_block_delta", "index":0, "delta":{"type":"text_delta","text":"partial"}
+    });
+    let stop = serde_json::json!({"type":"message_stop"});
+    for (label, code) in [
+        ("rate_limit_error", "llm_rate_limited"),
+        ("billing_hard_limit_reached", "llm_quota_exhausted"),
+        ("invalid_api_key", "llm_auth_error"),
+        ("unknown", "internal"),
+    ] {
+        let event = serde_json::json!({
+            "type": "error", "error": {"type": label, "message": "Fixture refusal"}
+        });
+        let data = format!("data: {delta}\n\ndata: {event}\n\ndata: {stop}\n\n");
+        let events = collect_anthropic_stream(&data).await;
+        let [Ok(StreamEvent::ContentBlockDelta { .. }), Err(error)] = events.as_slice() else {
+            panic!("expected the partial delta followed by a terminal error: {events:?}");
+        };
+        assert_eq!(
+            error.to_string(),
+            format!("Anthropic stream error ({label}): Fixture refusal")
+        );
+        let cause = ProviderFailureCause::from_llm_error(error, Some("stream"));
+        assert_eq!(cause.code, code);
+        assert_eq!(cause.phase.as_deref(), Some("stream"));
+        assert_eq!(
+            cause.transmission,
+            Some(RequestTransmission::OutcomeUnknown)
+        );
+        assert_eq!(cause.http_status, None);
+    }
 }
 
 #[tokio::test]
