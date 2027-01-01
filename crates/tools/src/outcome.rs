@@ -106,6 +106,7 @@ impl ToolExecutionOutcome {
                         .result
                         .as_ref()
                         .and_then(|result| result.metadata.as_ref())
+                        .or_else(|| self.error.as_ref().and_then(ToolError::metadata))
                         .and_then(|meta| meta.get("side_effect_status"))
                         .and_then(serde_json::Value::as_str)
                         != Some("not_started")
