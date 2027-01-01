@@ -33,6 +33,13 @@ async fn quitting_without_a_message_leaves_no_session() {
     let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
     let mut app = empty_app(home.path());
     app.input = "half a thought".into();
+    app.input = "/quit".into();
+    super::super::session_state::persist_full_reset_snapshot(&mut app);
+    assert!(
+        !SessionManager::default_location()
+            .unwrap()
+            .session_document_exists(app.current_session_id.as_ref().unwrap())
+    );
     app.input.clear();
     let (handle, actor) =
         persistence_actor::spawn_persistence_actor(SessionManager::default_location().unwrap());

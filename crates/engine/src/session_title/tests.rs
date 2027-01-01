@@ -110,6 +110,10 @@ fn pasted_material_paths_and_secrets_stay_out_of_titles() {
             "Deploy with to staging",
         ),
         (
+            "The password is swordfish for staging",
+            "The password for staging",
+        ),
+        (
             "The password is hunter2 for staging",
             "The password for staging",
         ),

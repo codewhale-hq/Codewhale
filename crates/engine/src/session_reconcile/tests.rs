@@ -675,6 +675,14 @@ fn a_stopped_repair_changes_nothing_and_resumes_next_launch() {
         });
         assert!(stopped.stopped, "{checks}: {stopped:?}");
         assert!(stopped.errors.is_empty(), "{checks}: {stopped:?}");
+        if stopped.documents_set_aside > 0 {
+            assert!(
+                stopped
+                    .set_aside_path
+                    .as_ref()
+                    .is_some_and(|path| path.is_dir())
+            );
+        }
         assert_eq!(stopped.stores_set_aside, 0, "{checks}");
         assert!(orphan.exists(), "{checks}");
     }

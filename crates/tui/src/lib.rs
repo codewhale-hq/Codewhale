@@ -10867,12 +10867,7 @@ async fn run_interactive_prepared(
     let janitor_snapshots_enabled = snapshots.enabled;
     let janitor_max_age = snapshots.max_age();
     let janitor_workspace = workspace.clone();
-    // Session cleanup races session restore: skip it entirely when a session
-    // is being resumed/continued this launch (the just-resumed session could
-    // be pruned before its first save bumps `updated_at`). It runs next
-    // clean launch. When we do run it, exclude the explicit resume id too.
     let janitor_resume_id = resume_session_id.clone();
-    let janitor_skip_session_cleanup = resume_session_id.is_some() || cli.continue_session;
     let startup_cleanup = startup_cleanup::StartupCleanup::new(move |housekeeping| {
         if janitor_snapshots_enabled && !housekeeping.stopped() {
             session_manager::prune_workspace_snapshots(&janitor_workspace, janitor_max_age);
@@ -10893,7 +10888,7 @@ async fn run_interactive_prepared(
             ),
         }
 
-        if !janitor_skip_session_cleanup
+        if !housekeeping.stopped()
             && let Ok(manager) = session_manager::SessionManager::default_location()
         {
             let manager = manager.with_housekeeping(housekeeping.clone());

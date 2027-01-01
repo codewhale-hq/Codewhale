@@ -14,6 +14,14 @@ pub(super) fn is_unsaved_empty_session(
     manager: &SessionManager,
     session: &SavedSession,
 ) -> bool {
+    app.input.trim().is_empty() && is_empty_reset_snapshot(app, manager, session)
+}
+
+pub(super) fn is_empty_reset_snapshot(
+    app: &App,
+    manager: &SessionManager,
+    session: &SavedSession,
+) -> bool {
     let metadata = &session.metadata;
     is_empty_auto_created_session(metadata)
         && metadata.parent_session_id.is_none()
@@ -32,7 +40,6 @@ pub(super) fn is_unsaved_empty_session(
         && session.session_role.is_none()
         && !session.fleet_coordination_mode
         && app.goal.objective.is_none()
-        && app.input.trim().is_empty()
         && app.queued_messages.is_empty()
         && app.queued_draft.is_none()
         && !app

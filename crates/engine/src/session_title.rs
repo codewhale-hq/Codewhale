@@ -517,7 +517,8 @@ fn clean_words(sentence: &str) -> Vec<String> {
     let sentence = sanitize_session_title(sentence);
     let mut words: Vec<String> = Vec::new();
     let mut secret_next = false;
-    for raw in sentence.split_whitespace() {
+    let mut tokens = sentence.split_whitespace().peekable();
+    while let Some(raw) = tokens.next() {
         let word = raw.trim_matches(|ch| matches!(ch, '`' | '*'));
         if words.is_empty()
             && (word.chars().all(|ch| !ch.is_alphanumeric()) || is_list_number(word))
@@ -530,30 +531,20 @@ fn clean_words(sentence: &str) -> Vec<String> {
                 continue;
             }
             secret_next = false;
-            if word
-                .chars()
-                .any(|ch| ch.is_ascii_digit() || !ch.is_alphanumeric())
-            {
-                continue;
-            }
+            continue;
         }
         if !word.contains("://") && looks_secret(word) {
             continue;
         }
         let names_secret = SECRET_NOUNS.contains(&plain.as_str());
-        secret_next =
-            names_secret && (word.ends_with([':', '=']) || next_word_is(&sentence, raw, "is"));
+        secret_next = names_secret
+            && (word.ends_with([':', '='])
+                || tokens
+                    .peek()
+                    .is_some_and(|next| next.eq_ignore_ascii_case("is")));
         words.push(readable_reference(word));
     }
     words
-}
-
-fn next_word_is(sentence: &str, word: &str, expected: &str) -> bool {
-    sentence
-        .split_whitespace()
-        .skip_while(|candidate| *candidate != word)
-        .nth(1)
-        .is_some_and(|next| next.eq_ignore_ascii_case(expected))
 }
 
 fn is_list_number(word: &str) -> bool {

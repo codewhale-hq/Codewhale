@@ -287,6 +287,7 @@ pub fn reconcile(
         summary,
     };
     run.execute();
+    run.summary.set_aside_path = run.set_aside.run_dir;
     let summary = run.summary;
     if !options.dry_run && (!summary.stopped || summary.changed()) {
         let dir = sessions.sessions_dir().join(RECONCILE_DIR);
@@ -704,9 +705,6 @@ impl Run<'_> {
         }
         if self.summary.sessions_recovered == 0 && !self.stop_requested() {
             self.repair_artifact_dirs(&references, artifacts);
-        }
-        if let Some(dir) = &self.set_aside.run_dir {
-            self.summary.set_aside_path = Some(dir.clone());
         }
     }
 

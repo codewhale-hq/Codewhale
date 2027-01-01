@@ -189,13 +189,8 @@ fn thousands_of_sessions_list_quickly_and_stay_untouched() {
     let sample = dir.join("00000007-0000-4000-8000-000000000000.json");
     let before = std::fs::read(&sample).unwrap();
 
-    let started = std::time::Instant::now();
     let sessions = manager.list_sessions().unwrap();
-    let listed = started.elapsed();
-    let started = std::time::Instant::now();
     let recent = recent_folders(&folders[0]);
-    let recents = started.elapsed();
-    println!("4000 sessions: list {listed:?}, recent folders {recents:?}");
     assert_eq!(sessions.len(), 4_000);
     assert!(
         sessions
