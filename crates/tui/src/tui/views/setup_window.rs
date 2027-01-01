@@ -304,6 +304,7 @@ pub(crate) struct SetupHits {
     pub(crate) tabs: Vec<(Rect, usize)>,
     pub(crate) options: Vec<(Rect, usize)>,
     pub(crate) actions: Vec<(Rect, usize)>,
+    pub(crate) cells: Vec<(Rect, usize, usize)>,
 }
 
 pub(crate) struct SetupWindow {

@@ -52,7 +52,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[Cowboy9110](https://github.com/Cowboy9110)** — made long Fleet Board lines readable in full ([#8040](https://github.com/codewhale-hq/Codewhale/pull/8040)).
 - **[fireheartjerry](https://github.com/fireheartjerry)** — fixed quoted keys in named Fleet files ([#8036](https://github.com/codewhale-hq/Codewhale/pull/8036)).
 - **[ulises-jeremias](https://github.com/ulises-jeremias)** — added bracketed paste support for interactive Witty terminals and verified that Windows and captured output retain the existing safeguards ([#8076](https://github.com/codewhale-hq/Codewhale/pull/8076)).
-- **[ICEQ-JO](https://github.com/ICEQ-JO)** — made the provider list actions work with Alt while filtering ([#8073](https://github.com/codewhale-hq/Codewhale/pull/8073)).
+- **[ICEQ-JO](https://github.com/ICEQ-JO)** — contributed provider shortcut handling for shifted Alt keys ([#8073](https://github.com/codewhale-hq/Codewhale/pull/8073)) and model maker identification and sorting ([#8075](https://github.com/codewhale-hq/Codewhale/pull/8075)).
 - **[Jairam479](https://github.com/Jairam479)** — fixed rounding when displayed token counts cross into the next unit ([#8029](https://github.com/codewhale-hq/Codewhale/pull/8029)).
 - **[maralski](https://github.com/maralski)** — reduced event log reads during reconnects and at the end of a turn ([#8026](https://github.com/codewhale-hq/Codewhale/pull/8026)).
 - **[MASHHOOD2019](https://github.com/MASHHOOD2019)** — added conversation identifiers to Command Code inference requests ([#8022](https://github.com/codewhale-hq/Codewhale/pull/8022)).
