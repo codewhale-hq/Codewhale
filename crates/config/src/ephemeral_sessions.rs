@@ -2,7 +2,7 @@ use anyhow::{Context as _, Result};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use crate::private_directory::PrivateDirectory;
@@ -26,6 +26,7 @@ enum State {
         owner: File,
         closed: bool,
         writers: usize,
+        leases: Vec<Weak<SessionWriterLease>>,
     },
     Discarded {
         path: PathBuf,
@@ -40,6 +41,27 @@ struct EphemeralStore {
 #[must_use]
 pub struct SessionWritePermit<'a> {
     store: &'a EphemeralStore,
+}
+
+pub struct SessionWriterLease {
+    file: Mutex<Option<File>>,
+}
+
+impl SessionWriterLease {
+    pub fn retain(file: File, permit: Option<&SessionWritePermit<'_>>) -> Result<Arc<Self>> {
+        let lease = Arc::new(Self {
+            file: Mutex::new(Some(file)),
+        });
+        if let Some(permit) = permit {
+            let mut state = permit.store.state();
+            let State::Active { leases, .. } = &mut *state else {
+                anyhow::bail!("temporary store is closed");
+            };
+            leases.retain(|previous| previous.strong_count() != 0);
+            leases.push(Arc::downgrade(&lease));
+        }
+        Ok(lease)
+    }
 }
 
 impl Drop for SessionWritePermit<'_> {
@@ -181,6 +203,7 @@ impl EphemeralStore {
                 owner,
                 closed: false,
                 writers: 0,
+                leases: Vec::new(),
             })
         })();
         match prepared {
@@ -269,10 +292,20 @@ fn finish_discard(state: &mut State) {
         owner,
         closed: true,
         writers: 0,
+        leases,
     } = state
     else {
         return;
     };
+    for lease in leases.drain(..).filter_map(|weak| weak.upgrade()) {
+        drop(
+            lease
+                .file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
+    }
     if !remove_contents(path, owner) {
         return;
     }

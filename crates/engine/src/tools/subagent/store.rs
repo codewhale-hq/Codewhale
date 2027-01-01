@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use codewhale_config::ephemeral_sessions::{SessionWritePermit, session_write_permit};
+use codewhale_config::ephemeral_sessions::{
+    SessionWritePermit, SessionWriterLease, session_write_permit,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -531,7 +533,7 @@ pub(super) struct SubAgentStoreAuthority {
     pub(super) state_root: PathBuf,
     pub(super) path: PathBuf,
     pub(super) writer: String,
-    _lease: fs::File,
+    _lease: Arc<SessionWriterLease>,
     pub(super) owned: parking_lot::Mutex<HashMap<String, u64>>,
     pub(super) evicted: parking_lot::Mutex<HashSet<String>>,
     pub(super) transaction: parking_lot::Mutex<Option<SubAgentStoreTransaction>>,
@@ -843,7 +845,7 @@ impl SubAgentStoreAuthority {
             valid_store_writer(writer),
             "invalid delegated writer identity"
         );
-        let _permit = session_write_permit(root)?;
+        let permit = session_write_permit(root)?;
         let _opening = acquire_store_transaction(root, path)?;
         ensure_subagent_store_cutover(root, path)?;
         let image = read_durable_subagent_store(root, path)?;
@@ -864,7 +866,7 @@ impl SubAgentStoreAuthority {
             state_root: root.to_path_buf(),
             path: path.to_path_buf(),
             writer: writer.into(),
-            _lease: lease,
+            _lease: SessionWriterLease::retain(lease, permit.as_ref())?,
             owned: parking_lot::Mutex::new(HashMap::new()),
             evicted: parking_lot::Mutex::new(HashSet::new()),
             transaction: parking_lot::Mutex::new(None),
