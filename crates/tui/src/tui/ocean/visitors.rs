@@ -90,15 +90,7 @@ fn calf(app: &App, id: &str) -> Option<Calf> {
 }
 
 fn pod(app: &App, limit: usize) -> impl Iterator<Item = Calf> + '_ {
-    let mut ids = app
-        .subagent_cache
-        .iter()
-        .filter(|a| matches!(a.status, SubAgentStatus::Running))
-        .map(|a| a.agent_id.as_str())
-        .chain(app.agent_progress.keys().map(String::as_str))
-        .collect::<Vec<_>>();
-    ids.sort_unstable();
-    ids.dedup();
+    let ids = crate::tui::subagent_routing::running_agent_ids(app);
     ids.into_iter().filter_map(|id| calf(app, id)).take(limit)
 }
 

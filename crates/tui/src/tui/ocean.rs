@@ -160,7 +160,8 @@ pub(crate) fn finish(
             .then(|| visitors::Scene::place(app, look, buf))
             .flatten();
         if let Some(view) = app.shore.view.filter(|_| conversation) {
-            codewhale_ratatui::Pier::new(look, &app.shore.water, view).finish(light, buf);
+            codewhale_ratatui::Pier::new(look, &app.shore.water, view.open_water())
+                .finish(light, buf);
         } else {
             look.finish(&light, buf);
         }
