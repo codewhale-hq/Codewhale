@@ -209,7 +209,11 @@ impl Paint for WorkShape<'_> {
         let knot = Knot::at(t);
         let visit = Visit::new(self.kind, since, t);
         let rest = self.rests.then(|| {
-            let pose = WhalePose::resting(if moving { t } else { 0.0 });
+            let pose = if moving {
+                WhalePose::resting(t)
+            } else {
+                WhalePose::rest()
+            };
             Bend::new(pose.loose, pose.tail)
         });
         let mut bends: [Option<Bend>; Visit::STEPS + 1] = std::array::from_fn(|_| None);

@@ -175,6 +175,14 @@ fn a_shape_at_rest_is_the_whale_and_one_at_work_begins_as_it() {
         buf
     };
     let rest = draw(WorkShape::resting(&coat));
+    let settled = draw(WorkShape::new(&coat, WorkKind::Done));
+    assert_eq!(rest, settled);
+    for mode in [MotionMode::Reduced, MotionMode::Still] {
+        assert_eq!(
+            draw(WorkShape::resting(&coat).clock(Duration::from_secs(6), mode)),
+            settled
+        );
+    }
     let (dots, _) = shape(&rest);
     assert!(dots > 60, "{dots}");
     let since = |ms| {

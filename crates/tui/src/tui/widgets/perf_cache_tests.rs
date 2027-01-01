@@ -131,6 +131,97 @@ fn a_short_tool_label_never_overrides_the_recorded_arguments() {
     assert_eq!(retried.turns[0].failed, 0);
 }
 
+fn exploration_retry(name: &str, input: &serde_json::Value) -> App {
+    use crate::tui::tool_routing::{handle_tool_call_complete, handle_tool_call_started};
+    use codewhale_engine::tools::spec::ToolResult;
+
+    let mut app = test_app();
+    app.add_message(HistoryCell::User {
+        content: "look for tide".into(),
+    });
+    for (id, result) in [
+        ("first", ToolResult::error("temporarily unavailable")),
+        ("retry", ToolResult::success("found")),
+    ] {
+        handle_tool_call_started(&mut app, id, name, input);
+        handle_tool_call_complete(&mut app, id, name, &Ok(result));
+    }
+    app.flush_active_cell();
+    assert!(matches!(
+        app.history[1],
+        HistoryCell::Tool(ToolCell::Exploring(_))
+    ));
+    app
+}
+
+#[test]
+fn old_exploration_retires_only_the_successful_result_and_preserves_inputs() {
+    let input = serde_json::json!({"path":"log.txt"});
+    let mut app = exploration_retry("read_file", &input);
+    app.extend_history((1..App::COMMAND_OUTPUT_WINDOW).map(|_| HistoryCell::User {
+        content: "later".into(),
+    }));
+    assert_eq!(
+        app.tool_details_by_cell[&2].output.as_deref(),
+        Some("found")
+    );
+    app.add_message(HistoryCell::User {
+        content: "next".into(),
+    });
+    assert_eq!(
+        app.tool_details_by_cell[&1].output.as_deref(),
+        Some("temporarily unavailable")
+    );
+    assert!(app.tool_details_by_cell[&2].output.is_none());
+    assert_eq!(app.tool_details_by_cell[&2].input, input);
+}
+
+#[test]
+fn an_exploration_failure_folds_only_after_the_same_recorded_call_succeeds() {
+    use serde_json::json;
+
+    for (name, input) in [
+        ("read", json!({"path":"log.txt", "offset":1})),
+        ("read_file", json!({"path":"log.txt", "offset":1})),
+        ("grep_files", json!({"pattern":"tide", "path":"src"})),
+        ("list_dir", json!({"path":"src"})),
+        ("list_files", json!({"path":"src"})),
+    ] {
+        let mut app = exploration_retry(name, &input);
+        let retried = app.turn_fold_projection();
+        assert!(retried.steps.is_empty(), "{name}");
+        assert_eq!(retried.turns[0].failed, 0, "{name}");
+        assert_eq!(retried.turns[0].steps, 2, "{name}");
+
+        app.tool_details_by_cell.get_mut(&2).unwrap().input["offset"] = json!(2);
+        let different = app.turn_fold_projection();
+        assert_eq!(different.steps, [1], "{name}");
+        assert_eq!(different.turns[0].failed, 1, "{name}");
+
+        let detail = app.tool_details_by_cell.get_mut(&2).unwrap();
+        detail.input = input;
+        detail.tool_name = "other".into();
+        assert_eq!(app.turn_fold_projection().steps, [1], "{name}");
+
+        app.tool_details_by_cell.clear();
+        assert_eq!(app.turn_fold_projection().steps, [1], "{name}");
+    }
+}
+
+#[test]
+fn a_single_record_never_settles_a_group_of_failed_reads() {
+    let mut app = exploration_retry("read", &serde_json::json!({"path":"a.rs"}));
+    let HistoryCell::Tool(ToolCell::Exploring(group)) = &mut app.history[1] else {
+        panic!("expected an exploration");
+    };
+    let mut other = group.entries[0].clone();
+    other.label = "b.rs".into();
+    group.entries.push(other);
+    let unresolved = app.turn_fold_projection();
+    assert_eq!(unresolved.steps, [1]);
+    assert_eq!(unresolved.turns[0].failed, 2);
+}
+
 #[test]
 fn recorded_retries_must_match_the_command_directory_owner_and_patch_contents() {
     use crate::tui::app::ToolDetailRecord;
@@ -499,7 +590,9 @@ fn transcript_measurement(phase: &str, app: &App) {
 fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
     use crate::tui::app::ToolDetailRecord;
     use crate::tui::history::{McpToolCell, NoticeKind};
+    use crate::tui::tool_routing::{handle_tool_call_complete, handle_tool_call_started};
     use crate::tui::ui::{apply_compaction_completed, apply_compaction_started};
+    use codewhale_engine::tools::spec::ToolResult;
 
     const OUTPUT: usize = 16 * 1024;
     const TURNS: usize = 200;
@@ -515,31 +608,39 @@ fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
         if let HistoryCell::Tool(ToolCell::Exec(exec)) = &mut run {
             exec.output = Some(output("build"));
         }
-        let mut read = tool_cell("read_file", ToolStatus::Success);
-        let mut search = tool_cell("grep_files", ToolStatus::Success);
-        for (cell, kind) in [(&mut read, "read"), (&mut search, "match")] {
-            if let HistoryCell::Tool(ToolCell::Generic(cell)) = cell {
-                cell.output = Some(output(kind));
-            }
-        }
         let mcp = HistoryCell::Tool(ToolCell::Mcp(McpToolCell {
             tool: "docs lookup".into(),
             status: ToolStatus::Success,
             content: Some(output("mcp")),
             is_image: false,
         }));
-        for cell in [run, read, search, mcp] {
+        for (name, cell) in [("exec_shell", run), ("mcp_docs_lookup", mcp)] {
             app.tool_details_by_cell.insert(
                 app.history.len(),
                 ToolDetailRecord {
                     tool_id: format!("call-{}", app.history.len()),
-                    tool_name: "tool".into(),
+                    tool_name: name.into(),
                     input: serde_json::json!({ "turn": turn }),
                     output: Some(output("detail")),
                 },
             );
             app.add_message(cell);
         }
+        for (name, input) in [
+            (
+                "read_file",
+                serde_json::json!({ "path": format!("src/{turn}.rs") }),
+            ),
+            (
+                "grep_files",
+                serde_json::json!({ "pattern": format!("test_{turn}") }),
+            ),
+        ] {
+            let id = format!("{name}-{turn}");
+            handle_tool_call_started(&mut app, &id, name, &input);
+            handle_tool_call_complete(&mut app, &id, name, &Ok(ToolResult::success(output(name))));
+        }
+        app.flush_active_cell();
         if turn == 3 {
             let mut failed = exec_cell("./deploy-check.sh", ToolStatus::Failed);
             if let HistoryCell::Tool(ToolCell::Exec(exec)) = &mut failed {
@@ -554,6 +655,18 @@ fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
         crate::tui::tool_routing::release_oldest_tool_detail_outputs(&mut app);
     }
     transcript_measurement("before compaction", &app);
+    let lookups = |app: &App| {
+        app.tool_details_by_cell
+            .iter()
+            .filter(|(index, detail)| {
+                matches!(
+                    app.history[**index],
+                    HistoryCell::Tool(ToolCell::Exploring(_))
+                ) && detail.output.is_some()
+            })
+            .count()
+    };
+    assert!(lookups(&app) > 0);
     let before = retained_output_bytes(&app);
     assert!(before > 8 * 1024 * 1024, "{before}");
 
@@ -575,6 +688,7 @@ fn five_thousand_prompts_survive_compaction_expanded_work_and_resizing() {
         streaming: false,
     });
     transcript_measurement("after 5001 more prompts", &app);
+    assert_eq!(lookups(&app), 0);
     let after = retained_output_bytes(&app);
     let rows = app.history.len();
     println!("tool output kept: {before} bytes before, {after} bytes after, {rows} cells");

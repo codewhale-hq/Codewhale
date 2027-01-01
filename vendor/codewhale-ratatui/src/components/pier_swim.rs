@@ -92,7 +92,9 @@ pub(super) fn now(state: &PierState, view: &PierView) -> Option<Swim> {
         Place::Pier | Place::Air | Place::Breath => {
             let (x, y, turn) = afloat(state, view);
             let breath = breathing(state);
-            let rest = if state.beside {
+            let rest = if !state.animates {
+                WhalePose::rest()
+            } else if state.beside {
                 WhalePose::rest().loose(0.025 + 0.025 * (state.flow * 0.9).sin())
             } else {
                 WhalePose::resting(state.flow)
@@ -195,5 +197,29 @@ fn up(v: f32, state: &PierState, view: &PierView) -> Swim {
             .loose(0.52 * loose - 0.06 * (PI * part(v, 0.9, 1.0)).sin())
             .tail(46.0 * stroke(v * PierState::UP.as_secs_f32()) * loose)
             .head_up(mix(0.0, turn, smooth(0.3, 0.82, v))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MotionMode, PierFacts};
+    use ratatui::layout::Rect;
+    use std::time::Duration;
+
+    #[test]
+    fn the_still_whale_keeps_the_logo_outline_at_the_surface() {
+        let view = PierView::new(Rect::new(0, 0, 80, 24), 6);
+        let mut state = PierState::new();
+        for motion in [MotionMode::Reduced, MotionMode::Still] {
+            for second in [0, 3, 7] {
+                state.tick(Duration::from_secs(second), PierFacts::default(), motion);
+                let (_, _, turn) = afloat(&state, &view);
+                assert_eq!(
+                    now(&state, &view).unwrap().pose,
+                    WhalePose::rest().head_up(turn)
+                );
+            }
+        }
     }
 }
