@@ -137,6 +137,10 @@ mod desktop_connectors;
 mod fleet;
 mod fleet_models;
 mod git;
+#[cfg(any(unix, windows))]
+pub(crate) mod host_admission;
+#[cfg(any(unix, windows))]
+use host_admission::{RuntimeHostAdmission, admit_runtime_host};
 mod jobs;
 pub mod listener;
 mod lsp;
@@ -2191,79 +2195,6 @@ pub(crate) fn open_runtime_threads_for_host(
     Ok((manager, workshop_activation))
 }
 
-#[cfg(any(unix, windows))]
-enum RuntimeHostAdmission {
-    Attached(Box<crate::daemon_client::OwnerClient>),
-    Bootstrap {
-        lock: codewhale_engine::runtime_threads::RuntimeProcessOwnerLock,
-        binding: Option<codewhale_engine::runtime_threads::RuntimeStoreBinding>,
-        recovery: Option<Arc<crate::daemon_client::UnavailablePublication>>,
-    },
-}
-
-/// Observe first, then hold the existing store lease through all recovery.
-/// Only pre-write publication changes or lease contention can re-observe.
-#[cfg(any(unix, windows))]
-async fn admit_runtime_host(
-    config_path: Option<PathBuf>,
-    selected_socket: Option<PathBuf>,
-    selected_store: PathBuf,
-) -> Result<RuntimeHostAdmission> {
-    use crate::daemon_client::{HostOwnerProbe, PublicationChangedBeforeAttach};
-    use codewhale_runtime::runtime_control::owner_work;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let probe = match crate::daemon_client::probe_owner_for_host_startup(
-                config_path.clone(), selected_socket.clone(), &selected_store,
-            ).await {
-                Err(error) if error.is::<PublicationChangedBeforeAttach>() => {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                    continue;
-                }
-                result => result?,
-            };
-            let (binding, recovery) = match probe {
-                HostOwnerProbe::Attached(client) => return Ok(RuntimeHostAdmission::Attached(client)),
-                HostOwnerProbe::Absent => (None, None),
-                HostOwnerProbe::Unavailable(publication) => {
-                    let binding = validate_selected_owner_receipt(publication.receipt().clone(), selected_store.clone()).await?;
-                    (Some(binding), Some(publication))
-                }
-            };
-            let store = selected_store.clone();
-            let existing = binding.clone();
-            let create = recovery.is_none();
-            let lock = owner_work(move || {
-                if let Some(binding) = existing.as_ref() { binding.validate_existing_store()?; }
-                codewhale_engine::runtime_threads::RuntimeProcessOwnerLock::try_acquire_for_host(&store, create)
-            }).await?;
-            let Some(lock) = lock else {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-                continue;
-            };
-            let store = selected_store.clone();
-            let existing = binding.clone();
-            let lock = owner_work(move || {
-                lock.validate_at_root(&store)?;
-                if let Some(binding) = existing.as_ref() { binding.validate_existing_store()?; }
-                Ok(lock)
-            }).await?;
-            let current = match recovery.as_ref() {
-                Some(publication) => publication.revalidate().await?,
-                None => crate::daemon_client::publication_is_absent(
-                    config_path.clone(), selected_socket.clone(),
-                ).await?,
-            };
-            if !current {
-                drop(lock);
-                tokio::time::sleep(Duration::from_millis(25)).await;
-                continue;
-            }
-            return Ok(RuntimeHostAdmission::Bootstrap { lock, binding, recovery });
-        }
-    }).await.context("Runtime host admission deadline expired; attachment outcome may be uncertain and is not replayed")?
-}
-
 /// Prefix of the first line the Runtime prints once it holds its listener.
 pub const RUNTIME_LISTENING_PREFIX: &str = "Runtime API listening on http://";
 
@@ -2335,11 +2266,22 @@ pub async fn run_http_server(
     );
     #[cfg(windows)]
     let control_socket = selected_control_socket(&options);
+    #[cfg(unix)]
+    let alternate_endpoints = match control_socket.as_ref() {
+        Some(selected) if selected_control_socket(&options).is_none() => {
+            host_admission::alternate_owner_endpoints(selected.clone(), selected_store.clone())
+                .await?
+        }
+        _ => Vec::new(),
+    };
+    #[cfg(windows)]
+    let alternate_endpoints = Vec::new();
     #[cfg(any(unix, windows))]
     let admission = admit_runtime_host(
         options.config_path.clone(),
         control_socket.clone(),
-        RuntimeThreadManagerConfig::from_task_data_dir(task_cfg.data_dir.clone()).data_dir,
+        selected_store.clone(),
+        alternate_endpoints,
     )
     .await?;
     #[cfg(any(unix, windows))]
@@ -2367,6 +2309,8 @@ pub async fn run_http_server(
         );
         validate_selected_owner(&control, selected_store.clone()).await?;
         let observed_owner = control.receipt().clone();
+        #[cfg(unix)]
+        let control_socket = Some(observed_owner.socket_path.clone());
         let client = match options.control_frontend.as_ref() {
             Some(codewhale_runtime::runtime_control::RuntimeControlFrontend::Acp { model }) => {
                 drop(control);

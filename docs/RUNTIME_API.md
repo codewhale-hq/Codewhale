@@ -1053,6 +1053,14 @@ bounded `-32603` error, with a null ID if echoing the original ID would also
 exceed the limit. Oversized notifications refuse before writing and use the
 existing operation cleanup; they do not report truncated success.
 
+A host start that finds its Runtime store already held looks for the owner's
+authenticated receipt at each private endpoint the same environment can select
+for that store, and attaches only to a receipt naming exactly that store and
+config. It waits at most five seconds for an owner that is still starting, then
+refuses without taking the lease. An attach that gets no answer is never sent
+again. An owner of another version or `--config` is refused with its reason. An
+explicit `--socket-path` uses only that endpoint.
+
 When no process owns the Runtime store, ACP claims its own exclusive canonical
 Runtime owner. When a non-ACP Runtime host already owns it (the desktop app,
 `codewhale app-server --http` or `codewhale serve --http`), ACP attaches to that

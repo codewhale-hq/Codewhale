@@ -3745,5 +3745,9 @@
   "ChatgptSignOutKeep": "로그인 유지",
   "ChatgptSignOutAction": "로그아웃",
   "ProviderActionSwitchAccount": "계정 전환",
-  "ChatgptAuthChoiceUseOption": "이 ChatGPT 로그인 사용 — 이 경로에서 모델 선택"
+  "ChatgptAuthChoiceUseOption": "이 ChatGPT 로그인 사용 — 이 경로에서 모델 선택",
+  "RuntimeHostNoReachableOwner": "다른 Codewhale 프로세스가 {store}을(를) 사용 중이지만 연결할 수 없습니다. 아직 시작 중이라면 다시 시도하세요. 그렇지 않으면 해당 Codewhale 세션을 닫거나 CODEWHALE_RUNTIME_DIR을 다른 디렉터리로 설정하세요.",
+  "RuntimeHostConfigMismatch": "여기의 Codewhale 런타임은 다른 --config로 시작되었습니다. 같은 --config로 시작하거나, 해당 Codewhale 세션을 닫고 다시 시도하세요.",
+  "RuntimeHostVersionMismatch": "Codewhale {running}이(가) 이미 실행 중이며, 현재 버전은 {version}입니다. 해당 Codewhale 세션을 닫고 다시 시도하거나 같은 버전을 사용하세요.",
+  "RuntimeHostUnanswered": "{store}을(를) 사용하는 Codewhale 프로세스가 제시간에 응답하지 않았습니다. 요청이 전달되었을 수 있으며 다시 보내지 않았습니다. 해당 Codewhale 세션을 확인한 후 다시 시도하세요."
 }
