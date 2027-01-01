@@ -1291,3 +1291,81 @@ fn index_supports_an_aliased_parent_but_never_follows_a_linked_index() {
     assert!(!super::metadata_index::discard(&sessions));
     assert!(other.join("metadata-v1.sqlite3").is_file());
 }
+
+#[test]
+fn latest_id_keeps_workspace_visibility_and_ties_with_heavy_cost_headers() {
+    let (root, manager) = store(INDEX_MIN_DOCUMENTS);
+    let workspace = root.path().join("workspace");
+    let other = root.path().join("other");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let dir = manager.sessions_dir();
+    let latest = || {
+        manager
+            .latest_saved_session_id_for_workspace(&workspace)
+            .unwrap()
+    };
+    assert_eq!(latest(), None);
+    let now = Utc::now();
+    let mut records: Vec<_> = (0..5)
+        .map(|index| {
+            let mut saved = document(index, index == 1, 1);
+            saved["metadata"]["updated_at"] =
+                serde_json::json!(now - chrono::Duration::minutes(index as i64));
+            saved["metadata"]["workspace"] =
+                serde_json::json!(if index == 0 { &other } else { &workspace });
+            saved
+        })
+        .collect();
+    records[2]["metadata"]["title"] = DEFAULT_SESSION_TITLE.into();
+    records[2]["metadata"]["message_count"] = 0.into();
+    let fingerprints: Vec<_> = (0..2048).map(|i| format!("usage-{i}")).collect();
+    records[3]["metadata"]["cost"] = serde_json::json!({"usage_source_fingerprints":fingerprints});
+    for record in &records {
+        put(dir, record);
+    }
+    assert_eq!(latest().as_deref(), Some("session-0003"));
+    let index = MetadataIndex::open(dir).unwrap().rows().unwrap();
+    assert!(index["session-0003.json"].header_only);
+    let before = flat_hashes(dir);
+    assert_eq!(latest().as_deref(), Some("session-0003"));
+    let full = manager
+        .get_latest_session_for_workspace(&workspace)
+        .unwrap()
+        .unwrap();
+    assert_eq!(full.cost.usage_source_fingerprints.len(), 2048);
+    assert_eq!(before, flat_hashes(dir));
+    records[4]["metadata"]["updated_at"] = records[3]["metadata"]["updated_at"].clone();
+    put(dir, &records[4]);
+    let expected = manager
+        .get_latest_session_for_workspace(&workspace)
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest(), Some(expected.id));
+    records[2]["metadata"]["title_is_custom"] = true.into();
+    put(dir, &records[2]);
+    assert_eq!(latest().as_deref(), Some("session-0002"));
+}
+
+#[test]
+fn latest_id_refreshes_changed_rows_and_rejects_an_incomplete_catalog() {
+    let (_root, manager) = store(INDEX_MIN_DOCUMENTS);
+    let dir = manager.sessions_dir();
+    let workspace = Path::new("/repo");
+    let latest = || manager.latest_saved_session_id_for_workspace(workspace);
+    assert_eq!(latest().unwrap().as_deref(), Some("session-0001"));
+    put(dir, &document(1, true, 0));
+    assert_eq!(latest().unwrap().as_deref(), Some("session-0003"));
+    fs::write(index_db(&manager), b"not a database".repeat(400)).unwrap();
+    assert_eq!(latest().unwrap().as_deref(), Some("session-0003"));
+    fs::write(dir.join("session-0005.json"), b"{broken").unwrap();
+    let error = latest().unwrap_err();
+    assert_eq!(
+        error.kind(),
+        manager
+            .get_latest_session_for_workspace(workspace)
+            .unwrap_err()
+            .kind()
+    );
+    assert!(error.to_string().contains("session-0005.json"));
+}

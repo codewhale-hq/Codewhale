@@ -8103,12 +8103,10 @@ impl SessionManager {
         &self,
         workspace: &Path,
     ) -> std::io::Result<Option<SessionMetadata>> {
-        let sessions = self.list_sessions()?;
-        Ok(sessions.into_iter().find(|session| {
-            !session.archived
-                && workspace_scope_matches(&session.workspace, workspace)
-                && !is_empty_auto_created_session(session)
-        }))
+        Ok(self
+            .list_sessions()?
+            .into_iter()
+            .find(|session| session.is_latest_candidate_for(workspace)))
     }
 
     /// Search sessions by title

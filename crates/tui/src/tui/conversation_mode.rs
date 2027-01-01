@@ -279,10 +279,9 @@ pub(crate) fn load_saved_for_resume(
         .and_then(|manager| {
             if selector == "latest" {
                 let id = manager
-                    .get_latest_session_for_workspace(workspace)
+                    .latest_saved_session_id_for_workspace(workspace)
                     .ok()
-                    .flatten()?
-                    .id;
+                    .flatten()?;
                 manager.load_session(&id).ok()
             } else {
                 manager.load_session_by_prefix(selector).ok()

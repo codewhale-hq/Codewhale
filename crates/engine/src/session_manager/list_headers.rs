@@ -1,6 +1,27 @@
 use super::*;
 
+impl SessionMetadata {
+    pub(super) fn is_latest_candidate_for(&self, workspace: &Path) -> bool {
+        !self.archived
+            && workspace_scope_matches(&self.workspace, workspace)
+            && !is_empty_auto_created_session(self)
+    }
+}
+
 impl SessionManager {
+    pub fn latest_saved_session_id_for_workspace(
+        &self,
+        workspace: &Path,
+    ) -> io::Result<Option<String>> {
+        let catalog =
+            self.scan_session_records_until(|_| true, catalog::CatalogRead::Headers, &|| false)?;
+        Ok(catalog
+            .into_complete()?
+            .into_iter()
+            .find(|(_, session)| session.is_latest_candidate_for(workspace))
+            .map(|(_, session)| session.id))
+    }
+
     pub fn list_session_headers(
         &self,
     ) -> std::io::Result<(
