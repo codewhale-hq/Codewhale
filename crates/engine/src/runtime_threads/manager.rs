@@ -11,6 +11,7 @@ mod managed_policy;
 mod native_fleet;
 mod permission_rules;
 mod refused_turn;
+pub mod search;
 mod session_coordination;
 mod session_cost;
 #[cfg(test)]
@@ -3148,6 +3149,7 @@ pub(super) struct PendingModelSwitch {
 
 #[derive(Default)]
 pub(super) struct ActiveThreads {
+    search_pins: HashMap<String, Option<codewhale_runtime::config::SearchProvider>>,
     fleet_assignments: HashMap<String, Arc<native_fleet::NativeAssignment>>,
     pub(super) engines: HashMap<String, ActiveThreadState>,
     pub(super) lru: VecDeque<String>,
@@ -4483,6 +4485,9 @@ impl RuntimeThreadManager {
             .enabled(codewhale_runtime::features::Feature::PluginCreator);
         let stale_creator_engines: Vec<(String, EngineHandle)> = {
             let mut active = self.active.lock().await;
+            if self.read_config().saved_search_provider_is_outranked() {
+                active.search_pins.clear();
+            }
             let stale_ids: Vec<String> = active
                 .engines
                 .iter()
@@ -5361,36 +5366,6 @@ impl RuntimeThreadManager {
 
     pub(super) fn cancel_pending_approval(&self, approval_id: &str) {
         self.pending_approvals.lock().remove(approval_id);
-    }
-
-    pub fn search_consent_allows_selection(&self, id: &str, selection: &str) -> bool {
-        self.pending_approvals.lock().get(id).is_some_and(|entry| {
-            entry
-                .request
-                .input
-                .as_ref()
-                .and_then(|value| value.pointer("/third_party_search/providers"))
-                .and_then(Value::as_array)
-                .is_some_and(|rows| rows.len() > 1 && rows.iter().any(|row| row["id"] == selection))
-        })
-    }
-
-    pub fn bind_search_choice(
-        &self,
-        id: &str,
-        choice: Option<codewhale_runtime::config::SearchProvider>,
-    ) -> bool {
-        let pending = self.pending_approvals.lock();
-        pending.get(id).is_some_and(|entry| {
-            entry.proposed.is_none()
-                && entry.sender.is_some()
-                && entry.request.approval_kind
-                    == Some(codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch)
-                && entry
-                    .publication
-                    .as_ref()
-                    .is_none_or(|source| source.bind_search_choice(choice))
-        })
     }
 
     pub fn check_approval_answer(
@@ -8787,6 +8762,7 @@ impl RuntimeThreadManager {
             }
             active.shell_managers.remove(thread_id);
             self.store.remove_thread(thread_id)?;
+            active.search_pins.remove(thread_id);
             transaction.remove_thread_members(thread_id)?;
             Ok(())
         })?;
@@ -8853,6 +8829,7 @@ impl RuntimeThreadManager {
             self.store.remove_open_outcomes(thread_id)?;
             self.store.remove_seed_journal(thread_id)?;
             self.store.remove_thread(thread_id)?;
+            active.search_pins.remove(thread_id);
             transaction.remove_thread_members(thread_id)?;
             Ok((thread, (evicted, external), shell_manager))
         })?;
@@ -16789,6 +16766,10 @@ source_usage_records: Default::default(),
                 engine.cancel_with_reason(crate::core::engine::CancelReason::Internal);
                 let _ = engine.try_send(Op::Shutdown);
                 continue;
+            }
+
+            if let Some(&provider) = active.search_pins.get(&thread.id) {
+                search::send_choice(&engine, provider, true)?;
             }
 
             let pending_commands = self

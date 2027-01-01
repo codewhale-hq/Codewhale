@@ -157,6 +157,7 @@ mod roles;
 mod search_discovery;
 mod secrets;
 mod snapshot_restore;
+mod thread_search;
 pub use self::secrets::{SetAccountModelAccessRequest, install_account_model_access};
 pub(crate) mod sessions;
 mod targets;
@@ -3400,6 +3401,12 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
         .route(
             "/v1/threads/{id}/members/operations/{operation_key}",
             get(members::get_member_operation),
+        )
+        .route(
+            "/v1/threads/{id}/search-provider",
+            get(thread_search::read)
+                .put(thread_search::select)
+                .delete(thread_search::reset),
         )
         .route("/v1/threads/{id}/plan", get(plans::get_thread_plan))
         .route("/v1/threads/{id}/todo", get(plans::get_thread_todo))

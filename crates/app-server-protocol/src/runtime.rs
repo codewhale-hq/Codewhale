@@ -283,6 +283,10 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub search_consent: bool,
     #[serde(default)]
+    pub search_explicit_ask: bool,
+    #[serde(default)]
+    pub thread_search_provider: bool,
+    #[serde(default)]
     pub worker_wake_and_revive: bool,
     #[serde(default)]
     pub fleet_worker_model_hotswitch: bool,
@@ -664,6 +668,8 @@ mod tests {
             approval_remember_workspace: true,
             approval_grants_list: true,
             search_consent: true,
+            search_explicit_ask: true,
+            thread_search_provider: true,
             worker_wake_and_revive: true,
             fleet_worker_model_hotswitch: true,
             fleet_saved_whale_revision_check: true,

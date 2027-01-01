@@ -4377,6 +4377,11 @@ takes effect after `POST /v1/config/reload`.
 it before reading the fields below, sending `search_provider` on an approval
 answer, or rendering the consent card.
 
+Check `capabilities.search_explicit_ask` before saving an explicit `ask`
+preference. Older servers can expose `search_consent` and still remove the
+preference on `ask`, which lets a saved provider or key imply consent.
+When the new capability is absent, hide the explicit Ask and Reset controls.
+
 `GET /v1/config` reports:
 
 - `search_third_party`: the effective `[search] third_party` value, `ask`, `on`
@@ -4413,6 +4418,28 @@ matches the automatic selection. A passive round trip preserves automatic
 selection. Higher-priority settings still apply.
 Running threads also use a newly saved provider from their next web search, and
 `GET /v1/config` reports it without a reload.
+
+When `capabilities.thread_search_provider` is true,
+`GET /v1/threads/{id}/search-provider` returns
+`{"session_search_provider":null}` for a thread that follows the saved choice.
+An owner authenticated with the Runtime token can use
+`PUT /v1/threads/{id}/search-provider` with `{"provider":"bing"}` to select
+a ready service for that thread. Choose an id from `search_providers`.
+The response includes the selected id as `session_search_provider`.
+Selecting `any` uses automatic selection for the thread, even with a saved
+pin. `DELETE` on the same route resumes following the saved choice and
+returns a null selection. The selection survives Engine eviction until the
+thread is deleted or the Runtime restarts. A higher-priority setting takes
+precedence.
+
+These operations leave the config file, other threads and consent decisions
+unchanged. A dry run of `POST /v1/config` does not change the selection.
+A missing thread returns 404. A write without owner authority or with a
+higher-priority setting returns 403. An unavailable or unknown provider
+returns 400. A busy thread, archived thread, external executor or isolated
+chat returns 409 on selection. The setup catalogs describe locally configured
+credentials only. Do not send credentials to the selection route, the generic
+config route, or a model provider key route to set up search.
 
 With `ask`, an interactive turn whose web search would go to a third-party
 service (every backend except the route's provider-native search and a
