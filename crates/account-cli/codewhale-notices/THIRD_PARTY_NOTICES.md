@@ -83,6 +83,54 @@ limitations under the License.
 The full Apache License 2.0 text ships in this repository at
 `patches/unicode-width-0.2.2/LICENSE-APACHE`.
 
+## TinyASR (Dmytro Karaush and contributors) — Apache-2.0
+
+`vendor/tinyasr` is a modified copy of TinyASR's Rust source at commit
+`388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454`. `vendor/tinyasr/UPSTREAM.md` lists the
+changes, including a short-phrase fix proposed by @ilyakabakov.
+`vendor/tinyasr/LICENSE` is the full Apache License 2.0.
+
+Upstream: <https://github.com/dkaraush/tinyasr>
+
+Codewhale does not ship TinyASR's model packs. When you agree in
+`codewhale voice setup`, it downloads one from
+<https://huggingface.co/TelegramMessenger/TinyASR>, licensed under Apache-2.0.
+Upstream states that the models were trained primarily on
+[YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet,
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)); the dataset card has
+the per-source attribution.
+
+## Silero VAD (Silero Team) — MIT
+
+The same setup step downloads the Silero VAD weights, which TinyASR's source reads
+directly. Codewhale does not ship them.
+
+Upstream: <https://github.com/snakers4/silero-vad>
+
+```
+MIT License
+
+Copyright (c) 2020-present Silero Team
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Cordis, schemastery and cosmokit (Shigma, via DeepSeek Harness) — MIT
 
 The embedded extension host bundle

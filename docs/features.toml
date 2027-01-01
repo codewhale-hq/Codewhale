@@ -894,7 +894,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn."
+summary = "All 15 locales show Fleet mail status, warn before turn restore and explain when local dictation needs repair."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
@@ -903,7 +903,7 @@ owner = "crates/localization"
 [[feature]]
 id = "voice"
 name = "Voice input"
-summary = "/voice, /voicecontrol and /voicesend use the selected ASR backend and never switch your chat provider."
+summary = "/voice, /voicecontrol and /voicesend keep your chat provider. TinyASR runs locally with an installed pack."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 owner = "crates/engine/src/voice.rs"
@@ -911,7 +911,7 @@ owner = "crates/engine/src/voice.rs"
 [[feature]]
 id = "voice-setup-read-aloud"
 name = "Voice setup and read aloud"
-summary = "Run codewhale voice setup for dictation and speech. Right-click a finished reply to hear it read aloud."
+summary = "Run codewhale voice setup for speech and dictation, including local ASR. Right-click a finished reply to hear it."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 owner = "crates/engine/src/voice.rs"

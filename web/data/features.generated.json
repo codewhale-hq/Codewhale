@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "94e50388c8b6270cf5fa5b5d04d0ea7c3e8869c9f3b67df096fcab80a68f0f00"
+    "sha256": "b7a0ef6b0fe8ffb4181f3ca33f5d2a744f4caa4832dc5768b2cc92c143259397"
   },
   "features": [
     {
@@ -1187,7 +1187,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn.",
+      "summary": "All 15 locales show Fleet mail status, warn before turn restore and explain when local dictation needs repair.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1200,7 +1200,7 @@
     {
       "id": "voice",
       "name": "Voice input",
-      "summary": "/voice, /voicecontrol and /voicesend use the selected ASR backend and never switch your chat provider.",
+      "summary": "/voice, /voicecontrol and /voicesend keep your chat provider. TinyASR runs locally with an installed pack.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1214,7 +1214,7 @@
     {
       "id": "voice-setup-read-aloud",
       "name": "Voice setup and read aloud",
-      "summary": "Run codewhale voice setup for dictation and speech. Right-click a finished reply to hear it read aloud.",
+      "summary": "Run codewhale voice setup for speech and dictation, including local ASR. Right-click a finished reply to hear it.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

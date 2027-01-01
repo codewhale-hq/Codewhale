@@ -50,6 +50,7 @@ members = [
     "crates/workflow",
     "crates/workflow-py",
     "vendor/codewhale-ratatui",
+    "vendor/tinyasr",
     "tests/portable-session",
     "tests/portable-config",
     "tests/portable-core-navigation",
@@ -133,6 +134,9 @@ rusty_alloc-api = "1.1.6"
 debug = "line-tables-only"
 
 [profile.dev.package.rquickjs-sys]
+opt-level = 3
+
+[profile.dev.package.codewhale-tinyasr]
 opt-level = 3
 
 [profile.release]
