@@ -160,8 +160,16 @@ impl Default for TurnHeartbeat {
 }
 
 impl crate::llm_client::rate_limit::WaitObserver for TurnHeartbeat {
-    fn waiting_until(&self, deadline: Instant) {
-        self.mark_progress_at(deadline);
+    fn waiting_until(&self, deadline: Instant) -> u64 {
+        self.mark_progress_at(deadline)
+    }
+
+    fn wait_ended(&self, sequence: u64) {
+        self.with_state(|state| {
+            if state.progress_seq == sequence {
+                state.last_progress = state.last_progress.min(Instant::now());
+            }
+        });
     }
 }
 
@@ -238,12 +246,13 @@ impl TurnHeartbeat {
         self.mark_progress_at(Instant::now());
     }
 
-    fn mark_progress_at(&self, at: Instant) {
+    fn mark_progress_at(&self, at: Instant) -> u64 {
         self.with_state(|state| {
             state.last_progress = at;
             state.progress_seq = state.progress_seq.wrapping_add(1);
             state.stall = None;
-        });
+            state.progress_seq
+        })
     }
 
     /// Stream progress: the first event of a request moves the phase from
