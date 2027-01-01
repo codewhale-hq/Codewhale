@@ -69,6 +69,7 @@ impl McpConnection {
                 _turn: turn,
             }),
             tools: Vec::new(),
+            prepared_input_schemas: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
             prompts: Vec::new(),

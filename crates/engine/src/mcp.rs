@@ -2230,6 +2230,19 @@ fn response_id_matches(id: Option<&serde_json::Value>, expected_id: &str) -> boo
 
 // === McpConnection - Async Connection Management ===
 
+fn prepare_api_input_schema(raw: &serde_json::Value) -> serde_json::Value {
+    let mut input_schema = raw.clone();
+    codewhale_models::schema_sanitize::sanitize(&mut input_schema);
+    codewhale_models::schema_canonicalize::canonicalize_schema(&mut input_schema);
+    // A schema-less tool deserializes to a null schema, and both
+    // passes above no-op on that root; null is not a JSON Schema
+    // object, so baseline the catalog on the empty object.
+    if input_schema.is_null() {
+        input_schema = serde_json::json!({ "type": "object" });
+    }
+    input_schema
+}
+
 /// Manages a single async connection to an MCP server
 pub struct McpConnection {
     workspace_generation: Option<u64>,
@@ -2238,6 +2251,9 @@ pub struct McpConnection {
     name: String,
     transport: Box<dyn McpTransport>,
     tools: Vec<McpTool>,
+    /// Pre-sanitized, canonicalized API input schemas aligned index-for-index
+    /// with `tools`. `tools[i].input_schema` stays untouched.
+    prepared_input_schemas: Vec<serde_json::Value>,
     resources: Vec<McpResource>,
     resource_templates: Vec<McpResourceTemplate>,
     prompts: Vec<McpPrompt>,
@@ -2299,6 +2315,7 @@ impl McpConnection {
             name: name.to_string(),
             transport: Box::new(IdleTransport),
             tools: Vec::new(),
+            prepared_input_schemas: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
             prompts: Vec::new(),
@@ -2350,15 +2367,24 @@ impl PendingAuthorityWatch {
         // blocking pool while the 50ms revocation cadence is unchanged.
         let source = Arc::new(source);
         let handle = tokio::spawn(async move {
+            let mut state_cache = codewhale_plugins::registry::PluginStateReadCache::default();
             loop {
                 let source = Arc::clone(&source);
+                let mut cache = std::mem::take(&mut state_cache);
                 let check = tokio::task::spawn_blocking(move || {
-                    codewhale_plugins::registry::verify_plugin_state_authority(&source.authority)
+                    let res = codewhale_plugins::registry::verify_plugin_state_authority_cached(
+                        &source.authority,
+                        &mut cache,
+                    );
+                    (res, cache)
                 })
                 .await;
                 let reason = match check {
-                    Ok(Err(reason)) => Some(reason),
-                    Ok(Ok(())) => None,
+                    Ok((Err(reason), _)) => Some(reason),
+                    Ok((Ok(()), returned_cache)) => {
+                        state_cache = returned_cache;
+                        None
+                    }
                     Err(_) => {
                         Some("plugin authority check failed to run; failing closed".to_string())
                     }
@@ -2664,6 +2690,7 @@ impl McpConnection {
             name: name.clone(),
             transport,
             tools: Vec::new(),
+            prepared_input_schemas: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),
             prompts: Vec::new(),
@@ -2963,6 +2990,11 @@ impl McpConnection {
         // A budget/cursor refusal preserves the entire previous catalog.
         budget.ensure_available()?;
         self.tools = tools.unwrap_or_default();
+        self.prepared_input_schemas = self
+            .tools
+            .iter()
+            .map(|tool| prepare_api_input_schema(&tool.input_schema))
+            .collect();
         self.resources = resources.unwrap_or_default();
         self.resource_templates = resource_templates.unwrap_or_default();
         self.prompts = prompts.unwrap_or_default();
@@ -6558,6 +6590,17 @@ impl McpPool {
     /// pass: a content change drops the connections of servers whose config
     /// changed, and the retry pass redials them.
     pub async fn connect_all(&mut self) -> Vec<(String, anyhow::Error)> {
+        self.connect_only(None).await
+    }
+
+    /// Connect only the servers named in `only` (or every enabled, allowed
+    /// server when `only` is `None`). Required-server and skipped-server
+    /// errors are filtered to the same scope so callers that intentionally
+    /// restrict MCP access do not emit noise for excluded servers.
+    pub async fn connect_only(
+        &mut self,
+        only: Option<&HashSet<String>>,
+    ) -> Vec<(String, anyhow::Error)> {
         let mut errors = Vec::new();
         // Reload before taking the configured-name snapshot. Previously the
         // first call after adding a server captured the old names, then only
@@ -6587,7 +6630,7 @@ impl McpPool {
         }
 
         for _pass in 0..2 {
-            let (pending, auth_errors) = self.collect_pending_connects(None);
+            let (pending, auth_errors) = self.collect_pending_connects(only);
             errors.extend(auth_errors);
             if pending.is_empty() {
                 break;
@@ -6629,9 +6672,69 @@ impl McpPool {
             }
         }
 
-        errors.extend(self.skipped_server_errors());
-        self.push_required_server_errors(&mut errors);
+        if let Some(allowed) = only {
+            errors.extend(
+                self.skipped_server_errors()
+                    .into_iter()
+                    .filter(|(name, _)| allowed.contains(name)),
+            );
+            let mut required_errors = Vec::new();
+            self.push_required_server_errors(&mut required_errors);
+            errors.extend(
+                required_errors
+                    .into_iter()
+                    .filter(|(name, _)| allowed.contains(name)),
+            );
+        } else {
+            errors.extend(self.skipped_server_errors());
+            self.push_required_server_errors(&mut errors);
+        }
         errors
+    }
+
+    /// Derive the configured server subset a caller with an explicit
+    /// `allowed_tools` allowlist can actually reach. Returns `None` when
+    /// unrestricted or when the allowlist includes a broad wildcard or a
+    /// generic MCP resource/prompt meta-tool that can target any server.
+    #[must_use]
+    pub fn permitted_server_names_for_allowed_tools(
+        &self,
+        allowed_tools: Option<&[String]>,
+    ) -> Option<HashSet<String>> {
+        let allowed = allowed_tools?;
+        let mut exact_prefixes = Vec::with_capacity(allowed.len());
+        for raw in allowed {
+            let rule = raw.to_ascii_lowercase();
+            if matches!(
+                rule.as_str(),
+                "*" | "mcp*"
+                    | "mcp_*"
+                    | "list_mcp_resources"
+                    | "list_mcp_resource_templates"
+                    | "mcp_read_resource"
+                    | "read_mcp_resource"
+                    | "mcp_get_prompt"
+            ) {
+                return None;
+            }
+            exact_prefixes.push(rule);
+        }
+        let permitted = self
+            .config
+            .servers
+            .iter()
+            .filter(|(name, server)| server.is_enabled() && self.server_allowed(name))
+            .filter(|(name, _)| {
+                let server_lower = name.to_ascii_lowercase();
+                let prefix = format!("mcp_{server_lower}_");
+                let exact = format!("mcp_{server_lower}");
+                exact_prefixes
+                    .iter()
+                    .any(|rule| rule == &exact || rule.starts_with(&prefix))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        Some(permitted)
     }
 
     /// The single definition of an MCP tool's model-facing name.
@@ -7055,6 +7158,11 @@ impl McpPool {
                 meta: None,
             })
             .collect();
+        conn.prepared_input_schemas = conn
+            .tools
+            .iter()
+            .map(|tool| prepare_api_input_schema(&tool.input_schema))
+            .collect();
         conn.instructions = instructions.map(str::to_string);
         conn.discovery_timeout = Duration::from_secs(1);
         conn.read_timeout_secs = 1;
@@ -7108,14 +7216,16 @@ impl McpPool {
         self.tools_from(&self.authorized_connections())
     }
 
-    fn tools_from<'a>(
+    fn tools_with_prepared_schemas_from<'a>(
         &self,
         connections: &[(&'a String, &'a McpConnection)],
-    ) -> Vec<(String, &'a McpTool)> {
-        let mut by_name: std::collections::BTreeMap<String, Option<&McpTool>> =
-            std::collections::BTreeMap::new();
+    ) -> Vec<(String, &'a McpTool, Option<&'a serde_json::Value>)> {
+        let mut by_name: std::collections::BTreeMap<
+            String,
+            Option<(&McpTool, Option<&serde_json::Value>)>,
+        > = std::collections::BTreeMap::new();
         for &(server, conn) in connections {
-            for tool in conn.tools() {
+            for (idx, tool) in conn.tools().iter().enumerate() {
                 if !is_safe_mcp_name(&tool.name)
                     || !conn.config().is_tool_enabled(&tool.name)
                     || !tool.is_model_visible()
@@ -7126,9 +7236,10 @@ impl McpPool {
                 if !self.tool_allowed(&name) {
                     continue;
                 }
+                let prepared = conn.prepared_input_schemas.get(idx);
                 match by_name.entry(name.clone()) {
                     std::collections::btree_map::Entry::Vacant(entry) => {
-                        entry.insert(Some(tool));
+                        entry.insert(Some((tool, prepared)));
                     }
                     std::collections::btree_map::Entry::Occupied(mut entry) => {
                         tracing::warn!(
@@ -7143,7 +7254,17 @@ impl McpPool {
         }
         by_name
             .into_iter()
-            .filter_map(|(name, tool)| tool.map(|tool| (name, tool)))
+            .filter_map(|(name, entry)| entry.map(|(tool, prepared)| (name, tool, prepared)))
+            .collect()
+    }
+
+    fn tools_from<'a>(
+        &self,
+        connections: &[(&'a String, &'a McpConnection)],
+    ) -> Vec<(String, &'a McpTool)> {
+        self.tools_with_prepared_schemas_from(connections)
+            .into_iter()
+            .map(|(name, tool, _)| (name, tool))
             .collect()
     }
 
@@ -7737,16 +7858,10 @@ impl McpPool {
         self.record_tool_approval_hints(&authorized);
         let mut api_tools = Vec::new();
         // Add regular tools
-        for (name, tool) in self.tools_from(&authorized) {
-            let mut input_schema = tool.input_schema.clone();
-            codewhale_models::schema_sanitize::sanitize(&mut input_schema);
-            codewhale_models::schema_canonicalize::canonicalize_schema(&mut input_schema);
-            // A schema-less tool deserializes to a null schema, and both
-            // passes above no-op on that root; null is not a JSON Schema
-            // object, so baseline the catalog on the empty object.
-            if input_schema.is_null() {
-                input_schema = serde_json::json!({ "type": "object" });
-            }
+        for (name, tool, prepared) in self.tools_with_prepared_schemas_from(&authorized) {
+            let input_schema = prepared
+                .cloned()
+                .unwrap_or_else(|| prepare_api_input_schema(&tool.input_schema));
             api_tools.push(codewhale_models::Tool {
                 tool_type: None,
                 name,
