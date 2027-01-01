@@ -366,10 +366,11 @@ it. This adapter currently accepts plain text blocks only; unsupported rich
 content or extra block fields produce an explicit error instead of disappearing.
 A boolean `deferLoading` is accepted as a presentation hint; the Engine
 keeps its existing tool-loading policy. Non-boolean values are refused.
-Nonempty registration options, `when`, `projectContent`, `finalizeContent`
-and `timeoutMs` remain unsupported and are refused. The shared
+When `timeoutMs` runs out, the call fails and its signal aborts.
+Nonempty registration options, `when`, `projectContent` and `finalizeContent`
+remain unsupported and are refused. The shared
 [`compatibility.json`](../crates/engine/extension-host/src/dsh/compatibility.json)
-pins the definition API to DSH 0.2.2-rc.1 and records service, row-bridge and
+pins the definition API to DSH 0.4.0-rc.2 and records service, row-bridge and
 module mappings. Its bytes participate in Native content and capability review,
 so changing the compatibility contract invalidates prior trust.
 

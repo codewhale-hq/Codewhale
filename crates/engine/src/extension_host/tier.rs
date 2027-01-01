@@ -310,7 +310,7 @@ pub static BUILTIN_MODULES: &[BuiltinModule] = &[
     },
     BuiltinModule {
         id: "creator",
-        source_sha256: "3010c83c0661743fc3594112c5a8f2b2c55e082bd247683eea64b4506c3a23de",
+        source_sha256: "b3c69f74e2b57978c113dd98c91e7d730e4f11c9082af254a8d5d07311ab8e03",
         tools: &[
             Tier0Tool {
                 name: "cordis_inspect_list",

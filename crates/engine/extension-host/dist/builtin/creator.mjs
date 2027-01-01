@@ -1601,6 +1601,14 @@ function defineTool(options) {
 var compatibility_default = {
   version: 3,
   target_dsh_version: "0.2.2-rc.1",
+  supported_dsh_versions: [
+    "0.2.2-rc.1",
+    "0.2.1-rc.5",
+    "0.2.2-rc.2",
+    "0.2.2-rc.3",
+    "0.2.2-rc.4",
+    "0.2.2-rc.5"
+  ],
   provided_services: {
     dsh: [
       "tools",

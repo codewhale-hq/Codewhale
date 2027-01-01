@@ -262,10 +262,10 @@ Rust 对每次根目录提议最多处理 128 个候选 `SKILL.md` 或 4 MiB 原
 对于带 `output` 的 DSH 定义，必须同时声明 `output.schema` 和 `output.render`。宿主在渲染前校验
 规范化的 JSON 结果。这个适配器目前只接受纯文本块；不受支持的富内容或额外的块字段会产生明确错误，
 而不是悄悄消失。布尔值 `deferLoading` 作为展示提示被接受；Engine 保持现有的工具加载策略。
-非布尔值会被拒绝。非空的注册选项、`when`、`projectContent`、`finalizeContent` 和 `timeoutMs`
-仍不受支持，会被拒绝。共享的
+非布尔值会被拒绝。`timeoutMs` 到期时，调用会失败，其信号会中止。非空的注册选项、`when`、
+`projectContent` 和 `finalizeContent` 仍不受支持，会被拒绝。共享的
 [`compatibility.json`](../../crates/engine/extension-host/src/dsh/compatibility.json) 把定义 API
-固定在 DSH 0.2.2-rc.1，并记录服务、行桥接和模块映射。它的字节参与 Native 内容与能力审查，
+固定在 DSH 0.4.0-rc.2，并记录服务、行桥接和模块映射。它的字节参与 Native 内容与能力审查，
 所以改变兼容契约会让先前的信任失效。
 
 成功和软失败的工具结果都带有 Rust 铸入的 `extension` 元数据，标明插件、已审查内容、入口、代际、

@@ -19,7 +19,7 @@ var __export = (target, all) => {
 var define_BUILTIN_MODULE_DIGESTS_default;
 var init_define_BUILTIN_MODULE_DIGESTS = __esm({
   "<define:__BUILTIN_MODULE_DIGESTS__>"() {
-    define_BUILTIN_MODULE_DIGESTS_default = { creator: "3010c83c0661743fc3594112c5a8f2b2c55e082bd247683eea64b4506c3a23de", harness: "8fc9d68b0523d9f039cfbc855d45f9b1a646fe3403211dd28fb3032f97c453c4", mcp: "d413f71aa252a3a47ff9bf843ce15bb05619fa4ab5b8234c9a3921cd198999c2" };
+    define_BUILTIN_MODULE_DIGESTS_default = { creator: "b3c69f74e2b57978c113dd98c91e7d730e4f11c9082af254a8d5d07311ab8e03", harness: "8fc9d68b0523d9f039cfbc855d45f9b1a646fe3403211dd28fb3032f97c453c4", mcp: "d413f71aa252a3a47ff9bf843ce15bb05619fa4ab5b8234c9a3921cd198999c2" };
   }
 });
 
@@ -25141,6 +25141,14 @@ var init_compatibility = __esm({
     compatibility_default = {
       version: 3,
       target_dsh_version: "0.2.2-rc.1",
+      supported_dsh_versions: [
+        "0.2.2-rc.1",
+        "0.2.1-rc.5",
+        "0.2.2-rc.2",
+        "0.2.2-rc.3",
+        "0.2.2-rc.4",
+        "0.2.2-rc.5"
+      ],
       provided_services: {
         dsh: [
           "tools",
