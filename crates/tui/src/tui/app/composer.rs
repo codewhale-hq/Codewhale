@@ -581,25 +581,6 @@ impl ComposerState {
         self.vim_enabled && self.vim_mode == VimMode::Normal
     }
 
-    pub fn stash_current_input_for_recovery(&mut self) {
-        // Before stashing, expand any truncated paste so the saved draft
-        // contains the full text, not the truncated preview (#3263).
-        self.auto_expand_oversized_paste();
-        let draft = self.input.clone();
-        if draft.trim().is_empty() {
-            self.clear_undo_buffer = None;
-            return;
-        }
-        self.clear_undo_buffer = Some(draft.clone());
-        self.remember_draft_for_recovery(draft);
-    }
-
-    pub(crate) fn stash_typed_draft_before_restore(&mut self) {
-        if !self.input.trim().is_empty() {
-            self.stash_current_input_for_recovery();
-        }
-    }
-
     pub(crate) fn leave_history_recall(&mut self) {
         if self.history_index.is_some() {
             self.restore_history_draft();
@@ -737,6 +718,25 @@ impl ComposerState {
 }
 
 impl App {
+    pub fn stash_current_input_for_recovery(&mut self) {
+        // Before stashing, expand any truncated paste so the saved draft
+        // contains the full text, not the truncated preview (#3263).
+        self.auto_expand_oversized_paste();
+        let draft = self.input.clone();
+        if draft.trim().is_empty() {
+            self.set_cleared_draft(None);
+            return;
+        }
+        self.set_cleared_draft(Some(draft.clone()));
+        self.remember_draft_for_recovery(draft);
+    }
+
+    pub(crate) fn stash_typed_draft_before_restore(&mut self) {
+        if !self.input.trim().is_empty() {
+            self.stash_current_input_for_recovery();
+        }
+    }
+
     pub fn insert_str(&mut self, text: &str) {
         self.insert_str_with_raw_mouse_recovery(text, true);
     }
@@ -1443,7 +1443,7 @@ impl App {
         if start == 0 && end == char_count(&self.input) {
             let draft = self.input.clone();
             if !draft.trim().is_empty() {
-                self.clear_undo_buffer = Some(draft.clone());
+                self.set_cleared_draft(Some(draft.clone()));
                 self.remember_draft_for_recovery(draft);
             }
         }
@@ -2003,7 +2003,7 @@ impl App {
         if !self.input.is_empty() {
             return false;
         }
-        let Some(saved) = self.clear_undo_buffer.take().filter(|s| !s.is_empty()) else {
+        let Some(saved) = self.take_cleared_draft() else {
             return false;
         };
 
@@ -2017,7 +2017,6 @@ impl App {
         self.slash_menu_selected = 0;
         self.slash_menu_hidden = false;
         self.needs_redraw = true;
-        self.clear_undo_buffer = None;
         true
     }
 

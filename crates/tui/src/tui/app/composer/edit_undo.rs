@@ -27,6 +27,7 @@ pub(crate) struct EditUndo {
     steps: VecDeque<EditStep>,
     result: String,
     scope: EditScope,
+    cleared_scope: Option<Box<EditScope>>,
     recording: bool,
 }
 
@@ -93,6 +94,22 @@ impl App {
                 .map(|thread| thread.draft_owner().to_owned()),
             workspace: self.workspace.clone(),
         }
+    }
+
+    pub(in crate::tui::app) fn forget_draft_undo(&mut self) {
+        self.edit_undo.forget();
+        self.set_cleared_draft(None);
+    }
+
+    pub(super) fn set_cleared_draft(&mut self, draft: Option<String>) {
+        self.edit_undo.cleared_scope = draft.as_ref().map(|_| Box::new(self.edit_scope()));
+        self.clear_undo_buffer = draft;
+    }
+
+    pub(super) fn take_cleared_draft(&mut self) -> Option<String> {
+        let draft = self.clear_undo_buffer.take()?;
+        let owner = self.edit_undo.cleared_scope.take()?;
+        (!draft.is_empty() && *owner == self.edit_scope()).then_some(draft)
     }
 
     pub(super) fn record_edit<R>(&mut self, edit: impl FnOnce(&mut Self) -> R) -> R {
@@ -162,7 +179,7 @@ impl App {
             self.edit_undo.result = self.input.clone();
         }
         if self.clear_undo_buffer.as_ref() == Some(&self.input) {
-            self.clear_undo_buffer = None;
+            self.set_cleared_draft(None);
         }
         self.cursor_position = step.cursor.min(super::char_count(&self.input));
         self.line_began_with_slash = step.began_with_slash;

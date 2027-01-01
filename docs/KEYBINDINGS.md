@@ -83,7 +83,9 @@ Editing the message you're about to send.
 
 For drafts up to 64 KiB, press `Ctrl-Z` repeatedly to undo up to 32 recent
 deletions or selection replacements. Typing new text after a deletion
-ends that sequence. Undo stays in memory and belongs to the current draft.
+ends that sequence. When the composer is empty, restoring an explicitly
+cleared draft takes priority. Both forms of undo stay in memory and apply
+only to the same workspace, session, thread and focused agent.
 
 Direct composer paste preserves headings, lists, links, tables and code from
 HTML clipboard content. Plain text stays literal, and configuration fields

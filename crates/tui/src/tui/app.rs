@@ -5898,7 +5898,7 @@ impl App {
 
     pub(crate) fn set_current_session_id(&mut self, session_id: Option<String>) {
         if self.current_session_id != session_id {
-            self.edit_undo.forget();
+            self.forget_draft_undo();
             if self.current_session_id.is_some() && self.launch.workspace == self.workspace {
                 self.launch.refresh_recent();
             }
