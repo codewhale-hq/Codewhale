@@ -159,6 +159,12 @@ impl Default for TurnHeartbeat {
     }
 }
 
+impl crate::llm_client::rate_limit::WaitObserver for TurnHeartbeat {
+    fn waiting_until(&self, deadline: Instant) {
+        self.mark_progress_at(deadline);
+    }
+}
+
 impl TurnHeartbeat {
     #[must_use]
     pub fn new() -> Arc<Self> {
@@ -229,8 +235,12 @@ impl TurnHeartbeat {
 
     /// Record progress inside the current phase.
     pub fn touch(&self) {
+        self.mark_progress_at(Instant::now());
+    }
+
+    fn mark_progress_at(&self, at: Instant) {
         self.with_state(|state| {
-            state.last_progress = Instant::now();
+            state.last_progress = at;
             state.progress_seq = state.progress_seq.wrapping_add(1);
             state.stall = None;
         });

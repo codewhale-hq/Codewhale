@@ -14,6 +14,7 @@ struct Clock {
 
 tokio::task_local! {
     static RECOVERY_CLOCK: std::sync::Arc<std::sync::Mutex<Clock>>;
+    static WAIT_OBSERVER: std::sync::Arc<dyn WaitObserver>;
 }
 
 struct PauseGuard(std::sync::Arc<std::sync::Mutex<Clock>>);
@@ -86,8 +87,23 @@ pub async fn without_active_time<F: std::future::Future>(future: F) -> F::Output
     future.await
 }
 
+pub(crate) trait WaitObserver: Send + Sync {
+    fn waiting_until(&self, deadline: tokio::time::Instant);
+}
+
+pub(crate) async fn observe_waits<F: std::future::Future>(
+    observer: std::sync::Arc<dyn WaitObserver>,
+    future: F,
+) -> F::Output {
+    WAIT_OBSERVER.scope(observer, future).await
+}
+
 pub async fn wait(delay: Duration) {
-    without_active_time(tokio::time::sleep(delay)).await;
+    let pause = tokio::time::sleep(delay);
+    if delay <= codewhale_runtime::retry_status::MAX_PROVIDER_PAUSE {
+        let _ = WAIT_OBSERVER.try_with(|observer| observer.waiting_until(pause.deadline()));
+    }
+    without_active_time(pause).await;
 }
 
 /// Bound active work while a provider-directed backoff belongs to its own recovery budget.
