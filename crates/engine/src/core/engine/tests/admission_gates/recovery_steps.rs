@@ -11,6 +11,9 @@ enum Reply {
     Server,
     Unknown,
     Write,
+    Read,
+    Refused,
+    Echo,
     Answer,
 }
 
@@ -51,6 +54,17 @@ fn client_for(replies: &'static [Reply]) -> Arc<ScriptedStreamClient> {
                     .into());
                 }
                 Write => canned::tool_call_turn("same-id", WRITE_TOOL, "{}"),
+                Read => {
+                    canned::tool_call_turn("read-evidence", "read", r#"{"path":"evidence.txt"}"#)
+                }
+                Refused => {
+                    return Err(LlmError::RateLimited {
+                        message: "synthetic refusal".into(),
+                        retry_after: Some(Duration::from_millis(1)),
+                    }
+                    .into());
+                }
+                Echo => canned::simple_text_turn("first"),
                 Answer => canned::simple_text_turn("first answer"),
             };
             Ok(events.into_iter().map(Ok).collect())
@@ -164,4 +178,80 @@ async fn empty_replies_keep_partial_text_until_an_answer_recovers() {
     }
     assert_eq!(recoveries, 1);
     assert_eq!(output, "first answer");
+}
+
+#[tokio::test]
+async fn exact_repeat_is_a_complete_answer_without_a_second_delta() {
+    let events = run_step(&[Partial, Empty, Echo], 1, TurnOutcomeStatus::Completed, 0).await;
+    let output = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::MessageDelta { content, .. } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect::<String>();
+    assert_eq!(output, "first");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::Status { message }
+        if message.starts_with("Retry recovery: stream-partial-output ")))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn empty_and_reasoning_only_reprompts_remain_bounded_together() {
+    run_step(
+        &[Empty, Server, Reasoning, Empty, Reasoning, Empty],
+        1,
+        TurnOutcomeStatus::Failed,
+        0,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn worker_retry_state_survives_empty_replies_until_an_accepted_tool_step() {
+    use crate::tools::subagent::{SubAgentStatus, engine::drive_child_actor};
+    for (replies, completed) in [
+        (&[Refused, Empty, Refused, Reasoning, Refused][..], false),
+        (
+            &[Refused, Empty, Refused, Read, Refused, Refused, Answer][..],
+            true,
+        ),
+    ] {
+        let dir = tempdir().unwrap();
+        let _home = crate::test_support::SealedHome::at(dir.path());
+        std::fs::write(dir.path().join("evidence.txt"), "sample").unwrap();
+        let (mut core, handle, job, _) =
+            super::super::child_host::actor_fixture(dir.path(), Vec::new(), 6).await;
+        let client = client_for(replies);
+        core.model_client = Some(client.clone());
+        let (_input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel();
+        let result = tokio::time::timeout(
+            Duration::from_secs(30),
+            drive_child_actor(core, handle, job, input_rx),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            client.calls.load(Ordering::SeqCst),
+            replies.len(),
+            "{replies:?} {:?}",
+            result.status
+        );
+        if completed {
+            assert_eq!(result.status, SubAgentStatus::Completed);
+        } else {
+            assert!(
+                matches!(result.status, SubAgentStatus::Interrupted(_)),
+                "{:?}",
+                result.status
+            );
+            assert!(result.checkpoint.is_some());
+        }
+    }
 }
