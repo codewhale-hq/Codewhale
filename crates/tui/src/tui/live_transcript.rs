@@ -40,6 +40,220 @@ use crate::tui::views::{
     ActionHint, ModalKind, ModalView, ViewAction, ViewEvent, render_modal_footer,
 };
 use codewhale_palette as palette;
+use codewhale_tui_kit::ui_text::CopyLineSeparator;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+#[derive(Clone, Copy)]
+struct Hit {
+    first: usize,
+    last: usize,
+    left: u16,
+    right: u16,
+}
+
+impl Hit {
+    fn paint(self, flat: &FlattenedTranscript, scroll: usize, area: Rect, buf: &mut Buffer) {
+        let style = Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
+        for row in self.first.max(scroll)..(self.last + 1).min(scroll + usize::from(area.height)) {
+            let left = if row == self.first {
+                self.left
+            } else {
+                flat.joins[row].0
+            };
+            let right = if row == self.last {
+                self.right
+            } else {
+                u16::try_from(flat.lines[row].width()).unwrap_or(u16::MAX)
+            };
+            if left < right.min(area.width) {
+                let y = area.y + u16::try_from(row - scroll).unwrap_or_default();
+                buf.set_style(
+                    Rect::new(area.x + left, y, right.min(area.width) - left, 1),
+                    style,
+                );
+            }
+        }
+    }
+}
+
+struct TranscriptFind {
+    origin: usize,
+    was_sticky: bool,
+    query: String,
+    editing: bool,
+    pattern: Option<regex::Regex>,
+    scanned: usize,
+    hits: Vec<Hit>,
+    current: Option<usize>,
+    seek: bool,
+}
+
+impl TranscriptFind {
+    fn start(origin: usize, was_sticky: bool) -> Self {
+        Self {
+            origin,
+            was_sticky,
+            query: String::new(),
+            editing: true,
+            pattern: None,
+            scanned: 0,
+            hits: Vec::new(),
+            current: None,
+            seek: false,
+        }
+    }
+
+    fn edit(&mut self, key: KeyCode) {
+        match key {
+            KeyCode::Backspace => {
+                if let Some((pos, _)) = self.query.grapheme_indices(true).next_back() {
+                    self.query.truncate(pos);
+                }
+            }
+            KeyCode::Char(ch) if !ch.is_control() && self.query.len() + ch.len_utf8() <= 256 => {
+                self.query.push(ch)
+            }
+            _ => return,
+        }
+        self.pattern = None;
+        self.current = None;
+        self.scanned = 0;
+        self.hits.clear();
+        self.seek = true;
+    }
+
+    fn step(&mut self, backwards: bool) {
+        let total = self.hits.len();
+        if total == 0 {
+            return;
+        }
+        self.current = Some(match (self.current, backwards) {
+            (Some(idx), false) => (idx + 1) % total,
+            (Some(idx), true) => (idx + total - 1) % total,
+            (None, false) => 0,
+            (None, true) => total - 1,
+        });
+        self.seek = true;
+    }
+
+    fn invalidate_from(&mut self, row: usize) {
+        self.scanned = self.scanned.min(row);
+        self.hits
+            .truncate(self.hits.partition_point(|hit| hit.last < row));
+    }
+
+    fn scan(&mut self, flat: &FlattenedTranscript) {
+        let query = self.query.trim();
+        if self.scanned == flat.lines.len() || query.is_empty() {
+            return;
+        }
+        if self.pattern.is_none() {
+            self.pattern = regex::RegexBuilder::new(&regex::escape(query))
+                .case_insensitive(true)
+                .build()
+                .ok();
+        }
+        let Some(pattern) = self.pattern.as_ref() else {
+            return;
+        };
+        let mut text = String::new();
+        let mut starts = Vec::new();
+        let mut first = self.scanned;
+        for row in first..flat.lines.len() {
+            let (prefix, after) = flat.joins[row];
+            starts.push(text.len());
+            let source = codewhale_tui_kit::ui_text::line_to_plain(&flat.lines[row]);
+            if prefix == 0 {
+                text.push_str(source.trim_end());
+            } else {
+                text.push_str(&codewhale_tui_kit::ui_text::slice_visible_columns(
+                    source.trim_end(),
+                    usize::from(prefix),
+                    usize::MAX,
+                ));
+            }
+            if after != CopyLineSeparator::Newline {
+                text.push_str(after.as_str());
+                continue;
+            }
+            for found in pattern.find_iter(&text) {
+                let begin = starts
+                    .partition_point(|&start| start <= found.start())
+                    .saturating_sub(1);
+                let end = starts
+                    .partition_point(|&start| start < found.end())
+                    .saturating_sub(1);
+                let column = |i: usize, byte: usize| {
+                    let offset = UnicodeWidthStr::width(&text[starts[i]..byte]);
+                    flat.joins[first + i]
+                        .0
+                        .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX))
+                };
+                self.hits.push(Hit {
+                    first: first + begin,
+                    last: first + end,
+                    left: column(begin, found.start()),
+                    right: column(end, found.end()),
+                });
+            }
+            first = row + 1;
+            text.clear();
+            starts.clear();
+        }
+        self.scanned = flat.lines.len();
+        self.current = self.current.filter(|&i| i < self.hits.len());
+    }
+
+    fn locate(
+        &mut self,
+        flat: &FlattenedTranscript,
+        scroll: &Cell<usize>,
+        height: usize,
+    ) -> Option<Hit> {
+        self.scan(flat);
+        if std::mem::take(&mut self.seek) {
+            if self.hits.is_empty() {
+                scroll.set(self.origin);
+            } else {
+                let index = *self.current.get_or_insert_with(|| {
+                    self.hits.partition_point(|hit| hit.last < self.origin) % self.hits.len()
+                });
+                let hit = self.hits[index];
+                let end = (hit.last + 1).min(hit.first + height);
+                scroll.set(scroll_to_show_range(
+                    scroll.get(),
+                    hit.first,
+                    end,
+                    height,
+                    flat.lines.len().saturating_sub(height),
+                ));
+            }
+        }
+        self.current.and_then(|i| self.hits.get(i)).copied()
+    }
+
+    fn prompt(&self, width: u16) -> String {
+        let count = format!("{}/{}", self.current.map_or(0, |i| i + 1), self.hits.len());
+        let keys = if self.editing { "Enter Esc" } else { "n/N Esc" };
+        let suffix = if usize::from(width) >= count.len() + keys.len() + 8 {
+            format!("  {count}  {keys}")
+        } else {
+            format!(" {count}")
+        };
+        let space = usize::from(width).saturating_sub(suffix.len() + 3);
+        let mut room = space;
+        let mut start = self.query.len();
+        for (i, g) in self.query.grapheme_indices(true).rev() {
+            let Some(rest) = room.checked_sub(g.width()) else {
+                break;
+            };
+            room = rest;
+            start = i;
+        }
+        format!(" /{}{} ", &self.query[start..], suffix)
+    }
+}
 
 /// Render mode for the overlay. `Tail` is the original sticky-tail
 /// behaviour (#94). `BacktrackPreview` (#133) highlights the Nth-from-tail
@@ -69,6 +283,7 @@ struct FlattenedTranscript {
     lines: Vec<Line<'static>>,
     line_links: Vec<Vec<codewhale_tui_kit::osc8::LineLink>>,
     highlighted_range: Option<(usize, usize)>,
+    joins: Vec<(u16, CopyLineSeparator)>,
 }
 
 pub struct LiveTranscriptOverlay {
@@ -95,6 +310,7 @@ pub struct LiveTranscriptOverlay {
     last_total_lines: Cell<usize>,
     /// Pending `gg` second keystroke for Vim-style jump-to-top.
     pending_g: bool,
+    find: Option<RefCell<TranscriptFind>>,
     /// Render mode — `Tail` is the live-stream mode; `BacktrackPreview`
     /// highlights the selected user message (#133).
     mode: Mode,
@@ -146,6 +362,7 @@ impl LiveTranscriptOverlay {
             last_visible_height: Cell::new(0),
             last_total_lines: Cell::new(0),
             pending_g: false,
+            find: None,
             mode: Mode::Tail,
             preview_pin_pending: Cell::new(false),
             snapshots_generation: Cell::new(0),
@@ -163,6 +380,7 @@ impl LiveTranscriptOverlay {
     /// underlying snapshot data hasn't changed — only the post-wrap
     /// highlight overlay does.
     pub fn set_backtrack_preview(&mut self, selected_idx: usize) {
+        self.find = None;
         self.mode = Mode::BacktrackPreview { selected_idx };
         self.sticky_to_bottom.set(false);
         self.preview_pin_pending.set(true);
@@ -387,6 +605,7 @@ impl LiveTranscriptOverlay {
             mut cell_line_offsets,
             mut out,
             mut out_links,
+            mut joins,
             mut highlighted_range,
             prefix_len,
         ) = match previous {
@@ -429,6 +648,7 @@ impl LiveTranscriptOverlay {
                 };
                 prev.flat.lines.truncate(keep_lines);
                 prev.flat.line_links.truncate(keep_lines);
+                prev.flat.joins.truncate(keep_lines);
                 prev.cell_keys.truncate(prefix);
                 prev.cell_line_offsets.truncate(prefix);
                 let kept_highlight = if highlighted_cell_idx.is_some_and(|h| h < prefix) {
@@ -441,6 +661,7 @@ impl LiveTranscriptOverlay {
                     prev.cell_line_offsets,
                     prev.flat.lines,
                     prev.flat.line_links,
+                    prev.flat.joins,
                     kept_highlight,
                     prefix,
                 )
@@ -450,11 +671,15 @@ impl LiveTranscriptOverlay {
                 Vec::with_capacity(self.snapshots.len()),
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
                 None,
                 0,
             ),
         };
 
+        if let Some(find) = &self.find {
+            find.borrow_mut().invalidate_from(out.len());
+        }
         let mut cache = self.cache.borrow_mut();
         cache.ensure_capacity(self.snapshots.len().saturating_mul(2));
         for (cell_idx, snap) in self.snapshots.iter().enumerate().skip(prefix_len) {
@@ -462,7 +687,15 @@ impl LiveTranscriptOverlay {
                 .set(self.flatten_rebuilt_cells.get() + 1);
             cell_keys.push((snap.id, snap.revision));
             cell_line_offsets.push(out.len());
-            let split = |cached: &[CachedTranscriptLine]| -> (Vec<Line<'static>>, Vec<_>) {
+            let mut split = |cached: &[CachedTranscriptLine]| -> (Vec<Line<'static>>, Vec<_>) {
+                joins.extend(
+                    cached
+                        .iter()
+                        .map(|line| (line.copy_prefix_width, line.copy_separator_after)),
+                );
+                if let Some((_, last)) = joins.last_mut() {
+                    *last = CopyLineSeparator::Newline;
+                }
                 cached
                     .iter()
                     .map(|rendered| (rendered.line.clone(), rendered.links.clone()))
@@ -476,9 +709,37 @@ impl LiveTranscriptOverlay {
                         .cell
                         .lines_with_copy_metadata(width, self.options)
                         .into_iter()
-                        .map(|rendered| CachedTranscriptLine {
-                            line: rendered.line,
-                            links: rendered.links,
+                        .map(|rendered| {
+                            let mut prefix =
+                                u16::try_from(rendered.copy_prefix_width).unwrap_or(u16::MAX);
+                            let mut after = rendered.copy_separator_after;
+                            if matches!(
+                                snap.cell,
+                                HistoryCell::User { .. } | HistoryCell::Answer { .. }
+                            ) {
+                                prefix = 2;
+                                if let Some(body) = rendered
+                                    .line
+                                    .spans
+                                    .iter()
+                                    .rev()
+                                    .find(|span| !span.content.trim().is_empty())
+                                {
+                                    if body.content.ends_with(char::is_whitespace) {
+                                        after = CopyLineSeparator::Space;
+                                    } else if UnicodeWidthStr::width(body.content.as_ref()) + 3
+                                        >= usize::from(self.options.prose_width(width))
+                                    {
+                                        after = CopyLineSeparator::None;
+                                    }
+                                }
+                            }
+                            CachedTranscriptLine {
+                                line: rendered.line,
+                                links: rendered.links,
+                                copy_prefix_width: prefix,
+                                copy_separator_after: after,
+                            }
                         })
                         .collect::<Vec<_>>();
                     let split_lines = split(&rendered);
@@ -512,9 +773,78 @@ impl LiveTranscriptOverlay {
             flat: FlattenedTranscript {
                 lines: out,
                 line_links: out_links,
+                joins,
                 highlighted_range,
             },
         }
+    }
+
+    fn find_key(&mut self, key: KeyEvent) -> bool {
+        if self.mode != Mode::Tail
+            || key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER)
+        {
+            return false;
+        }
+        if let Some(find) = &mut self.find {
+            let state = find.get_mut();
+            if key.code == KeyCode::Esc
+                || (key.code == KeyCode::Enter && state.query.trim().is_empty())
+            {
+                self.scroll.set(state.origin);
+                self.sticky_to_bottom.set(state.was_sticky);
+                self.find = None;
+                return true;
+            }
+            if state.editing {
+                if key.code == KeyCode::Enter {
+                    state.editing = false;
+                } else {
+                    state.edit(key.code);
+                }
+                return true;
+            }
+            if matches!(key.code, KeyCode::Char('n' | 'N')) {
+                state.step(
+                    key.code == KeyCode::Char('N') || key.modifiers.contains(KeyModifiers::SHIFT),
+                );
+                self.sticky_to_bottom.set(false);
+                return true;
+            }
+        }
+        if key.code == KeyCode::Char('/') {
+            self.find = Some(RefCell::new(TranscriptFind::start(
+                self.scroll.get(),
+                self.sticky_to_bottom.replace(false),
+            )));
+            return true;
+        }
+        false
+    }
+
+    fn find_bar(&self, popup: Rect, buf: &mut Buffer) {
+        if self.mode != Mode::Tail || popup.width < 5 || popup.height < 3 {
+            return;
+        }
+        let row = Rect::new(popup.x + 2, popup.bottom() - 1, popup.width - 4, 1);
+        let label = match &self.find {
+            Some(state) => state.borrow().prompt(row.width),
+            None => format!(
+                " / {} ",
+                codewhale_localization::tr(
+                    self.options.locale,
+                    codewhale_localization::MessageId::SessionsActionSearch
+                )
+            ),
+        };
+        Line::styled(
+            label,
+            Style::default()
+                .fg(palette::TEXT_PRIMARY)
+                .add_modifier(Modifier::BOLD),
+        )
+        .render(row, buf);
     }
 
     fn page_height(&self) -> usize {
@@ -556,6 +886,7 @@ impl LiveTranscriptOverlay {
     }
 
     fn jump_to_bottom(&mut self) {
+        self.find = None;
         self.scroll.set(self.max_scroll());
         self.sticky_to_bottom.set(matches!(self.mode, Mode::Tail));
         self.preview_pin_pending.set(false);
@@ -644,6 +975,10 @@ impl ModalView for LiveTranscriptOverlay {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
+        if self.find_key(key) {
+            self.pending_g = false;
+            return ViewAction::None;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
@@ -863,7 +1198,14 @@ impl ModalView for LiveTranscriptOverlay {
             lines,
             line_links,
             highlighted_range,
+            ..
         } = &*flat;
+        let hit = self.find.as_ref().and_then(|state| {
+            state
+                .borrow_mut()
+                .locate(&flat, &self.scroll, visible_height)
+        });
+        self.find_bar(popup_area, buf);
         let highlighted_range = *highlighted_range;
         self.last_total_lines.set(lines.len());
 
@@ -906,6 +1248,9 @@ impl ModalView for LiveTranscriptOverlay {
         let mut viewport = codewhale_ratatui::TranscriptViewport::new(&visible_lines);
         viewport.wrap = true;
         let plan = viewport.render(content, buf);
+        if let Some(hit) = hit {
+            hit.paint(&flat, scroll, plan.body_area, buf);
+        }
 
         // Targets stay beside the visible lines, so the popup never writes an
         // escape payload into the buffer. Replace the opaque popup's portion
