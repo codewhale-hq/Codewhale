@@ -1205,7 +1205,7 @@ fn explicit_quota_code(body: &str) -> Option<String> {
     .map(ToOwned::to_owned)
 }
 
-fn is_explicit_quota_code(code: &str) -> bool {
+pub(crate) fn is_explicit_quota_code(code: &str) -> bool {
     let normalized: String = code
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric())
