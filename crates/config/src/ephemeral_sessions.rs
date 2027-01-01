@@ -559,6 +559,31 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_closes_temporary_writer_leases_while_the_authority_is_still_alive() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = store();
+        let persistent = SessionWriterLease::retain(
+            File::create_new(temp.path().join("persistent.lock"))?,
+            None,
+        )?;
+        store.begin_in(temp.path())?;
+        let root = store.root().context("root")?;
+        let permit = store.write_permit(&root)?.context("permit")?;
+        let file = PrivateDirectory::open_trusting_mount(&root.join("sessions"))?
+            .open_internal_file("subagents.v3.writer.boot_temporary.lock")?;
+        file.try_lock().expect("exclusive writer lease");
+        let lease = SessionWriterLease::retain(file, Some(&permit))?;
+        drop(permit);
+        assert!(lease.file.lock().unwrap().is_some());
+        store.discard();
+        assert!(lease.file.lock().unwrap().is_none());
+        assert!(persistent.file.lock().unwrap().is_some());
+        assert!(!root.exists());
+        assert!(store.write_permit(&root).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn temporary_store_closes_before_a_detached_writer_finishes() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let store = store();
