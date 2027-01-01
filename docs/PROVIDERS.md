@@ -568,6 +568,13 @@ provider-specific base URL env var, or `[providers.<table>].base_url`. Set auth
 with `codewhale auth set --provider <id>`, `[providers.<table>].api_key`, or
 the listed provider env vars.
 
+An HTTP connection closing by itself does not complete a streamed answer.
+Once an answer starts, invalid JSON in a data event interrupts the stream
+even if a completion event follows. Anthropic Messages, Gemini Generate
+Content and Responses profiles with `skip_with_diagnostic` can skip malformed
+data before the first content block. Strict ChatGPT Responses requires valid
+events from the start.
+
 | Provider ID | TOML table | Wire protocol | Auth env vars |
 | --- | --- | --- | --- |
 | `deepseek` | `[providers.deepseek]` | Model-aware: Responses default (`deepseek-flash`); Chat Completions (`deepseek-v4-pro`) | `DEEPSEEK_API_KEY` |

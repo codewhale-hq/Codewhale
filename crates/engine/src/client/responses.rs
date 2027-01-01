@@ -518,6 +518,10 @@ impl CodewhaleClient {
                                     yield Err(LlmError::ParseError("Invalid ChatGPT response event".into()).into());
                                     return;
                                 }
+                                if content_block_counter != 0 && !data.trim().is_empty() {
+                                    yield Err(LlmError::ParseError("Invalid JSON in a Responses stream event".into()).into());
+                                    return;
+                                }
                                 logging::warn(format!(
                                     "Failed to parse Responses SSE event: {e}"
                                 ));
