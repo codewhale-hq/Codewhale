@@ -65,7 +65,7 @@ test-support = [
     "dep:wiremock",
 ]
 long-running-tests = []
-test-thread-scoped-state = []
+test-thread-scoped-state = ["codewhale-runtime/test-thread-scoped-state"]
 
 [lib]
 name = "codewhale_engine"
