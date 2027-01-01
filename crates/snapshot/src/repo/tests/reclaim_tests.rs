@@ -72,3 +72,31 @@ fn size_pressure_runs_a_deferred_gc_before_dropping_snapshots() {
     assert!(!repo.reclaim_is_pending());
     assert!(repo.measure_store_size().unwrap() < size - 256 * 1024);
 }
+
+#[test]
+fn a_failed_gc_waits_before_the_next_turn_retries_it() {
+    let tmp = tempdir().unwrap();
+    let (repo, _home) = make_repo(tmp.path());
+    std::fs::write(repo.work_tree().join("a.txt"), "v").unwrap();
+    repo.record_snapshot("tool:0", None, None, 2).unwrap();
+    repo.defer_reclaim();
+    let config = repo.git_dir().join("config");
+    let healthy = std::fs::read(&config).unwrap();
+    std::fs::write(&config, "[broken").unwrap();
+    assert!(repo.reclaim_pending().unwrap());
+    std::fs::write(&config, healthy).unwrap();
+
+    assert!(repo.reclaim_is_pending());
+    assert!(!repo.reclaim_pending().unwrap(), "the next turn waits");
+
+    let failed = std::fs::File::options()
+        .write(true)
+        .open(repo.git_dir().join("codewhale-reclaim-failed"))
+        .unwrap();
+    failed
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
+    assert!(repo.reclaim_pending().unwrap());
+    assert!(!repo.reclaim_is_pending());
+    assert!(!repo.git_dir().join("codewhale-reclaim-failed").exists());
+}
