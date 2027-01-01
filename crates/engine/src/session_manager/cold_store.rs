@@ -4,8 +4,10 @@ use liblzma::read::XzDecoder;
 use std::io::{BufReader, Read, Write};
 use std::time::SystemTime;
 
-pub const COLD_SESSIONS_DIR: &str = "archived";
-pub(crate) const COLD_GUARD_ID: &str = "xz-cold-sessions";
+pub const COLD_SESSIONS_DIR: &str = ".archived";
+pub(super) const COLD_GUARD_ID: &str = "codewhale-xz-cold-guard-v1";
+const GUARD_FORMAT: &str = "codewhale-compacted-sessions-v1";
+const NEVER_SUPPORTED_SCHEMA: u32 = 1_000_000;
 pub(super) const COLD_SUFFIX: &str = ".json.xz";
 pub(super) const COLD_STAGING_DIR: &str = ".staging";
 const OPEN_ATTEMPTS: usize = 3;
@@ -123,7 +125,10 @@ pub(super) fn cold_paths(sessions_dir: &Path, id: &str) -> io::Result<Vec<PathBu
 }
 
 pub(super) fn checked_cold_root(sessions_dir: &Path) -> io::Result<Option<PathBuf>> {
-    let root = sessions_dir.join(COLD_SESSIONS_DIR);
+    checked_store_dir(sessions_dir.join(COLD_SESSIONS_DIR))
+}
+
+fn checked_store_dir(root: PathBuf) -> io::Result<Option<PathBuf>> {
     let metadata = match fs::symlink_metadata(&root) {
         Ok(metadata) => metadata,
         Err(error)
@@ -306,7 +311,9 @@ fn read_full(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ColdGuard {
+    format: String,
     schema_version: u32,
     notice: String,
     clipboard_images: BTreeSet<String>,
@@ -319,30 +326,65 @@ fn guard_path(sessions_dir: &Path) -> PathBuf {
 }
 
 pub(crate) fn is_cold_guard(path: &Path) -> bool {
-    path.file_stem().is_some_and(|stem| stem == COLD_GUARD_ID)
+    path.file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case(COLD_GUARD_ID))
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|dir| dir == "checkpoints")
+        && read_guard(path).is_ok_and(|guard| guard.is_some())
+}
+
+fn read_guard(path: &Path) -> io::Result<Option<ColdGuard>> {
+    let Some(parent) = path.parent() else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    if checked_store_dir(parent.to_owned())?.is_none() {
+        return Ok(None);
+    }
+    let file = match open_private_read_file(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let guard: ColdGuard = serde_json::from_reader(BufReader::new(file))
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if guard.format != GUARD_FORMAT || guard.schema_version != NEVER_SUPPORTED_SCHEMA {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} is not a recognized compaction record and was left untouched",
+                path.display()
+            ),
+        ));
+    }
+    Ok(Some(guard))
 }
 
 pub(super) fn publish_guard(sessions_dir: &Path, images: BTreeSet<String>) -> io::Result<()> {
-    const NEVER_SUPPORTED_SCHEMA: u32 = 1_000_000;
     let path = guard_path(sessions_dir);
-    let known = match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice::<ColdGuard>(&bytes)
-            .ok()
-            .map(|guard| guard.clipboard_images),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
+    let known = read_guard(&path)?.map(|guard| guard.clipboard_images);
+    if known.is_none() {
+        let document = sessions_dir.join(format!("{COLD_GUARD_ID}.json"));
+        if document.try_exists()? || cold_path_for(&document)?.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "a session already uses the compaction record's name; no files were changed",
+            ));
+        }
+    }
     if known.as_ref().is_some_and(|known| images.is_subset(known)) {
         return Ok(());
     }
     let mut clipboard_images = known.unwrap_or_default();
     clipboard_images.extend(images);
     let guard = ColdGuard {
+        format: GUARD_FORMAT.to_owned(),
         schema_version: NEVER_SUPPORTED_SCHEMA,
-        notice: "Some archived sessions are compacted under sessions/archived. Older Codewhale versions cannot see them. Run `codewhale sessions compact --restore --apply` with a current version first.".to_string(),
+        notice: "Some archived sessions are compacted under sessions/.archived. Older Codewhale versions cannot see them. Run `codewhale sessions compact --restore --apply` with a current version first.".to_string(),
         clipboard_images,
     };
-    fs::create_dir_all(sessions_dir.join("checkpoints"))?;
+    private_dir(&sessions_dir.join("checkpoints"))?;
     write_atomic(
         &path,
         &serde_json::to_vec(&guard).map_err(io::Error::other)?,
@@ -353,10 +395,10 @@ pub(super) fn retire_guard_if_empty(sessions_dir: &Path) -> io::Result<()> {
     if !cold_documents(sessions_dir)?.is_empty() {
         return Ok(());
     }
-    match fs::remove_file(guard_path(sessions_dir)) {
-        Ok(()) => sync_directory(&sessions_dir.join("checkpoints")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+    let path = guard_path(sessions_dir);
+    if read_guard(&path)?.is_some() {
+        fs::remove_file(path)?;
+        sync_directory(&sessions_dir.join("checkpoints"));
     }
     if let Some(root) = checked_cold_root(sessions_dir)? {
         let _ = fs::remove_dir(root.join(COLD_STAGING_DIR));

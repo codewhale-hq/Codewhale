@@ -1,4 +1,4 @@
-use super::cold_store::{COLD_SUFFIX, cold_documents};
+use super::cold_store::{COLD_GUARD_ID, COLD_SUFFIX, cold_documents};
 use super::faults::KILL_ENV;
 use super::metadata_index::{INDEX_BATCH, INDEX_DIR, INDEX_MIN_DOCUMENTS, MetadataIndex};
 use super::*;
@@ -110,6 +110,113 @@ fn index_db(manager: &SessionManager) -> PathBuf {
         .sessions_dir()
         .join(INDEX_DIR)
         .join("metadata-v1.sqlite3")
+}
+
+#[test]
+fn compaction_keeps_preexisting_session_ids_and_their_checkpoints() {
+    let (_root, manager) = store(1);
+    let dir = manager.sessions_dir();
+    let checks = dir.join("checkpoints");
+    fs::create_dir_all(&checks).unwrap();
+    let mut legacy = document(10, false, 8);
+    for id in ["archived", "xz-cold-sessions"] {
+        legacy["metadata"]["id"] = id.into();
+        put(dir, &legacy);
+        put(&checks, &legacy);
+    }
+    let output = dir.join("archived/artifacts/note.txt");
+    fs::create_dir_all(output.parent().unwrap()).unwrap();
+    fs::write(&output, "kept").unwrap();
+    let before = flat_hashes(dir);
+    let check_before = flat_hashes(&checks);
+    let compact = manager.compact_sessions(&apply(), || false).unwrap();
+    assert_eq!(compact.changed, 1, "{compact:?}");
+    assert_eq!(manager.list_checkpoints().unwrap().len(), 2);
+    let guard = checks.join(format!("{COLD_GUARD_ID}.json"));
+    assert!(SessionManager::is_session_document(&guard));
+    assert!(is_cold_guard(&guard));
+    assert!(manager.clear_session_checkpoint(COLD_GUARD_ID).is_err());
+    assert!(guard.is_file());
+    for id in ["archived", "xz-cold-sessions"] {
+        assert_eq!(manager.load_session_metadata_by_id(id).unwrap().id, id);
+        let saved = manager.load_session_checkpoint(id).unwrap().unwrap();
+        assert_eq!(saved.metadata.id, id);
+    }
+    let restore = manager.restore_compacted_sessions(true, || false).unwrap();
+    assert_eq!(restore.changed, 1, "{restore:?}");
+    assert_eq!(flat_hashes(dir), before);
+    assert_eq!(flat_hashes(&checks), check_before);
+    assert_eq!(fs::read_to_string(&output).unwrap(), "kept");
+}
+
+#[test]
+fn existing_session_with_the_marker_name_still_owns_its_checkpoint() {
+    let (_root, manager) = store(1);
+    let dir = manager.sessions_dir();
+    let mut legacy = document(42, false, 2);
+    legacy["metadata"]["id"] = COLD_GUARD_ID.into();
+    put(dir, &legacy);
+    let report = manager.compact_sessions(&apply(), || false).unwrap();
+    assert_eq!((report.changed, report.failed.len()), (0, 1));
+    let checks = dir.join("checkpoints");
+    fs::create_dir_all(&checks).unwrap();
+    let checkpoint = put(&checks, &legacy);
+    let original = fs::read(&checkpoint).unwrap();
+    assert!(!is_cold_guard(&checkpoint));
+    let report = manager.compact_sessions(&apply(), || false).unwrap();
+    assert_eq!((report.changed, report.failed.len()), (0, 1));
+    let loaded = manager
+        .load_session_checkpoint(COLD_GUARD_ID)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.metadata.id, COLD_GUARD_ID);
+    assert_eq!(fs::read(&checkpoint).unwrap(), original);
+}
+
+#[test]
+fn compaction_never_replaces_or_retires_an_unrecognized_record() {
+    let (_root, manager) = store(1);
+    let dir = manager.sessions_dir();
+    let checks = dir.join("checkpoints");
+    fs::create_dir_all(&checks).unwrap();
+    let path = checks.join(format!("{COLD_GUARD_ID}.json"));
+    let original = flat_hashes(dir);
+    for bytes in [
+        document(8, false, 2).to_string(),
+        serde_json::json!({
+            "format": "other",
+            "schema_version": 1_000_000,
+            "notice": "",
+            "clipboard_images": [],
+        })
+        .to_string(),
+    ] {
+        fs::write(&path, &bytes).unwrap();
+        let report = manager.compact_sessions(&apply(), || false).unwrap();
+        assert_eq!((report.changed, report.failed.len()), (0, 1));
+        assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+        assert!(super::cold_store::retire_guard_if_empty(dir).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+        assert_eq!(flat_hashes(dir), original);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn compaction_does_not_write_a_guard_in_a_linked_checkpoint_directory() {
+    let (_root, manager) = store(1);
+    let outside = tempfile::tempdir().unwrap();
+    let dir = manager.sessions_dir();
+    let checks = dir.join("checkpoints");
+    if checks.exists() {
+        fs::remove_dir(&checks).unwrap();
+    }
+    std::os::unix::fs::symlink(outside.path(), checks).unwrap();
+    let original = flat_hashes(dir);
+    let report = manager.compact_sessions(&apply(), || false).unwrap();
+    assert_eq!((report.changed, report.failed.len()), (0, 1));
+    assert_eq!(flat_hashes(dir), original);
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 }
 
 #[test]
