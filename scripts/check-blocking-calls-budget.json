@@ -89,6 +89,9 @@
   "crates/config/src/config_document.rs": {
     "std_fs": 3
   },
+  "crates/config/src/ephemeral_sessions.rs": {
+    "path_canonicalize": 1
+  },
   "crates/config/src/legacy_migration.rs": {
     "path_canonicalize": 2
   },

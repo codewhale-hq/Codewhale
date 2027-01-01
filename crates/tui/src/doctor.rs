@@ -171,6 +171,15 @@ pub(crate) fn latest_session_route_line(
                 && entry.file_type().is_ok_and(|kind| kind.is_file())
         })
         .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .chain(
+            codewhale_engine::session_manager::unshadowed_cold_documents(sessions)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|document| {
+                    let modified = document.path.metadata().ok()?.modified().ok()?;
+                    Some((modified, document.path))
+                }),
+        )
         .collect();
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 

@@ -1431,8 +1431,8 @@ Saved-document and checkpoint publication uses a native source captured before
 snapshot preparation or queueing. Both physical records must still match under
 the existing session write admission before archival, pruning, replacement or
 checkpoint consumption. A mismatch refuses and retains recovery. Optional
-serialized `publication_id` metadata identifies a generation; it does not grant
-write authority. An unknown checkpoint needs explicit held resume/attach/promotion
+serialized `publication_id` metadata identifies a generation and `revision`
+orders the saves of one session; neither grants write authority. An unknown checkpoint needs explicit held resume/attach/promotion
 before automatic completion can consume it. Runtime prefix-restore validation
 remains distinct from the full-document predicate required for a later write.
 Optional usage-store damage remains visible as incomplete coverage while valid

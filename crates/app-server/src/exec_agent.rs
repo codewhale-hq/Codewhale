@@ -40,11 +40,13 @@ use std::time::Duration;
 use std::time::Instant;
 
 mod resume_binding;
+mod tool_value_text;
 
 use resume_binding::{
     EXEC_RESUME_RESELECT, check_exec_resume_authority, check_exec_resume_endpoint,
     load_exec_route_binding_key, required_exec_resume_binding,
 };
+use tool_value_text::{is_noisy_tool_arg_key, summarize_inline_value};
 
 /// Resolve the headless `exec` model-step ceiling.
 ///
@@ -748,7 +750,9 @@ pub async fn run_exec_agent(
             .is_some_and(|sandbox| sandbox.eq_ignore_ascii_case("danger-full-access"));
     let exec_shell_manager =
         codewhale_engine::tools::shell::new_shared_shell_manager(workspace.clone());
-    let exec_automations = exec_automation_services(fleet_authority_active || one_shot)?;
+    let ephemeral_root = codewhale_config::ephemeral_sessions::ephemeral_sessions_root();
+    let exec_automations =
+        exec_automation_services(fleet_authority_active || one_shot || ephemeral_root.is_some())?;
     let runtime_services = codewhale_engine::tools::spec::RuntimeToolServices {
         accounting_origin,
         shell_manager: Some(exec_shell_manager.clone()),
@@ -768,7 +772,7 @@ pub async fn run_exec_agent(
         session_checkpoint_backend: Some(
             codewhale_engine::core::events::SessionCheckpointProjection::Exact,
         ),
-        subagent_state_root: None,
+        subagent_state_root: ephemeral_root.clone(),
         child_posture: None,
         plugin_registry: Some(std::sync::Arc::clone(&engine_plugin_registry)),
         allow_shell: exec_allow_shell,
@@ -830,6 +834,7 @@ pub async fn run_exec_agent(
         network_policy,
         snapshots_enabled: !fleet_authority_active
             && !one_shot
+            && ephemeral_root.is_none()
             && execution_config.snapshots_config().enabled,
         snapshots_max_workspace_bytes: execution_config
             .snapshots_config()
@@ -1740,10 +1745,13 @@ pub async fn run_exec_agent(
                     match saved {
                         Ok(publication) => {
                             let id = publication.metadata.id.clone();
-                            if output_format == ExecOutputFormat::Text && !json_output {
+                            if ephemeral_root.is_none()
+                                && output_format == ExecOutputFormat::Text
+                                && !json_output
+                            {
                                 eprintln!("{}", exec_saved_session_line(&id));
                             }
-                            Some(id)
+                            ephemeral_root.is_none().then_some(id)
                         }
                         Err(err) => {
                             let error = format!(
@@ -3539,6 +3547,7 @@ fn write_exec_stdout(text: &str) -> Result<()> {
                 codewhale_telemetry::ExitClass::Signal,
                 codewhale_telemetry::SIGNAL_FLUSH_TIMEOUT,
             );
+            codewhale_config::ephemeral_sessions::discard_ephemeral_sessions_on_exit();
             // SAFETY: restores the default disposition and re-raises the
             // signal the write would have delivered without SIG_IGN.
             #[cfg(unix)]
@@ -4094,39 +4103,6 @@ pub fn custom_exec_config(active: &str) -> Config {
 }
 
 const TOOL_TEXT_LIMIT: usize = 300;
-fn summarize_string_value(text: &str, max_len: usize, count_only: bool) -> String {
-    let trimmed = text.trim();
-    let len = trimmed.chars().count();
-    if count_only || len > max_len {
-        return format!("<{len} chars>");
-    }
-    codewhale_tui_kit::ui_text::truncate_line_to_width(trimmed, max_len)
-}
-fn summarize_inline_value(value: &Value, max_len: usize, count_only: bool) -> String {
-    match value {
-        Value::String(s) => summarize_string_value(s, max_len, count_only),
-        Value::Array(items) => format!("<{} items>", items.len()),
-        Value::Object(map) => format!("<{} keys>", map.len()),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(num) => num.to_string(),
-        Value::Null => "null".to_string(),
-    }
-}
-fn is_noisy_tool_arg_key(key: &str) -> bool {
-    matches!(
-        key,
-        "limit"
-            | "max_count"
-            | "max_output_tokens"
-            | "offset"
-            | "page"
-            | "page_size"
-            | "per_page"
-            | "response_length"
-            | "timeout_ms"
-            | "yield_time_ms"
-    )
-}
 
 #[must_use]
 pub fn summarize_tool_args(input: &Value) -> Option<String> {

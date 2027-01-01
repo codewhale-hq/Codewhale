@@ -13,6 +13,7 @@
             messages: vec![make_test_message("user", "hi")],
             metadata: SessionMetadata {
             publication_id: None,
+            revision: None,
             native_mutation_observation: None,
 
             id: id.to_string(),
@@ -69,6 +70,7 @@
             messages: Vec::new(),
             metadata: SessionMetadata {
             publication_id: None,
+            revision: None,
             native_mutation_observation: None,
 
             id: id.to_string(),

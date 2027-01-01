@@ -1703,6 +1703,57 @@ pub(super) fn collect(
     collector.finish()
 }
 
+fn collect_saved_session(
+    collector: &mut Collector<'_>,
+    manager: &SessionManager,
+    id: &str,
+    path: &Path,
+) -> Result<()> {
+    let metadata = match manager.load_usage_metadata(id) {
+        Ok(metadata) => metadata,
+        Err(_) => {
+            collector
+                .report
+                .coverage
+                .gap("session_metadata_or_accounting_unreadable");
+            return Ok(());
+        }
+    };
+    let workspace = metadata.workspace.clone();
+    if !collector.session(manager.sessions_dir(), metadata)? {
+        if collector.inspection_cap_reached {
+            collector.report.coverage.skip_after_cap("sessions");
+        }
+        return Ok(());
+    }
+    if collector.inspection_cap_reached {
+        return Ok(());
+    }
+    match super::read_diagnostic_json(path) {
+        Ok(value) => {
+            if value
+                .get("schema_version")
+                .and_then(Value::as_u64)
+                .is_some_and(|version| {
+                    version
+                        > u64::from(
+                            codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION,
+                        )
+                })
+            {
+                collector.report.coverage.gap("session_schema_unsupported");
+                return Ok(());
+            }
+            collector.session_tools(&value, &workspace)?;
+        }
+        Err(_) => collector
+            .report
+            .coverage
+            .gap("session_tool_projection_unreadable"),
+    }
+    Ok(())
+}
+
 fn collect_into(
     collector: &mut Collector<'_>,
     sessions: &Path,
@@ -1755,48 +1806,24 @@ fn collect_into(
                 if manager.validated_session_id(id).is_err() {
                     continue;
                 }
-                let metadata = match manager.load_usage_metadata(id) {
-                    Ok(metadata) => metadata,
-                    Err(_) => {
-                        collector
-                            .report
-                            .coverage
-                            .gap("session_metadata_or_accounting_unreadable");
-                        continue;
-                    }
-                };
-                let workspace = metadata.workspace.clone();
-                if !collector.session(manager.sessions_dir(), metadata)? {
-                    if collector.inspection_cap_reached {
-                        collector.report.coverage.skip_after_cap("sessions");
-                    }
-                    continue;
-                }
-                if collector.inspection_cap_reached {
-                    continue;
-                }
-                match super::read_diagnostic_json(&entry.path()) {
-                    Ok(value) => {
-                        if value
-                            .get("schema_version")
-                            .and_then(Value::as_u64)
-                            .is_some_and(|version| {
-                                version
-                                    > u64::from(
-                                        codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION,
-                                    )
-                            })
-                        {
-                            collector.report.coverage.gap("session_schema_unsupported");
-                            continue;
+                collect_saved_session(collector, &manager, id, &entry.path())?;
+            }
+            match codewhale_engine::session_manager::unshadowed_cold_documents(
+                manager.sessions_dir(),
+            ) {
+                Ok(documents) => {
+                    for document in documents {
+                        if collector.inspection_cap_reached {
+                            collector.report.coverage.skip_after_cap("sessions");
+                            break;
                         }
-                        collector.session_tools(&value, &workspace)?;
+                        collect_saved_session(collector, &manager, &document.id, &document.path)?;
                     }
-                    Err(_) => collector
-                        .report
-                        .coverage
-                        .gap("session_tool_projection_unreadable"),
                 }
+                Err(_) => collector
+                    .report
+                    .coverage
+                    .gap("session_directory_entry_unreadable"),
             }
         }
         Ok(None) => {}

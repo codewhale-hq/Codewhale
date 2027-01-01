@@ -25,6 +25,8 @@ mod creator_exec;
 mod diagnostic_read_only;
 mod dotenv_authority;
 mod eval_harness;
+#[cfg(unix)]
+mod exec_ephemeral;
 mod exec_exit_semantics;
 mod exec_prompt_input;
 mod exec_stream_drop_acceptance;

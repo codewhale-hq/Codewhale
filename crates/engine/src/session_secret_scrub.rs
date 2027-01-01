@@ -56,6 +56,7 @@ pub fn session_files(
 ) -> Vec<PathBuf> {
     let sessions_root = canonical_store_root(sessions_dir, unreadable);
     let mut dirs = Vec::new();
+    let mut files = Vec::new();
     let mut runtime_roots = Vec::new();
     if let Some(root) = canonical_store_root(standalone_runtime, unreadable) {
         push_unlinked_dir(root.join(AGENT_STORE_DIR), &mut runtime_roots, unreadable);
@@ -88,13 +89,25 @@ pub fn session_files(
                 }
             }
         }
+        match crate::session_manager::unshadowed_cold_documents(&root) {
+            Ok(documents) => {
+                for document in documents {
+                    let modified = document
+                        .path
+                        .metadata()
+                        .and_then(|metadata| metadata.modified())
+                        .unwrap_or(std::time::UNIX_EPOCH);
+                    files.push((modified, document.path));
+                }
+            }
+            Err(_) => unreadable.push(root.join(crate::session_manager::COLD_SESSIONS_DIR)),
+        }
         dirs.push(root);
     }
     for root in runtime_roots {
         dirs.push(root.join("items"));
         dirs.push(root.join("events"));
     }
-    let mut files = Vec::new();
     for dir in dirs {
         for entry in directory_entries(&dir, unreadable) {
             let path = entry.path();
@@ -106,7 +119,8 @@ pub fn session_files(
             {
                 continue;
             }
-            if !entry_has_type(&entry, false, unreadable)
+            if crate::session_manager::is_cold_guard(&path)
+                || !entry_has_type(&entry, false, unreadable)
                 || !matches!(
                     path.extension().and_then(|ext| ext.to_str()),
                     Some("json" | "jsonl")
@@ -284,8 +298,17 @@ pub fn scrub_files(
                 // `<id>.json` and `checkpoints/<id>.json` share the id's lock.
                 // The rewrite re-reads the file under that lock, so it masks
                 // whatever the file holds at that moment.
-                let session_id = path.file_stem().and_then(|stem| stem.to_str());
+                let cold = crate::session_manager::cold_document_id(path);
+                let session_id = cold.or_else(|| path.file_stem().and_then(|stem| stem.to_str()));
                 match session_id.map(|id| {
+                    let restored = match cold {
+                        Some(_) => manager.restore_session_document(id)?,
+                        None => None,
+                    };
+                    if cold.is_some() && restored.is_none() {
+                        return Ok(None);
+                    }
+                    let path = restored.as_deref().unwrap_or(path);
                     manager
                         .with_session_file_lock(id, || scrub_file(path, true, secrets).map(|_| ()))
                 }) {
@@ -339,7 +362,15 @@ enum FileScan {
 }
 
 fn scrub_file(path: &Path, apply: bool, secrets: &[String]) -> io::Result<FileScan> {
-    let Ok(raw) = std::fs::read(path) else {
+    let raw = if crate::session_manager::cold_document_id(path).is_some() {
+        let mut raw = Vec::new();
+        crate::session_manager::open_document(path)
+            .and_then(|mut document| io::Read::read_to_end(&mut document, &mut raw))
+            .map(|_| raw)
+    } else {
+        std::fs::read(path)
+    };
+    let Ok(raw) = raw else {
         return Ok(FileScan::Unreadable);
     };
     let jsonl = path.extension().and_then(|ext| ext.to_str()) == Some("jsonl");
@@ -362,11 +393,12 @@ fn scrub_file(path: &Path, apply: bool, secrets: &[String]) -> io::Result<FileSc
     }
     if apply {
         let mut bytes = Vec::new();
-        for value in values {
+        for mut value in values {
             if jsonl {
                 serde_json::to_writer(&mut bytes, &value).map_err(io::Error::other)?;
                 bytes.push(b'\n');
             } else {
+                crate::session_manager::advance_document_revision(&mut value);
                 serde_json::to_writer_pretty(&mut bytes, &value).map_err(io::Error::other)?;
             }
         }

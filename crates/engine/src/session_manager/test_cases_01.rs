@@ -398,7 +398,9 @@
                 .unpriced_reasons
                 .contains(LATE_USAGE_UNAVAILABLE_REASON)
         );
-        assert_eq!(manager.list_sessions().expect("listing").len(), 1);
+        let listed = manager.list_sessions().expect("listing");
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].cost.unpriced_reasons.contains(LATE_USAGE_UNAVAILABLE_REASON));
         assert!(
             manager
                 .persist_late_runtime_usage(

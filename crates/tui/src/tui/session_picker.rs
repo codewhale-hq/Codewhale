@@ -2210,6 +2210,7 @@ mod tests {
     fn test_session(idx: usize, title: &str) -> SessionMetadata {
         SessionMetadata {
             publication_id: None,
+            revision: None,
             native_mutation_observation: None,
 
             id: format!("session-{idx:02}"),

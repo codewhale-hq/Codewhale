@@ -369,6 +369,7 @@ mod tests {
         let ts = Utc::now() - Duration::minutes(minutes_ago);
         SessionMetadata {
             publication_id: None,
+            revision: None,
             native_mutation_observation: None,
 
             id: id.to_string(),

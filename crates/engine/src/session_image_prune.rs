@@ -102,6 +102,9 @@ pub fn prune_clipboard_images(
             if kind.is_dir() {
                 pending.push(entry.path());
             } else if kind.is_file() {
+                if crate::session_manager::is_cold_guard(&entry.path()) {
+                    continue;
+                }
                 report.files_scanned += 1;
                 if scan_file(&entry.path(), &mut referenced).is_err() {
                     report.unreadable.push(entry.path());
@@ -141,7 +144,16 @@ pub fn prune_clipboard_images(
 }
 
 fn scan_file(path: &Path, referenced: &mut HashSet<Vec<u8>>) -> io::Result<()> {
-    let mut file = std::fs::File::open(path)?;
+    if crate::session_manager::cold_document_id(path).is_some() {
+        return scan_reader(crate::session_manager::open_document(path)?, referenced);
+    }
+    scan_reader(std::fs::File::open(path)?, referenced)
+}
+
+pub(crate) fn scan_reader(
+    mut file: impl Read,
+    referenced: &mut HashSet<Vec<u8>>,
+) -> io::Result<()> {
     let mut buffer = vec![0_u8; SCAN_CHUNK + NAME_CARRY];
     let mut carried = 0;
     loop {

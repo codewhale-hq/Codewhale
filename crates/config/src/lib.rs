@@ -7,6 +7,7 @@ mod config_document;
 pub mod credentials;
 pub mod descriptors;
 pub mod device_code;
+pub mod ephemeral_sessions;
 pub mod extension_host;
 pub mod external_credentials;
 pub mod hooks;

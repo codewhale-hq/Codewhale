@@ -6,6 +6,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
+use codewhale_config::ephemeral_sessions::{
+    SessionWritePermit, SessionWriterLease, session_write_permit,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -394,6 +397,7 @@ pub(super) fn create_private_subagent_transcript(
     path: &Path,
     bytes: &[u8],
 ) -> Result<()> {
+    let _permit = session_write_permit(state_root)?;
     prepare_subagent_transcript_parent(state_root, path)?;
     let mut file = open_private_subagent_transcript(path, false)?;
     file.write_all(bytes)?;
@@ -407,6 +411,7 @@ pub(super) fn append_private_subagent_transcript(
     bytes: &[u8],
     durable: bool,
 ) -> Result<()> {
+    let _permit = session_write_permit(state_root)?;
     reject_state_path_symlinks(state_root, path)?;
     let mut file = open_private_subagent_transcript(path, true)?;
     if !bytes.is_empty() {
@@ -518,6 +523,7 @@ impl DurableSubAgentStore {
 
 pub(super) struct SubAgentStoreTransaction {
     _file: fs::File,
+    _permit: Option<SessionWritePermit<'static>>,
     thread: std::thread::ThreadId,
     pub(super) image: DurableSubAgentStore,
     pub(super) publishes: u64,
@@ -527,7 +533,7 @@ pub(super) struct SubAgentStoreAuthority {
     pub(super) state_root: PathBuf,
     pub(super) path: PathBuf,
     pub(super) writer: String,
-    _lease: fs::File,
+    _lease: Arc<SessionWriterLease>,
     pub(super) owned: parking_lot::Mutex<HashMap<String, u64>>,
     pub(super) evicted: parking_lot::Mutex<HashSet<String>>,
     pub(super) transaction: parking_lot::Mutex<Option<SubAgentStoreTransaction>>,
@@ -839,6 +845,7 @@ impl SubAgentStoreAuthority {
             valid_store_writer(writer),
             "invalid delegated writer identity"
         );
+        let permit = session_write_permit(root)?;
         let _opening = acquire_store_transaction(root, path)?;
         ensure_subagent_store_cutover(root, path)?;
         let image = read_durable_subagent_store(root, path)?;
@@ -859,7 +866,7 @@ impl SubAgentStoreAuthority {
             state_root: root.to_path_buf(),
             path: path.to_path_buf(),
             writer: writer.into(),
-            _lease: lease,
+            _lease: SessionWriterLease::retain(lease, permit.as_ref())?,
             owned: parking_lot::Mutex::new(HashMap::new()),
             evicted: parking_lot::Mutex::new(HashSet::new()),
             transaction: parking_lot::Mutex::new(None),
@@ -882,6 +889,7 @@ impl SubAgentStoreAuthority {
     }
 
     pub(super) fn begin(self: &Arc<Self>) -> Result<SubAgentStoreTransactionLease> {
+        let permit = session_write_permit(&self.state_root)?;
         anyhow::ensure!(
             self.transaction.lock().is_none(),
             "delegated store transaction already belongs to another thread"
@@ -912,6 +920,7 @@ impl SubAgentStoreAuthority {
         }
         *self.transaction.lock() = Some(SubAgentStoreTransaction {
             _file: file,
+            _permit: permit,
             thread: std::thread::current().id(),
             image,
             publishes: 0,
@@ -936,6 +945,7 @@ impl SubAgentStoreAuthority {
         terminal: Option<&str>,
         generation_prepare: Option<&str>,
     ) -> Result<HashSet<String>> {
+        let _permit = session_write_permit(&self.state_root)?;
         let mut current = self.transaction.lock();
         if let Some(tx) = current.as_mut()
             && tx.thread == std::thread::current().id()
@@ -1813,4 +1823,80 @@ pub(super) fn write_json_atomic(
 ) -> Result<()> {
     let payload = serialize_durable_store(value)?;
     write_serialized_store_atomic(state_root, path, &payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codewhale_config::ephemeral_sessions::{
+        begin_ephemeral_sessions, discard_ephemeral_sessions, discard_ephemeral_sessions_on_exit,
+        ephemeral_sessions_root, redirected,
+    };
+
+    #[test]
+    fn ephemeral_publish_cannot_recreate_a_store_after_teardown() -> Result<()> {
+        const CHILD: &str = "CODEWHALE_TEST_EPHEMERAL_PUBLISHER";
+        if std::env::var_os(CHILD).is_none() {
+            let temp = tempfile::tempdir()?;
+            let output = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", "tools::subagent::store::tests::ephemeral_publish_cannot_recreate_a_store_after_teardown"])
+                .env(CHILD, "1")
+                .env("TMPDIR", temp.path())
+                .env("TEMP", temp.path())
+                .env("TMP", temp.path())
+                .output()?;
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return Ok(());
+        }
+
+        begin_ephemeral_sessions()?;
+        let root = ephemeral_sessions_root().expect("temporary root");
+        let path = default_state_path(&root)?;
+        let authority = SubAgentStoreAuthority::open(&root, &path, "boot_temporary")?;
+        let lease = authority.begin()?;
+        let payload = PersistedSubAgentState {
+            snapshot_sequence: 1,
+            ..Default::default()
+        };
+        let publisher = authority.clone();
+        let writer = std::thread::spawn(move || publisher.publish(&payload, None, None));
+        let started = Instant::now();
+        discard_ephemeral_sessions_on_exit();
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(redirected("sessions").is_err());
+        assert!(root.join(".owner.lock").is_file());
+        assert!(
+            authority
+                .publish(&PersistedSubAgentState::default(), None, None)
+                .is_err()
+        );
+        drop(lease);
+        if let Err(error) = writer.join().expect("publisher thread") {
+            assert!(
+                error.to_string().contains("temporary store is closed"),
+                "{error}"
+            );
+        }
+        discard_ephemeral_sessions();
+        assert!(!root.exists());
+        assert!(authority.begin().is_err());
+        assert!(
+            authority
+                .publish(&PersistedSubAgentState::default(), None, None)
+                .is_err()
+        );
+        assert!(SubAgentStoreAuthority::open(&root, &path, "boot_late").is_err());
+        assert!(
+            create_private_subagent_transcript(&root, &root.join("transcripts/late"), b"late")
+                .is_err()
+        );
+        assert!(!root.exists());
+        Ok(())
+    }
 }

@@ -977,6 +977,7 @@ fn write_panic_dump(
     let crash_dir = codewhale_config::codewhale_home()
         .map_err(std::io::Error::other)?
         .join("crashes");
+    let message = codewhale_config::ephemeral_sessions::panic_text_for_disk(message);
     write_panic_dump_to(&crash_dir, name, location, message)
 }
 

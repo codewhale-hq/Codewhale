@@ -34,6 +34,8 @@ use codewhale_config::hooks::HooksConfig;
 // visibility; `has_api_key_for` is a thin wrapper over it (#pi-auth-port).
 mod credential_resolve;
 pub use credential_resolve::resolve_credential_source;
+mod http_headers;
+use http_headers::parse_http_headers;
 mod managed_ownership;
 use managed_ownership::engine_can_replace;
 mod managed_posture;
@@ -783,6 +785,7 @@ impl SnapshotsConfig {
 // re-exported below so `crate::config::SearchProvider` (and siblings) resolve
 // unchanged (#3311).
 mod search;
+pub mod sessions;
 pub use search::*;
 
 /// Model-visible tool catalog controls (`[tools]` table in config.toml).
@@ -2109,6 +2112,9 @@ pub struct Config {
     /// retention when the table is absent.
     #[serde(default)]
     pub snapshots: Option<SnapshotsConfig>,
+
+    #[serde(default)]
+    pub sessions: Option<sessions::SessionsConfig>,
 
     /// Web search provider configuration. When absent, defaults to keyless
     /// Firecrawl. Other API services require credentials; SearXNG requires a
@@ -9982,29 +9988,6 @@ pub fn normalize_base_url(base: &str) -> String {
     trimmed.to_string()
 }
 
-fn parse_http_headers(raw: &str) -> Result<HashMap<String, String>> {
-    let mut headers = HashMap::new();
-    for pair in raw.trim().split(',') {
-        let pair = pair.trim();
-        if pair.is_empty() {
-            continue;
-        }
-        let Some((name, value)) = pair.split_once('=') else {
-            anyhow::bail!("invalid header pair '{pair}', expected name=value");
-        };
-        let name = name.trim();
-        let value = value.trim();
-        if name.is_empty() {
-            anyhow::bail!("header name cannot be empty");
-        }
-        if value.is_empty() {
-            continue;
-        }
-        headers.insert(name.to_string(), value.to_string());
-    }
-    Ok(headers)
-}
-
 // A higher file layer's legacy root model must not be masked by an inherited
 // provider slot. Clear that lower slot in memory so the existing root-model
 // validation and foreign-model guards still decide what this layer means.
@@ -10291,6 +10274,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         advisor: override_cfg.advisor.or(base.advisor),
         skills: merge_skills_config(base.skills, override_cfg.skills),
         snapshots: override_cfg.snapshots.or(base.snapshots),
+        sessions: override_cfg.sessions.or(base.sessions),
         search: search::layer_search(
             base.search,
             override_cfg.search,
