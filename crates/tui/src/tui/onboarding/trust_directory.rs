@@ -28,14 +28,25 @@ pub(crate) struct TrustQuestion {
     pub(crate) last_text_at: Option<Instant>,
 }
 
-const CHOICES: [(TrustChoice, &str, MessageId); 3] = [
-    (TrustChoice::Trust, "1", MessageId::OnboardTrustActionTrust),
+const CHOICES: [(TrustChoice, &str, MessageId, MessageId); 3] = [
+    (
+        TrustChoice::Trust,
+        "1",
+        MessageId::OnboardTrustActionTrust,
+        MessageId::OnboardTrustShortTrust,
+    ),
     (
         TrustChoice::ContinueUntrusted,
         "2",
         MessageId::OnboardTrustActionSkip,
+        MessageId::OnboardTrustShortSkip,
     ),
-    (TrustChoice::Quit, "3", MessageId::OnboardTrustActionQuit),
+    (
+        TrustChoice::Quit,
+        "3",
+        MessageId::OnboardTrustActionQuit,
+        MessageId::OnboardTrustShortQuit,
+    ),
 ];
 
 pub(crate) fn answer(app: &mut App, key: &KeyEvent) -> Option<TrustChoice> {
@@ -92,6 +103,7 @@ pub(crate) fn choice_for_key(code: KeyCode, modifiers: KeyModifiers) -> Option<T
 
 pub(crate) fn window(app: &App, notice: Option<&SetupNotice>) -> SetupWindow {
     let mut window = SetupWindow::new(app.tr(MessageId::OnboardTrustTitle))
+        .short_title(app.tr(MessageId::OnboardTrustShortTitle))
         .aside(codewhale_util::utils::display_path(&app.workspace));
     window.text(SetupText::new(
         Tone::Normal,
@@ -105,13 +117,14 @@ pub(crate) fn window(app: &App, notice: Option<&SetupNotice>) -> SetupWindow {
         CHOICES
             .iter()
             .enumerate()
-            .map(|(index, (choice, key, label))| {
+            .map(|(index, (choice, key, label, short))| {
                 SetupRow::choice(
                     index,
                     app.tr(*label),
                     app.trust_question.highlight == Some(*choice),
                 )
                 .lead(*key)
+                .short(app.tr(*short))
             })
             .collect(),
     );
@@ -424,5 +437,79 @@ mod narrow_terminal_tests {
                 }
             }
         }
+    }
+
+    fn lines_at(app: &mut App, width: u16, height: u16) -> Vec<String> {
+        use ratatui::buffer::CellWidth;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        let drawn = terminal
+            .draw(|frame| {
+                crate::tui::ui::render(frame, app, &Config::default());
+            })
+            .expect("draw trust screen");
+        (0..height)
+            .map(|y| {
+                let (mut x, mut line) = (0, String::new());
+                while x < width {
+                    let cell = &drawn.buffer[(x, y)];
+                    line.push_str(cell.symbol());
+                    x += cell.cell_width().max(1);
+                }
+                line
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_locale_shows_three_whole_choices_in_a_tiny_window() {
+        let long = "cannot write ".repeat(40);
+        for &locale in Locale::shipped() {
+            for (width, height) in [(24, 7), (30, 8), (36, 10), (24, 24), (40, 7)] {
+                for (highlight, notice) in [
+                    (None, None),
+                    (Some(TrustChoice::Quit), None),
+                    (None, Some(long.as_str())),
+                ] {
+                    let mut app = app_at("/srv/probe/ws");
+                    app.ui_locale = locale;
+                    app.clear_setup_notice();
+                    app.trust_question.highlight = highlight;
+                    if let Some(text) = notice {
+                        app.show_onboarding_notice(text, StatusToastLevel::Error);
+                    }
+                    let lines = lines_at(&mut app, width, height);
+                    let shown = compact(&lines.concat());
+                    let at = format!("{locale:?} {width}x{height}\n{}", lines.join("\n"));
+                    for (_, key, full, short) in CHOICES {
+                        assert!(
+                            [full, short]
+                                .into_iter()
+                                .any(|id| shown
+                                    .contains(&compact(&format!("{key}{}", tr(locale, id))))),
+                            "{key}: {at}"
+                        );
+                    }
+                    assert_eq!(shown.contains("cannotwrite"), notice.is_some(), "{at}");
+                    assert!(notice.is_some() || shown.contains("/ws"), "{at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_smallest_window_still_lists_every_choice() {
+        let mut app = app_at("/srv/probe/ws");
+        app.ui_locale = Locale::En;
+        app.clear_setup_notice();
+        assert_eq!(
+            lines_at(&mut app, 10, 4),
+            ["Trust…    ", " 1 Trust  ", " 2 Don't… ", " 3 Quit   "]
+        );
+        app.trust_question.highlight = Some(TrustChoice::ContinueUntrusted);
+        let lines = lines_at(&mut app, 10, 4);
+        assert!(!lines[2].starts_with(' '), "{lines:?}");
+        assert!(lines[1].starts_with(' ') && lines[3].starts_with(' '));
     }
 }
