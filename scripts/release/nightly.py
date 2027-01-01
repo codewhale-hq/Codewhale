@@ -146,28 +146,35 @@ def fragments_since(since: str, commit: str) -> list:
         return entries
 
     before = tree(since)
-    pending = set()
+    folded = {}
     releases = git(
         "log", "--first-parent", "--reverse", "--format=%H", "--diff-filter=D",
         f"{since}..{commit}", "--", "changes/",
     )
     for release in releases.splitlines():
         patch = git("diff", "--unified=0", f"{release}^", release, "--", "CHANGELOG.md")
-        if not re.search(r"^\+## \[\d+\.\d+\.\d+", patch, re.M):
+        additions = {line[1:] for line in patch.splitlines() if line.startswith("+- ")}
+        if not additions:
             continue
         previous, remaining = tree(f"{release}^"), tree(release)
         for path, blob in previous.items():
             if path not in remaining and before.get(path) != blob:
-                pending.add((path, blob))
-    for path, blob in tree(commit).items():
-        if before.get(path) != blob:
-            pending.add((path, blob))
+                folded.setdefault((path, blob), set()).update(additions)
+    pending = {(path, blob) for path, blob in tree(commit).items() if before.get(path) != blob}
     fragments = []
     with tempfile.TemporaryDirectory() as temp:
-        for path, blob in sorted(pending):
+        for key in sorted(pending | folded.keys()):
+            path, blob = key
             copy = Path(temp) / Path(path).name
             copy.write_text(git("cat-file", "blob", blob), encoding="utf-8")
-            fragments.append(changelog.parse_fragment(copy))
+            try:
+                fragment = changelog.parse_fragment(copy)
+            except changelog.FragmentError:
+                if key in pending:
+                    raise
+                continue
+            if key in pending or fragment.render() in folded[key]:
+                fragments.append(fragment)
     return fragments
 
 

@@ -139,7 +139,10 @@ try {
   if ($reported -ne "codewhale $($manifest.version) ($short)") { throw "the binary reports '$reported', not $build; nothing was installed" }
 
   New-Item -ItemType Directory -Force -Path $installed, $binDir, (Join-Path $root 'home') | Out-Null
-  Copy-Item -LiteralPath $binary -Destination (Join-Path $installed 'codewhale.exe') -Force
+  $installedBinary = Join-Path $installed 'codewhale.exe'
+  if (-not (Test-Path -LiteralPath $installedBinary -PathType Leaf) -or (Get-Digest $installedBinary) -ne $sums[$asset]) {
+    Copy-Item -LiteralPath $binary -Destination $installedBinary -Force
+  }
   Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $installed 'nightly.json') -Force
   Copy-Item -LiteralPath $manager -Destination $managerPath -Force
   if ($AllowUnsigned) { Write-Line $accept 'accepted' }

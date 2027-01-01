@@ -178,7 +178,7 @@ os.execv({shutil.which('rm')!r}, ['rm', *sys.argv[1:]])
 
 class CiWiringTests(unittest.TestCase):
     def test_uploads_allow_retries_or_include_the_attempt(self) -> None:
-        for workflow in ("ci-test-suite.yml", "nightly.yml"):
+        for workflow in ("ci.yml", "ci-test-suite.yml", "nightly.yml"):
             text = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
             uploads = re.findall(r"uses: actions/upload-artifact@[^\n]+\n        with:\n((?:          .+\n)+)", text)
             self.assertGreater(len(uploads), 0)
