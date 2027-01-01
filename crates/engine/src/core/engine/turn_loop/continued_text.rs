@@ -128,6 +128,27 @@ mod tests {
     }
 
     #[test]
+    fn continued_text_matches_only_visible_text_after_leading_reasoning() {
+        let mut first = Message::interrupted_assistant("deep");
+        first.content.insert(0, ContentBlock::thinking("first"));
+        let mut second = Message::interrupted_assistant(" sea");
+        second.content.insert(0, ContentBlock::thinking("second"));
+        let history = [first.into(), second.into()];
+        let mut content = ContinuedText::new(&history, 2);
+        assert_eq!(content.visible(1, "deep ".into()), None);
+        assert_eq!(
+            content.visible(1, "sea life".into()).as_deref(),
+            Some(" life")
+        );
+        assert_eq!(content.suffix("deep sea life"), " life");
+        let mut divergent = ContinuedText::new(&history, 2);
+        assert_eq!(
+            divergent.visible(1, "deep end".into()).as_deref(),
+            Some("deep end")
+        );
+    }
+
+    #[test]
     fn continued_text_stays_out_of_mixed_content_and_fresh_requests() {
         let mut prior = Message::interrupted_assistant("text");
         prior.content.push(ContentBlock::thinking("state"));

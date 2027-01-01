@@ -8,6 +8,8 @@ use crate::llm_client::mock::{MockLlmClient, canned};
 use crate::tools::spec::{ApprovalRequirement, ToolCapability, ToolSpec};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod recovery_steps;
+
 const WRITE_TOOL: &str = "fixture_write";
 
 /// A mutating tool that needs no approval, so a call that is admitted runs.
@@ -47,11 +49,13 @@ fn write_surface(
     test_tool_surface(engine, registry, tools, AppMode::Agent)
 }
 
+type StreamScript = dyn Fn(usize) -> anyhow::Result<Vec<anyhow::Result<StreamEvent>>> + Send + Sync;
+
 /// Streams a scripted response per call, `Err` items included, which the
 /// queue-driven mock cannot express.
 struct ScriptedStreamClient {
     calls: AtomicUsize,
-    script: fn(usize) -> Vec<anyhow::Result<StreamEvent>>,
+    script: Box<StreamScript>,
 }
 
 #[async_trait::async_trait]
@@ -73,7 +77,7 @@ impl crate::core::model_client::ModelClient for ScriptedStreamClient {
         _request: codewhale_models::MessageRequest,
     ) -> anyhow::Result<crate::llm_client::StreamEventBox> {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(Box::pin(futures_util::stream::iter((self.script)(call))))
+        Ok(Box::pin(futures_util::stream::iter((self.script)(call)?)))
     }
     async fn health_check(&self) -> anyhow::Result<bool> {
         Ok(true)
@@ -187,7 +191,7 @@ async fn partial_text_followed_by_tool_call_never_retries_or_executes_after_drop
     let workspace = tempdir().unwrap();
     let client = Arc::new(ScriptedStreamClient {
         calls: AtomicUsize::new(0),
-        script: tool_then_drop,
+        script: Box::new(|call| Ok(tool_then_drop(call))),
     });
     let (mut engine, _handle) = Engine::new_with_model_client(
         EngineConfig {
