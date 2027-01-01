@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "3cbef38b8fbf7ad447406e9a2a34900d6f3c87aa6c1e280f53312f2c130d997f"
+    "sha256": "07e21ef229752793f9baab316e8f11e7cba35616e4231382b7c3bedd166981a0"
   },
   "features": [
     {
@@ -459,7 +459,7 @@
     {
       "id": "permission-postures",
       "name": "Permission postures",
-      "summary": "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. Auto-Review checks calls from unverified MCP servers.",
+      "summary": "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. File access outside the project is a separate, confirmed choice.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

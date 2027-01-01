@@ -379,7 +379,7 @@ fn move_cursor_scenario() {
 }
 
 #[test]
-fn test_trust_mode_follows_yolo_on_startup() {
+fn yolo_startup_keeps_file_tools_in_the_project() {
     let _env_lock = lock_test_env();
     let tmp = tempfile::tempdir().expect("tempdir");
     let config_path = tmp.path().join("config.toml");
@@ -387,7 +387,8 @@ fn test_trust_mode_follows_yolo_on_startup() {
     let mut options = test_options(true);
     options.config_path = Some(config_path);
     let app = App::new(options, &Config::default());
-    assert!(app.trust_mode);
+    assert!(app.yolo);
+    assert!(!app.trust_mode);
 }
 
 #[test]
@@ -4543,12 +4544,12 @@ fn permission_postures_persist_across_restart() {
         }
         assert!(app.select_approval_posture(expected));
         assert_eq!(app.approval_mode, expected);
-        assert_eq!(app.trust_mode, expected == ApprovalMode::Bypass);
+        assert!(!app.trust_mode);
 
         let restarted = App::new(options, &Config::default());
         assert_eq!(restarted.approval_mode, expected);
         assert_eq!(restarted.mode_prefs.agent_approval_mode, expected);
-        assert_eq!(restarted.trust_mode, expected == ApprovalMode::Bypass);
+        assert!(!restarted.trust_mode);
         drop(config_env);
     }
 }
@@ -4852,7 +4853,7 @@ fn yolo_start_with_default_config_restores_interactive_agent_shell_baseline() {
     assert_eq!(app.mode, AppMode::Agent);
     assert!(app.yolo);
     assert!(app.allow_shell);
-    assert!(app.trust_mode);
+    assert!(!app.trust_mode);
     assert_eq!(app.approval_mode, ApprovalMode::Bypass);
 
     app.set_mode(AppMode::Agent);
@@ -4887,7 +4888,7 @@ fn leaving_yolo_after_startup_restores_baseline_policies() {
     assert_eq!(app.mode, AppMode::Agent);
     assert!(app.yolo);
     assert!(app.allow_shell);
-    assert!(app.trust_mode);
+    assert!(!app.trust_mode);
     assert_eq!(app.approval_mode, ApprovalMode::Bypass);
 
     app.set_mode(AppMode::Agent);

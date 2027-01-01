@@ -1015,6 +1015,7 @@ mod apply;
 mod approval_routing;
 mod computer_use;
 pub(crate) mod feedback_host;
+mod file_scope;
 mod fleet_save_in_role;
 use approval_routing::*;
 mod event_loop;

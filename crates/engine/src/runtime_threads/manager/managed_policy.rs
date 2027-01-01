@@ -65,7 +65,11 @@ impl HeldPolicy {
     }
 
     pub(in crate::runtime_threads) fn trust_mode(&self, requested: bool) -> bool {
-        requested && !self.lowered
+        requested && !self.lowered && self.policy.mode != AppMode::Plan
+    }
+
+    pub(super) fn is_lowered(&self) -> bool {
+        self.lowered
     }
 
     pub(in crate::runtime_threads) fn sandbox_mode(

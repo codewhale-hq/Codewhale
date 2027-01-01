@@ -6,6 +6,7 @@ pub(super) mod ask_ceiling;
 pub mod child_outcome;
 mod delegated_worker;
 pub(super) mod external_agent;
+pub mod file_scope;
 pub mod history;
 mod managed_policy;
 mod native_fleet;

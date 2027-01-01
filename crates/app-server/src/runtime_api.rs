@@ -129,6 +129,7 @@ mod diagnostics;
 mod external_agent_options;
 mod external_agent_sign_in;
 mod external_agents;
+mod file_scope;
 use self::external_agent_sign_in::external_agent_refusal;
 pub use self::external_agents::{
     ExternalAgentDiscoveryRow, discover_external_agent, discover_external_agents,
@@ -3542,6 +3543,10 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
             get(get_thread_goal)
                 .put(upsert_thread_goal)
                 .delete(delete_thread_goal),
+        )
+        .route(
+            "/v1/threads/{id}/file-scope",
+            get(file_scope::get_file_scope).put(file_scope::put_file_scope),
         )
         .route("/v1/threads/{id}/goal/complete", post(complete_thread_goal))
         .route("/v1/threads/{id}/goal/block", post(block_thread_goal))

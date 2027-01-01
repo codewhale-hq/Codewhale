@@ -141,8 +141,8 @@ fn required_progress(app: &App) -> Option<(usize, usize)> {
     Some((current + 1, steps.len()))
 }
 
-fn trust_decision_required(app: &App) -> bool {
-    !app.trust_mode && codewhale_runtime::config::needs_trust(&app.workspace)
+pub(crate) fn trust_decision_required(app: &App) -> bool {
+    !app.trust_mode && !app.yolo && codewhale_runtime::config::needs_trust(&app.workspace)
 }
 
 fn action_hints(app: &App) -> Vec<ActionHint> {

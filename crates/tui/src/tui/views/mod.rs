@@ -102,6 +102,7 @@ pub enum ModalKind {
     Automations,
     /// "Resume this session?" over the launch card; resuming replaces the context.
     LaunchResumeConfirm,
+    FileScopeConfirm,
     /// Router setup (`/router`, `/model router`): presets for `[auto.router]`.
     RouterSetup,
     AgentBoard,
@@ -1587,6 +1588,9 @@ pub enum ViewEvent {
         session_id: String,
     },
     AccountSyncAnswered(bool),
+    MachineFileScopeConfirmed {
+        save: bool,
+    },
     /// A slash command an Extensions row activated in place: the panel stays
     /// open, the host runs the command through the normal command path, then
     /// hands the panel a fresh snapshot so every row re-reads live state.

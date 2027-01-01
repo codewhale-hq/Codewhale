@@ -851,6 +851,10 @@ impl RuntimeThreadManager {
             {
                 changes.insert("workspace".to_string(), json!(workspace));
                 thread.workspace = workspace;
+                if thread.trust_mode && req.trust_mode != Some(true) {
+                    thread.trust_mode = false;
+                    changes.insert("trust_mode".to_string(), json!(false));
+                }
             }
 
             let rebuild_field = [

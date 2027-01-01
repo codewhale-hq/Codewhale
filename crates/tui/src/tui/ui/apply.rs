@@ -2038,46 +2038,7 @@ async fn apply_command_result_inner(
                 crate::tui::session_role::show_or_set(app, engine_handle, role_id).await;
             }
             AppAction::SetWorkspaceTrust { trusted, save } => {
-                let result = crate::commands::set_workspace_trust(app, trusted, save).await;
-                sync_mode_update(app, engine_handle).await;
-                match result {
-                    Ok(()) => {
-                        app.push_status_toast(
-                            format!(
-                                "/trust: {} ({})",
-                                tr(
-                                    app.ui_locale,
-                                    if trusted {
-                                        MessageId::ConfigValueOn
-                                    } else {
-                                        MessageId::ConfigValueOff
-                                    }
-                                ),
-                                tr(
-                                    app.ui_locale,
-                                    if save {
-                                        MessageId::ConfigScopeSaved
-                                    } else {
-                                        MessageId::ConfigScopeSession
-                                    }
-                                ),
-                            ),
-                            StatusToastLevel::Info,
-                            None,
-                        );
-                        // The toast fades and the footer does not show trust
-                        // mode: leave a line that says what changed.
-                        app.add_message(HistoryCell::System {
-                            content: commands::trust_note::trust_note(app, save),
-                        });
-                    }
-                    Err(error) => app.push_status_toast(
-                        tr(app.ui_locale, MessageId::AutomationEditorSaveFailed)
-                            .replace("{error}", &format!("/trust: {error:#}")),
-                        StatusToastLevel::Error,
-                        None,
-                    ),
-                }
+                file_scope::request_workspace_trust(app, engine_handle, trusted, save).await;
             }
             AppAction::ModeChanged(_mode) => {
                 sync_mode_update(app, engine_handle).await;
@@ -4124,8 +4085,8 @@ pub(crate) fn commit_setup_runtime_preset_live_state(
     .unwrap_or(ApprovalMode::Suggest);
     let trust_mode = match preset {
         crate::tui::setup::SetupRuntimePreset::AskFirst => false,
-        crate::tui::setup::SetupRuntimePreset::NormalAgent => app.agent_trust_baseline(),
-        crate::tui::setup::SetupRuntimePreset::HighTrustLocal => true,
+        crate::tui::setup::SetupRuntimePreset::NormalAgent
+        | crate::tui::setup::SetupRuntimePreset::HighTrustLocal => app.agent_trust_baseline(),
     };
     app.set_agent_runtime_baseline(preset.allow_shell(), trust_mode, approval_mode);
     app.guidance.permission_chosen();

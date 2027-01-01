@@ -49,6 +49,7 @@ pub use codewhale_tui_support::file_frecency;
 pub mod file_mention;
 pub mod file_picker;
 pub mod file_picker_relevance;
+pub mod file_scope_confirm;
 pub(crate) mod folder_picker;
 pub use codewhale_tui_support::file_tree;
 pub mod focus_texture;

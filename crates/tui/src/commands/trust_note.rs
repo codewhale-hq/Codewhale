@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use codewhale_engine::file_scope::{FileScope, FileScopeLimit, FileScopeState};
 use codewhale_localization::{Locale, MessageId, tr};
 
 use crate::tui::app::App;
@@ -31,13 +32,46 @@ fn with_parent_env(text: String, trust: FolderTrust, locale: Locale) -> String {
     }
 }
 
-fn files_line(outside: bool, locale: Locale) -> String {
-    let id = if outside {
-        MessageId::TrustFilesOn
-    } else {
-        MessageId::TrustFilesOff
+fn files_line(scope: FileScopeState, locale: Locale) -> String {
+    let id = match (scope.effective(), scope.limited_by()) {
+        (FileScope::Machine, _) => MessageId::TrustFilesOn,
+        (FileScope::Project, None) => MessageId::TrustFilesOff,
+        (FileScope::Project, Some(FileScopeLimit::Plan)) => MessageId::TrustFilesHeldPlan,
+        (FileScope::Project, Some(_)) => MessageId::TrustFilesHeldPolicy,
     };
     tr(locale, id).into_owned()
+}
+
+fn policy_lowers_permission(app: &App) -> bool {
+    let limits = match app.policy_source.policy_limits() {
+        Ok(limits) => limits,
+        Err(error) => {
+            tracing::warn!(
+                "Managed policy is unreadable; file access is reported as limited: {error:#}"
+            );
+            return true;
+        }
+    };
+    let mut config = app.policy_source.policy_only();
+    config.sandbox_mode.clone_from(&app.configured_sandbox_mode);
+    limits
+        .hold(&config, Some(app.approval_mode), false)
+        .approval
+        != Some(app.approval_mode)
+}
+
+pub(crate) fn file_scope_state(app: &App) -> FileScopeState {
+    let selected = FileScope::from_trust_mode(app.agent_baseline().1);
+    let limit = if selected == FileScope::Project {
+        None
+    } else if policy_lowers_permission(app) {
+        Some(FileScopeLimit::ManagedPolicy)
+    } else if !app.mode.uses_agent_baseline() {
+        Some(FileScopeLimit::Plan)
+    } else {
+        None
+    };
+    FileScopeState::resolve(selected, limit)
 }
 
 fn folder_line(trust: FolderTrust, locale: Locale) -> String {
@@ -51,25 +85,22 @@ fn folder_line(trust: FolderTrust, locale: Locale) -> String {
 
 pub(crate) fn trust_status_lines(
     folder: FolderTrust,
-    outside_files: bool,
+    files: FileScopeState,
     locale: Locale,
 ) -> Vec<String> {
-    vec![
-        folder_line(folder, locale),
-        files_line(outside_files, locale),
-    ]
+    vec![folder_line(folder, locale), files_line(files, locale)]
 }
 
 pub(crate) fn trust_note(app: &App, save: bool) -> String {
     if save {
         trust_status_lines(
             FolderTrust::of(&app.workspace),
-            app.trust_mode,
+            file_scope_state(app),
             app.ui_locale,
         )
         .join("\n")
     } else {
-        files_line(app.trust_mode, app.ui_locale)
+        files_line(file_scope_state(app), app.ui_locale)
     }
 }
 
@@ -135,7 +166,8 @@ mod tests {
                 FolderTrust::OffWithParentEnv,
             ] {
                 for files in [false, true] {
-                    let lines = trust_status_lines(trust, files, locale);
+                    let scope = FileScopeState::resolve(FileScope::from_trust_mode(files), None);
+                    let lines = trust_status_lines(trust, scope, locale);
                     let folder = trust == FolderTrust::On;
                     let parent_env = tr(locale, MessageId::TrustParentEnvOn);
                     assert_eq!(lines.len(), 2);

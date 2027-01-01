@@ -234,6 +234,7 @@ registration index.
 | GET | `/v1/threads/{id}/context/standing` |
 | GET | `/v1/threads/{id}/events` |
 | POST | `/v1/threads/{id}/file-revert` |
+| GET / PUT | `/v1/threads/{id}/file-scope` |
 | GET | `/v1/threads/{id}/fleet-runs` |
 | POST | `/v1/threads/{id}/fork` |
 | POST | `/v1/threads/{id}/fork-at-turn` |
@@ -313,4 +314,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 293 distinct literal paths in this table.
+The source contains 294 distinct literal paths in this table.

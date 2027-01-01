@@ -564,6 +564,10 @@
         "plugin_expected_installation": {
           "type": "boolean",
           "default": false
+        },
+        "thread_file_scope": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -639,7 +643,8 @@
         "fleet_worker_model_hotswitch",
         "fleet_saved_whale_revision_check",
         "fleet_worker_expected_assignment",
-        "plugin_expected_installation"
+        "plugin_expected_installation",
+        "thread_file_scope"
       ],
       "description": "Fixed capability map advertised by `GET /v1/runtime/info`.\n\nAll fields are required on serialization so clients can rely on the shape."
     },

@@ -1118,3 +1118,63 @@ async fn unauthenticated_runtime_rejects_owner_surface_claims() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn only_the_owner_opens_the_machine_and_only_after_confirming() -> Result<()> {
+    let machine = json!({"scope": "machine", "confirm_machine": true});
+    for token in [Some(OWNER), None] {
+        let Some(rig) = Rig::new(token).await? else {
+            return Ok(());
+        };
+        let path = format!(
+            "/v1/threads/{}/file-scope",
+            rig.thread(full_access_thread()).await?
+        );
+        let (status, report) = rig.call(&rig.host, "GET", &path, Value::Null).await?;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(report["selected"], "project");
+        assert_eq!(report["effective"], "project");
+
+        for (label, headers) in &rig.callers {
+            rig.refused(label, headers, "PUT", &path, machine.clone())
+                .await?;
+        }
+        if token.is_none() {
+            rig.refused("no token", &rig.host, "PUT", &path, machine.clone())
+                .await?;
+            continue;
+        }
+
+        let (status, answer) = rig
+            .call(&rig.host, "PUT", &path, json!({"scope": "machine"}))
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(answer["error"]["code"], "confirmation_required");
+
+        let (status, answer) = rig.call(&rig.host, "PUT", &path, machine.clone()).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(answer["error"]["code"], "workspace_untrusted");
+
+        let (status, answer) = rig
+            .call(
+                &rig.host,
+                "POST",
+                "/v1/workspace/trust",
+                json!({"trusted": true}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let (status, report) = rig.call(&rig.host, "PUT", &path, machine.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(report["selected"], "machine");
+        assert_eq!(report["effective"], "machine");
+        assert!(report.get("limited_by").is_none(), "{report}");
+
+        let (status, report) = rig
+            .call(&rig.host, "PUT", &path, json!({"scope": "project"}))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(report["effective"], "project");
+    }
+    Ok(())
+}

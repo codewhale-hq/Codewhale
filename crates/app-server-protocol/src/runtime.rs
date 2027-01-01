@@ -292,6 +292,8 @@ pub struct RuntimeCapabilities {
     pub fleet_worker_expected_assignment: bool,
     #[serde(default)]
     pub plugin_expected_installation: bool,
+    #[serde(default)]
+    pub thread_file_scope: bool,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -669,6 +671,7 @@ mod tests {
             fleet_saved_whale_revision_check: true,
             fleet_worker_expected_assignment: true,
             plugin_expected_installation: true,
+            thread_file_scope: true,
         };
         let value = serde_json::to_value(&caps).unwrap();
         let obj = value.as_object().unwrap();
