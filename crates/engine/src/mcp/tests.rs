@@ -5737,7 +5737,7 @@ async fn mcp_connection_supports_streamable_http_event_stream_responses() {
     async fn write_json_sse(socket: &mut TcpStream, response: serde_json::Value) {
         let body = format!("event: message\ndata: {response}\n\n");
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
             body.len(),
             body
         );
@@ -5747,107 +5747,88 @@ async fn mcp_connection_supports_streamable_http_event_stream_responses() {
     let _lock = lock_mcp_loopback_tests().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
+    let server = async move {
+        let (mut preflight, _) = listener.accept().await.unwrap();
+        let request = read_http_request(&mut preflight).await;
+        assert!(request.starts_with("GET /mcp "));
+        eprintln!("GET /mcp");
+        preflight
+            .write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        drop(preflight);
+
         loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            tokio::spawn(async move {
-                let request = read_http_request(&mut socket).await;
-                assert!(request.starts_with("POST /mcp "));
-                assert!(
-                    request.contains("Accept: application/json, text/event-stream")
-                        || request.contains("accept: application/json, text/event-stream")
-                );
-                let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
-                let value: serde_json::Value = serde_json::from_str(body).unwrap();
-                let method = value["method"].as_str().unwrap();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            assert!(request.starts_with("POST /mcp "));
+            eprintln!("POST /mcp");
+            assert!(
+                request.contains("Accept: application/json, text/event-stream")
+                    || request.contains("accept: application/json, text/event-stream")
+            );
+            let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
+            let value: serde_json::Value = serde_json::from_str(body).unwrap();
+            let method = value["method"].as_str().unwrap();
 
-                if method == "notifications/initialized" {
-                    socket
-                        .write_all(b"HTTP/1.1 202 Accepted\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
-                        .await
-                        .unwrap();
-                    return;
+            if method == "notifications/initialized" {
+                socket
+                    .write_all(
+                        b"HTTP/1.1 202 Accepted\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                continue;
+            }
+
+            let id = value["id"].clone();
+            let result = match method {
+                "initialize" => serde_json::json!({
+                    "protocolVersion": "2024-11-05",
+                    "serverInfo": {"name": "mock-streamable", "version": "1.0.0"},
+                    "capabilities": {"tools": {}, "resources": {}, "prompts": {}}
+                }),
+                "tools/list" => serde_json::json!({
+                    "tools": [{
+                        "name": "read_wiki_structure",
+                        "description": "Read wiki structure",
+                        "inputSchema": {"type": "object"}
+                    }]
+                }),
+                "resources/list" => serde_json::json!({"resources": []}),
+                "resources/templates/list" => {
+                    serde_json::json!({"resourceTemplates": []})
                 }
-
-                let id = value["id"].clone();
-                let result = match method {
-                    "initialize" => serde_json::json!({
-                        "protocolVersion": "2024-11-05",
-                        "serverInfo": {"name": "mock-streamable", "version": "1.0.0"},
-                        "capabilities": {"tools": {}, "resources": {}, "prompts": {}}
-                    }),
-                    "tools/list" => serde_json::json!({
-                        "tools": [{
-                            "name": "read_wiki_structure",
-                            "description": "Read wiki structure",
-                            "inputSchema": {"type": "object"}
-                        }]
-                    }),
-                    "resources/list" => serde_json::json!({"resources": []}),
-                    "resources/templates/list" => {
-                        serde_json::json!({"resourceTemplates": []})
-                    }
-                    "prompts/list" => serde_json::json!({"prompts": []}),
-                    other => panic!("unexpected method: {other}"),
-                };
-                write_json_sse(
-                    &mut socket,
-                    serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": result
-                    }),
-                )
-                .await;
-            });
+                "prompts/list" => serde_json::json!({"prompts": []}),
+                other => panic!("unexpected method: {other}"),
+            };
+            write_json_sse(
+                &mut socket,
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": result
+                }),
+            )
+            .await;
         }
-    });
-
-    let config = McpServerConfig {
-        command: None,
-        args: vec![],
-        env: HashMap::new(),
-        cwd: None,
-        url: Some(format!("http://{addr}/mcp")),
-        transport: None,
-        connect_timeout: Some(5),
-        execute_timeout: None,
-        read_timeout: None,
-        disabled: false,
-        enabled: true,
-        required: false,
-        lazy: false,
-        enabled_tools: Vec::new(),
-        disabled_tools: Vec::new(),
-        always_allow_tools: Vec::new(),
-        headers: HashMap::new(),
-        env_headers: HashMap::new(),
-        bearer_token_env_var: None,
-        scopes: Vec::new(),
-        oauth: None,
-        oauth_resource: None,
-        reviewed_plugin: None,
-        runtime_added: false,
-        desktop_browser_verified: false,
-        allow_private_network: false,
     };
 
-    let conn = McpConnection::connect_with_policy(
-        "deepwiki".to_string(),
-        config,
-        &McpTimeouts::default(),
-        None,
-    )
-    .await
+    let config = serde_json::from_value(serde_json::json!({
+        "url": format!("http://{addr}/mcp"),
+        "connect_timeout": 5,
+    }))
     .unwrap();
+    let timeouts = McpTimeouts::default();
+    let conn = tokio::select! {
+        biased;
+        () = server => unreachable!(),
+        result = McpConnection::connect_with_policy("deepwiki".to_string(), config, &timeouts, None) => result.unwrap(),
+    };
 
     assert_eq!(conn.state(), ConnectionState::Ready);
     assert_eq!(conn.tools().len(), 1);
     assert_eq!(conn.tools()[0].name, "read_wiki_structure");
-
-    server.abort();
 }
 
 #[test]

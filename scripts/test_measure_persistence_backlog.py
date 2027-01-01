@@ -67,6 +67,17 @@ class PersistenceBacklogMeasurementTests(unittest.TestCase):
         )
         self.assertEqual(run.call_args.kwargs["cwd"], mod.ROOT)
 
+    def test_a_binary_built_by_the_suite_is_measured_without_cargo(self) -> None:
+        with mock.patch.dict(mod.os.environ, {mod.TEST_BINARY_ENV: "/archive/persistence"}):
+            command = mod.measurement_command()
+        self.assertEqual(
+            command,
+            ["/archive/persistence", mod.TEST_NAME, "--exact", "--ignored", "--test-threads=1"],
+        )
+        with mock.patch.dict(mod.os.environ):
+            mod.os.environ.pop(mod.TEST_BINARY_ENV, None)
+            self.assertEqual(mod.measurement_command()[:2], ["cargo", "test"])
+
     def test_successful_zero_test_run_is_rejected(self) -> None:
         completed = subprocess.CompletedProcess(
             args=[],

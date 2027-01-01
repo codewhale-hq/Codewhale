@@ -120,12 +120,8 @@ fn signed_in_chatgpt_connect_opens_account_actions_and_confirms_sign_out() {
         let mut list = ProviderPickerView::new(ProviderKind::OpenaiCodex, config);
         move_to_provider(&mut list, ProviderKind::OpenaiCodex);
         let screen = render_text(&list, 80, 24);
-        assert!(
-            screen.contains(
-                crate::tui::shell_key_routing::display_chord("Alt+R switch account").as_ref()
-            ),
-            "{screen}"
-        );
+        let switch = crate::tui::shell_key_routing::display_chord("Alt+R switch account");
+        assert!(screen.contains(switch.as_ref()), "{screen}");
         assert!(screen.contains("signed in"), "{screen}");
         assert_eq!(
             list.list_key_rows()
