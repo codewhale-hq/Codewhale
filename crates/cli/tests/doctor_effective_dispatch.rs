@@ -181,6 +181,13 @@ fn doctor_names_the_running_file_and_never_runs_other_builds() {
         report["executable"]["other_builds"],
         serde_json::json!([{"path": other, "build": null, "first_on_path": true}])
     );
+    let output = home.run(&["doctor"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("launcher or executable of unknown version"),
+        "{text}"
+    );
+    assert!(!text.contains("different build"), "{text}");
     assert!(!home.dir.join("executed").exists());
 }
 
@@ -261,4 +268,92 @@ fn informational_commands_leave_a_legacy_home_alone() {
         home.dir.join(".codewhale/settings.toml").exists(),
         "a command that needs state still migrates"
     );
+}
+
+#[test]
+fn doctor_reports_workspace_overrides_without_migrating_legacy_files() {
+    let home = Home::new();
+    home.write(
+        ".codewhale/config.toml",
+        "sandbox_mode = \"workspace-write\"\nmax_subagents = 12\n",
+    );
+    home.write(
+        "work/.deepseek/config.toml",
+        "sandbox_mode = \"read-only\"\nmax_subagents = 4\n",
+    );
+    let before = home.files();
+    let report = home.doctor(&[]);
+    for (name, saved, effective) in [
+        ("sandbox_mode", "workspace-write", "read-only"),
+        ("max_subagents", "12", "4"),
+    ] {
+        let row = setting(&report, name);
+        assert_eq!(row["saved"], saved);
+        assert_eq!(row["effective"], effective);
+        assert_eq!(row["source"], "project");
+    }
+    assert_eq!(
+        report["setup"]["operate_fleet"]["worker_runtime"]["max_subagents"],
+        4
+    );
+    for args in [&["doctor"][..], &["doctor", "--full"]] {
+        let output = home.run(args);
+        assert!(output.status.success(), "{args:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains("sandbox_mode = read-only (from project config"),
+            "{text}"
+        );
+        assert!(
+            text.contains("max_subagents = 4 (from project config"),
+            "{text}"
+        );
+        assert!(!text.contains("nothing overrides"), "{text}");
+    }
+    let user_only = home.doctor(&["--no-project-config"]);
+    assert_eq!(setting(&user_only, "max_subagents")["effective"], "12");
+    assert_eq!(home.files(), before);
+    assert!(!home.dir.join("work/.codewhale").exists());
+    home.write("work/.codewhale/config.toml", "max_subagents = 3\n");
+    let primary = home.doctor(&[]);
+    assert_eq!(setting(&primary, "max_subagents")["effective"], "3");
+    let flagged = home.doctor(&["--max-subagents", "2"]);
+    assert_eq!(setting(&flagged, "max_subagents")["effective"], "2");
+    assert_eq!(
+        flagged["setup"]["operate_fleet"]["worker_runtime"]["max_subagents"],
+        2
+    );
+}
+
+#[test]
+fn doctor_identifies_defaults_and_clamped_saved_limits() {
+    let home = Home::new();
+    let report = home.doctor(&[]);
+    for name in ["provider", "model", "base_url", "max_subagents"] {
+        let row = setting(&report, name);
+        assert_eq!(row["source"], "default", "{row}");
+        assert!(row["saved"].is_null(), "{row}");
+    }
+    home.write(
+        ".codewhale/config.toml",
+        "[subagents]\nmax_concurrent = 129\n",
+    );
+    let report = home.doctor(&[]);
+    let row = setting(&report, "max_subagents");
+    assert_eq!(row["saved"], "129", "{row}");
+    assert_eq!(row["effective"], "128");
+    assert_eq!(row["source"], "saved");
+    assert!(row["via"].as_str().unwrap().contains("clamped from 129"));
+}
+
+#[test]
+fn a_cloud_resume_with_extra_text_uses_the_launch_refusal() {
+    let home = Home::new();
+    let id = "00000000-0000-4000-8000-00000000c10d";
+    let output = home.run(&["resume", id, "Fix it"]);
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("Fix it"), "{error}");
+    assert!(!error.contains("Usage:"), "{error}");
+    assert_eq!(error.lines().count(), 1, "{error}");
 }

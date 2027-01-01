@@ -10193,6 +10193,17 @@ fn merge_project_config_with_approval_baseline(
     workspace: &Path,
     saved_permission_posture: Option<&str>,
 ) -> Result<()> {
+    merge_project_config_from(config, workspace, saved_permission_posture, || {
+        codewhale_config::migrate_project_legacy_entry(workspace, "config.toml")
+    })
+}
+
+fn merge_project_config_from(
+    config: &mut Config,
+    workspace: &Path,
+    saved_permission_posture: Option<&str>,
+    resolve_path: impl FnOnce() -> PathBuf,
+) -> Result<()> {
     // When the workspace is the user's home directory, the project-scope
     // config file is also the global config file. Skip the merge to avoid
     // redundant processing and a misleading "project-scope config key
@@ -10207,9 +10218,7 @@ fn merge_project_config_with_approval_baseline(
         return Ok(());
     }
 
-    // Prefer .codewhale/config.toml; a legacy .deepseek copy is migrated there
-    // once before reading.
-    let primary = codewhale_config::migrate_project_legacy_entry(workspace, "config.toml");
+    let primary = resolve_path();
     let (path, raw) = match read_project_config_file(&primary) {
         Ok(Some(raw)) => (primary, raw),
         Ok(None) => return Ok(()),

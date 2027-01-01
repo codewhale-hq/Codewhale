@@ -77,7 +77,7 @@ pub(crate) fn run_doctor_json(
 
     let workspace = &resolve_workspace(cli);
     let config_path_override = cli.config.as_deref();
-    let effective_runtime = crate::doctor::effective::effective_runtime(
+    let (effective_runtime, effective_config) = crate::doctor::effective::effective_runtime(
         &cli.options,
         effective_config_profile(cli).as_deref(),
         config,
@@ -237,7 +237,7 @@ pub(crate) fn run_doctor_json(
             &legacy_state_report,
             &session_recovery,
         ),
-        "setup": doctor_setup_report_json(config, workspace),
+        "setup": doctor_setup_report_json(&effective_config, workspace),
         "api_key": {
             "source": doctor_api_key_source_label(credential.source),
             "availability": credential.availability.label(),

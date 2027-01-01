@@ -31,21 +31,21 @@ impl DoctorExecutable {
         self.others
             .iter()
             .map(|other| {
-                format!(
-                    "{}{} is a different build: {}",
-                    display_path(&other.path),
-                    if other.first_on_path {
-                        ", which your shell runs,"
-                    } else {
-                        ""
-                    },
-                    match other.build.as_deref() {
-                        Some(build) if build == env!("CODEWHALE_BUILD_VERSION") =>
-                            format!("{build}, same version but different file"),
-                        Some(build) => build.to_string(),
-                        None => "version unknown (not run)".to_string(),
-                    }
-                )
+                let path = display_path(&other.path);
+                let priority = if other.first_on_path {
+                    " (first on PATH)"
+                } else {
+                    ""
+                };
+                match other.build.as_deref() {
+                    Some(build) if build == env!("CODEWHALE_BUILD_VERSION") => format!(
+                        "{path}{priority} has the same version ({build}) but different contents"
+                    ),
+                    Some(build) => format!("{path}{priority} is a different build: {build}"),
+                    None => format!(
+                        "{path}{priority} is a launcher or executable of unknown version (not run)"
+                    ),
+                }
             })
             .collect()
     }

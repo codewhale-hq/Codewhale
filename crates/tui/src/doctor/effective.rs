@@ -17,7 +17,17 @@ pub(crate) struct EffectiveSetting {
 
 impl EffectiveSetting {
     pub(crate) fn overridden(&self) -> bool {
-        matches!(self.source, "flag" | "environment" | "approval_policy")
+        self.via.is_some() || !matches!(self.source, "default" | "saved")
+    }
+
+    fn saved_if(mut self, configured: bool) -> Self {
+        if !configured {
+            self.saved = None;
+            if self.source == "saved" {
+                self.source = "default";
+            }
+        }
+        self
     }
 
     fn line(&self) -> String {
@@ -41,6 +51,7 @@ pub(crate) struct EffectiveRuntime {
 struct Layers<'a> {
     flags: &'a [&'static str],
     managed: bool,
+    project: &'a [(&'static str, bool)],
 }
 
 impl Layers<'_> {
@@ -67,19 +78,21 @@ impl Layers<'_> {
                     .is_some_and(|now| now.eq_ignore_ascii_case(value.trim()))
             })
         });
-        let (source, via) = if applied && flagged {
+        let (source, via) = if self.project.contains(&(setting, true)) {
+            ("project", Some("project config".to_string()))
+        } else if applied && flagged {
             ("flag", Some(flag.to_string()))
-        } else if effective == saved {
-            (if saved.is_some() { "saved" } else { "default" }, None)
         } else if applied {
             (
                 "environment",
                 exported.map(|(name, _)| format!("environment {name}")),
             )
+        } else if effective == saved {
+            (if saved.is_some() { "saved" } else { "default" }, None)
         } else if self.managed {
-            ("managed", None)
+            ("managed", Some("managed config".to_string()))
         } else {
-            ("project", None)
+            ("project", Some("project config".to_string()))
         };
         EffectiveSetting {
             setting,
@@ -182,6 +195,21 @@ fn max_subagents(config: &Config) -> usize {
     )
 }
 
+fn configured_limit(config: &Config) -> Option<usize> {
+    config
+        .active_provider_identity()
+        .ok()
+        .and_then(|identity| config.subagent_provider_config(&identity))
+        .and_then(|limits| limits.max_concurrent)
+        .or_else(|| {
+            config
+                .subagents
+                .as_ref()
+                .and_then(|limits| limits.max_concurrent)
+        })
+        .or(config.max_subagents)
+}
+
 fn features(config: &Config) -> impl Iterator<Item = (&'static str, bool)> {
     let enabled = config.features();
     codewhale_runtime::features::FEATURES
@@ -205,30 +233,63 @@ pub(crate) fn apply_max_subagents(config: &mut Config, options: &RuntimeOptions)
     }
 }
 
+fn diagnostic_project_path(workspace: &Path) -> PathBuf {
+    let primary = workspace.join(".codewhale").join("config.toml");
+    let legacy = workspace.join(".deepseek");
+    if std::fs::symlink_metadata(workspace.join(".codewhale")).is_ok_and(|meta| meta.is_symlink())
+        || !std::fs::symlink_metadata(&primary)
+            .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
+        || !std::fs::symlink_metadata(&legacy).is_ok_and(|meta| meta.is_dir())
+    {
+        return primary;
+    }
+    legacy.join("config.toml")
+}
+
 pub(crate) fn effective_runtime(
     options: &RuntimeOptions,
     profile: Option<&str>,
     config: &Config,
     workspace: &Path,
-) -> EffectiveRuntime {
+) -> (EffectiveRuntime, Config) {
     let settings = Settings::load_persisted_read_only().unwrap_or_default();
     let mut effective = config.clone();
     merge_user_workspace_config(&mut effective, options.config.clone(), workspace);
     let mut launch_conflict = None;
     if !options.no_project_config
-        && let Err(error) = merge_project_config_with_approval_baseline(
+        && let Err(error) = merge_project_config_from(
             &mut effective,
             workspace,
             settings.permission_posture.as_deref(),
+            || diagnostic_project_path(workspace),
         )
     {
         launch_conflict = Some(error.to_string());
     }
     apply_max_subagents(&mut effective, options);
+    let project = [
+        (
+            "max_subagents",
+            max_subagents(&effective) != max_subagents(config),
+        ),
+        (
+            "sandbox_mode",
+            effective.sandbox_mode != config.sandbox_mode,
+        ),
+        (
+            "approval_policy",
+            effective.approval_policy != config.approval_policy,
+        ),
+        (
+            "model",
+            effective.default_text_model != config.default_text_model,
+        ),
+    ];
     let config = &effective;
     let saved = saved_config(options.config.as_deref(), profile, &settings).unwrap_or_default();
     let layers = Layers {
         flags: &options.launch_flags,
+        project: &project,
         managed: config.managed_config_path.is_some() || config.requirements_path.is_some(),
     };
     let provider = |config: &Config| {
@@ -246,30 +307,46 @@ pub(crate) fn effective_runtime(
     };
 
     let mut rows = vec![
-        layers.row(
-            "provider",
-            "--provider",
-            &["CODEWHALE_PROVIDER", "DEEPSEEK_PROVIDER"],
-            provider(&saved),
-            provider(config),
-            Some(!config.route_provenance.provider_from_managed),
-        ),
-        layers.row(
-            "model",
-            "--model",
-            &["CODEWHALE_MODEL", "DEEPSEEK_MODEL"],
-            model(&saved),
-            model(config),
-            Some(!config.route_provenance.model_from_managed),
-        ),
-        layers.row(
-            "base_url",
-            "--base-url",
-            &["CODEWHALE_BASE_URL", "DEEPSEEK_BASE_URL"],
-            endpoint(&saved),
-            endpoint(config),
-            Some(true),
-        ),
+        layers
+            .row(
+                "provider",
+                "--provider",
+                &["CODEWHALE_PROVIDER", "DEEPSEEK_PROVIDER"],
+                provider(&saved),
+                provider(config),
+                Some(!config.route_provenance.provider_from_managed),
+            )
+            .saved_if(saved.provider.is_some()),
+        layers
+            .row(
+                "model",
+                "--model",
+                &["CODEWHALE_MODEL", "DEEPSEEK_MODEL"],
+                model(&saved),
+                model(config),
+                Some(!config.route_provenance.model_from_managed),
+            )
+            .saved_if(
+                saved.default_text_model.is_some()
+                    || saved.legacy_model.is_some()
+                    || saved
+                        .provider_config()
+                        .is_some_and(|entry| entry.model.is_some()),
+            ),
+        layers
+            .row(
+                "base_url",
+                "--base-url",
+                &["CODEWHALE_BASE_URL", "DEEPSEEK_BASE_URL"],
+                endpoint(&saved),
+                endpoint(config),
+                Some(true),
+            )
+            .saved_if(
+                saved
+                    .provider_config()
+                    .is_some_and(|entry| entry.base_url.is_some()),
+            ),
         permission_row(options, &saved, config, &settings),
         layers.row(
             "approval_policy",
@@ -296,26 +373,47 @@ pub(crate) fn effective_runtime(
             None,
         ),
     ];
-    let saved_limit = max_subagents(&saved).to_string();
-    let limit = max_subagents(config).to_string();
-    rows.push(if options.max_subagents.is_some() {
+    let saved_limit = configured_limit(&saved);
+    let limit = max_subagents(config);
+    let exported = std::env::var("CODEWHALE_MAX_SUBAGENTS")
+        .or_else(|_| std::env::var("DEEPSEEK_MAX_SUBAGENTS"))
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok());
+    let mut limit_row = if options.max_subagents.is_some() {
         EffectiveSetting {
             setting: "max_subagents",
-            saved: Some(saved_limit),
-            effective: Some(limit),
+            saved: saved_limit.map(|value| value.to_string()),
+            effective: Some(limit.to_string()),
             source: "flag",
             via: Some("--max-subagents".to_string()),
         }
     } else {
-        layers.row(
-            "max_subagents",
-            "--max-subagents",
-            &["CODEWHALE_MAX_SUBAGENTS", "DEEPSEEK_MAX_SUBAGENTS"],
-            Some(saved_limit),
-            Some(limit),
-            None,
-        )
-    });
+        layers
+            .row(
+                "max_subagents",
+                "--max-subagents",
+                &["CODEWHALE_MAX_SUBAGENTS", "DEEPSEEK_MAX_SUBAGENTS"],
+                Some(max_subagents(&saved).to_string()),
+                Some(limit.to_string()),
+                Some(exported.is_some_and(|value| {
+                    value.clamp(1, codewhale_runtime::config::MAX_SUBAGENTS) == limit
+                })),
+            )
+            .saved_if(saved_limit.is_some())
+    };
+    let requested = match limit_row.source {
+        "environment" => exported,
+        "saved" => saved_limit,
+        _ => None,
+    };
+    if let Some(requested) = requested.filter(|value| *value != limit) {
+        let via = limit_row.via.as_deref().unwrap_or("saved config");
+        limit_row.via = Some(format!("{via}, clamped from {requested}"));
+        if limit_row.source == "saved" {
+            limit_row.saved = Some(requested.to_string());
+        }
+    }
+    rows.push(limit_row);
     for ((key, was), (_, now)) in features(&saved).zip(features(config)) {
         let flag = if options.enable.iter().any(|name| name == key) {
             "--enable"
@@ -344,11 +442,12 @@ pub(crate) fn effective_runtime(
         .err()
         .map(|error| error.to_string())
     });
-    EffectiveRuntime {
+    let runtime = EffectiveRuntime {
         settings: rows,
         launch_flags: options.launch_flags.clone(),
         launch_conflict,
-    }
+    };
+    (runtime, effective)
 }
 
 pub(crate) fn effective_runtime_lines(runtime: &EffectiveRuntime) -> Vec<String> {

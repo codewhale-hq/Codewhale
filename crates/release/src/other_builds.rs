@@ -41,6 +41,31 @@ pub fn other_builds(running: &Path) -> Vec<OtherBuild> {
     other_builds_in(running, &on_path, &home_dirs)
 }
 
+fn executable(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
+}
+
+fn launches_running_install(path: &Path, running: &Path) -> bool {
+    let Some(bin) = path.parent() else {
+        return false;
+    };
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some("codewhale.js" | "codew.js")
+    ) && bin.ends_with("bin")
+        && running.starts_with(bin.join("downloads"))
+}
+
 fn other_builds_in(running: &Path, on_path: &[PathBuf], extra: &[PathBuf]) -> Vec<OtherBuild> {
     let running = fs::canonicalize(running).unwrap_or_else(|_| running.to_path_buf());
     let mut seen = vec![running.clone()];
@@ -57,7 +82,7 @@ fn other_builds_in(running: &Path, on_path: &[PathBuf], extra: &[PathBuf]) -> Ve
             let Ok(resolved) = fs::canonicalize(&path) else {
                 continue;
             };
-            if !resolved.is_file() {
+            if !executable(&resolved) {
                 continue;
             }
             let first_on_path = searched && std::mem::take(&mut first);
@@ -65,7 +90,7 @@ fn other_builds_in(running: &Path, on_path: &[PathBuf], extra: &[PathBuf]) -> Ve
                 continue;
             }
             seen.push(resolved.clone());
-            if same_contents(&running, &resolved) {
+            if launches_running_install(&resolved, &running) || same_contents(&running, &resolved) {
                 continue;
             }
             others.push(OtherBuild {
@@ -181,6 +206,16 @@ fn version_suffix(text: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
+    fn mark_executable(path: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+    }
+
     fn binary(path: &Path, build: &str) {
         let mut bytes = b"\x7fELF".to_vec();
         bytes.extend_from_slice(crate::UPDATE_USER_AGENT.as_bytes());
@@ -190,6 +225,7 @@ mod tests {
         }
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
+        mark_executable(path);
     }
 
     #[test]
@@ -208,6 +244,7 @@ mod tests {
         fs::create_dir_all(launcher.parent().unwrap()).unwrap();
         fs::write(&launcher, "#!/bin/sh\nexit 1\n").unwrap();
 
+        mark_executable(&launcher);
         let dirs = |names: &[&str]| {
             names
                 .iter()
@@ -233,6 +270,38 @@ mod tests {
                     first_on_path: false,
                 },
             ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignores_the_running_npm_install_and_skips_nonexecutables() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("node_modules/codewhale/bin");
+        let running = bin.join("downloads/codewhale");
+        binary(&running, "0.10.7 (0123456789ab)");
+        let links = root.path().join("bin");
+        fs::create_dir_all(&links).unwrap();
+        for command in COMMANDS {
+            let script = bin.join(format!("{command}.js"));
+            fs::write(&script, "#!/usr/bin/env node").unwrap();
+            mark_executable(&script);
+            std::os::unix::fs::symlink(&script, links.join(command)).unwrap();
+        }
+        let other = root.path().join("other");
+        fs::create_dir_all(&other).unwrap();
+        let script = other.join("codewhale");
+        fs::write(&script, "#!/bin/sh").unwrap();
+        let path = [other, links];
+        assert!(other_builds_in(&running, &path, &[]).is_empty());
+        mark_executable(&script);
+        assert_eq!(
+            other_builds_in(&running, &path, &[]),
+            [OtherBuild {
+                path: script,
+                build: None,
+                first_on_path: true,
+            }]
         );
     }
 }

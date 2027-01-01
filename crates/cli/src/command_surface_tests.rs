@@ -293,3 +293,17 @@ fn an_unknown_nested_command_is_still_an_error() {
     assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
     assert!(error.to_string().contains("list"), "{error}");
 }
+
+#[test]
+fn delegated_help_points_to_each_subcommands_options() {
+    for group in ["mcp", "fleet", "sandbox"] {
+        let hint = format!("codewhale {group} <COMMAND> --help");
+        for text in [
+            help(&["help", group]),
+            requested_help(&[group, "-h"]),
+            requested_help(&[group, "--help"]),
+        ] {
+            assert!(text.contains(&hint), "{group}: {text}");
+        }
+    }
+}

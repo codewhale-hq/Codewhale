@@ -450,7 +450,7 @@ pub(crate) fn doctor_operate_fleet_report(
     let identity = match config.active_provider_identity() {
         Ok(identity) => identity,
         Err(_) => {
-            return json!({"provider": config.provider, "ready": false, "status": FleetReadiness::Broken.id(), "status_reason": "the selected provider could not be resolved; choose one with /model", "route_error": "provider_identity_unavailable", "auth": {"availability": "unavailable", "source": "unknown"}});
+            return json!({"provider": config.provider, "ready": false, "status": FleetReadiness::Broken.id(), "status_label": FleetReadiness::Broken.label(), "status_reason": "the selected provider could not be resolved; choose one with /model", "route_error": "provider_identity_unavailable", "auth": {"availability": "unavailable", "source": "unknown"}});
         }
     };
     // Doctor reports configured routing posture only. In particular it must

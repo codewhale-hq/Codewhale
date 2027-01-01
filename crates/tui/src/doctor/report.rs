@@ -79,7 +79,7 @@ pub(crate) async fn run_doctor(
                 path: None,
                 others: Vec::new(),
             });
-    let runtime =
+    let (runtime, effective_config) =
         crate::doctor::effective::effective_runtime(&cli.options, profile, config, workspace);
     let runtime_lines = crate::doctor::effective::effective_runtime_lines(&runtime);
 
@@ -412,15 +412,13 @@ pub(crate) async fn run_doctor(
     )
     .await;
 
-    let (setup_state, setup_source) = doctor_setup_state(config, workspace);
+    let setup_config = local_route.as_ref().unwrap_or(&effective_config);
+    let (setup_state, setup_source) = doctor_setup_state(setup_config, workspace);
     let route_source = doctor_route_source(config, profile, local_route.is_some());
     println!();
-    println!(
-        "{}",
-        "This Launch (flags and environment over saved settings):".bold()
-    );
-    if runtime_lines.is_empty() {
-        println!("  · saved settings apply; nothing overrides them");
+    println!("{}", "This Launch (changes to saved settings):".bold());
+    if runtime_lines.is_empty() && runtime.launch_conflict.is_none() {
+        println!("  · saved settings and defaults apply");
     }
     for line in &runtime_lines {
         println!("  · {line}");
@@ -429,7 +427,7 @@ pub(crate) async fn run_doctor(
         println!("  {} {conflict}", "!".truecolor(sky_r, sky_g, sky_b));
     }
     print_doctor_setup_report(
-        config,
+        setup_config,
         workspace,
         &setup_state,
         setup_source,

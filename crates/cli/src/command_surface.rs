@@ -59,11 +59,21 @@ fn adopt(dispatcher: Command, engine: Command, order: usize, shared: Vec<Arg>) -
                 .map_or(Resettable::Reset, Resettable::Value),
         );
     }
-    if let Some(help) = dispatcher.get_after_help() {
-        command = command.after_help(help.clone());
-    }
     if command.get_name() == "review" {
         command = command.subcommand(ReviewInitArgs::command().name("init"));
+    }
+    if command.has_subcommands() {
+        let hint = format!(
+            "Run `codewhale {} <COMMAND> --help` for a command's options.",
+            command.get_name()
+        );
+        let help = dispatcher
+            .get_after_help()
+            .or_else(|| command.get_after_help());
+        let text = help.map_or_else(|| hint.clone(), |text| format!("{text}\n\n{hint}"));
+        command = command.after_help(text);
+    } else if let Some(help) = dispatcher.get_after_help() {
+        command = command.after_help(help.clone());
     }
     command
 }
@@ -170,6 +180,18 @@ pub(crate) fn run_stateless(command: Option<&Commands>) -> Option<Result<()>> {
                 .chain(args.args.iter().cloned())
                 .collect();
             if let Some(outcome) = codewhale_tui::parse_outcome(&argv) {
+                if matches!(command, Commands::Resume(_))
+                    && !matches!(
+                        outcome.kind(),
+                        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+                    )
+                    && args
+                        .args
+                        .iter()
+                        .any(|id| codewhale_tui::names_a_cloud_session(id.trim()))
+                {
+                    return None;
+                }
                 outcome.exit();
             }
             None
