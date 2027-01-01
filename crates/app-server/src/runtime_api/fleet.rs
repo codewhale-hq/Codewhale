@@ -1068,12 +1068,12 @@ pub(super) async fn load_fleet_event_replay_incremental(
     after: Option<String>,
     limit: usize,
 ) -> std::result::Result<(FleetEventReplay, FleetEventReplayTail), FleetEventReplayError> {
+    let workspace = state.workspace.clone();
     tokio::task::spawn_blocking(move || {
-        let ledger = FleetLedger::open(&state.workspace).map_err(|error| {
-            FleetEventReplayError::Storage {
+        let ledger =
+            FleetLedger::open(&workspace).map_err(|error| FleetEventReplayError::Storage {
                 message: format!("Failed to open Fleet ledger: {error}"),
-            }
-        })?;
+            })?;
         let replay =
             ledger.replay_events_incremental(&mut tail, &run_id, after.as_deref(), limit)?;
         Ok((replay, tail))

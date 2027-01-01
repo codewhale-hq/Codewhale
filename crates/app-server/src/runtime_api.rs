@@ -13113,15 +13113,17 @@ async fn list_providers(
     let claude_org_available = state.provider_connect.claude_org_available();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let shared_config = Arc::clone(&state.config);
+    let runtime_threads = Arc::clone(&state.runtime_threads);
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let config = state.config.read().clone();
+        let config = shared_config.read().clone();
         let (live_generation, cloud_generation) = codewhale_engine::provider_lake::catalog_revision();
         secrets::invalidate_stale_account_catalog(&config);
         let active_identity = config.active_provider_identity().ok();
         let current = active_identity.as_ref().map_or_else(|| config.provider.clone().unwrap_or_else(|| "unavailable".into()), |identity| identity.persisted_kind().to_string());
-        let mut providers = config.provider_identities().iter().filter(|identity| identity.provider != ProviderKind::Antigravity).map(|identity| provider_entry_for_api(&config, identity, state.runtime_threads.provider_last_check(identity), claude_org_available)).collect::<Vec<_>>();
+        let mut providers = config.provider_identities().iter().filter(|identity| identity.provider != ProviderKind::Antigravity).map(|identity| provider_entry_for_api(&config, identity, runtime_threads.provider_last_check(identity), claude_org_available)).collect::<Vec<_>>();
         providers.extend(config.unadmitted_provider_keys().into_iter().map(|key| ProviderEntry {
             id: key.to_string(), model_provider_id: Some(key.to_string()), display_name: format!("{key} (unavailable)"),
             default_model: String::new(), has_model_catalog: false, model_list_refresh: "manual",
@@ -13254,16 +13256,18 @@ async fn list_provider_models(
 ) -> Result<Json<ProviderModelsResponse>, ApiError> {
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let shared_config = Arc::clone(&state.config);
+    let runtime_threads = Arc::clone(&state.runtime_threads);
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let config = state.config.read().clone();
+        let config = shared_config.read().clone();
         secrets::invalidate_stale_account_catalog(&config);
         let identity = provider_models_identity(&config, &id, params.model_provider_id.as_deref())?;
         let inventory = codewhale_engine::model_inventory::exact_route_inventory(
             &config,
             &identity,
-            &state.runtime_threads.provider_readiness_snapshot(),
+            &runtime_threads.provider_readiness_snapshot(),
             &[],
         )
         .map_err(ApiError::bad_request)?;
@@ -13320,10 +13324,11 @@ async fn refresh_provider_models(
     let runtime = tokio::runtime::Handle::current();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let shared_config = Arc::clone(&state.config);
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let config = state.config.read().clone();
+        let config = shared_config.read().clone();
         let identity = provider_models_identity(&config, &id, params.model_provider_id.as_deref())?;
         Ok(Json(runtime.block_on(async {
             let before = public_catalog_status();
