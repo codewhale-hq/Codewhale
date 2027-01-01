@@ -42,7 +42,7 @@ fn group_role(group: ConversationGroup) -> Role {
         ConversationGroup::Pinned | ConversationGroup::Unread => Role::Accent,
         ConversationGroup::NeedsYou => Role::Attention,
         ConversationGroup::Working => Role::Live,
-        ConversationGroup::Recent | ConversationGroup::Older => Role::Muted,
+        ConversationGroup::Date(_) => Role::Muted,
     }
 }
 
@@ -245,7 +245,10 @@ fn render_list(view: &AgentView, area: Rect, buf: &mut Buffer, theme: &Theme) {
             break;
         }
         if let Some((group, count)) = entry.header {
-            let label = format!("{} · {count}", view.tr(group.label_id()));
+            let mut label = group.label(view.locale);
+            if !matches!(group, ConversationGroup::Date(_)) {
+                label.push_str(&format!(" · {count}"));
+            }
             paint_line(
                 area,
                 y,
@@ -318,9 +321,7 @@ fn render_row(
     let lead = format!("{focus}{indent}");
     let lead_w = text_display_width(&lead) + text_display_width(glyph) + 1;
     let meta_w = text_display_width(&meta);
-    let title_budget = width
-        .saturating_sub(lead_w + text_display_width(unread_mark) + meta_w + 1)
-        .max(6);
+    let title_budget = width.saturating_sub(lead_w + text_display_width(unread_mark));
     let title = truncate_line_to_width(&row.item.title, title_budget);
     let title_style = if unread || selected {
         base.add_modifier(Modifier::BOLD)

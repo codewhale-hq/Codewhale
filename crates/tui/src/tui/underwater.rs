@@ -193,6 +193,13 @@ fn home_card_rows(
 ) -> Vec<LaunchCardRow> {
     let mut rows = launch_card_rows(app.ui_locale, recent, has_more);
     if !app.launch.recent_expanded
+        && let Some(row) = rows
+            .iter_mut()
+            .find(|row| matches!(row.id, crate::tui::app::LaunchRowId::Recent(_)))
+    {
+        row.label = tr(app.ui_locale, MessageId::CloudContinue).into_owned();
+    }
+    if !app.launch.recent_expanded
         && has_more
         && !app.launch.recent.is_empty()
         && let Some(row) = rows
@@ -200,11 +207,7 @@ fn home_card_rows(
             .find(|r| r.id == crate::tui::app::LaunchRowId::SeeAll)
     {
         row.id = crate::tui::app::LaunchRowId::ShowRecent;
-        row.label = format!(
-            "{}  {}",
-            tr(app.ui_locale, MessageId::LaunchRecentHeading),
-            app.launch.total_workspace_sessions
-        );
+        row.label = tr(app.ui_locale, MessageId::LaunchRecentHeading).into_owned();
         row.detail = if crate::tui::color_compat::ascii_safe_enabled() {
             "Up"
         } else {
@@ -365,7 +368,7 @@ pub fn launch_rows_for_app(app: &App) -> Vec<LaunchCardRow> {
     let recent = if app.launch.recent_expanded {
         recent.as_slice()
     } else {
-        &[]
+        &recent[..recent.len().min(1)]
     };
     let mut superset = home_card_rows(
         app,
@@ -395,6 +398,7 @@ pub fn launch_rows_for_app(app: &App) -> Vec<LaunchCardRow> {
 /// transcript did not draw.
 pub fn refresh_launch_row_hitboxes(app: &mut App, area: Rect) {
     let state = launch_empty_state(app, area);
+    let previous = std::mem::take(&mut app.launch.row_hitboxes);
     app.launch.row_hitboxes = state
         .rows
         .into_iter()
@@ -409,15 +413,16 @@ pub fn refresh_launch_row_hitboxes(app: &mut App, area: Rect) {
     // A pane that shrank can leave the highlight past the last painted row.
     // Clear it rather than clamping: clamping would silently move the
     // selection onto a different session.
-    let painted = app.launch.row_hitboxes.len();
-    if app
-        .launch
-        .menu_selected
-        .is_some_and(|index| index >= painted)
-    {
+    let changed = |index: usize| {
+        app.launch
+            .row_hitboxes
+            .get(index)
+            .is_none_or(|(id, _)| previous.get(index).is_some_and(|(old, _)| id != old))
+    };
+    if app.launch.menu_selected.is_some_and(changed) {
         app.launch.menu_selected = None;
     }
-    if app.launch.hovered_row.is_some_and(|index| index >= painted) {
+    if app.launch.hovered_row.is_some_and(changed) {
         app.launch.hovered_row = None;
     }
 }
@@ -1414,8 +1419,6 @@ const LAUNCH_BLOCK_INDENT: usize = 2;
 const LAUNCH_CARD_MEASURE: usize = 72;
 /// Gap between a row's title and its right-aligned detail.
 const LAUNCH_ROW_GAP: usize = 3;
-/// Below this the row spends its whole lane on the title and sheds the detail.
-const LAUNCH_ROW_MIN_TITLE: usize = 28;
 /// Labels align with their heading; the action cue has its own gutter.
 /// Blank rows the card spends on rhythm when the pane is tall enough.
 const LAUNCH_SEPARATORS: usize = 3;
@@ -1805,7 +1808,22 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
     let ascii = crate::tui::color_compat::ascii_safe_enabled();
     let header_width = text_width;
     let spacious = fit.blanks == LAUNCH_SEPARATORS;
-    let visible: Vec<LaunchRecentEntry> = entries.into_iter().take(fit.shown).collect();
+    let visible: Vec<LaunchRecentEntry> = if !app.launch.recent_expanded
+        && fit.rows() < height
+        && fit.see_all
+        && !app.launch.recent_loading
+        && !app.launch.return_to_session
+        && app.launch.workspace == app.workspace
+        && app.cloud_thread.is_none()
+        && app.external_agent.is_none()
+        && app.pending_user_input_prompt.is_none()
+        && app.launch.recent.first().is_some_and(|entry| {
+            entry.message_count > 0 && app.current_session_id.as_deref() != Some(&entry.id)
+        }) {
+        launch_recent_entries(app).0.into_iter().take(1).collect()
+    } else {
+        entries.into_iter().take(fit.shown).collect()
+    };
     let mut card_rows = home_card_rows(app, &visible, fit.see_all, fit.setup);
     if !fit.question {
         card_rows.retain(|row| row.id != crate::tui::app::LaunchRowId::AnswerQuestion);
@@ -1961,15 +1979,7 @@ fn build_launch_card(app: &App, area: Rect, developer_build: bool) -> LaunchEmpt
                 Style::default().fg(theme.text_soft).bold(),
             ))));
         }
-        // Age is context: when the lane cannot hold a readable title
-        // beside it, drop the age whole
-        // rather than ellipsing the title to a stub. This is also the
-        // fallback for a locale that spends more cells on the same fact.
-        let min_title = if matches!(row.id, crate::tui::app::LaunchRowId::Recent(_)) {
-            row.label.width().min(LAUNCH_ROW_MIN_TITLE)
-        } else {
-            row.label.width()
-        };
+        let min_title = row.label.width();
         let cue = if enter_row == Some(index) {
             Some(("Enter", tr(locale, MessageId::LaunchHintOpen)))
         } else if index == 0 && enter_row.is_none() {
@@ -2497,6 +2507,57 @@ mod launch_card_tests {
     }
 
     #[test]
+    fn continue_uses_only_the_newest_workspace_row_and_never_replaces_a_link() {
+        let mut app = app_with_recent(&["Newest private", "Older private"], 2);
+        app.launch.recent_expanded = false;
+        app.launch.saved_sessions = crate::tui::discovery::EXAMPLE_SESSIONS;
+        app.onboarding_needs_api_key = false;
+        let id = app.launch.recent[0].id.clone();
+        let recent = LaunchRowId::Recent(id.clone());
+        let area = Rect::new(0, 0, 80, 24);
+        refresh_launch_row_hitboxes(&mut app, area);
+        let rows = launch_rows_for_app(&app);
+        let ix = rows
+            .iter()
+            .position(|row| row.id == recent)
+            .expect("continue");
+        assert_eq!(rows[ix].label, "Continue");
+        assert_eq!(
+            run_launch_card_row(&rows, Some(ix)),
+            LaunchAction::ResumeSession(id)
+        );
+        assert!(
+            !painted(&app, 80, 24)
+                .join(
+                    "
+"
+                )
+                .contains("private")
+        );
+        app.launch.menu_selected = Some(ix);
+        app.launch.recent_loading = true;
+        refresh_launch_row_hitboxes(&mut app, area);
+        assert_eq!(app.launch.menu_selected, None);
+        assert!(!row_ids(&app).contains(&recent));
+        app.launch.recent_loading = false;
+        app.launch.return_to_session = true;
+        refresh_launch_row_hitboxes(&mut app, area);
+        assert!(row_ids(&app).contains(&LaunchRowId::ReturnToSession));
+        assert!(!row_ids(&app).contains(&recent));
+        app.launch.return_to_session = false;
+        app.launch.expand_recent();
+        refresh_launch_row_hitboxes(&mut app, area);
+        assert_eq!(
+            row_ids(&app).iter().filter(|row| **row == recent).count(),
+            1
+        );
+        app.launch.recent_expanded = false;
+        app.launch.workspace = app.workspace.join("other-workspace");
+        refresh_launch_row_hitboxes(&mut app, area);
+        assert!(!row_ids(&app).contains(&recent));
+    }
+
+    #[test]
     fn startup_keeps_session_and_connector_details_behind_their_controls() {
         let mut app = with_mcp(app_with_recent(&["Private draft title"], 1));
         app.onboarding_needs_api_key = false;
@@ -2506,16 +2567,17 @@ mod launch_card_tests {
             let area = Rect::new(0, 0, width, height);
             refresh_launch_row_hitboxes(&mut app, area);
             let ids = row_ids(&app);
-            assert_eq!(
-                ids,
-                [
-                    LaunchRowId::NewSession,
-                    LaunchRowId::ShowRecent,
-                    LaunchRowId::McpManager,
-                    LaunchRowId::ChangeFolder,
-                    LaunchRowId::Capabilities,
-                ]
-            );
+            let mut expected = vec![
+                LaunchRowId::NewSession,
+                LaunchRowId::ShowRecent,
+                LaunchRowId::McpManager,
+                LaunchRowId::ChangeFolder,
+                LaunchRowId::Capabilities,
+            ];
+            if height >= 24 {
+                expected.insert(1, LaunchRowId::Recent(app.launch.recent[0].id.clone()));
+            }
+            assert_eq!(ids, expected);
             assert_eq!(app.launch.menu_selected, None);
             let text = painted(&app, width, height).join("\n");
             assert!(text.contains("Recent") && text.contains("/mcp"), "{text}");
@@ -2524,11 +2586,11 @@ mod launch_card_tests {
                 "{text}"
             );
             assert_eq!(
-                run_launch_card_row(&launch_rows_for_app(&app), Some(3)),
+                run_launch_card_row(&launch_rows_for_app(&app), Some(ids.len() - 2)),
                 LaunchAction::ChangeFolder
             );
             assert_eq!(
-                run_launch_card_row(&launch_rows_for_app(&app), Some(4)),
+                run_launch_card_row(&launch_rows_for_app(&app), Some(ids.len() - 1)),
                 LaunchAction::Help
             );
             for hidden in [

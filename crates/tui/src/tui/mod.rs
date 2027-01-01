@@ -64,6 +64,7 @@ pub(crate) mod graphics;
 pub mod guidance;
 pub mod herdr;
 pub mod history;
+pub(crate) mod history_dates;
 pub use codewhale_tui_support::hot_tail;
 pub mod hotbar;
 pub use codewhale_tui_support::hover_hit;

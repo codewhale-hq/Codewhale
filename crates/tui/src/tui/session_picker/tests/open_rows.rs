@@ -227,13 +227,19 @@ fn mouse_opens_closes_pins_and_drags_open_rows() {
 
     mouse(&mut view, MouseEventKind::Down(MouseButton::Left), 2);
     assert_eq!(selected(&view), id(2));
-    mouse(&mut view, MouseEventKind::Drag(MouseButton::Left), 0);
-    mouse(&mut view, MouseEventKind::Up(MouseButton::Left), 0);
+    let drag = mouse(&mut view, MouseEventKind::Drag(MouseButton::Left), 0);
+    assert!(matches!(drag, ViewAction::Redraw));
+    draw(&view, 100, 30);
+    let release = mouse(&mut view, MouseEventKind::Up(MouseButton::Left), 0);
+    assert!(matches!(release, ViewAction::None | ViewAction::Redraw));
     assert_eq!(view.visible_session_ids()[..3], [id(2), id(0), id(1)]);
 
-    mouse(&mut view, MouseEventKind::Down(MouseButton::Middle), 1);
+    let close = mouse(&mut view, MouseEventKind::Down(MouseButton::Middle), 1);
+    assert!(matches!(close, ViewAction::Redraw));
     assert!(!view.open_rows.sessions.is_open(&id(0)));
-    mouse(&mut view, MouseEventKind::Down(MouseButton::Right), 1);
+    draw(&view, 100, 30);
+    let pin = mouse(&mut view, MouseEventKind::Down(MouseButton::Right), 1);
+    assert!(matches!(pin, ViewAction::Redraw));
     assert_eq!(view.visible_session_ids()[0], id(1));
 
     draw(&view, 100, 30);

@@ -1,6 +1,7 @@
 use super::model::{AgentViewMarks, ConversationGroup, group_for};
 use super::*;
 use crate::tui::agent_board::BoardItem;
+use crate::tui::history_dates::HistoryDate;
 use codewhale_ratatui::testing::Profile;
 use std::path::PathBuf;
 
@@ -123,7 +124,7 @@ fn sample_rows() -> Vec<ConversationRow> {
     waiting.decisions.push(decision("tool-1", "run cargo test"));
     vec![
         session_row("old", BoardState::Idle, "Older notes", NOW - 3 * 86_400),
-        session_row("recent", BoardState::Idle, "Recent refactor", NOW - 3_600),
+        session_row("recent", BoardState::Idle, "Recent refactor", NOW),
         agent_row("ag-run", BoardState::Working, "Audit parser", None),
         waiting,
         fleet_row("run-7", "Release sweep"),
@@ -176,7 +177,7 @@ fn render_text(view: &AgentView, width: u16, height: u16) -> String {
 }
 
 #[test]
-fn groups_follow_pinned_needs_you_working_unread_recent_older() {
+fn groups_follow_pinned_needs_you_working_unread_and_calendar_dates() {
     let marks = AgentViewMarks::default();
     let mut pinned = HashSet::new();
     let pinned_row = session_row("pin", BoardState::Idle, "Pinned", NOW - 10 * 86_400);
@@ -185,7 +186,7 @@ fn groups_follow_pinned_needs_you_working_unread_recent_older() {
     needs.decisions.push(decision("t", "edit file"));
     let working = agent_row("work", BoardState::Working, "Working", None);
     let done = agent_row("done", BoardState::Completed, "Done", None);
-    let recent = session_row("recent", BoardState::Idle, "Recent", NOW - 60);
+    let recent = session_row("recent", BoardState::Idle, "Recent", NOW);
     let older = session_row("older", BoardState::Idle, "Older", NOW - 2 * 86_400);
 
     assert_eq!(
@@ -206,18 +207,18 @@ fn groups_follow_pinned_needs_you_working_unread_recent_older() {
     );
     assert_eq!(
         group_for(&recent, &pinned, &marks, NOW),
-        ConversationGroup::Recent
+        ConversationGroup::Date(HistoryDate::Today)
     );
     assert_eq!(
         group_for(&older, &pinned, &marks, NOW),
-        ConversationGroup::Older
+        ConversationGroup::Date(HistoryDate::Week)
     );
 
     let mut current = older.clone();
     current.is_current = true;
     assert_eq!(
         group_for(&current, &pinned, &marks, NOW),
-        ConversationGroup::Recent
+        ConversationGroup::Date(HistoryDate::Week)
     );
 }
 
@@ -607,8 +608,8 @@ fn render_shows_groups_rows_waiting_decision_and_hints() {
     assert!(text.contains("1 waiting on you"), "{text}");
     assert!(text.contains("Needs you · 1"), "{text}");
     assert!(text.contains("Working · 3"), "{text}");
-    assert!(text.contains("Recent · 1"), "{text}");
-    assert!(text.contains("Older · 1"), "{text}");
+    assert!(text.contains("Today"), "{text}");
+    assert!(text.contains("Last 7 days"), "{text}");
     assert!(text.contains("Sweep worker"), "{text}");
     assert!(text.contains("Waiting on you: run cargo test"), "{text}");
     assert!(text.contains("approve"), "{text}");

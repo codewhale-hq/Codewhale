@@ -866,6 +866,11 @@ launch screen. The picker lists recent folders and the folders inside the
 current one. Enter switches, Tab looks inside or completes a typed path, and
 Shift+Tab goes up. `/cd ~/code/app` switches directly.
 
+On Home, **Continue** asks you to confirm the latest saved Codewhale
+conversation in this folder. Choose **Recent** to see titles or pick an
+earlier one. If a conversation is already open, Home offers a way back to it
+instead. Answer a pending question before switching conversations.
+
 Choose Find projects to list folders you have used with Codex or Claude Code.
 Codewhale reads their history on this computer only when you choose it, looks
 at up to 10,000 recent session files, and shows folder paths that still exist.

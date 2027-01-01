@@ -175,6 +175,10 @@ pub(crate) async fn switch_workspace(
         let _ = engine_handle.send(app.session_sync_op()).await;
     }
 
+    app.launch.recent.clear();
+    app.launch.total_workspace_sessions = 0;
+    app.launch.has_scoped_sessions = false;
+    app.launch.row_hitboxes.clear();
     app.launch.workspace.clone_from(&workspace);
     if app.launch.visible {
         app.launch.restore_card();
