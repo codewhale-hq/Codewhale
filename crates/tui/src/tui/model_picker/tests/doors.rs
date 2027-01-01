@@ -272,3 +272,28 @@ fn resizing_returns_enter_to_the_model_only_when_the_focused_link_disappears() {
         );
     }
 }
+
+#[test]
+fn models_breadcrumb_from_a_direct_provider_leaves_its_search_and_sort_behind() {
+    let mut picker = model_with_doors();
+    picker
+        .model_rows
+        .push(model_row(ProviderKind::Anthropic, true));
+    let identity = codewhale_runtime::config::ProviderIdentity::test_exact_identity(
+        ProviderKind::Openai,
+        "openai",
+    );
+    picker.browse_provider(&identity, Some("kimi-k3"));
+    picker.update_query("kimi".into());
+    picker.sort_column(ModelSortColumn::Model);
+    assert!(picker.history.is_empty());
+    assert!(picker.sort.is_some());
+    assert_eq!(picker.model_row_count(), 1);
+    render_text(&picker, 80, 24);
+    let root = picker.models_crumb().expect("Models breadcrumb");
+    assert!(matches!(picker.handle_mouse(click(root)), ViewAction::None));
+    assert!(!picker.in_page());
+    assert!(picker.query.is_empty());
+    assert!(picker.sort.is_none());
+    assert_eq!(picker.model_row_count(), 2);
+}

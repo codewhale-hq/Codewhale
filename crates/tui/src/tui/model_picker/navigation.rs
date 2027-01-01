@@ -251,6 +251,10 @@ impl ModelPickerView {
         {
             self.restore_page(page);
         } else {
+            // A picker opened directly on a provider has no saved Models page.
+            // Its local search and sort belong to that page, not the catalog.
+            self.query.clear();
+            self.sort = None;
             self.clear_pages();
         }
     }
