@@ -10,6 +10,7 @@ impl Engine {
         progress: &mut TurnLoopProgress,
         client: &SharedModelClient,
         prepared: PreparedModelStep,
+        registry: &crate::tools::ToolRegistry,
     ) -> PhaseResult<AcceptedModelStep> {
         let _timing = codewhale_runtime::logging::PhaseTimer::start("model_step");
         let PreparedModelStep {
@@ -1036,6 +1037,8 @@ impl Engine {
             }
         }
 
+        let recovering = progress.stream_partial_output_retry_budget.spent() > 0
+            || progress.stream_unknown_outcome_retry_budget.spent() > 0;
         if stream_errors == 0 {
             progress.stream_retry_budget.reset();
             let partial_output_retries = progress.stream_partial_output_retry_budget.spent();
@@ -1135,6 +1138,53 @@ impl Engine {
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
 
+        // Schema-directed argument repair uses the spelling dispatch will
+        // resolve: a Moonshot minted `_<digit>` wire name normalizes against
+        // its unprefixed registry tool's schema. The minted spelling never
+        // sits in the catalog — the request path refuses to advertise a mint
+        // whose encoded name collides with a catalog sibling — so without
+        // this recovery the owner's schema-directed repair would silently
+        // not run while the same call under its registry name would.
+        let moonshot_wire = matches!(self.api_provider, codewhale_config::ProviderKind::Moonshot);
+        for tool in &mut tool_uses {
+            let mut repair_name = tool.name.as_str();
+            if moonshot_wire
+                && !progress
+                    .tool_catalog
+                    .iter()
+                    .any(|candidate| candidate.name.as_str() == repair_name)
+                && let Some(unprefixed) = moonshot_digit_led_wire_recovery_name(repair_name)
+            {
+                repair_name = unprefixed;
+            }
+            let Some(schema) = progress
+                .tool_catalog
+                .iter()
+                .find(|candidate| candidate.name.as_str() == repair_name)
+                .map(|candidate| &candidate.input_schema)
+            else {
+                continue;
+            };
+            normalize_schema_json_containers(&mut tool.input, schema);
+        }
+
+        if recovering
+            && !tool_uses.is_empty()
+            && tool_replay::repeats_completed_action(&self.session.messages, &tool_uses, registry)
+        {
+            let error = "Stopped recovery because the model repeated a completed tool action or reused its call ID. No tools from this response ran. Check the earlier result before retrying.";
+            self.settle_unadmitted_tool_calls(&tool_uses, &ToolResult {
+                content: error.into(),
+                success: false,
+                metadata: Some(json!({"side_effect_status":"not_started","error_category":"repeated_tool_action"})),
+            }).await;
+            self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
+                .await;
+            turn.stop_diagnostics.last_response_tool_calls_suppressed = Some(tool_uses.len());
+            turn.latch_terminal_error_source(TurnErrorSource::Runtime);
+            return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error.into())));
+        }
+
         for tool in &tool_uses {
             let _ = self
                 .send_event(Event::ToolCallStarted {
@@ -1206,36 +1256,6 @@ impl Engine {
                     .replace("{reason}", reason),
                 ),
             ));
-        }
-
-        // Schema-directed argument repair uses the spelling dispatch will
-        // resolve: a Moonshot minted `_<digit>` wire name normalizes against
-        // its unprefixed registry tool's schema. The minted spelling never
-        // sits in the catalog — the request path refuses to advertise a mint
-        // whose encoded name collides with a catalog sibling — so without
-        // this recovery the owner's schema-directed repair would silently
-        // not run while the same call under its registry name would.
-        let moonshot_wire = matches!(self.api_provider, codewhale_config::ProviderKind::Moonshot);
-        for tool in &mut tool_uses {
-            let mut repair_name = tool.name.as_str();
-            if moonshot_wire
-                && !progress
-                    .tool_catalog
-                    .iter()
-                    .any(|candidate| candidate.name.as_str() == repair_name)
-                && let Some(unprefixed) = moonshot_digit_led_wire_recovery_name(repair_name)
-            {
-                repair_name = unprefixed;
-            }
-            let Some(schema) = progress
-                .tool_catalog
-                .iter()
-                .find(|candidate| candidate.name.as_str() == repair_name)
-                .map(|candidate| &candidate.input_schema)
-            else {
-                continue;
-            };
-            normalize_schema_json_containers(&mut tool.input, schema);
         }
 
         // A zero-tool turn (plain `exec`) has no tool channel, yet a model
