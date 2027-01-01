@@ -223,6 +223,7 @@ fn search_can_type_space_or_question_mark_on_the_catalog_expansion_row() {
     for character in [' ', '?', '？'] {
         let mut picker = everyday_picker_with_saved_key();
         picker.toggle_view();
+        picker.handle_key(key(KeyCode::Tab));
         picker.handle_key(key(KeyCode::Char('/')));
         picker.handle_key(key(KeyCode::End));
         assert!(picker.on_last_row());
