@@ -3570,6 +3570,7 @@ pub enum MessageId {
     SessionsCompactDone,
     SessionsCompactInUse,
     SessionsCompactFailed,
+    SessionsCompactUnreadable,
     SessionsCompactMore,
     SessionsCompactTotal,
     SessionsRestoreNothing,

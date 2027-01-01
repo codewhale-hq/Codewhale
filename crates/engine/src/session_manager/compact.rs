@@ -39,6 +39,7 @@ pub struct CompactReport {
     pub bytes_after: u64,
     pub in_use: Vec<String>,
     pub failed: Vec<(String, String)>,
+    pub unreadable: Vec<(String, String)>,
     pub budget_reached: bool,
     pub stopped: bool,
     pub compacted_total: usize,
@@ -47,7 +48,6 @@ pub struct CompactReport {
 pub(super) struct Moved {
     pub(super) document: StoredDocument,
     pub(super) metadata: SessionMetadata,
-    pub(super) content_sha256: String,
     bytes_before: u64,
 }
 
@@ -67,17 +67,37 @@ fn encoder<W: Write>(writer: W, length: u64) -> io::Result<XzEncoder<W>> {
     Ok(XzEncoder::new_stream(writer, stream))
 }
 
-struct HashingReader<R> {
-    inner: R,
-    digest: sha2::Sha256,
+#[derive(Debug)]
+struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("session maintenance was stopped")
+    }
 }
 
-impl<R: Read> Read for HashingReader<R> {
+impl std::error::Error for Stopped {}
+
+fn was_stopped(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|source| source.is::<Stopped>())
+}
+
+fn proceed(stop: &impl Fn() -> bool) -> io::Result<()> {
+    if stop() {
+        return Err(io::Error::other(Stopped));
+    }
+    Ok(())
+}
+
+struct StoppableReader<'a, R, S> {
+    inner: R,
+    stop: &'a S,
+}
+
+impl<R: Read, S: Fn() -> bool> Read for StoppableReader<'_, R, S> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        use sha2::Digest as _;
-        let count = self.inner.read(buffer)?;
-        self.digest.update(&buffer[..count]);
-        Ok(count)
+        proceed(self.stop)?;
+        self.inner.read(buffer)
     }
 }
 
@@ -85,10 +105,10 @@ impl SessionManager {
     pub fn compact_sessions(
         &self,
         options: &CompactOptions,
-        stop: impl Fn() -> bool,
+        stop: impl Fn() -> bool + Sync,
     ) -> io::Result<CompactReport> {
         let started = Instant::now();
-        let catalog = self.scan_session_records_named(|_| !stop())?;
+        let catalog = self.scan_session_records_until(|_| !stop(), &stop)?;
         let mut report = CompactReport {
             applied: options.apply,
             ..CompactReport::default()
@@ -99,7 +119,7 @@ impl SessionManager {
         }
         for (path, error) in &catalog.failures {
             report
-                .failed
+                .unreadable
                 .push((path.display().to_string(), error.to_string()));
         }
         let mut eligible = Vec::new();
@@ -139,8 +159,9 @@ impl SessionManager {
                 report.budget_reached = true;
                 break;
             }
-            let outcome = self
-                .with_session_file_lock(id, || self.compact_admitted(id, path, options.min_idle));
+            let outcome = self.with_session_file_lock(id, || {
+                self.compact_admitted(id, path, options.min_idle, &stop)
+            });
             match outcome {
                 Ok(Some(Outcome::Moved(session))) => {
                     report.changed += 1;
@@ -156,6 +177,10 @@ impl SessionManager {
                 }
                 Ok(Some(Outcome::InUse)) => report.in_use.push(id.clone()),
                 Ok(Some(Outcome::NoLongerEligible) | None) => {}
+                Err(error) if was_stopped(&error) => {
+                    report.stopped = true;
+                    break;
+                }
                 Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
                     report.in_use.push(id.clone());
                 }
@@ -259,7 +284,13 @@ impl SessionManager {
                 .is_ok_and(|queue| !queue.exists())
     }
 
-    fn compact_admitted(&self, id: &str, flat: &Path, min_idle: Duration) -> io::Result<Outcome> {
+    fn compact_admitted(
+        &self,
+        id: &str,
+        flat: &Path,
+        min_idle: Duration,
+        stop: &impl Fn() -> bool,
+    ) -> io::Result<Outcome> {
         let mut source = match open_private_read_file(flat) {
             Ok(source) => source,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -277,27 +308,33 @@ impl SessionManager {
             return Ok(Outcome::InUse);
         }
         let mut images = std::collections::HashSet::new();
-        crate::session_image_prune::scan_reader(&mut source, &mut images)?;
+        crate::session_image_prune::scan_reader(
+            StoppableReader {
+                inner: &mut source,
+                stop,
+            },
+            &mut images,
+        )?;
         source.seek(SeekFrom::Start(0))?;
 
         let mut staged = staging_file(&self.sessions_dir)?;
-        let mut reader = HashingReader {
+        let mut reader = StoppableReader {
             inner: &mut source,
-            digest: sha2::Sha256::default(),
+            stop,
         };
         let mut writer = encoder(staged.as_file_mut(), attributes.len())?;
         io::copy(&mut reader, &mut writer)?;
-        let content_sha256 = codewhale_runtime::hashing::hex_bytes({
-            use sha2::Digest as _;
-            reader.digest.finalize()
-        });
         writer.finish()?.flush()?;
         faults::reached("compressed")?;
+        proceed(stop)?;
         carry_attributes(&attributes, staged.as_file())?;
         staged.as_file().sync_all()?;
         source.seek(SeekFrom::Start(0))?;
         if !same_content(
-            &mut source,
+            StoppableReader {
+                inner: &mut source,
+                stop,
+            },
             DocumentReader::cold(fs::File::open(staged.path())?),
         )? {
             return Err(io::Error::new(
@@ -355,7 +392,6 @@ impl SessionManager {
                 metadata: published,
             },
             metadata,
-            content_sha256,
             bytes_before: attributes.len(),
         })))
     }

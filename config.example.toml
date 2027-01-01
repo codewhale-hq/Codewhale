@@ -1601,10 +1601,11 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # ─────────────────────────────────────────────────────────────────────────────────
 # Session storage
 # ─────────────────────────────────────────────────────────────────────────────────
-# Compress archived sessions that have been idle for seven days or more, for up
-# to one minute after each launch. Off by default: older Codewhale versions
-# cannot see compacted sessions. `codewhale sessions compact` does the same on
-# request, and `codewhale sessions compact --restore --apply` undoes it.
+# Compress archived sessions that have been idle for seven days or more after
+# each launch. No new file is started after one minute, and quitting stops the
+# work. Off by default: older Codewhale versions cannot see compacted sessions.
+# `codewhale sessions compact` does the same on request, and
+# `codewhale sessions compact --restore --apply` undoes it.
 #
 # [sessions]
 # compact_in_background = false

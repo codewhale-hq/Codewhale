@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -155,6 +157,18 @@ fn compact_lines(args: &SessionsCompactArgs, report: &CompactReport) -> Vec<Stri
         ));
         lines.extend(report.in_use.iter().map(|id| format!("  {id}")));
     }
+    if !report.unreadable.is_empty() {
+        lines.push(text(
+            MessageId::SessionsCompactUnreadable,
+            &[count(report.unreadable.len())],
+        ));
+        lines.extend(
+            report
+                .unreadable
+                .iter()
+                .map(|(path, error)| format!("  {path}: {error}")),
+        );
+    }
     if !report.failed.is_empty() {
         lines.push(text(
             MessageId::SessionsCompactFailed,
@@ -179,7 +193,21 @@ fn compact_lines(args: &SessionsCompactArgs, report: &CompactReport) -> Vec<Stri
     lines
 }
 
-pub(crate) fn maintain_in_background(compact: bool, stop: impl Fn() -> bool) {
+pub(crate) struct StopMaintenance(Arc<AtomicBool>);
+
+impl Drop for StopMaintenance {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+pub(crate) fn maintenance_stop() -> (StopMaintenance, impl Fn() -> bool + Send + Sync + 'static) {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let guard = StopMaintenance(Arc::clone(&stopped));
+    (guard, move || stopped.load(Ordering::Acquire))
+}
+
+pub(crate) fn maintain_in_background(compact: bool, stop: impl Fn() -> bool + Sync) {
     if stop() {
         return;
     }
@@ -568,4 +596,17 @@ fn run_sessions_archive_prune_blocking(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_the_interactive_session_stops_maintenance() {
+        let (running, stopped) = maintenance_stop();
+        assert!(!stopped());
+        drop(running);
+        assert!(stopped());
+    }
 }

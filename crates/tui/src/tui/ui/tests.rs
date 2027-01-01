@@ -9779,6 +9779,7 @@ fn saved_session_with_messages(messages: Vec<Message>) -> SavedSession {
         schema_version: 1,
         metadata: codewhale_engine::session_manager::SessionMetadata {
             publication_id: None,
+            revision: None,
             native_mutation_observation: None,
             id: uuid::Uuid::new_v4().to_string(),
             title: "resume recovery".to_string(),

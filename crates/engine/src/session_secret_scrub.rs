@@ -393,11 +393,12 @@ fn scrub_file(path: &Path, apply: bool, secrets: &[String]) -> io::Result<FileSc
     }
     if apply {
         let mut bytes = Vec::new();
-        for value in values {
+        for mut value in values {
             if jsonl {
                 serde_json::to_writer(&mut bytes, &value).map_err(io::Error::other)?;
                 bytes.push(b'\n');
             } else {
+                crate::session_manager::advance_document_revision(&mut value);
                 serde_json::to_writer_pretty(&mut bytes, &value).map_err(io::Error::other)?;
             }
         }

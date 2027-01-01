@@ -3293,7 +3293,8 @@ deferred follow-up.
     migration moves a legacy `~/.deepseek/snapshots` tree into the canonical
     root), and never use the workspace's own `.git` directory
 - `sessions.compact_in_background` (bool, default `false`): compress archived
-  sessions idle for seven days or more after each launch, for up to one minute.
+  sessions idle for seven days or more after each launch. No new file is
+  started after one minute, and quitting stops the work.
   Older Codewhale versions cannot see compacted sessions. See
   [Session storage](#session-storage).
 - `context.*` (optional):
@@ -4846,7 +4847,10 @@ rotate any credential that was exposed — masking a stored copy cannot un-leak 
 ### Session storage
 
 Each conversation is one JSON file in `~/.codewhale/sessions`. Those files are
-the record. Two things sit beside them.
+the record. Every save raises `metadata.revision`, so two copies of one session
+can be put in order. Codewhale 0.10.6 and earlier drop this number when they
+save; the next save by a current version sets it again from the clock, above the
+earlier values unless the clock was set back. Two things sit beside the files.
 
 **Index.** When a store has 64 or more sessions, Codewhale keeps a small
 SQLite index in `sessions/.index` so the session list, picker, search and
@@ -4854,7 +4858,8 @@ retention read only the files that changed. It holds titles and workspace
 paths, so it is readable only by you. It is never sent anywhere. It is only a
 cache: delete it or damage it and Codewhale rebuilds it from the session
 files. Files written by another version or another running copy of Codewhale
-are noticed and read again.
+are noticed and read again. Smaller stores have no index, and one left from a
+larger store is removed.
 
 **Compacted sessions.** Archived sessions can be compressed. This is never
 automatic unless you turn it on:
@@ -4871,7 +4876,8 @@ days to `sessions/archived/YYYY/MM/DD/<id>.json.xz`, by creation date. The
 compressed copy is read back and compared with the original before the original
 is removed. Sessions that are open, in use by a running Codewhale server or
 waiting for crash recovery are left alone, and so are attachments and saved
-tool output. One run stops after 30 minutes; run it again to continue. Use
+tool output. One run starts no new file after 30 minutes; run it again to
+continue. Files that cannot be read are listed and skipped. Use
 `--older-than-days` to choose a longer idle time.
 
 Compacted sessions keep their ids. They stay in the list and still open,
@@ -4885,12 +4891,13 @@ It restores every file exactly as it was. Until you do, do not run
 the saved history of compacted sessions as left over.
 
 To compact a little after each launch, set this in `config.toml`. Each launch
-works for at most one minute:
+starts no new file after one minute. Quitting stops the work at once and keeps
+the original of any file in progress:
 
 ```toml
 [sessions]
 compact_in_background = true
 ```
 
-`codewhale exec --ephemeral` keeps no session at all. See
-[MODES.md](MODES.md).
+`codewhale exec --ephemeral` saves no session. See [MODES.md](MODES.md) for what
+it does keep.

@@ -2,7 +2,7 @@ use super::cold_store::{StoredDocument, cold_documents};
 use super::compact::Moved;
 use super::metadata_index::{
     Fingerprint, INDEX_BATCH, INDEX_MIN_DOCUMENTS, IndexedRow, MetadataIndex, NewRow, discard,
-    document_key, recover,
+    discard_unneeded, document_key, index_exists, recover,
 };
 use super::*;
 use std::collections::{HashMap, HashSet};
@@ -155,6 +155,7 @@ fn resolve_all(
     sessions_dir: &Path,
     rows: &HashMap<String, IndexedRow>,
     documents: Vec<StoredDocument>,
+    stop: &(impl Fn() -> bool + Sync),
 ) -> Vec<Resolved> {
     let readers = std::thread::available_parallelism()
         .map_or(1, usize::from)
@@ -163,6 +164,7 @@ fn resolve_all(
     if readers < 2 {
         return documents
             .into_iter()
+            .take_while(|_| !stop())
             .map(|document| resolve(sessions_dir, rows, document))
             .collect();
     }
@@ -182,6 +184,7 @@ fn resolve_all(
             .map(|part| {
                 scope.spawn(move || {
                     part.into_iter()
+                        .take_while(|_| !stop())
                         .map(|document| resolve(sessions_dir, rows, document))
                         .collect::<Vec<_>>()
                 })
@@ -208,7 +211,6 @@ fn new_rows<'a>(sessions_dir: &Path, resolved: &'a [Resolved]) -> Vec<NewRow<'a>
                 key: document_key(sessions_dir, &entry.document)?,
                 fingerprint: Fingerprint::of(&entry.document.metadata),
                 metadata,
-                content_sha256: None,
             })
         })
         .collect()
@@ -219,6 +221,14 @@ impl SessionManager {
         &self,
         wanted: impl Fn(&str) -> bool,
     ) -> io::Result<SessionCatalog> {
+        self.scan_session_records_until(wanted, &|| false)
+    }
+
+    pub(super) fn scan_session_records_until(
+        &self,
+        wanted: impl Fn(&str) -> bool,
+        stop: &(impl Fn() -> bool + Sync),
+    ) -> io::Result<SessionCatalog> {
         let Enumeration {
             documents,
             failures,
@@ -228,6 +238,13 @@ impl SessionManager {
             records: Vec::with_capacity(documents.len()),
             failures,
         };
+        if whole_store
+            && catalog.failures.is_empty()
+            && !self.read_only
+            && documents.len() < INDEX_MIN_DOCUMENTS
+        {
+            discard_unneeded(&self.sessions_dir);
+        }
         let mut index = (documents.len() >= INDEX_MIN_DOCUMENTS && !self.read_only)
             .then(|| MetadataIndex::open(&self.sessions_dir))
             .flatten();
@@ -244,8 +261,8 @@ impl SessionManager {
             .iter()
             .filter_map(|document| document_key(&self.sessions_dir, document))
             .collect();
-        let resolved = resolve_all(&self.sessions_dir, &rows, documents);
-        if let Some(mut index) = index {
+        let resolved = resolve_all(&self.sessions_dir, &rows, documents, stop);
+        if let Some(mut index) = index.filter(|_| !stop()) {
             let gone: Vec<String> = if whole_store && catalog.failures.is_empty() {
                 rows.keys()
                     .filter(|key| !known.contains(*key))
@@ -355,22 +372,31 @@ impl SessionManager {
 
     pub fn backfill_metadata_index(
         &self,
-        stop: impl Fn() -> bool,
+        stop: impl Fn() -> bool + Sync,
     ) -> io::Result<IndexBackfillReport> {
+        if stop() {
+            return Ok(IndexBackfillReport::default());
+        }
         if !self.read_only {
-            self.settle_shadowed_sessions()?;
+            self.settle_shadowed_sessions(&stop)?;
         }
         let Enumeration {
             mut documents,
             failures,
             ..
-        } = enumerate(&self.sessions_dir, &|_| true)?;
+        } = enumerate(&self.sessions_dir, &|_| !stop())?;
+        if stop() {
+            return Ok(IndexBackfillReport::default());
+        }
         let mut report = IndexBackfillReport {
             documents: documents.len(),
             unreadable: failures.len(),
             ..IndexBackfillReport::default()
         };
         if self.read_only || documents.len() < INDEX_MIN_DOCUMENTS {
+            if !self.read_only && failures.is_empty() {
+                discard_unneeded(&self.sessions_dir);
+            }
             report.complete = true;
             return Ok(report);
         }
@@ -423,7 +449,11 @@ impl SessionManager {
                 break;
             };
             let watermark = document_key(&self.sessions_dir, last);
-            let resolved = resolve_all(&self.sessions_dir, &rows, batch);
+            let wanted = batch.len();
+            let resolved = resolve_all(&self.sessions_dir, &rows, batch, &stop);
+            if resolved.len() < wanted {
+                return Ok(report);
+            }
             report.unreadable += resolved
                 .iter()
                 .filter(|entry| entry.metadata.is_err())
@@ -453,7 +483,7 @@ impl SessionManager {
     }
 
     pub(super) fn index_compacted(&self, moved: &[Moved]) {
-        if moved.is_empty() {
+        if moved.is_empty() || !index_exists(&self.sessions_dir) {
             return;
         }
         let Some(mut index) = MetadataIndex::open(&self.sessions_dir) else {
@@ -466,7 +496,6 @@ impl SessionManager {
                     key: document_key(&self.sessions_dir, &session.document)?,
                     fingerprint: Fingerprint::of(&session.document.metadata),
                     metadata: &session.metadata,
-                    content_sha256: Some(session.content_sha256.clone()),
                 })
             })
             .collect();

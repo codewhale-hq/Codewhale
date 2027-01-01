@@ -2,8 +2,8 @@ use super::cold_store::{COLD_SUFFIX, cold_documents};
 use super::faults::KILL_ENV;
 use super::metadata_index::{INDEX_BATCH, INDEX_DIR, INDEX_MIN_DOCUMENTS, MetadataIndex};
 use super::*;
-use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 const STORE_ENV: &str = "CODEWHALE_TEST_STORE";
@@ -211,12 +211,17 @@ fn a_damaged_missing_or_unwritable_index_never_changes_the_listing() {
 #[test]
 fn backfill_stops_on_request_and_continues_from_its_watermark() {
     let (_root, manager) = store(INDEX_BATCH * 3);
-    let checks = Cell::new(0);
+    let indexed_rows = || {
+        rusqlite::Connection::open(index_db(&manager))
+            .and_then(|connection| {
+                connection.query_row("SELECT count(*) FROM sessions", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+            })
+            .unwrap_or(0)
+    };
     let first = manager
-        .backfill_metadata_index(|| {
-            checks.set(checks.get() + 1);
-            checks.get() > 2
-        })
+        .backfill_metadata_index(|| indexed_rows() >= 2 * INDEX_BATCH as i64)
         .unwrap();
     assert!(!first.complete);
     assert_eq!(first.indexed, INDEX_BATCH * 2);
@@ -564,6 +569,238 @@ fn compacted_sessions_keep_their_artifacts_images_and_secret_cleanup() {
         !fs::read_to_string(dir.join("session-0000.json"))
             .unwrap()
             .contains(token)
+    );
+}
+
+fn big_archived(manager: &SessionManager) -> String {
+    let mut value = document(70, true, 60);
+    value["messages"][1]["content"][0]["text"] = (0..400_000)
+        .map(|index: u64| format!("{:x} ", index.wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+        .collect::<String>()
+        .into();
+    put(manager.sessions_dir(), &value);
+    "session-0070".to_string()
+}
+
+fn staged_files(dir: &Path) -> usize {
+    fs::read_dir(
+        dir.join(COLD_SESSIONS_DIR)
+            .join(super::cold_store::COLD_STAGING_DIR),
+    )
+    .map_or(0, Iterator::count)
+}
+
+fn staged_bytes(dir: &Path) -> u64 {
+    fs::read_dir(
+        dir.join(COLD_SESSIONS_DIR)
+            .join(super::cold_store::COLD_STAGING_DIR),
+    )
+    .map_or(0, |entries| {
+        entries
+            .filter_map(|entry| entry.ok()?.metadata().ok())
+            .map(|metadata| metadata.len())
+            .sum()
+    })
+}
+
+#[test]
+fn stopping_in_the_middle_of_a_file_keeps_every_original() {
+    let (_root, manager) = store(4);
+    let dir = manager.sessions_dir().to_path_buf();
+    let big = big_archived(&manager);
+    let original = flat_hashes(&dir);
+    let asked_after_stop = AtomicUsize::new(0);
+    let partial = AtomicUsize::new(0);
+    let report = manager
+        .compact_sessions(&apply(), || {
+            let written = staged_bytes(&dir);
+            if written == 0 && asked_after_stop.load(Ordering::Relaxed) == 0 {
+                return false;
+            }
+            partial.fetch_max(usize::try_from(written).unwrap(), Ordering::Relaxed);
+            asked_after_stop.fetch_add(1, Ordering::Relaxed);
+            true
+        })
+        .unwrap();
+    assert!(report.stopped);
+    assert_eq!((report.changed, report.failed.len()), (0, 0));
+    assert!(partial.load(Ordering::Relaxed) > 0, "stopped mid-copy");
+    assert!(
+        partial.load(Ordering::Relaxed)
+            < usize::try_from(fs::metadata(dir.join(format!("{big}.json"))).unwrap().len())
+                .unwrap()
+                / 4
+    );
+    assert_eq!(asked_after_stop.load(Ordering::Relaxed), 1);
+    assert_eq!(staged_files(&dir), 0);
+    assert_eq!(flat_hashes(&dir), original);
+
+    let finished = manager.compact_sessions(&apply(), || false).unwrap();
+    assert_eq!(finished.changed, 3);
+    assert_eq!(hashes(&dir), original);
+}
+
+#[test]
+fn a_stop_during_the_scan_or_backfill_reads_no_more_files() {
+    let (_root, manager) = store(INDEX_BATCH * 2);
+    let original = flat_hashes(manager.sessions_dir());
+    let asked = AtomicUsize::new(0);
+    let report = manager
+        .backfill_metadata_index(|| asked.fetch_add(1, Ordering::Relaxed) > INDEX_BATCH * 2 + 10)
+        .unwrap();
+    assert!(!report.complete);
+    assert_eq!(report.indexed, 0);
+    let asked = AtomicUsize::new(0);
+    let report = manager
+        .compact_sessions(&apply(), || {
+            asked.fetch_add(1, Ordering::Relaxed) > INDEX_BATCH * 2 + 10
+        })
+        .unwrap();
+    assert!(report.stopped && report.changed == 0);
+    assert_eq!(flat_hashes(manager.sessions_dir()), original);
+    assert!(manager.backfill_metadata_index(|| false).unwrap().complete);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_or_a_linked_date_folder_keeps_the_original() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (root, manager) = store(1);
+    let dir = manager.sessions_dir().to_path_buf();
+    let original = flat_hashes(&dir);
+    let created = manager
+        .load_session_metadata_by_id("session-0000")
+        .unwrap()
+        .created_at;
+
+    let outside = root.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(dir.join(COLD_SESSIONS_DIR)).unwrap();
+    let year = dir
+        .join(COLD_SESSIONS_DIR)
+        .join(created.format("%Y").to_string());
+    std::os::unix::fs::symlink(&outside, &year).unwrap();
+    let linked = manager.compact_sessions(&apply(), || false).unwrap();
+    assert_eq!((linked.changed, linked.failed.len()), (0, 1));
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    assert_eq!(flat_hashes(&dir), original);
+
+    fs::remove_file(&year).unwrap();
+    fs::create_dir(&year).unwrap();
+    fs::set_permissions(&year, fs::Permissions::from_mode(0o500)).unwrap();
+    let writable = fs::write(year.join("probe"), b"").is_ok();
+    if !writable {
+        let refused = manager.compact_sessions(&apply(), || false).unwrap();
+        assert_eq!((refused.changed, refused.failed.len()), (0, 1));
+        assert_eq!(staged_files(&dir), 0);
+        assert_eq!(flat_hashes(&dir), original);
+    }
+    fs::set_permissions(&year, fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = fs::remove_file(year.join("probe"));
+    assert_eq!(
+        manager
+            .compact_sessions(&apply(), || false)
+            .unwrap()
+            .changed,
+        1
+    );
+    assert_eq!(hashes(&dir), original);
+}
+
+#[test]
+fn unreadable_files_are_reported_apart_from_failed_compactions() {
+    let (_root, manager) = store(2);
+    let mut newer = document(50, true, 30);
+    newer["schema_version"] = 1_000_000.into();
+    put(manager.sessions_dir(), &newer);
+    fs::write(manager.sessions_dir().join("session-0051.json"), b"{").unwrap();
+    let report = manager.compact_sessions(&apply(), || false).unwrap();
+    assert_eq!(report.changed, 1);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(!report.unreadable.is_empty());
+    assert!(
+        report
+            .unreadable
+            .iter()
+            .any(|(path, _)| path.ends_with("session-0051.json"))
+    );
+}
+
+#[test]
+fn an_index_is_removed_once_the_store_is_small() {
+    let (_root, manager) = store(INDEX_MIN_DOCUMENTS);
+    manager.list_sessions().unwrap();
+    assert!(index_db(&manager).is_file());
+    fs::remove_file(manager.sessions_dir().join("session-0003.json")).unwrap();
+    assert_eq!(
+        manager.list_sessions().unwrap().len(),
+        INDEX_MIN_DOCUMENTS - 1
+    );
+    assert!(!index_db(&manager).exists());
+    manager.compact_sessions(&apply(), || false).unwrap();
+    assert!(!index_db(&manager).exists());
+}
+
+#[test]
+fn every_saved_change_raises_the_revision_and_changes_the_content_hash() {
+    let (_root, manager) = store(1);
+    let id = "session-0000";
+    let version = || manager.session_version(id).unwrap().unwrap();
+    let legacy = version();
+    assert_eq!(legacy.revision, None);
+    assert_eq!(version(), legacy);
+
+    manager
+        .rename_session(id, "First", SessionMutator::External)
+        .unwrap();
+    let first = version();
+    assert!(first.revision.is_some());
+    assert_ne!(first.content_sha256, legacy.content_sha256);
+
+    let future = first.revision.unwrap() + 1_000_000_000;
+    let path = manager.sessions_dir().join("session-0000.json");
+    let mut ahead: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    ahead["metadata"]["revision"] = future.into();
+    put(manager.sessions_dir(), &ahead);
+    manager
+        .rename_session(id, "Second", SessionMutator::External)
+        .unwrap();
+    assert_eq!(version().revision, Some(future + 1));
+
+    let stale = manager.load_session_snapshot(id).unwrap();
+    manager
+        .rename_session(id, "Third", SessionMutator::External)
+        .unwrap();
+    let mut stale = stale;
+    stale.write_receipt = None;
+    manager.save_checkpoint(&stale).unwrap();
+    assert_eq!(version().revision, Some(future + 2));
+    assert_eq!(
+        SessionManager::load_checkpoint_metadata(&manager.validated_checkpoint_path(id).unwrap())
+            .unwrap()
+            .revision,
+        Some(future + 3)
+    );
+    manager
+        .rename_session(id, "Fourth", SessionMutator::External)
+        .unwrap();
+    assert_eq!(version().revision, Some(future + 4));
+    fs::remove_file(manager.validated_checkpoint_path(id).unwrap()).unwrap();
+
+    let plain = version();
+    assert_eq!(
+        manager
+            .compact_sessions(&apply(), || false)
+            .unwrap()
+            .changed,
+        1
+    );
+    assert_eq!(version(), plain);
+    assert!(
+        manager
+            .session_version("session-missing")
+            .unwrap()
+            .is_none()
     );
 }
 

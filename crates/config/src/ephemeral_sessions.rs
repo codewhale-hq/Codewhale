@@ -2,17 +2,29 @@ use anyhow::{Context as _, Result};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 const PREFIX: &str = "codewhale-ephemeral-";
 const OWNER_LOCK: &str = ".owner.lock";
+const UNOWNED_LIFETIME: Duration = Duration::from_secs(10 * 60);
+const REMOVE_ATTEMPTS: usize = 5;
+const PRIVATE_STATE: &[&str] = &[
+    "sessions",
+    "media-originals",
+    "tool_outputs",
+    "terminal-sessions",
+    "review-receipts",
+];
 
-struct EphemeralRoot {
-    path: PathBuf,
-    sessions: PathBuf,
-    _owner: File,
+enum State {
+    Persistent,
+    Active { path: PathBuf, _owner: File },
+    Discarded { path: PathBuf },
 }
 
-static ROOT: Mutex<Option<EphemeralRoot>> = Mutex::new(None);
+struct EphemeralStore(Mutex<State>);
+
+static STORE: EphemeralStore = EphemeralStore(Mutex::new(State::Persistent));
 
 pub struct EphemeralSessions(());
 
@@ -23,75 +35,124 @@ impl Drop for EphemeralSessions {
 }
 
 pub fn begin_ephemeral_sessions() -> Result<EphemeralSessions> {
-    begin_in(&std::env::temp_dir())
+    STORE.begin_in(&std::env::temp_dir())?;
+    Ok(EphemeralSessions(()))
 }
 
-fn begin_in(temp: &Path) -> Result<EphemeralSessions> {
-    let mut root = ROOT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    anyhow::ensure!(
-        root.is_none(),
-        "a temporary session store is already in use by this process"
-    );
-    sweep_abandoned(temp);
-    let path = tempfile::Builder::new()
-        .prefix(PREFIX)
-        .tempdir_in(temp)
-        .context("could not create the temporary session store")?
-        .keep();
-    let prepared = (|| -> Result<EphemeralRoot> {
-        let owner = File::create_new(path.join(OWNER_LOCK))?;
-        owner
-            .try_lock()
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
-        let path = path.canonicalize()?;
-        let sessions = path.join("sessions");
-        fs::create_dir(&sessions)?;
-        Ok(EphemeralRoot {
-            path,
-            sessions,
-            _owner: owner,
-        })
-    })();
-    match prepared {
-        Ok(prepared) => {
-            *root = Some(prepared);
-            Ok(EphemeralSessions(()))
-        }
-        Err(error) => {
-            let _ = fs::remove_dir_all(&path);
-            Err(error.context("could not prepare the temporary session store"))
-        }
-    }
-}
-
+#[must_use]
 pub fn ephemeral_sessions_root() -> Option<PathBuf> {
-    ROOT.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|root| root.path.clone())
+    STORE.root()
 }
 
-pub(crate) fn redirected(subdir: &str) -> Option<PathBuf> {
-    if subdir != "sessions" {
-        return None;
-    }
-    ROOT.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|root| root.sessions.clone())
+pub fn redirected(subdir: &str) -> Result<Option<PathBuf>> {
+    STORE.redirected(subdir)
 }
 
 pub fn discard_ephemeral_sessions() {
-    let root = ROOT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take();
-    if let Some(root) = root
-        && let Err(error) = fs::remove_dir_all(&root.path)
-    {
-        tracing::warn!(path = %root.path.display(), %error, "temporary session store could not be removed");
+    STORE.discard();
+}
+
+#[must_use]
+pub fn panic_text_for_disk(message: &str) -> &str {
+    let persistent = STORE
+        .0
+        .try_lock()
+        .is_ok_and(|state| matches!(*state, State::Persistent));
+    if persistent {
+        message
+    } else {
+        "text withheld because this run keeps no record"
+    }
+}
+
+impl EphemeralStore {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn begin_in(&self, temp: &Path) -> Result<()> {
+        let mut state = self.state();
+        anyhow::ensure!(
+            matches!(*state, State::Persistent),
+            "a temporary session store was already used by this process"
+        );
+        sweep_abandoned(temp);
+        let path = tempfile::Builder::new()
+            .prefix(PREFIX)
+            .tempdir_in(temp)
+            .context("could not create the temporary session store")?
+            .keep();
+        let prepared = (|| -> Result<State> {
+            let claim = path.join(".owner.claim");
+            let owner = File::create_new(&claim)?;
+            owner
+                .try_lock()
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            fs::rename(&claim, path.join(OWNER_LOCK))?;
+            let path = path.canonicalize()?;
+            fs::create_dir(path.join("sessions"))?;
+            Ok(State::Active {
+                path,
+                _owner: owner,
+            })
+        })();
+        match prepared {
+            Ok(active) => {
+                *state = active;
+                Ok(())
+            }
+            Err(error) => {
+                let _ = fs::remove_dir_all(&path);
+                Err(error.context("could not prepare the temporary session store"))
+            }
+        }
+    }
+
+    fn root(&self) -> Option<PathBuf> {
+        match &*self.state() {
+            State::Persistent => None,
+            State::Active { path, .. } | State::Discarded { path } => Some(path.clone()),
+        }
+    }
+
+    fn redirected(&self, subdir: &str) -> Result<Option<PathBuf>> {
+        let first = Path::new(subdir).components().next();
+        if !first.is_some_and(|first| {
+            PRIVATE_STATE
+                .iter()
+                .any(|private| first.as_os_str() == *private)
+        }) {
+            return Ok(None);
+        }
+        match &*self.state() {
+            State::Persistent => Ok(None),
+            State::Active { path, .. } => Ok(Some(path.join(subdir))),
+            State::Discarded { .. } => {
+                anyhow::bail!("this run keeps no record and its temporary store is closed")
+            }
+        }
+    }
+
+    fn discard(&self) {
+        let mut state = self.state();
+        let path = match &*state {
+            State::Persistent => return,
+            State::Active { path, .. } | State::Discarded { path } => path.clone(),
+        };
+        *state = State::Discarded { path: path.clone() };
+        drop(state);
+        for attempt in 1..=REMOVE_ATTEMPTS {
+            match fs::remove_dir_all(&path) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(error) if attempt == REMOVE_ATTEMPTS => {
+                    tracing::warn!(path = %path.display(), %error, "temporary session store could not be removed");
+                }
+                Err(_) => std::thread::yield_now(),
+            }
+        }
     }
 }
 
@@ -108,14 +169,23 @@ fn sweep_abandoned(temp: &Path) {
         {
             continue;
         }
-        let Ok(owner) = File::options()
+        let abandoned = match File::options()
             .read(true)
             .write(true)
             .open(entry.path().join(OWNER_LOCK))
-        else {
-            continue;
+        {
+            Ok(owner) => owner.try_lock().is_ok(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| {
+                    modified
+                        .elapsed()
+                        .is_ok_and(|unowned| unowned > UNOWNED_LIFETIME)
+                }),
+            Err(_) => false,
         };
-        if owner.try_lock().is_ok() {
+        if abandoned {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
@@ -125,12 +195,18 @@ fn sweep_abandoned(temp: &Path) {
 mod tests {
     use super::*;
 
+    fn store() -> EphemeralStore {
+        EphemeralStore(Mutex::new(State::Persistent))
+    }
+
     #[test]
     fn temporary_sessions_leave_nothing_and_sweep_only_abandoned_runs() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let abandoned = temp.path().join(format!("{PREFIX}abandoned"));
         fs::create_dir_all(abandoned.join("sessions"))?;
         fs::write(abandoned.join(OWNER_LOCK), b"")?;
+        let starting = temp.path().join(format!("{PREFIX}starting"));
+        fs::create_dir_all(&starting)?;
         let running = temp.path().join(format!("{PREFIX}running"));
         fs::create_dir_all(&running)?;
         let owner = File::create(running.join(OWNER_LOCK))?;
@@ -138,17 +214,56 @@ mod tests {
             .try_lock()
             .map_err(|error| anyhow::anyhow!("{error}"))?;
 
-        let guard = begin_in(temp.path())?;
+        let store = store();
+        assert_eq!(store.redirected("sessions")?, None);
+        store.begin_in(temp.path())?;
         assert!(!abandoned.exists());
+        assert!(starting.exists());
         assert!(running.exists());
-        let root = ephemeral_sessions_root().context("root")?;
-        assert_eq!(redirected("sessions"), Some(root.join("sessions")));
-        assert_eq!(redirected("tasks"), None);
-        assert!(begin_in(temp.path()).is_err());
+        let root = store.root().context("root")?;
+        for private in PRIVATE_STATE {
+            assert_eq!(store.redirected(private)?, Some(root.join(private)));
+        }
+        assert_eq!(store.redirected("tasks")?, None);
+        assert!(store.begin_in(temp.path()).is_err());
         fs::write(root.join("sessions/a.json"), b"{}")?;
-        drop(guard);
+        store.discard();
         assert!(!root.exists());
-        assert_eq!(redirected("sessions"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_closed_temporary_store_never_falls_back_to_the_real_one() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = store();
+        store.begin_in(temp.path())?;
+        let root = store.root().context("root")?;
+        let late = store.redirected("sessions")?.context("sessions")?;
+        store.discard();
+        for private in PRIVATE_STATE {
+            assert!(store.redirected(private).is_err(), "{private}");
+        }
+        assert_eq!(store.redirected("catalog")?, None);
+        assert_eq!(store.root(), Some(root.clone()));
+        fs::create_dir_all(&late)?;
+        fs::write(late.join("late.json"), b"{}")?;
+        store.discard();
+        assert!(!root.exists());
+        assert!(store.begin_in(temp.path()).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_rebuilt_by_a_late_writer_is_swept_once_it_is_old() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let rebuilt = temp.path().join(format!("{PREFIX}rebuilt"));
+        fs::create_dir_all(rebuilt.join("sessions"))?;
+        sweep_abandoned(temp.path());
+        assert!(rebuilt.exists());
+        File::open(&rebuilt)?.set_modified(std::time::SystemTime::now() - UNOWNED_LIFETIME * 2)?;
+        sweep_abandoned(temp.path());
+        assert!(!rebuilt.exists());
         Ok(())
     }
 }

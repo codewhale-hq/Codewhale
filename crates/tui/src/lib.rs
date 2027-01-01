@@ -2410,6 +2410,7 @@ fn run_with_args(options: RuntimeOptions, args: Vec<String>) -> Result<()> {
             use chrono::Utc;
             let ts = Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
             let path = crash_dir.join(format!("{ts}-process-panic.log"));
+            let msg = codewhale_config::ephemeral_sessions::panic_text_for_disk(&msg);
             let contents =
                 format!("Process panicked\nLocation: {location}\nTimestamp: {ts}\nPanic: {msg}\n",);
             let _ = std::fs::write(&path, contents);
@@ -2514,12 +2515,16 @@ fn run_async_main(
     plugin_discovery: Arc<codewhale_plugins::PluginDiscoveryContext>,
     plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
 ) -> Result<()> {
-    build_runtime(command.as_ref())?.block_on(run_async_main_inner(
+    let runtime = build_runtime(command.as_ref())?;
+    let outcome = runtime.block_on(run_async_main_inner(
         cli,
         command,
         plugin_discovery,
         plugin_registry,
-    ))
+    ));
+    drop(runtime);
+    codewhale_config::ephemeral_sessions::discard_ephemeral_sessions();
+    outcome
 }
 
 /// Build the runtime that owns every async task in this binary.
@@ -10572,6 +10577,7 @@ async fn run_interactive_prepared(
     // clean launch. When we do run it, exclude the explicit resume id too.
     let janitor_resume_id = resume_session_id.clone();
     let janitor_skip_session_cleanup = resume_session_id.is_some() || cli.continue_session;
+    let (_stop_maintenance, maintenance_stopped) = sessions_storage::maintenance_stop();
     let startup_cleanup = startup_cleanup::StartupCleanup::new(move || {
         if janitor_snapshots_enabled {
             session_manager::prune_workspace_snapshots(&janitor_workspace, janitor_max_age);
@@ -10597,7 +10603,7 @@ async fn run_interactive_prepared(
         {
             let _ = manager.cleanup_old_sessions_keeping(janitor_resume_id.as_deref());
         }
-        sessions_storage::maintain_in_background(janitor_compacts_sessions, || false);
+        sessions_storage::maintain_in_background(janitor_compacts_sessions, maintenance_stopped);
     });
 
     // A launcher can forward `--yolo` to this binary via the CODEWHALE_YOLO

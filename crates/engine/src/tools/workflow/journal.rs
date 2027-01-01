@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::warn;
 
-pub(super) const CODEWHALE_DIR: &str = ".codewhale";
-pub(super) const WORKFLOW_RUNS_FILE: &str = "workflow-runs.jsonl";
+#[cfg(test)]
+const CODEWHALE_DIR: &str = ".codewhale";
+const WORKFLOW_RUNS_FILE: &str = "workflow-runs.jsonl";
 
 /// Per-workspace workflow state shared across tool-registry rebuilds.
 pub(super) struct WorkflowWorkspaceState {
@@ -158,6 +159,10 @@ pub(super) fn peek_shared_workflow_state(workspace: &Path) -> Option<Arc<Workflo
         .cloned()
 }
 
+pub(super) fn workflow_journal_exists(workspace: &Path) -> bool {
+    WorkflowRunJournal::open(workspace).ledger_path.is_file()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum WorkflowJournalRecord {
@@ -196,9 +201,24 @@ impl WorkflowRunJournal {
     /// workspace keeps itself as the root with `.codewhale` inside the walked
     /// path, so a repository-supplied link is refused as before.
     fn open(workspace: &Path) -> Self {
-        let (root, ledger_path) =
-            codewhale_util::files::workspace_state_path(workspace, Path::new(WORKFLOW_RUNS_FILE));
+        let (root, ledger_path) = Self::location(
+            workspace,
+            codewhale_config::ephemeral_sessions::ephemeral_sessions_root(),
+        );
         Self { root, ledger_path }
+    }
+
+    fn location(workspace: &Path, temporary_root: Option<PathBuf>) -> (PathBuf, PathBuf) {
+        match temporary_root {
+            Some(root) => {
+                let ledger_path = root.join("workflow").join(WORKFLOW_RUNS_FILE);
+                (root, ledger_path)
+            }
+            None => codewhale_util::files::workspace_state_path(
+                workspace,
+                Path::new(WORKFLOW_RUNS_FILE),
+            ),
+        }
     }
 
     fn hydrate_runs(&self, recover_orphans: bool) -> HashMap<String, WorkflowRunRecord> {
@@ -405,6 +425,30 @@ mod tests {
         assert!(!tmp.path().join(CODEWHALE_DIR).exists());
         state.record_snapshot(&sample_record("workflow_lazy", WorkflowRunStatus::Running));
         assert!(state.journal_path().is_file());
+    }
+
+    #[test]
+    fn a_temporary_root_keeps_the_ledger_out_of_the_workspace() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workspace = tmp.path().join("workspace");
+        let temporary = tmp.path().join("temporary");
+        std::fs::create_dir_all(&workspace).expect("mkdir workspace");
+        std::fs::create_dir_all(&temporary).expect("mkdir temporary");
+        let (root, ledger_path) = WorkflowRunJournal::location(&workspace, Some(temporary.clone()));
+        let journal = WorkflowRunJournal { root, ledger_path };
+        journal
+            .append_snapshot(&sample_record(
+                "workflow_private",
+                WorkflowRunStatus::Running,
+            ))
+            .expect("append");
+        assert!(journal.ledger_path.starts_with(&temporary));
+        assert_eq!(journal.hydrate_runs(false).len(), 1);
+        assert_eq!(std::fs::read_dir(&workspace).expect("workspace").count(), 0);
+
+        std::fs::remove_dir_all(&temporary).expect("discard");
+        assert!(journal.append_progress("workflow_private", "late").is_err());
+        assert!(!temporary.exists());
     }
 
     /// A linked `.codewhale` gets no empty `state/` or ledger, and appends and

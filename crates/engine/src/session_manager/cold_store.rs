@@ -239,7 +239,18 @@ pub(super) fn private_dir(path: &Path) -> io::Result<()> {
             }
             Ok(())
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(path)?;
+            if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata)
+                || !metadata.is_dir()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{} must be a real directory", path.display()),
+                ));
+            }
+            Ok(())
+        }
         Err(error) => Err(error),
     }
 }
@@ -527,8 +538,11 @@ impl SessionManager {
         Ok(())
     }
 
-    pub(super) fn settle_shadowed_sessions(&self) -> io::Result<()> {
+    pub(super) fn settle_shadowed_sessions(&self, stop: &impl Fn() -> bool) -> io::Result<()> {
         for document in cold_documents(&self.sessions_dir)? {
+            if stop() {
+                return Ok(());
+            }
             if !document.logical_path.is_file() {
                 continue;
             }

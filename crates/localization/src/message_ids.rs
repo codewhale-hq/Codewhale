@@ -3434,6 +3434,7 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::SessionsCompactDone,
     MessageId::SessionsCompactInUse,
     MessageId::SessionsCompactFailed,
+    MessageId::SessionsCompactUnreadable,
     MessageId::SessionsCompactMore,
     MessageId::SessionsCompactTotal,
     MessageId::SessionsRestoreNothing,

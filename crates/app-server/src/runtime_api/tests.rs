@@ -466,6 +466,7 @@ fn saved_session_with_blocks(blocks: Vec<codewhale_models::ContentBlock>) -> Sav
         schema_version: 1,
         metadata: SessionMetadata {
             publication_id: None,
+            revision: None,
             native_mutation_observation: None,
 
             id: "session-1".to_string(),

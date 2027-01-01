@@ -30,8 +30,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     archived INTEGER NOT NULL,
     parent_session_id TEXT,
     spawn_depth INTEGER NOT NULL,
-    revision TEXT,
-    content_sha256 TEXT,
+    revision INTEGER,
     size INTEGER NOT NULL,
     modified_ns INTEGER NOT NULL,
     changed_ns INTEGER NOT NULL,
@@ -112,7 +111,6 @@ pub(super) struct NewRow<'a> {
     pub(super) key: String,
     pub(super) fingerprint: Fingerprint,
     pub(super) metadata: &'a SessionMetadata,
-    pub(super) content_sha256: Option<String>,
 }
 
 pub(super) struct MetadataIndex {
@@ -277,8 +275,17 @@ impl MetadataIndex {
             }
         }
         transaction.commit()?;
-        self.connection
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        self.truncate_log()
+    }
+
+    fn truncate_log(&self) -> rusqlite::Result<()> {
+        let busy: bool =
+            self.connection
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        if busy {
+            tracing::debug!("session index log is in use; the last reader to close it removes it");
+        }
+        Ok(())
     }
 
     pub(super) fn watermark(&self) -> Option<String> {
@@ -311,7 +318,7 @@ fn put(transaction: &Transaction<'_>, row: &NewRow<'_>) -> rusqlite::Result<()> 
     };
     transaction
         .prepare_cached(
-            "INSERT OR REPLACE INTO sessions (path, id, title, created_at, updated_at, workspace, mode, provider, model, message_count, archived, parent_session_id, spawn_depth, revision, content_sha256, size, modified_ns, changed_ns, inode, indexed_ns, builder, metadata) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+            "INSERT OR REPLACE INTO sessions (path, id, title, created_at, updated_at, workspace, mode, provider, model, message_count, archived, parent_session_id, spawn_depth, revision, size, modified_ns, changed_ns, inode, indexed_ns, builder, metadata) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
         )?
         .execute(params![
             row.key,
@@ -330,8 +337,9 @@ fn put(transaction: &Transaction<'_>, row: &NewRow<'_>) -> rusqlite::Result<()> 
             metadata.archived,
             metadata.parent_session_id,
             metadata.spawn_depth,
-            metadata.publication_id,
-            row.content_sha256,
+            metadata
+                .revision
+                .and_then(|revision| i64::try_from(revision).ok()),
             row.fingerprint.size,
             row.fingerprint.modified_ns,
             row.fingerprint.changed_ns,
@@ -351,8 +359,18 @@ fn set_state(transaction: &Transaction<'_>, key: &str, value: &str) -> rusqlite:
     Ok(())
 }
 
+pub(super) fn index_exists(sessions_dir: &Path) -> bool {
+    index_path(sessions_dir).is_file()
+}
+
+pub(super) fn discard_unneeded(sessions_dir: &Path) {
+    if index_exists(sessions_dir) && !discard(sessions_dir) {
+        tracing::debug!("session index is no longer needed but is in use; it was kept for now");
+    }
+}
+
 pub(super) fn forget_session(sessions_dir: &Path, id: &str) {
-    if !index_path(sessions_dir).is_file() {
+    if !index_exists(sessions_dir) {
         return;
     }
     let Some(index) = MetadataIndex::open(sessions_dir) else {
@@ -361,11 +379,7 @@ pub(super) fn forget_session(sessions_dir: &Path, id: &str) {
     let forgotten = index
         .connection
         .execute("DELETE FROM sessions WHERE id = ?1", [id])
-        .and_then(|_| {
-            index
-                .connection
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-        });
+        .and_then(|_| index.truncate_log());
     if let Err(error) = forgotten {
         drop(index);
         recover(sessions_dir, &error);

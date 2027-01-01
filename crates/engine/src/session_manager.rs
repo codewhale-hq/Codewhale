@@ -43,6 +43,7 @@ mod faults;
 mod list_headers;
 mod metadata_index;
 mod offline_queue;
+mod revision;
 mod snapshot;
 #[cfg(test)]
 mod store_tests;
@@ -57,6 +58,8 @@ pub use compact::{
     CompactOptions, CompactReport,
 };
 pub use offline_queue::{OfflineQueueState, QueuedSessionMessage};
+pub use revision::SessionVersion;
+pub(crate) use revision::advance_document_revision;
 
 /// Maximum active transcripts to retain separately for exec and interactive modes.
 ///
@@ -1148,6 +1151,8 @@ pub struct SessionMetadata {
     pub runtime_store: Option<crate::runtime_threads::RuntimeStoreBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
     #[serde(skip)]
     pub native_mutation_observation: Option<NativeSessionMutation>,
     /// Human-readable title (derived from first message)
@@ -2356,6 +2361,7 @@ impl SavedSession {
             .unwrap_or_else(|| crate::session_manager::DEFAULT_SESSION_TITLE.to_string());
         let metadata = SessionMetadata {
             publication_id: None,
+            revision: None,
             native_mutation_observation: None,
 
             id: Uuid::new_v4().to_string(),
@@ -4309,6 +4315,14 @@ impl SessionManager {
         {
             Self::preserve_lifecycle(&mut session.metadata, metadata);
         }
+        let known = persisted
+            .saved
+            .iter()
+            .chain(persisted.checkpoint.iter())
+            .filter_map(|metadata| metadata.revision)
+            .chain(session.metadata.revision)
+            .max();
+        session.metadata.revision = Some(revision::next_revision(known));
         Ok(())
     }
 
@@ -9485,6 +9499,7 @@ fn create_saved_session_inner(
         system_prompt: system_prompt_to_string(system_prompt),
         ..blank_saved_session(SessionMetadata {
             publication_id: None,
+            revision: None,
             native_mutation_observation: None,
             id,
             title,
