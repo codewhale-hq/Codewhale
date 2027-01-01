@@ -1605,6 +1605,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 - `notifications.sound_file`：`sound = "file"` 或旧的 `completion_sound = "file"` 所用的自定义本地 WAV 路径。
 - `notifications.subagent_completion`：`always`、`final-only`（默认）、`off`。涵盖所有结束的后台工作：子智能体、后台 shell 和持久任务。`final-only` 会在不再有智能体、工作流或持久任务仍在运行时，发送一条指名所有已结束事项的通知；仍在运行的 shell（开发服务器、文件监视器）从不会拖住它。`always` 则每一项发送一条。
 - `notifications.quiet`：布尔值，默认 `false`。
+- `notifications.quiet_hours`：本地时间的 `"HH:MM-HH:MM"`，或 `"off"`（默认）。
 - `notifications.events`：六个布尔类别，默认全部启用；见下文。
 - `notifications.completion_sound`：旧的完成提示，默认 `off`，取值与 `sound` 相同。仅在缺少 `sound` 时使用。
 - `notifications.event_sound`：旧的 `enabled`（默认 `false`）、`events`（默认 `["turn-complete", "approval-needed"]`）和 `quiet`（默认 `false`）。`min_interval_ms`（默认 `2000`）在两种模式下都适用于每个类别的音频。
@@ -1827,6 +1828,8 @@ codewhale config unset notifications.quiet
 /config notifications sound whale --save
 /config notifications condition unfocused --save
 /config notifications quiet true
+/config notifications quiet_hours 22:00-07:00 --save
+/config notifications quiet_hours off --save
 /config notifications status
 ```
 
@@ -1840,6 +1843,7 @@ threshold_secs = 30
 include_summary = false
 sound = "whale"        # optional; sound is opt-in, not enabled by default
 quiet = false
+quiet_hours = "off"    # or a local-time window such as "22:00-07:00"
 
 [notifications.events]
 turn-complete = true
@@ -1853,6 +1857,8 @@ model-notify = true
 `quiet = true` 会让所有类别静音，而不改变已保存的选择。`method = "off"` 同样会同时停止横幅和所选的音频。禁用某个类别会停止它的声音。注意力和时长门控在任何输出通道运行之前就已生效。标题动画的完成是静默的；只有经过授权的通知事件才能请求音频。回合成功完成是一个通知类别；失败/取消的回合不会产生成功通知。
 
 `auto` 会选择一个可识别的终端协议，或现有的 macOS 原生回退；未知终端仍然不受支持，也绝不会凭空发出铃声。`bel` 是纯音频传输：只派发一次所选的提示音，不会再有第二声传输铃。`sound = "off"` 时，该传输是静默的。`osc9`、`kitty` 和 `ghostty` 使用它们各自的终端通知协议；tmux 透传得到保留。终端/OS 的通知偏好仍然决定显示、归属，以及宿主自己添加的任何声音。
+
+`quiet_hours` 会在每天的固定时段内（按本机的本地时间）静默同样的通知和声音。开始的那一分钟包含在内，结束的那一分钟不包含。开始时间晚于结束时间（例如 `"22:00-07:00"`）表示跨夜。开始与结束相同或格式错误的值会被拒绝。每条通知在即将发送时检查时钟，因此时段开始和结束都无需重启。时段内被静默的通知之后不会补发。`/config notifications status` 会说明该时段当前是否生效。审批和输入提示、窗口标题中的等待标记以及任务结果仍保留在应用内，审批决定不受影响。
 
 默认情况下，终端必须保持失去焦点两秒。`condition = "always"` 允许前台通知，并绕过时长阈值；`"never"` 抑制所有投递。规范的 condition 优先于旧的 `[tui].notification_condition`。
 

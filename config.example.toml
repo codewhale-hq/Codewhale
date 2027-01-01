@@ -1541,6 +1541,7 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # method = "auto"
 # threshold_secs = 30
 # include_summary = false
+# quiet_hours = "off" # or local time such as "22:00-07:00"; mutes notifications and sounds
 # subagent_completion = "final-only"
 # completion_sound = "off"
 # sound_file = "E:\\google\\downloads\\notify.wav"

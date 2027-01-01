@@ -61,11 +61,117 @@ impl NotificationEvent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuietHours {
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+
+impl QuietHours {
+    const MINUTES_PER_DAY: u16 = 24 * 60;
+
+    pub fn parse(value: &str) -> Result<Option<Self>> {
+        let value = value.trim();
+        if matches!(
+            value.to_ascii_lowercase().as_str(),
+            "" | "off" | "none" | "disable" | "disabled"
+        ) {
+            return Ok(None);
+        }
+        let (start, end) = value
+            .split_once('-')
+            .context("expected quiet hours as HH:MM-HH:MM or off")?;
+        let hours = Self {
+            start_minute: Self::parse_minute(start)?,
+            end_minute: Self::parse_minute(end)?,
+        };
+        hours.validate()?;
+        Ok(Some(hours))
+    }
+
+    fn parse_minute(value: &str) -> Result<u16> {
+        let (hour, minute) = value
+            .trim()
+            .split_once(':')
+            .context("expected a quiet hours time as HH:MM")?;
+        anyhow::ensure!(
+            matches!(hour.len(), 1 | 2)
+                && minute.len() == 2
+                && hour
+                    .bytes()
+                    .chain(minute.bytes())
+                    .all(|byte| byte.is_ascii_digit()),
+            "expected a quiet hours time as HH:MM"
+        );
+        let (hour, minute): (u16, u16) = (hour.parse()?, minute.parse()?);
+        anyhow::ensure!(
+            hour < 24 && minute < 60,
+            "quiet hours time must be between 00:00 and 23:59"
+        );
+        Ok(hour * 60 + minute)
+    }
+
+    fn validate(self) -> Result<()> {
+        anyhow::ensure!(
+            self.start_minute < Self::MINUTES_PER_DAY && self.end_minute < Self::MINUTES_PER_DAY,
+            "quiet hours time must be between 00:00 and 23:59"
+        );
+        anyhow::ensure!(
+            self.start_minute != self.end_minute,
+            "quiet hours start and end must differ"
+        );
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn contains(self, local_time: chrono::NaiveTime) -> bool {
+        use chrono::Timelike;
+        let minute = (local_time.hour() * 60 + local_time.minute()) as u16;
+        if self.start_minute < self.end_minute {
+            (self.start_minute..self.end_minute).contains(&minute)
+        } else {
+            minute >= self.start_minute || minute < self.end_minute
+        }
+    }
+
+    #[must_use]
+    pub fn start_label(self) -> String {
+        Self::minute_label(self.start_minute)
+    }
+
+    #[must_use]
+    pub fn end_label(self) -> String {
+        Self::minute_label(self.end_minute)
+    }
+
+    fn minute_label(minute: u16) -> String {
+        format!("{:02}:{:02}", minute / 60, minute % 60)
+    }
+
+    fn display(hours: Option<Self>) -> String {
+        hours.map_or_else(
+            || "off".into(),
+            |hours| format!("{}-{}", hours.start_label(), hours.end_label()),
+        )
+    }
+}
+
+fn deserialize_quiet_hours<'de, D>(deserializer: D) -> Result<Option<QuietHours>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    QuietHours::parse(&value).map_err(|error| {
+        serde::de::Error::custom(format!("invalid notifications.quiet_hours: {error}"))
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotificationSetting {
     Method,
     ThresholdSecs,
     IncludeSummary,
     Quiet,
+    QuietHours,
     Sound,
     Condition,
     CompletionSound,
@@ -79,11 +185,12 @@ pub enum NotificationSetting {
 }
 
 impl NotificationSetting {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Method,
         Self::ThresholdSecs,
         Self::IncludeSummary,
         Self::Quiet,
+        Self::QuietHours,
         Self::Sound,
         Self::Condition,
         Self::CompletionSound,
@@ -107,6 +214,7 @@ impl NotificationSetting {
             Self::ThresholdSecs => "threshold_secs",
             Self::IncludeSummary => "include_summary",
             Self::Quiet => "quiet",
+            Self::QuietHours => "quiet_hours",
             Self::Sound => "sound",
             Self::Condition => "condition",
             Self::CompletionSound => "completion_sound",
@@ -152,6 +260,7 @@ impl NotificationSetting {
             Self::Condition => "always, unfocused, never",
             Self::SubagentCompletion => "always, final-only, off",
             Self::ThresholdSecs | Self::EventSoundMinIntervalMs => "0..=9223372036854775807",
+            Self::QuietHours => "HH:MM-HH:MM (22:00-07:00), off",
             Self::SoundFile => "\"/path/call.wav\"",
             Self::EventSoundEvents => r#"["turn-complete", "approval-needed", ...]"#,
             _ => "on, off, true, false, yes, no",
@@ -173,6 +282,7 @@ pub enum NotificationConfigUpdate {
     ThresholdSecs(u64),
     IncludeSummary(bool),
     Quiet(bool),
+    QuietHours(Option<QuietHours>),
     Sound(Option<CompletionSound>),
     Condition(NotificationCondition),
     CompletionSound(CompletionSound),
@@ -211,6 +321,7 @@ impl NotificationConfigUpdate {
             K::ThresholdSecs => Self::ThresholdSecs(integer()?),
             K::IncludeSummary => Self::IncludeSummary(boolean()?),
             K::Quiet => Self::Quiet(boolean()?),
+            K::QuietHours => Self::QuietHours(QuietHours::parse(raw)?),
             K::Sound if raw.trim().eq_ignore_ascii_case("legacy") => Self::Sound(None),
             K::Sound => Self::Sound(Some(
                 CompletionSound::parse(raw).context("invalid notification sound")?,
@@ -280,6 +391,7 @@ impl NotificationConfigUpdate {
             Self::ThresholdSecs(_) => K::ThresholdSecs,
             Self::IncludeSummary(_) => K::IncludeSummary,
             Self::Quiet(_) => K::Quiet,
+            Self::QuietHours(_) => K::QuietHours,
             Self::Sound(_) => K::Sound,
             Self::Condition(_) => K::Condition,
             Self::CompletionSound(_) => K::CompletionSound,
@@ -298,6 +410,7 @@ impl NotificationConfigUpdate {
                 *v <= i64::MAX as u64,
                 "notification integer exceeds TOML range"
             ),
+            Self::QuietHours(Some(hours)) => hours.validate()?,
             Self::SoundFile(path) => {
                 let value = path.to_str().context("sound path must be UTF-8")?;
                 anyhow::ensure!(
@@ -337,6 +450,7 @@ impl NotificationConfigUpdate {
             | Self::Event(_, value)
             | Self::EventSoundEnabled(value)
             | Self::EventSoundQuiet(value) => (*value).into(),
+            Self::QuietHours(hours) => QuietHours::display(*hours).into(),
             Self::SoundFile(value) => value.to_string_lossy().into_owned().into(),
             Self::EventSoundEvents(values) => {
                 toml::Value::Array(values.iter().cloned().map(toml::Value::String).collect())
@@ -495,6 +609,7 @@ impl NotificationsConfig {
             NotificationConfigUpdate::ThresholdSecs(v) => self.threshold_secs = v,
             NotificationConfigUpdate::IncludeSummary(v) => self.include_summary = v,
             NotificationConfigUpdate::Quiet(v) => self.quiet = v,
+            NotificationConfigUpdate::QuietHours(v) => self.quiet_hours = v,
             NotificationConfigUpdate::Sound(v) => self.sound = v,
             NotificationConfigUpdate::Condition(v) => self.condition = Some(v),
             NotificationConfigUpdate::CompletionSound(v) => self.completion_sound = v,
@@ -517,6 +632,7 @@ impl NotificationsConfig {
             K::ThresholdSecs => self.threshold_secs.to_string(),
             K::IncludeSummary => self.include_summary.to_string(),
             K::Quiet => self.quiet.to_string(),
+            K::QuietHours => QuietHours::display(self.quiet_hours),
             K::Sound => self.sound.map_or("legacy", CompletionSound::as_str).into(),
             K::Condition => self
                 .condition
@@ -786,6 +902,9 @@ pub struct NotificationsConfig {
     #[serde(default)]
     pub quiet: bool,
 
+    #[serde(default, deserialize_with = "deserialize_quiet_hours")]
+    pub quiet_hours: Option<QuietHours>,
+
     /// Per-category desktop-notification switches
     /// (`[notifications.events]`). Every category defaults to enabled; set
     /// one to `false` to silence that event kind without touching the rest.
@@ -806,6 +925,7 @@ impl Default for NotificationsConfig {
             sound_file: None,
             event_sound: EventSoundConfig::default(),
             quiet: false,
+            quiet_hours: None,
             events: NotificationEventsConfig::default(),
         }
     }
@@ -898,5 +1018,112 @@ impl Default for EventSoundConfig {
             min_interval_ms: default_event_sound_min_interval_ms(),
             quiet: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod quiet_hours_tests {
+    use super::*;
+
+    fn at(hour: u32, minute: u32) -> chrono::NaiveTime {
+        chrono::NaiveTime::from_hms_opt(hour, minute, 0).unwrap()
+    }
+
+    fn hours(value: &str) -> QuietHours {
+        QuietHours::parse(value).unwrap().unwrap()
+    }
+
+    #[test]
+    fn quiet_hours_cover_daytime_and_overnight_windows() {
+        let daytime = hours("09:30-17:00");
+        assert!(!daytime.contains(at(9, 29)));
+        assert!(daytime.contains(at(9, 30)));
+        assert!(daytime.contains(at(16, 59)));
+        assert!(!daytime.contains(at(17, 0)));
+
+        let overnight = hours("22:00-07:00");
+        assert!(!overnight.contains(at(21, 59)));
+        assert!(overnight.contains(at(22, 0)));
+        assert!(overnight.contains(at(23, 59)));
+        assert!(overnight.contains(at(0, 0)));
+        assert!(overnight.contains(at(6, 59)));
+        assert!(!overnight.contains(at(7, 0)));
+        assert!(!overnight.contains(at(12, 0)));
+
+        let until_midnight = hours("20:00-00:00");
+        assert!(until_midnight.contains(at(23, 59)));
+        assert!(!until_midnight.contains(at(0, 0)));
+    }
+
+    #[test]
+    fn quiet_hours_are_off_by_default_and_reject_invalid_windows() {
+        let default = NotificationsConfig::default();
+        assert_eq!(default.quiet_hours, None);
+        assert_eq!(default.display(NotificationSetting::QuietHours), "off");
+        for off in ["off", " OFF ", "none", ""] {
+            assert_eq!(QuietHours::parse(off).unwrap(), None, "{off:?}");
+        }
+        for invalid in [
+            "22:00",
+            "22:00-",
+            "-07:00",
+            "22-07",
+            "24:00-07:00",
+            "22:60-07:00",
+            "22:0-07:00",
+            "+2:00-07:00",
+            "22:00-07:00-08:00",
+            "22:00-22:00",
+            "true",
+        ] {
+            assert!(QuietHours::parse(invalid).is_err(), "{invalid}");
+            assert!(
+                toml::from_str::<NotificationsConfig>(&format!("quiet_hours = {invalid:?}"))
+                    .is_err(),
+                "{invalid}"
+            );
+        }
+        let mut live = NotificationsConfig::default();
+        let update = NotificationConfigUpdate::QuietHours(Some(QuietHours {
+            start_minute: 1_440,
+            end_minute: 0,
+        }));
+        assert!(live.apply_update(update).is_err());
+        assert_eq!(live.quiet_hours, None);
+    }
+
+    #[test]
+    fn quiet_hours_persist_and_clear_without_touching_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "# keep\n[notifications]\nsound = \"whale\"\n").unwrap();
+        let load = || {
+            let document: toml::Table =
+                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            from_extras(&document.into_iter().collect()).unwrap()
+        };
+        let save = |value: &str| {
+            NotificationConfigUpdate::parse(NotificationSetting::QuietHours, value)
+                .unwrap()
+                .persist(&path)
+                .unwrap();
+        };
+
+        save("9:00 - 17:30");
+        assert_eq!(load().quiet_hours, Some(hours("09:00-17:30")));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("quiet_hours = \"09:00-17:30\"")
+        );
+        save("off");
+        assert_eq!(load().quiet_hours, None);
+        save("22:00-07:00");
+        NotificationSetting::QuietHours.unset(&path).unwrap();
+        assert_eq!(load().quiet_hours, None);
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# keep") && !text.contains("quiet_hours"));
+        assert_eq!(load().sound, Some(CompletionSound::Whale));
     }
 }
