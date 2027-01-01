@@ -6670,6 +6670,7 @@ impl Engine {
         let mut stream_error: Option<String> = None;
         let mut deferred_partial_error = None;
         let mut deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)> = None;
+        let mut transport_failed = false;
         let mut stream_cause: Option<crate::llm_error_envelope::ProviderFailureCause> = None;
         let mut steer_preempted = false;
         let stream_cancel = self.cancel_token.clone();
@@ -6867,6 +6868,7 @@ impl Engine {
                             super::streaming::unknown_outcome_stream_retry_reason(&e, &message)
                         })
                         .flatten();
+                    transport_failed = transport_drop.is_some();
                     let user_message =
                         stream_read_error_user_message(&message, any_content_received);
                     stream_cause.get_or_insert_with(|| {
@@ -7570,7 +7572,8 @@ impl Engine {
             stream_error,
             stream_failure: stream_cause
                 .as_ref()
-                .and_then(turn_telemetry::stream_failure_class),
+                .and_then(turn_telemetry::stream_failure_class)
+                .or(transport_failed.then_some(codewhale_telemetry::FailureClass::Network)),
             deferred_partial_error,
             deferred_unknown_outcome_error,
         }
