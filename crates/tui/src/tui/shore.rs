@@ -273,7 +273,9 @@ impl ShoreView {
         }
         let glowing = self.animates
             && !self.away
-            && !self.hidden
+            && !hidden
+            && app.view_stack.is_empty()
+            && super::widgets::composer_enclosure_enabled(app)
             && app.motion_policy().allows_decorative()
             && app.theme_id == codewhale_palette::ThemeId::Underwater
             && !app.attention_hold_active();

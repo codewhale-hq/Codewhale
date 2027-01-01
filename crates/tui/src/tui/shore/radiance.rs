@@ -86,7 +86,7 @@ pub(in crate::tui) fn illuminate(
         || app.shore.away
         || app.attention_hold_active()
         || !app.motion_policy().allows_decorative()
-        || app.launch.visible
+        || !app.view_stack.is_empty()
         || look.theme.ascii()
     {
         return;
@@ -107,16 +107,20 @@ pub(in crate::tui) fn illuminate(
     let region = Rect::new(x.saturating_sub(22), y.saturating_sub(2), 45, 5)
         .intersection(water.pool)
         .intersection(buf.area);
-    let base = buf[(x, y)].bg;
-    if !matches!(base, Color::Rgb(..)) {
+    let Color::Rgb(r, g, b) = buf[(x, y)].bg else {
         return;
-    }
+    };
     for at in region.positions() {
         if water.foot.is_some_and(|foot| at.y >= foot.y) {
             continue;
         }
         let cell = &mut buf[at];
-        if cell.bg != base || cell.diff_option != CellDiffOption::None || !cell.modifier.is_empty()
+        let Color::Rgb(cr, cg, cb) = cell.bg else {
+            continue;
+        };
+        if r.abs_diff(cr).max(g.abs_diff(cg)).max(b.abs_diff(cb)) > 8
+            || cell.diff_option != CellDiffOption::None
+            || !cell.modifier.is_empty()
         {
             continue;
         }
@@ -125,7 +129,7 @@ pub(in crate::tui) fn illuminate(
         let band = (-0.013 * (dx + 4.0).powi(2) - 0.63 * dy * dy).exp();
         let core = (-0.085 * dx * dx - 1.35 * dy * dy).exp();
         let bg = mix_oklab(
-            mix_oklab(base, sky, amount * band * 0.115),
+            mix_oklab(cell.bg, sky, amount * band * 0.115),
             foam,
             amount * core * 0.085,
         );
