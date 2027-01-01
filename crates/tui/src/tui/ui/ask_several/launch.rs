@@ -302,9 +302,8 @@ mod tests {
             &["config", "user.name", "Test"],
             &["commit", "--allow-empty", "-m", "start"],
         ] {
-            let output = std::process::Command::new("git")
+            let output = codewhale_dependencies::Git::review_base(&workspace)?
                 .args(args)
-                .current_dir(&workspace)
                 .output()?;
             anyhow::ensure!(
                 output.status.success(),
