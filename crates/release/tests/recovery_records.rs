@@ -299,3 +299,229 @@ fn write_file_atomically_replaces_without_leaving_temp_files() {
         .collect();
     assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
 }
+
+#[test]
+fn restore_and_prune_reject_traversal_self_manifest_and_volume_escape() {
+    use codewhale_release::installs::{RECOVERY_DIR, prune_expired};
+
+    let home = tempfile::tempdir().unwrap();
+    let outside = home.path().join("outside.txt");
+    fs::write(&outside, b"keep-me").unwrap();
+    let volume_root = home.path().join("vol").join(".codewhale-recovery");
+    let stamp = "20200101-000000";
+    let volume_stamp = volume_root.join(stamp);
+    fs::create_dir_all(&volume_stamp).unwrap();
+    let volume_sibling = volume_root.join("sibling.txt");
+    fs::write(&volume_sibling, b"keep-sibling").unwrap();
+    let other_dir_file = volume_stamp.join("001-other-dir");
+    fs::write(&other_dir_file, b"keep-me").unwrap();
+
+    let folder = home.path().join(RECOVERY_DIR).join(stamp);
+    fs::create_dir_all(&folder).unwrap();
+    let manifest = folder.join(RECOVERY_MANIFEST);
+    let target = home.path().join("restored-target");
+
+    let cases = [
+        folder.join("..").join("..").join("outside.txt"),
+        folder.clone(),
+        folder.join(RECOVERY_MANIFEST),
+        folder.join("MANIFEST.TSV"),
+        volume_stamp.join(".."),
+        volume_stamp.join("..").join("sibling.txt"),
+        other_dir_file.clone(),
+    ];
+
+    for bad_stored in cases {
+        let line = format!("{}\t{}\t-\t7\n", target.display(), bad_stored.display());
+        fs::write(&manifest, line).unwrap();
+
+        let pruned = prune_expired(home.path());
+        assert!(pruned.is_empty(), "pruned {}", bad_stored.display());
+        assert!(outside.exists());
+        assert!(volume_sibling.exists());
+        assert!(other_dir_file.exists());
+        assert!(volume_stamp.exists());
+        assert!(manifest.exists());
+
+        let (_, report) = restore(home.path(), Some(stamp)).unwrap();
+        assert!(
+            report.restored.is_empty(),
+            "restored {}",
+            bad_stored.display()
+        );
+        assert_eq!(report.skipped.len(), 1, "skipped {}", bad_stored.display());
+        assert!(!target.exists());
+        fs::create_dir_all(&folder).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_batch_open_refuses_symlinked_recovery_root() {
+    use codewhale_release::installs::RECOVERY_DIR;
+    use std::os::unix::fs::symlink;
+
+    let home = tempfile::tempdir().unwrap();
+    let target = home.path().join("external-archive");
+    fs::create_dir_all(&target).unwrap();
+    symlink(&target, home.path().join(RECOVERY_DIR)).unwrap();
+
+    assert!(RecoveryBatch::open(home.path()).is_err());
+}
+
+#[test]
+fn recovery_accepts_double_slash_home_prefix_from_shell_installer() {
+    use codewhale_release::installs::RECOVERY_DIR;
+
+    let home = tempfile::tempdir().unwrap();
+    let stamp = "20200101-000000";
+    let folder = home.path().join(RECOVERY_DIR).join(stamp);
+    fs::create_dir_all(&folder).unwrap();
+    let stored = folder.join("001-codewhale");
+    fs::write(&stored, b"payload").unwrap();
+
+    let doubled = format!(
+        "{}//{RECOVERY_DIR}/{stamp}/001-codewhale",
+        home.path().display()
+    );
+    let orig = home.path().join("restored-codewhale");
+    fs::write(
+        folder.join(RECOVERY_MANIFEST),
+        format!("{}\t{doubled}\t-\t7\n", orig.display()),
+    )
+    .unwrap();
+
+    let (_, report) = restore(home.path(), Some(stamp)).unwrap();
+    assert_eq!(report.restored, vec![orig.clone()]);
+    assert!(report.skipped.is_empty());
+    assert_eq!(fs::read(&orig).unwrap(), b"payload");
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_and_prune_reject_symlinked_intermediate_trailing_dot_and_volume_dirs() {
+    use codewhale_release::installs::{RECOVERY_DIR, prune_expired};
+    use std::os::unix::fs::symlink;
+
+    let home = tempfile::tempdir().unwrap();
+    let outside_dir = home.path().join("outside-dir");
+    fs::create_dir_all(&outside_dir).unwrap();
+    let victim = outside_dir.join("victim.txt");
+    fs::write(&victim, b"secret").unwrap();
+
+    let stamp = "20200101-000000";
+    let folder = home.path().join(RECOVERY_DIR).join(stamp);
+    fs::create_dir_all(&folder).unwrap();
+    let link_inside = folder.join("escape");
+    symlink(&outside_dir, &link_inside).unwrap();
+
+    let vol_parent = home.path().join("vol");
+    let vol_dir = vol_parent.join(".codewhale-recovery");
+    fs::create_dir_all(&vol_dir).unwrap();
+    let vol_stamp_link = vol_dir.join(stamp);
+    symlink(&outside_dir, &vol_stamp_link).unwrap();
+
+    let vol2_parent = home.path().join("vol2");
+    fs::create_dir_all(&vol2_parent).unwrap();
+    let vol2_target = home.path().join("vol2-real");
+    fs::create_dir_all(vol2_target.join(stamp)).unwrap();
+    let vol2_victim = vol2_target.join(stamp).join("victim2.txt");
+    fs::write(&vol2_victim, b"secret").unwrap();
+    symlink(&vol2_target, vol2_parent.join(".codewhale-recovery")).unwrap();
+
+    let manifest = folder.join(RECOVERY_MANIFEST);
+
+    for (orig, bad_stored) in [
+        (
+            home.path().join("restored-1"),
+            link_inside.join("victim.txt"),
+        ),
+        (home.path().join("restored-2"), link_inside.join(".")),
+        (
+            vol_parent.join("restored-3"),
+            vol_stamp_link.join("victim.txt"),
+        ),
+        (
+            vol2_parent.join("restored-4"),
+            vol2_parent
+                .join(".codewhale-recovery")
+                .join(stamp)
+                .join("victim2.txt"),
+        ),
+    ] {
+        let line = format!("{}\t{}\t-\t6\n", orig.display(), bad_stored.display());
+        fs::write(&manifest, line).unwrap();
+
+        let (_, report) = restore(home.path(), Some(stamp)).unwrap();
+        assert!(
+            report.restored.is_empty(),
+            "restored {}",
+            bad_stored.display()
+        );
+        assert_eq!(report.skipped.len(), 1);
+        assert!(!orig.exists());
+
+        let pruned = prune_expired(home.path());
+        assert!(pruned.is_empty(), "pruned {}", bad_stored.display());
+        assert!(victim.exists());
+        assert!(vol2_victim.exists());
+        assert!(manifest.exists());
+    }
+}
+
+#[test]
+fn valid_volume_recovery_record_can_restore_and_prune() {
+    use codewhale_release::installs::{RECOVERY_DIR, prune_expired};
+
+    let home = tempfile::tempdir().unwrap();
+    let stamp = "20200101-000000";
+    let folder = home.path().join(RECOVERY_DIR).join(stamp);
+    fs::create_dir_all(&folder).unwrap();
+
+    let volume_stamp = home
+        .path()
+        .join("other-vol")
+        .join(".codewhale-recovery")
+        .join(stamp);
+    fs::create_dir_all(&volume_stamp).unwrap();
+    let stored_restore = volume_stamp.join("001-restore-me");
+    fs::write(&stored_restore, b"payload").unwrap();
+
+    let manifest = folder.join(RECOVERY_MANIFEST);
+    let orig_restore = home.path().join("other-vol").join("restore-me");
+    fs::write(
+        &manifest,
+        format!(
+            "{}\t{}\t-\t7\n",
+            orig_restore.display(),
+            stored_restore.display()
+        ),
+    )
+    .unwrap();
+
+    let (_, report) = restore(home.path(), Some(stamp)).unwrap();
+    assert_eq!(report.restored, vec![orig_restore.clone()]);
+    assert!(report.skipped.is_empty());
+    assert_eq!(fs::read(&orig_restore).unwrap(), b"payload");
+
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(&volume_stamp).unwrap();
+    let stored_prune = volume_stamp.join("001-prune-me");
+    fs::write(&stored_prune, b"payload").unwrap();
+    let orig_prune = home.path().join("other-vol").join("prune-me");
+    fs::write(
+        &manifest,
+        format!(
+            "{}\t{}\t-\t7\n",
+            orig_prune.display(),
+            stored_prune.display()
+        ),
+    )
+    .unwrap();
+
+    let pruned = prune_expired(home.path());
+    assert_eq!(pruned.len(), 1);
+    assert!(!stored_prune.exists());
+    assert!(!volume_stamp.exists());
+    assert!(!folder.exists());
+}
