@@ -74,7 +74,7 @@ impl Radiance {
     }
 }
 
-pub(crate) fn illuminate(
+pub(in crate::tui) fn illuminate(
     app: &App,
     look: &Look,
     water: Water,
