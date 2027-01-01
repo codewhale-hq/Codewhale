@@ -32,13 +32,6 @@ impl SessionManager {
             .collect();
         if include_usage {
             self.apply_late_usage_to_all(&mut sessions);
-        } else {
-            for session in &mut sessions {
-                if metadata_index::needs_hydration(&session.cost) {
-                    session.cost.accounted_usage_sources.clear();
-                    session.cost.usage_source_fingerprints.clear();
-                }
-            }
         }
         let mut positions: std::collections::HashMap<String, usize> = sessions
             .iter()
@@ -107,6 +100,14 @@ impl SessionManager {
             recovery.insert(id.clone());
             positions.insert(id.clone(), sessions.len());
             sessions.push(metadata);
+        }
+        if !include_usage {
+            for session in &mut sessions {
+                if metadata_index::needs_hydration(&session.cost) {
+                    session.cost.accounted_usage_sources.clear();
+                    session.cost.usage_source_fingerprints = Default::default();
+                }
+            }
         }
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
         Ok((sessions, recovery, warning))

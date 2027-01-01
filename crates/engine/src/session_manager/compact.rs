@@ -108,7 +108,7 @@ impl SessionManager {
     ) -> io::Result<CompactReport> {
         let started = Instant::now();
         let catalog =
-            self.scan_session_records_until(|_| !stop(), catalog::CatalogRead::Complete, &stop)?;
+            self.scan_session_records_until(|_| !stop(), catalog::CatalogRead::Headers, &stop)?;
         let mut report = CompactReport {
             applied: options.apply,
             ..CompactReport::default()
