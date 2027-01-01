@@ -1,7 +1,6 @@
 use super::manager::*;
 use super::*;
-use crate::core::engine::EngineConfig;
-use crate::core::engine::{MockApprovalEvent, mock_engine_handle};
+use crate::core::engine::{EngineConfig, MockApprovalEvent, mock_engine_handle};
 use crate::core::events::{Event as EngineEvent, TurnOutcomeStatus};
 use crate::core::ops::{Op, TurnSpec};
 use crate::route_budget::known_route_limits;
@@ -23161,6 +23160,8 @@ mod managed_policy;
 mod session_role;
 mod setup_offers;
 mod steer_images;
+mod stream_ownership;
+mod streaming;
 mod task_ownership;
 mod thread_list;
 mod workspace_mcp;
