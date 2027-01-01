@@ -1183,7 +1183,7 @@ impl Engine {
                 moonshot_wire,
             )
         {
-            let error = "Stopped recovery because the model repeated a completed tool action or reused its call ID. No tools from this response ran. Check the earlier result before retrying.";
+            let error = "Stopped recovery because the model repeated a tool action that may have run or reused its call ID. No tools from this response ran. Check the earlier result before retrying.";
             self.settle_unadmitted_tool_calls(&tool_uses, &ToolResult {
                 content: error.into(),
                 success: false,

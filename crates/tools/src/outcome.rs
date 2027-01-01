@@ -93,6 +93,26 @@ impl ToolExecutionOutcome {
         }
     }
 
+    #[must_use]
+    pub fn may_have_run(&self) -> bool {
+        match self.status {
+            ToolTerminalStatus::Denied | ToolTerminalStatus::InvalidArguments => false,
+            ToolTerminalStatus::Succeeded => true,
+            ToolTerminalStatus::Failed
+            | ToolTerminalStatus::TimedOut
+            | ToolTerminalStatus::Cancelled => {
+                !matches!(self.error.as_ref(), Some(ToolError::NotAvailable { .. }))
+                    && self
+                        .result
+                        .as_ref()
+                        .and_then(|result| result.metadata.as_ref())
+                        .and_then(|meta| meta.get("side_effect_status"))
+                        .and_then(serde_json::Value::as_str)
+                        != Some("not_started")
+            }
+        }
+    }
+
     pub fn legacy_result(&self) -> Result<ToolResult, ToolError> {
         match (&self.result, &self.error) {
             (Some(result), None) => Ok(result.clone()),

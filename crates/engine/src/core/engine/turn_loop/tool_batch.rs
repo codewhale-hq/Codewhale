@@ -151,14 +151,15 @@ impl Engine {
         let mut successes = 0;
         let mut wrote_list = false;
         for outcome in outcomes.iter().flatten() {
+            if outcome.terminal.may_have_run()
+                && let Some(call) = tool_uses.get(outcome.index)
+                && call.execution_id == outcome.id
+            {
+                progress
+                    .completed_actions
+                    .record(call, &tool_policy.registry);
+            }
             if outcome.terminal.status == crate::tools::spec::ToolTerminalStatus::Succeeded {
-                if let Some(call) = tool_uses.get(outcome.index)
-                    && call.execution_id == outcome.id
-                {
-                    progress
-                        .completed_actions
-                        .record(call, &tool_policy.registry);
-                }
                 successes += 1;
                 wrote_list |= matches!(outcome.name.as_str(), "todo_write" | "work_update");
             }
