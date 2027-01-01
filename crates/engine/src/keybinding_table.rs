@@ -358,6 +358,11 @@ pub const KEYBINDINGS: &[KeybindingEntry] = &[
         section: KeybindingSection::Sessions,
     },
     KeybindingEntry {
+        chord: "F7",
+        description_id: codewhale_localization::MessageId::KbSessionSwitcher,
+        section: KeybindingSection::Sessions,
+    },
+    KeybindingEntry {
         chord: "Ctrl+L",
         description_id: codewhale_localization::MessageId::KbCompactContext,
         section: KeybindingSection::Sessions,

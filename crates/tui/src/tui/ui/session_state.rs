@@ -5,7 +5,7 @@
 
 use super::*;
 use codewhale_engine::core::ops::SessionSnapshot;
-use codewhale_engine::session_manager::SessionWriteOwner;
+use codewhale_engine::session_manager::{ComposerDraft, SessionWriteOwner};
 
 pub(crate) struct OfflineQueueTransition {
     lease: Arc<codewhale_engine::session_manager::OfflineQueueLease>,
@@ -83,14 +83,40 @@ pub(crate) fn install_offline_queue_transition(
     app: &mut App,
     transition: Option<OfflineQueueTransition>,
 ) -> bool {
+    install_queue_transition(app, transition, false)
+}
+
+pub(crate) fn install_queue_transition_parking_draft(
+    app: &mut App,
+    transition: Option<OfflineQueueTransition>,
+) -> bool {
+    install_queue_transition(app, transition, true)
+}
+
+fn install_queue_transition(
+    app: &mut App,
+    transition: Option<OfflineQueueTransition>,
+    park_draft: bool,
+) -> bool {
     let Some(transition) = transition else {
         return false;
     };
     restore_preparing_steers(app);
+    let composer = park_draft.then(|| composer_draft_to_park(app)).flatten();
+    let parked = composer.is_some();
     // The request retains the old Arc until the actor finishes its write.
     // Acquiring the next lease does not release the previous editor early.
-    persist_offline_queue_state(app);
-    if app.queued_draft.take().is_some() {
+    persist_offline_queue_with(app, composer);
+    let left = app
+        .offline_queue_lease
+        .as_ref()
+        .map(|lease| lease.session_id().to_string());
+    crate::tui::open_sessions::note_switch(left.as_deref(), transition.lease.session_id());
+    if parked {
+        app.active_skill = None;
+        app.active_skill_provenance = None;
+    }
+    if app.queued_draft.take().is_some() || parked {
         app.clear_input();
     }
     app.queued_draft_was_held = false;
@@ -98,9 +124,67 @@ pub(crate) fn install_offline_queue_transition(
     app.held_restored_queue = 0;
     app.set_current_session_id(Some(transition.lease.session_id().to_string()));
     app.offline_queue_lease = Some(transition.lease);
-    transition
+    let had_composer = transition
         .restored
-        .is_some_and(|state| restore_matching_offline_queue_state(app, state))
+        .as_ref()
+        .is_some_and(|state| state.composer.is_some());
+    let restored = transition
+        .restored
+        .is_some_and(|state| restore_matching_offline_queue_state(app, state));
+    if had_composer {
+        persist_offline_queue_state(app);
+    }
+    restored
+}
+
+fn composer_draft_to_park(app: &mut App) -> Option<ComposerDraft> {
+    let owner = app.offline_queue_lease.as_ref()?.session_id().to_string();
+    if app.current_session_id.as_deref() != Some(owner.as_str())
+        || (app.api_messages.is_empty() && !crate::tui::open_sessions::is_saved(&owner))
+    {
+        return None;
+    }
+    app.leave_history_recall();
+    app.auto_expand_oversized_paste();
+    if app.input.trim().is_empty() {
+        return None;
+    }
+    let mut message = QueuedMessage::new(app.input.clone(), app.active_skill.clone());
+    message.skill_provenance = app.active_skill_provenance.clone();
+    Some(ComposerDraft {
+        message: queued_ui_to_session(&message).ok()?,
+        cursor: app.cursor_position,
+        selection_anchor: app.selection_anchor,
+    })
+}
+
+fn restore_composer_draft(app: &mut App, composer: ComposerDraft) {
+    let message = composer.message;
+    if app.queued_draft.is_some() {
+        if app.input != message.display {
+            return;
+        }
+    } else if !app.input.trim().is_empty() {
+        app.remember_draft_for_recovery(message.display);
+        return;
+    } else {
+        app.input = message.display;
+        app.active_skill = message.skill_instruction;
+        app.active_skill_provenance = message.skill_provenance;
+        app.resync_command_line_claim();
+    }
+    let length = app.input.chars().count();
+    let cursor = composer.cursor.min(length);
+    app.cursor_position = cursor;
+    app.selection_anchor = composer
+        .selection_anchor
+        .filter(|anchor| *anchor <= length && *anchor != cursor);
+}
+
+pub(crate) fn persist_offline_queue_on_exit(app: &mut App) {
+    let composer = composer_draft_to_park(app);
+    persist_offline_queue_with(app, composer);
+    crate::tui::open_sessions::note_exit(app);
 }
 
 pub(crate) fn offline_queue_is_empty(app: &App) -> bool {
@@ -390,6 +474,9 @@ pub(crate) fn restore_matching_offline_queue_state(
     } else {
         app.queued_draft = None;
         app.queued_draft_was_held = false;
+    }
+    if let Some(composer) = state.composer {
+        restore_composer_draft(app, composer);
     }
     app.needs_redraw = true;
     true
@@ -1069,6 +1156,10 @@ pub(crate) fn record_turn_activity(app: &mut App, event: &EngineEvent, now: Inst
 }
 
 pub(crate) fn persist_offline_queue_state(app: &App) {
+    persist_offline_queue_with(app, None);
+}
+
+fn persist_offline_queue_with(app: &App, composer: Option<ComposerDraft>) {
     let Some(lease) = app
         .offline_queue_lease
         .as_ref()
@@ -1091,7 +1182,7 @@ pub(crate) fn persist_offline_queue_state(app: &App) {
         }
         return;
     };
-    if offline_queue_is_empty(app) {
+    if offline_queue_is_empty(app) && composer.is_none() {
         persistence_actor::persist(PersistRequest::ClearOfflineQueue {
             lease: Arc::clone(lease),
         });
@@ -1115,6 +1206,7 @@ pub(crate) fn persist_offline_queue_state(app: &App) {
     let state = OfflineQueueState {
         messages,
         draft,
+        composer,
         ..OfflineQueueState::default()
     };
     persistence_actor::persist(PersistRequest::OfflineQueue {

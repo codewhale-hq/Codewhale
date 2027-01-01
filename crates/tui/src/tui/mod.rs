@@ -84,6 +84,7 @@ mod notices;
 pub mod notifications;
 pub mod ocean;
 pub mod onboarding;
+pub(crate) mod open_sessions;
 pub mod output_rows_cache;
 pub mod pager;
 pub mod paste;

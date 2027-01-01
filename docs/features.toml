@@ -977,6 +977,15 @@ docs = "docs/KEYBINDINGS.md#agent-view-f6-or-view"
 owner = "crates/tui/src/tui/agent_view"
 
 [[feature]]
+id = "session-switcher"
+name = "Open session switcher"
+summary = "Press F7 to switch between open sessions. Pin, reorder, close and reopen them; each session keeps its unsent text."
+status = "stable"
+surfaces = { tui = "stable" }
+docs = "docs/KEYBINDINGS.md#session-picker-ctrl-r-or-sessions"
+owner = "crates/tui/src/tui/session_picker"
+
+[[feature]]
 id = "overview"
 name = "Home dashboard"
 summary = "/overview shows the home dashboard."

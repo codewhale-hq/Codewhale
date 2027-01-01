@@ -105,10 +105,8 @@ pub(super) async fn apply_launch_action(
         }
         LaunchAction::BrowseSessions => {
             app.launch.dissolve_card(app.ambient_clock_ms);
-            app.view_stack.push(
-                SessionPickerView::new(&app.workspace, app.ui_locale)
-                    .with_current_session(app.current_session_id.as_deref()),
-            );
+            let picker = SessionPickerView::for_app(app);
+            app.view_stack.push(picker);
         }
         LaunchAction::McpManager => {
             app.launch.dissolve_card(app.ambient_clock_ms);

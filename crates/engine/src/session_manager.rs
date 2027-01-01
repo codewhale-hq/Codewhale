@@ -41,7 +41,7 @@ mod archive_import;
 mod list_headers;
 mod offline_queue;
 mod snapshot;
-pub use offline_queue::{OfflineQueueState, QueuedSessionMessage};
+pub use offline_queue::{ComposerDraft, OfflineQueueState, QueuedSessionMessage};
 
 /// Maximum active transcripts to retain separately for exec and interactive modes.
 ///

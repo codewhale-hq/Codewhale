@@ -597,7 +597,13 @@ impl ComposerState {
         }
     }
 
-    fn remember_draft_for_recovery(&mut self, draft: String) {
+    pub(crate) fn leave_history_recall(&mut self) {
+        if self.history_index.is_some() {
+            self.restore_history_draft();
+        }
+    }
+
+    pub(crate) fn remember_draft_for_recovery(&mut self, draft: String) {
         if draft.trim().is_empty() {
             return;
         }

@@ -194,18 +194,23 @@ impl AgentViewMarks {
         if row.is_current {
             return false;
         }
-        if self.unread.contains(row.id()) {
-            return true;
-        }
-        match self.seen.get(row.id()) {
-            Some(seen) => row.updated_ts > *seen,
-            None => {
-                matches!(
+        self.is_session_unread(row.id(), row.updated_ts)
+            || (!self.seen.contains_key(row.id())
+                && matches!(
                     row.kind,
                     ConversationKind::SubAgent | ConversationKind::FleetWorker
-                ) && matches!(row.item.state, BoardState::Completed | BoardState::Failed)
-            }
-        }
+                )
+                && matches!(row.item.state, BoardState::Completed | BoardState::Failed))
+    }
+
+    pub(crate) fn is_session_unread(&self, id: &str, updated_ts: i64) -> bool {
+        self.unread.contains(id) || self.seen.get(id).is_some_and(|seen| updated_ts > *seen)
+    }
+
+    pub(crate) fn mark_id_seen(&mut self, id: &str, updated_ts: i64) {
+        self.unread.remove(id);
+        let seen = self.seen.entry(id.to_string()).or_insert(updated_ts);
+        *seen = (*seen).max(updated_ts);
     }
 
     pub(crate) fn mark_seen(&mut self, row: &ConversationRow) -> bool {
