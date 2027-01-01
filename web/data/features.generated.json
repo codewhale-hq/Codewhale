@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "fc4c31ebca52f7d487e9e27f45db8d6c9e3f0c4ce3ecf224e2686c61cae66230"
+    "sha256": "fabf833e68e9139377822cd95ebe47fffcefff4f18180489ca8fe88b7797ba6a"
   },
   "features": [
     {
@@ -21,7 +21,7 @@
     {
       "id": "unix-uninstall",
       "name": "Receipt-owned uninstall",
-      "summary": "Remove a receipt-owned release install or print its package manager's command. Data stays unless --purge-data is requested, including read-only plugin snapshots.",
+      "summary": "Remove a release install or find its package manager command. Keep data by default, including plugin snapshots.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -891,12 +891,12 @@
     {
       "id": "sessions-import",
       "name": "Session backup and restore",
-      "summary": "codewhale sessions export saves a session as an archive; codewhale sessions import checks it and restores it without overwriting.",
+      "summary": "Use codewhale sessions export and import to move a session without overwriting an existing conversation.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
       },
-      "since": "0.10.7",
+      "since": "unreleased",
       "flag": null,
       "docs": "docs/GUIDE.md#back-up-move-and-restore-a-session",
       "registryLine": 688
@@ -922,7 +922,7 @@
       "surfaces": {
         "tui": "stable"
       },
-      "since": "0.10.7",
+      "since": "unreleased",
       "flag": null,
       "docs": "docs/GUIDE.md#how-do-i-work-in-another-folder",
       "registryLine": 708
@@ -935,7 +935,7 @@
       "surfaces": {
         "tui": "stable"
       },
-      "since": "0.10.7",
+      "since": "unreleased",
       "flag": null,
       "docs": "docs/GUIDE.md#how-do-i-work-in-another-folder",
       "registryLine": 718
@@ -971,7 +971,7 @@
     {
       "id": "plugins",
       "name": "Plugins",
-      "summary": "Check permissions before trusting a plugin. If the installation changes, Codewhale stops the update or removal. Uninstall with --purge-data can remove read-only plugin snapshots.",
+      "summary": "Review plugin permissions. Codewhale stops updates and removals if the installation has changed.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1186,7 +1186,7 @@
     {
       "id": "keybindings",
       "name": "Keybindings",
-      "summary": "Ctrl+A and Ctrl+E move to the start and end of a line. Press again to reach the start or end of the draft. F6 opens Agent View to follow conversations and Fleet workers.",
+      "summary": "Press Ctrl+A or Ctrl+E to reach a line boundary. Press again for the start or end of the draft. F6 opens Agent View.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1199,7 +1199,7 @@
     {
       "id": "settings",
       "name": "Settings",
-      "summary": "A saved bottom workbar moves to the top once. Settings remembers workbar placement and density, reports invalid configuration and lets you opt into archiving idle sessions.",
+      "summary": "Set the workbar position and density, check configuration errors and choose whether to archive idle sessions.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1252,7 +1252,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 locales cover first connections, model choices, agent comparisons, workbar controls, context estimates, project search, local history dates, blocked session switches, trust choices, Fleet mail and edits lost on restore.",
+      "summary": "All 15 languages cover setup, model and project choices, history, Fleet, the workbar and recovery notices.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1293,7 +1293,7 @@
     {
       "id": "pet",
       "name": "Whale view",
-      "summary": "/whale shows session activity with a compact logo. The animation pauses when the terminal loses focus. Use /whale still to pause or resume it manually.",
+      "summary": "Use /whale to see session activity. Animation pauses on focus loss. Use /whale still to pause or resume it.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1306,7 +1306,7 @@
     {
       "id": "agent-view",
       "name": "Agent View",
-      "summary": "Use F6 or /view to answer waiting questions and follow Fleet workers. Pinned conversations and work that needs you come before history grouped by local date.",
+      "summary": "Use F6 or /view to answer questions and follow Fleet workers. Waiting and pinned sessions appear before history.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1319,7 +1319,7 @@
     {
       "id": "session-switcher",
       "name": "Open session switcher",
-      "summary": "Choose Continue on Home to reopen the latest conversation in this folder. Browse history by date with /sessions or switch open sessions with F7. The optional idle archive keeps unsent drafts and unread sessions visible.",
+      "summary": "Continue the latest conversation in this folder from Home, browse /sessions by date or press F7 to switch sessions.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1504,7 +1504,7 @@
     {
       "id": "workbar",
       "name": "Workbar",
-      "summary": "/workbar places the tasks, agents and context bar on any edge or hides it. At the top or bottom, work_surface_compact keeps the closed bar to one row.",
+      "summary": "Use /workbar to move or hide the bar. Set work_surface_compact for a single row at the top or bottom.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1530,7 +1530,7 @@
     {
       "id": "telemetry",
       "name": "Telemetry",
-      "summary": "Inspect queued reports with codewhale config telemetry --show-pending. The random install id rotates every 90 days. Nightly reports carry the nightly build version.",
+      "summary": "Inspect queued reports with codewhale config telemetry --show-pending. The random install ID rotates every 90 days.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1921,7 +1921,7 @@
     {
       "id": "cloud-session-view",
       "name": "Cloud conversation in the terminal",
-      "summary": "Start work on your account’s cloud computer with codewhale --cloud. Reopen the conversation with codewhale resume. Starting another cloud conversation with the workbar keeps your draft.",
+      "summary": "Start a cloud conversation with codewhale --cloud or return to one with codewhale resume.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
