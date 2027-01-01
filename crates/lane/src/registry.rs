@@ -298,21 +298,29 @@ impl LaneRegistry {
         Ok(record)
     }
 
+    fn open_lane_lock(&self, id: &str) -> Result<fd_lock::RwLock<fs::File>> {
+        checked_lane_id(id)?;
+        let lock_path = self.root.join(format!("{id}.lock"));
+        let mut options = OpenOptions::new();
+        options.create(true).truncate(false).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock_file = options
+            .open(&lock_path)
+            .with_context(|| format!("open lane lock {}", lock_path.display()))?;
+        Ok(fd_lock::RwLock::new(lock_file))
+    }
+
     /// Record a freshly provisioned worktree on the stored Lane.
     ///
     /// Runs under the per-Lane lock and changes only `worktree_path` and
     /// `branch`, so whichever terminal record a failed start or a concurrent
     /// stop leaves behind still references the worktree.
     pub fn persist_worktree(&self, record: &LaneRecord) -> Result<()> {
-        let lock_path = self.root.join(format!("{}.lock", record.id));
-        let lock_file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&lock_path)
-            .with_context(|| format!("open lane lock {}", lock_path.display()))?;
-        let mut lock = fd_lock::RwLock::new(lock_file);
+        let mut lock = self.open_lane_lock(&record.id)?;
         let _guard = lock
             .write()
             .with_context(|| format!("lock lane record {}", record.id))?;
@@ -350,15 +358,7 @@ impl LaneRegistry {
         Start: FnOnce() -> Result<()>,
         Rollback: FnOnce() -> Result<()>,
     {
-        let lock_path = self.root.join(format!("{}.lock", record.id));
-        let lock_file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&lock_path)
-            .with_context(|| format!("open lane lock {}", lock_path.display()))?;
-        let mut lock = fd_lock::RwLock::new(lock_file);
+        let mut lock = self.open_lane_lock(&record.id)?;
         let _guard = lock
             .write()
             .with_context(|| format!("lock lane record {}", record.id))?;
@@ -452,15 +452,7 @@ impl LaneRegistry {
             bail!("terminal lane transition requires a terminal status");
         }
 
-        let lock_path = self.root.join(format!("{}.lock", record.id));
-        let lock_file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&lock_path)
-            .with_context(|| format!("open lane lock {}", lock_path.display()))?;
-        let mut lock = fd_lock::RwLock::new(lock_file);
+        let mut lock = self.open_lane_lock(&record.id)?;
         let _guard = lock
             .write()
             .with_context(|| format!("lock lane record {}", record.id))?;
@@ -685,5 +677,95 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
         assert_eq!(reg.load(&record.id).unwrap().id, record.id);
+    }
+
+    #[test]
+    fn locked_transitions_refuse_invalid_lane_ids_without_creating_lock_files() {
+        let dir = tempdir().unwrap();
+        let reg = LaneRegistry::open(dir.path().join("lanes")).unwrap();
+        fs::create_dir_all(reg.root().join("a")).unwrap();
+        let base = reg
+            .create_pending(None, None, None, None, RuntimeBackendKind::Tmux, None)
+            .unwrap();
+
+        for id in ["../outside", "a/b", "", "lane 1", "lane.json"] {
+            let mut record = base.clone();
+            record.id = id.into();
+
+            let err = reg.persist_worktree(&record).unwrap_err();
+            assert!(
+                err.to_string().contains("invalid lane id"),
+                "persist_worktree({id:?}) error: {err:#}"
+            );
+
+            let start_calls = AtomicUsize::new(0);
+            let rollback_calls = AtomicUsize::new(0);
+            let err = reg
+                .mark_running_if_pending_with(
+                    &mut record,
+                    || {
+                        start_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    },
+                    || {
+                        rollback_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("invalid lane id"),
+                "mark_running_if_pending_with({id:?}) error: {err:#}"
+            );
+            assert_eq!(start_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(rollback_calls.load(Ordering::SeqCst), 0);
+
+            let teardown_calls = AtomicUsize::new(0);
+            let err = reg
+                .mark_terminal_if_active_fenced(&mut record, LaneStatus::Stopped, Some(1), |_| {
+                    teardown_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("invalid lane id"),
+                "mark_terminal_if_active_fenced({id:?}) error: {err:#}"
+            );
+            assert_eq!(teardown_calls.load(Ordering::SeqCst), 0);
+        }
+
+        assert!(!dir.path().join("outside.lock").exists());
+        assert!(!reg.root().join("a/b.lock").exists());
+        assert!(!reg.root().join(".lock").exists());
+        let lock_files: Vec<_> = fs::read_dir(reg.root())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".lock"))
+            .collect();
+        assert!(
+            lock_files.is_empty(),
+            "no lock files should be created for invalid lane ids: {lock_files:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lane_lock_file_is_created_mode_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let reg = LaneRegistry::open(dir.path().join("lanes")).unwrap();
+        let record = reg
+            .create_pending(None, None, None, None, RuntimeBackendKind::Tmux, None)
+            .unwrap();
+
+        reg.persist_worktree(&record).unwrap();
+
+        let mode = fs::metadata(reg.root().join(format!("{}.lock", record.id)))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }
