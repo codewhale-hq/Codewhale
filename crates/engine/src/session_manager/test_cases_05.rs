@@ -35,9 +35,10 @@
             })
             .unwrap();
         let before_archiving = 1 + scan_checks.into_inner() + 1;
+        let checks_per_archive = 2;
         let stopped = SessionManager::new(tmp.path().join("sessions"))
             .unwrap()
-            .with_housekeeping(Housekeeping::stopping_after(before_archiving + 3));
+            .with_housekeeping(Housekeeping::stopping_after(before_archiving + 3 * checks_per_archive));
         stopped.cleanup_old_sessions().unwrap();
         assert_eq!(archived(&manager), 3);
 
