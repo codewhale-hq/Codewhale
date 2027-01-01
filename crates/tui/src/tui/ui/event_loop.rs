@@ -4,6 +4,7 @@
 //! owns terminal setup and teardown; `run_event_loop` is the frame, input, and
 //! engine-event pump it drives.
 
+use super::launch_action::apply_launch_action;
 use super::observer_hooks::{
     execute_session_error_hook, execute_session_state_transition_hooks,
     execute_turn_end_observer_hook, surface_observer_hook_submission_failure,
@@ -724,69 +725,6 @@ pub(super) fn handle_transcript_space(app: &mut App) -> bool {
     }
     app.mark_history_updated();
     true
-}
-
-async fn apply_launch_action(
-    terminal: &mut AppTerminal,
-    app: &mut App,
-    engine_handle: &mut EngineHandle,
-    config: &mut Config,
-    action: crate::tui::underwater::LaunchAction,
-) -> Result<bool> {
-    // Home stays reachable while a question is parked on the person, but a
-    // row that replaces the conversation would drop the pending request with
-    // the session that owns it. The card already hides those rows; this is
-    // the guard for any other path that reaches the same action.
-    let switches_session = matches!(
-        action,
-        crate::tui::underwater::LaunchAction::NewSession
-            | crate::tui::underwater::LaunchAction::ResumeSession(_)
-            | crate::tui::underwater::LaunchAction::BrowseSessions
-    );
-    if switches_session && app.session_transition_blocked() {
-        app.needs_redraw = true;
-        return Ok(false);
-    }
-    match action {
-        crate::tui::underwater::LaunchAction::None => {}
-        crate::tui::underwater::LaunchAction::ConnectModel => {
-            app.launch.dissolve_card(app.ambient_clock_ms);
-            open_connection_question(app);
-        }
-        crate::tui::underwater::LaunchAction::AnswerQuestion => {
-            crate::tui::underwater::reopen_pending_question(app);
-        }
-        crate::tui::underwater::LaunchAction::ReturnToSession => app.launch.dismiss(),
-        crate::tui::underwater::LaunchAction::NewSession => {
-            confirm_launch(terminal, app, engine_handle, config).await?;
-        }
-        crate::tui::underwater::LaunchAction::ResumeSession(session_id) => {
-            crate::tui::underwater::open_launch_resume_confirm(app, &session_id);
-        }
-        crate::tui::underwater::LaunchAction::ShowRecent => {
-            app.launch.expand_recent();
-        }
-        crate::tui::underwater::LaunchAction::BrowseSessions => {
-            app.launch.dissolve_card(app.ambient_clock_ms);
-            app.view_stack.push(
-                SessionPickerView::new(&app.workspace, app.ui_locale)
-                    .with_current_session(app.current_session_id.as_deref()),
-            );
-        }
-        crate::tui::underwater::LaunchAction::McpManager => {
-            app.launch.dissolve_card(app.ambient_clock_ms);
-            open_mcp_extensions(app);
-        }
-        crate::tui::underwater::LaunchAction::Example(example) => {
-            app.launch.dissolve_card(app.ambient_clock_ms);
-            crate::tui::discovery::fill_composer(app, example.fill(app.ui_locale));
-        }
-        crate::tui::underwater::LaunchAction::Help => {
-            toggle_help_view(app);
-        }
-    }
-    app.needs_redraw = true;
-    Ok(false)
 }
 
 /// Route plain input that must be decided before the composer sees it.
@@ -4446,9 +4384,7 @@ pub(crate) async fn run_event_loop(
                     } => {
                         app.is_purging = false;
                         app.context_token_cache.borrow_mut().message_tokens.clear();
-                        if let Some(after) = tokens_after {
-                            app.last_billed_input_tokens = u32::try_from(after).ok();
-                        }
+                        app.last_billed_input_tokens = None;
                         if let (Some(before), Some(after)) = (tokens_before, tokens_after)
                             && before > after
                         {

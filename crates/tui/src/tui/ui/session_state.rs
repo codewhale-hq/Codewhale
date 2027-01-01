@@ -2747,14 +2747,15 @@ pub(crate) fn begin_fresh_session(
     draft: Option<String>,
     session_role: Option<codewhale_engine::session_roles::SessionRole>,
 ) -> Result<(), String> {
-    if crate::tui::thread_session::start_another(app) {
+    let keeps_draft = draft.as_deref() == Some(app.input.as_str());
+    if crate::tui::thread_session::start_another(app, keeps_draft) {
         return Ok(());
     }
     if app.session_transition_blocked() || app.remote_control.runtime_chat_blocks_local_dispatch() {
         return Err("Cannot start a new session while the current session is busy.".to_string());
     }
     if !force
-        && (!app.input.trim().is_empty()
+        && ((!keeps_draft && !app.input.trim().is_empty())
             || !app.queued_messages.is_empty()
             || app.queued_draft.is_some())
     {
@@ -3027,7 +3028,8 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
         app.pending_fresh_session = Some(pending);
         return false;
     }
-    let preserve_input = app.input != pending.input
+    let preserve_input = pending.draft.as_deref() == Some(app.input.as_str())
+        || app.input != pending.input
         || app.cursor_position != pending.input_cursor
         || app.pending_paste_reference != pending.paste_reference
         || app.oversized_paste_full_text != pending.oversized_paste

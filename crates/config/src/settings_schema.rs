@@ -940,6 +940,17 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         ),
     ),
     def(
+        "work_surface_compact",
+        SettingKind::Bool(ON_OFF),
+        "true",
+        ui(
+            TAB_WORK,
+            "workbar",
+            "ConfigLabelCompactWorkbar",
+            "ConfigHintCompactWorkbar",
+        ),
+    ),
+    def(
         "work_surface_top_height",
         SettingKind::Int,
         "8",

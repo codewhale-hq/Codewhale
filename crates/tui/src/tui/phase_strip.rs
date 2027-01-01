@@ -114,11 +114,15 @@ pub(crate) fn info_route_budget(width: u16) -> usize {
     width.saturating_sub(60).max((width / 2).clamp(24, 32))
 }
 
-pub(crate) fn bare_model_reading(model: String, width: u16, context: Option<(&str, u8)>) -> String {
-    let Some((label, percent)) = context else {
+pub(crate) fn bare_model_reading(
+    model: String,
+    width: u16,
+    context: Option<(&str, &str)>,
+) -> String {
+    let Some((label, reading)) = context else {
         return model;
     };
-    let context_width = label.width() + 1 + format!("{percent}%").width();
+    let context_width = label.width() + 1 + reading.width();
     if model.width() + ITEM_SEPARATOR_WIDTH + context_width > usize::from(width) {
         "/model".to_owned()
     } else {

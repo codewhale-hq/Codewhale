@@ -266,6 +266,7 @@ pub(crate) fn observed_preference(app: &App, key: &str) -> Option<String> {
         "work_surface_placement" | "work_surface" | "work_rail" => {
             Some(app.work_surface.placement.as_setting().to_string())
         }
+        "work_surface_compact" => Some(app.work_surface.compact.to_string()),
         "rail_panel" | "rail" => Some(app.work_surface.panel.as_setting().to_string()),
         "work_surface_top_height" | "work_top_height" => {
             Some(app.work_surface.top_height.to_string())
@@ -2582,6 +2583,10 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             );
             app.work_surface.focused = false;
             app.work_surface.last_area = None;
+            app.needs_redraw = true;
+        }
+        "work_surface_compact" => {
+            app.work_surface.compact = settings.work_surface_compact;
             app.needs_redraw = true;
         }
         "rail_panel" | "rail" => {

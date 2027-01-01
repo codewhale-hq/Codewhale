@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "2c1a84b6d49d1ed8c44a5ee5325ff97e84bd3fd8ae05c678155d0fe899838970"
+    "sha256": "6f94bf25f6ef3b5f63e12dcc8c123a4e8cfebb3fe31c8b5e8f44f6a924dcded8"
   },
   "features": [
     {
@@ -1426,7 +1426,7 @@
     {
       "id": "workbar",
       "name": "Workbar",
-      "summary": "/workbar places the tasks, agents and context bar on any edge or hides it.",
+      "summary": "/workbar places the tasks, agents and context bar on any edge or hides it. At the top or bottom, work_surface_compact keeps the closed bar to one row.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

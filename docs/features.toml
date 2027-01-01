@@ -1054,7 +1054,7 @@ owner = "crates/config/src/local_reasoning.rs"
 [[feature]]
 id = "workbar"
 name = "Workbar"
-summary = "/workbar places the tasks, agents and context bar on any edge or hides it."
+summary = "/workbar places the tasks, agents and context bar on any edge or hides it. At the top or bottom, work_surface_compact keeps the closed bar to one row."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/tui/src/tui/sidebar.rs"

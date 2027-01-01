@@ -609,3 +609,111 @@ fn side_column_names_its_tools_and_never_shows_half_a_number() {
         }
     }
 }
+
+#[test]
+fn a_compact_strip_keeps_the_steady_reading_and_the_title_as_it_narrows() {
+    let theme = dark_sea_theme();
+    let tabs = [
+        BarTab::new("one", "Fix authentication refresh in the login service"),
+        BarTab::new("two", "Review Fleet scheduling"),
+    ];
+    let facts = [
+        BarFact::panel(WorkbarPanel::Tasks, ""),
+        BarFact::panel(WorkbarPanel::Files, ""),
+        BarFact::panel(WorkbarPanel::Context, "42%")
+            .steady()
+            .longer(vec![
+                "Context 42% · 84k / 200k".into(),
+                "42% · 84k / 200k".into(),
+                "Context 42%".into(),
+            ]),
+        BarFact::new("model", "Model", "deepseek-v4.1-flash")
+            .logo(Logo::new("deepseek", "DeepSeek"))
+            .strong()
+            .keep(9),
+    ];
+    for (width, reading) in [
+        (40, "42%"),
+        (60, "42%"),
+        (80, "Context 42%"),
+        (120, "Context 42% · 84k / 200k"),
+    ] {
+        let frame = Rect::new(0, 0, width, 24);
+        let bar = Bar::new(&tabs, &facts)
+            .selected(Some(0))
+            .compact(true)
+            .beyond(7);
+        let layout = bar.layout(frame);
+        assert_eq!((layout.bar.height, layout.content.y), (1, 1));
+        assert_eq!(layout.room(), layout.content);
+        assert!(layout.edge.is_empty());
+        let mut buf = Buffer::empty(frame);
+        bar.paint(frame, &mut buf, &theme);
+        let row: String = (0..width).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(row.contains(reading), "{width}: {row}");
+        assert!(row.contains("Fix a"), "{width}: {row}");
+        let hits = bar.hitboxes(frame, &theme);
+        for target in [
+            BarTarget::Tab(0),
+            BarTarget::MoreTabs,
+            BarTarget::NewTab,
+            BarTarget::Fact(2),
+            BarTarget::Fact(3),
+            BarTarget::Chevron,
+        ] {
+            assert!(
+                hits.iter().any(|hit| hit.target == target),
+                "{width}: {target:?} {row}"
+            );
+        }
+        let areas: Vec<_> = hits
+            .iter()
+            .filter(|hit| !matches!(hit.target, BarTarget::Grip | BarTarget::Edge))
+            .collect();
+        for (i, a) in areas.iter().enumerate() {
+            for b in &areas[i + 1..] {
+                assert!(!a.area.intersects(b.area), "{width}: {a:?} {b:?}");
+            }
+        }
+        let open = bar.size(BarSize::Open).open_rows(4).layout(frame);
+        assert_eq!(open.edge.y, open.bar.bottom());
+    }
+}
+
+#[test]
+fn compact_controls_stay_disjoint_with_wide_titles_and_many_saved_sessions() {
+    let theme = dark_sea_theme();
+    let tabs = [
+        BarTab::new("active", "整理對話记录 🐋"),
+        BarTab::new("short", "a"),
+    ];
+    let facts = [BarFact::panel(WorkbarPanel::Context, "~99%").steady()];
+    let bar = Bar::new(&tabs, &facts)
+        .compact(true)
+        .selected(Some(0))
+        .beyond(3_500);
+    for width in 16..=120 {
+        let frame = Rect::new(0, 0, width, 8);
+        let mut buffer = Buffer::empty(frame);
+        bar.paint(frame, &mut buffer, &theme);
+        let hits = bar.hitboxes(frame, &theme);
+        let controls: Vec<_> = hits
+            .iter()
+            .filter(|hit| hit.target != BarTarget::Grip)
+            .collect();
+        for (index, hit) in controls.iter().enumerate() {
+            assert_eq!(hit.area.intersection(frame), hit.area, "{width}");
+            for other in &controls[index + 1..] {
+                assert!(
+                    !hit.area.intersects(other.area),
+                    "{width}: {hit:?} {other:?}"
+                );
+            }
+        }
+        assert!(controls.iter().any(|hit| hit.target == BarTarget::NewTab));
+        assert!(controls.iter().any(|hit| hit.target == BarTarget::MoreTabs));
+        if width >= 32 {
+            assert!(controls.iter().any(|hit| hit.target == BarTarget::Fact(0)));
+        }
+    }
+}

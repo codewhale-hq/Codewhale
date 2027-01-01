@@ -35,6 +35,7 @@ pub mod composer_chrome;
 pub mod composer_ui;
 pub mod context_inspector;
 pub mod context_menu;
+pub(crate) mod context_meter;
 pub(crate) mod control_socket;
 pub(crate) mod conversation_mode;
 pub(crate) use codewhale_tui_support::coordination_detail;
