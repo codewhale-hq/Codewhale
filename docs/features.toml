@@ -707,7 +707,7 @@ owner = "crates/engine/src/session_manager.rs"
 [[feature]]
 id = "folder-picker"
 name = "Folder picker"
-summary = "/cd changes folder from recent folders, browsing or a typed path. The conversation and draft come along; running work blocks the switch."
+summary = "/cd opens recent, nearby or typed folders. Find projects lists Codex and Claude Code folders on request."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.7"
@@ -934,7 +934,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales explain model choices, workbar controls, context estimates and blocked conversation switches, offer compact trust choices, show Fleet mail status and warn about edits lost on restore."
+summary = "All 15 locales explain model choices, workbar controls, context estimates, project search and blocked conversation switches, offer compact trust choices, show Fleet mail status and warn about edits lost on restore."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"

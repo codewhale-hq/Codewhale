@@ -866,6 +866,14 @@ launch screen. The picker lists recent folders and the folders inside the
 current one. Enter switches, Tab looks inside or completes a typed path, and
 Shift+Tab goes up. `/cd ~/code/app` switches directly.
 
+Choose Find projects to list folders you have used with Codex or Claude Code.
+Codewhale reads their history on this computer only when you choose it, looks
+at up to 10,000 recent session files, and shows folder paths that still exist.
+Set `CODEX_HOME` or `CLAUDE_CONFIG_DIR` if that history is not in your home
+folder. Select a folder, then press Enter or click it again to switch. Esc stops
+the search and goes back. Finding projects does not trust a folder or import
+conversations; `/import-claude` remains the way to bring over settings.
+
 The conversation and your draft come with you, and the session is then saved
 under the new folder. A switch is refused while a turn, task or agent is
 running. A folder you have not trusted keeps its own settings, skills and hooks

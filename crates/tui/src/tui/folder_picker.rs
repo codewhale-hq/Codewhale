@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Component, MAIN_SEPARATOR, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -26,7 +27,12 @@ use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::list_nav::{self, Motion};
 use codewhale_tui_kit::menu_style;
+use codewhale_tui_kit::ui_text::truncate_line_to_width;
 use codewhale_util::utils::display_path_with_home;
+
+mod projects;
+
+use projects::{FoundProjects, HistorySources};
 
 const MAX_RECENT: usize = 6;
 const MAX_CHILDREN: usize = 2_000;
@@ -39,6 +45,14 @@ enum RowKind {
     Here,
     Parent,
     Child,
+    Find,
+    Project,
+}
+
+impl RowKind {
+    fn enters(self) -> bool {
+        matches!(self, Self::Recent | Self::Child | Self::Project)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +72,22 @@ enum Loaded {
         dir: PathBuf,
         children: Option<Vec<PathBuf>>,
     },
+    Projects {
+        cancel: Arc<AtomicBool>,
+        found: FoundProjects,
+    },
+}
+
+struct ProjectSearch {
+    cancel: Arc<AtomicBool>,
+    found: Option<FoundProjects>,
+    picked: bool,
+}
+
+impl Drop for ProjectSearch {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +111,8 @@ pub(crate) struct FolderPickerView {
     rows: Vec<Row>,
     selected: usize,
     return_to: Option<PathBuf>,
+    history: HistorySources,
+    projects: Option<ProjectSearch>,
     inbox: Arc<Mutex<Vec<Loaded>>>,
     scroll: Cell<usize>,
     page: Cell<usize>,
@@ -92,12 +124,15 @@ pub(crate) fn open_from_app(app: &mut App) {
     if app.view_stack.top_kind() == Some(ModalKind::FolderPicker) {
         return;
     }
-    let view = FolderPickerView::new(
+    let home = codewhale_paths::user_home();
+    let history = HistorySources::from_env(home.as_deref());
+    let mut view = FolderPickerView::new(
         app.workspace.clone(),
-        codewhale_paths::user_home(),
+        home,
         !app.api_messages.is_empty(),
         app.ui_locale,
     );
+    view.history = history;
     app.view_stack.push(view);
     app.needs_redraw = true;
 }
@@ -111,6 +146,8 @@ impl FolderPickerView {
     ) -> Self {
         let mut view = Self {
             locale,
+            history: HistorySources::in_home(home.as_deref()),
+            projects: None,
             home,
             browse: current.clone(),
             has_conversation,
@@ -137,7 +174,7 @@ impl FolderPickerView {
         view
     }
 
-    fn load(&mut self, name: &'static str, work: impl FnOnce() -> Loaded + Send + 'static) {
+    fn load(&mut self, name: &'static str, work: impl FnOnce() -> Loaded + Send + 'static) -> bool {
         if tokio::runtime::Handle::try_current().is_ok() {
             let inbox = Arc::clone(&self.inbox);
             let spawned = std::thread::Builder::new()
@@ -150,10 +187,12 @@ impl FolderPickerView {
                 });
             if let Err(error) = spawned {
                 tracing::warn!(%error, "folder listing did not start");
+                return false;
             }
         } else {
             self.install(work());
         }
+        true
     }
 
     fn install(&mut self, loaded: Loaded) {
@@ -166,11 +205,24 @@ impl FolderPickerView {
                 self.unreadable = children.is_none();
                 self.children = children.unwrap_or_default();
             }
+            Loaded::Projects { cancel, found } => {
+                let Some(search) = self
+                    .projects
+                    .as_mut()
+                    .filter(|search| Arc::ptr_eq(&search.cancel, &cancel))
+                else {
+                    return;
+                };
+                search.found = Some(found);
+            }
         }
         self.rebuild();
     }
 
     fn typed_path(&self) -> Option<(PathBuf, String)> {
+        if self.projects.is_some() {
+            return None;
+        }
         let query = self.query.as_str();
         let separators = |ch: char| ch == '/' || ch == MAIN_SEPARATOR;
         let path_like = query.contains(separators) || matches!(query, "~" | "." | "..");
@@ -235,8 +287,22 @@ impl FolderPickerView {
                 path: path.clone(),
             }
         };
+        let find = Row {
+            kind: RowKind::Find,
+            path: PathBuf::new(),
+        };
         let mut rows = Vec::new();
-        if let Some((dir, prefix)) = self.typed_path() {
+        if let Some(search) = &self.projects {
+            let wanted = self.query.to_lowercase();
+            rows.extend(
+                search
+                    .found
+                    .iter()
+                    .flat_map(|found| &found.paths)
+                    .filter(|path| self.shown(path).to_lowercase().contains(&wanted))
+                    .map(row(RowKind::Project)),
+            );
+        } else if let Some((dir, prefix)) = self.typed_path() {
             if prefix.is_empty() && !self.unreadable {
                 rows.push(Row {
                     kind: RowKind::Here,
@@ -267,6 +333,9 @@ impl FolderPickerView {
                     path: parent.to_path_buf(),
                 });
             }
+            if self.browse == self.current {
+                rows.push(find);
+            }
             rows.extend(
                 self.children
                     .iter()
@@ -288,6 +357,9 @@ impl FolderPickerView {
                     .filter(|path| leaf(path).to_lowercase().contains(&wanted))
                     .map(row(RowKind::Child)),
             );
+            if self.find_label().to_lowercase().contains(&wanted) {
+                rows.push(find);
+            }
         }
         self.rows = rows;
         let position = |wanted: &dyn Fn(&Row) -> bool| self.rows.iter().position(wanted);
@@ -299,7 +371,10 @@ impl FolderPickerView {
             self.return_to = None;
         }
         self.selected = back
-            .or_else(|| kept.and_then(|kept| position(&|row| *row == kept)))
+            .or_else(|| {
+                kept.filter(|kept| kept.kind != RowKind::Find || self.query.is_empty())
+                    .and_then(|kept| position(&|row| *row == kept))
+            })
             .unwrap_or_else(|| self.selected.min(self.rows.len().saturating_sub(1)));
     }
 
@@ -307,8 +382,54 @@ impl FolderPickerView {
         display_path_with_home(path, self.home.as_deref())
     }
 
+    fn find_label(&self) -> String {
+        format!(
+            "{} (Codex, Claude Code)",
+            tr(self.locale, MessageId::WorkspacePickerFindProjects)
+        )
+    }
+
+    fn chosen(&self) -> Option<usize> {
+        let picked = self.projects.as_ref().is_none_or(|search| search.picked);
+        (picked && self.selected < self.rows.len()).then_some(self.selected)
+    }
+
+    fn find_projects(&mut self) -> ViewAction {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.projects = Some(ProjectSearch {
+            cancel: Arc::clone(&cancel),
+            found: None,
+            picked: false,
+        });
+        self.edit(String::clear);
+        let history = self.history.clone();
+        let current = self.current.clone();
+        let started = self.load("folder-projects", move || {
+            let found = history.find(&current, &cancel);
+            Loaded::Projects { cancel, found }
+        });
+        if !started {
+            return self.leave_projects();
+        }
+        ViewAction::None
+    }
+
+    fn leave_projects(&mut self) -> ViewAction {
+        self.projects = None;
+        self.edit(String::clear);
+        self.selected = self
+            .rows
+            .iter()
+            .position(|row| row.kind == RowKind::Find)
+            .unwrap_or_default();
+        ViewAction::None
+    }
+
     fn edit(&mut self, change: impl FnOnce(&mut String)) -> ViewAction {
         change(&mut self.query);
+        if let Some(search) = &mut self.projects {
+            search.picked = false;
+        }
         self.rows.clear();
         self.selected = 0;
         self.scroll.set(0);
@@ -319,13 +440,17 @@ impl FolderPickerView {
     fn browse_to(&mut self, dir: PathBuf) -> ViewAction {
         self.return_to = (self.browse.parent() == Some(dir.as_path())).then(|| self.browse.clone());
         self.browse = dir;
+        self.projects = None;
         self.edit(String::clear)
     }
 
     fn look_inside(&mut self) -> ViewAction {
-        let Some(row) = self.rows.get(self.selected).cloned() else {
+        let Some(row) = self.chosen().map(|index| self.rows[index].clone()) else {
             return ViewAction::None;
         };
+        if row.kind == RowKind::Find {
+            return self.find_projects();
+        }
         if self.typed_path().is_some() && row.kind == RowKind::Child {
             let mut completed = self.shown(&row.path);
             completed.push(MAIN_SEPARATOR);
@@ -335,11 +460,17 @@ impl FolderPickerView {
     }
 
     fn choose(&mut self) -> ViewAction {
-        let Some(row) = self.rows.get(self.selected).cloned() else {
+        if self.chosen().is_none() {
+            self.step(Motion::Next);
+            return ViewAction::None;
+        }
+        let Some(row) = self.chosen().map(|index| self.rows[index].clone()) else {
             return ViewAction::None;
         };
-        if row.kind == RowKind::Parent {
-            return self.browse_to(row.path);
+        match row.kind {
+            RowKind::Parent => return self.browse_to(row.path),
+            RowKind::Find => return self.find_projects(),
+            _ => {}
         }
         ViewAction::EmitAndClose(ViewEvent::CommandPaletteSelected {
             action: CommandPaletteAction::ExecuteCommand {
@@ -349,6 +480,12 @@ impl FolderPickerView {
     }
 
     fn step(&mut self, motion: Motion) -> bool {
+        if let Some(search) = self.projects.as_mut().filter(|search| !search.picked) {
+            search.picked = !self.rows.is_empty();
+            if matches!(motion, Motion::Next | Motion::Prev) {
+                return true;
+            }
+        }
         match list_nav::apply(self.selected, self.rows.len(), self.page.get(), motion) {
             Some(next) => {
                 self.selected = next;
@@ -360,13 +497,22 @@ impl FolderPickerView {
 
     fn visuals(&self) -> Vec<Visual> {
         let mut out = Vec::with_capacity(self.rows.len() + 2);
+        if !self.rows.is_empty() && self.projects_unreadable() {
+            out.push(Visual::Heading(
+                tr(self.locale, MessageId::WorkspacePickerProjectsUnreadable).into_owned(),
+            ));
+        }
         let mut section = None;
         for (index, row) in self.rows.iter().enumerate() {
-            let recent = row.kind == RowKind::Recent;
-            if section != Some(recent) {
-                section = Some(recent);
-                let heading = if recent {
-                    tr(self.locale, MessageId::WorkspacePickerRecent).into_owned()
+            let titled = match row.kind {
+                RowKind::Recent => Some(MessageId::WorkspacePickerRecent),
+                RowKind::Project => Some(MessageId::WorkspacePickerProjects),
+                _ => None,
+            };
+            if section != Some(titled) {
+                section = Some(titled);
+                let heading = if let Some(title) = titled {
+                    tr(self.locale, title).into_owned()
                 } else {
                     let dir = self.listed.as_deref().unwrap_or(&self.browse);
                     tr(self.locale, MessageId::WorkspacePickerInside)
@@ -379,11 +525,30 @@ impl FolderPickerView {
         out
     }
 
+    fn projects_unreadable(&self) -> bool {
+        self.projects
+            .as_ref()
+            .and_then(|search| search.found.as_ref())
+            .is_some_and(|found| found.unreadable)
+    }
+
+    fn empty_message(&self) -> MessageId {
+        match &self.projects {
+            Some(search) => match &search.found {
+                None => MessageId::WorkspacePickerProjectsSearching,
+                Some(found) if !found.paths.is_empty() => MessageId::WorkspacePickerNoMatch,
+                Some(found) if found.unreadable => MessageId::WorkspacePickerProjectsUnreadable,
+                Some(_) => MessageId::WorkspacePickerProjectsNone,
+            },
+            None => MessageId::WorkspacePickerNoMatch,
+        }
+    }
+
     fn untrusted(&self) -> bool {
         let Some(row) = self
-            .rows
-            .get(self.selected)
-            .filter(|row| row.kind != RowKind::Parent)
+            .chosen()
+            .map(|index| &self.rows[index])
+            .filter(|row| !matches!(row.kind, RowKind::Parent | RowKind::Find))
         else {
             return false;
         };
@@ -399,6 +564,14 @@ impl FolderPickerView {
 
     fn notes(&self, width: usize) -> Vec<(String, bool)> {
         let mut out = Vec::new();
+        let finds = self
+            .chosen()
+            .is_some_and(|index| self.rows[index].kind == RowKind::Find);
+        if finds {
+            let note = tr(self.locale, MessageId::WorkspacePickerProjectsNote);
+            out.extend(wrap_rows(&note, width).into_iter().map(|row| (row, false)));
+            return out;
+        }
         if self.has_conversation {
             let moves = tr(self.locale, MessageId::WorkspacePickerMoves);
             out.extend(wrap_rows(&moves, width).into_iter().map(|row| (row, false)));
@@ -416,24 +589,29 @@ impl FolderPickerView {
 
     fn row_line(&self, index: usize, width: usize) -> Line<'static> {
         let row = &self.rows[index];
-        let selected = index == self.selected;
+        let selected = self.chosen() == Some(index);
         let ascii = crate::tui::color_compat::ascii_safe_enabled();
         let marker = format!("{} ", codewhale_tui_kit::glyphs::selection_marker(selected));
-        let enters = matches!(row.kind, RowKind::Recent | RowKind::Child);
+        let enters = row.kind.enters();
         let tail = match (enters, ascii) {
             (true, true) => " > ",
             (true, false) => " › ",
             _ => "",
         };
         let label = match row.kind {
-            RowKind::Recent => self.shown(&row.path),
+            RowKind::Recent | RowKind::Project => self.shown(&row.path),
+            RowKind::Find => self.find_label(),
             RowKind::Child => leaf(&row.path).to_string(),
             RowKind::Here => tr(self.locale, MessageId::WorkspacePickerUseThis)
                 .replace("{path}", &self.shown(&row.path)),
             RowKind::Parent => format!("..  {}", self.shown(&row.path)),
         };
         let room = width.saturating_sub(marker.width() + tail.width());
-        let label = truncate_left(&label, room);
+        let label = if row.kind == RowKind::Find {
+            truncate_line_to_width(&label, room)
+        } else {
+            truncate_left(&label, room)
+        };
         let gap = " ".repeat(room.saturating_sub(label.width()));
         if selected {
             let style = menu_style::selected_row_style();
@@ -507,6 +685,9 @@ impl ModalView for FolderPickerView {
         match list_nav::motion_while_typing(&key) {
             Some(Motion::RegionNext) => return self.look_inside(),
             Some(Motion::RegionPrev) => {
+                if self.projects.is_some() {
+                    return self.leave_projects();
+                }
                 return match self.browse.parent().map(Path::to_path_buf) {
                     Some(parent) => self.browse_to(parent),
                     None => ViewAction::None,
@@ -516,6 +697,7 @@ impl ModalView for FolderPickerView {
             _ => {}
         }
         match key.code {
+            KeyCode::Esc if self.projects.is_some() => self.leave_projects(),
             KeyCode::Esc => ViewAction::Close,
             KeyCode::Enter => self.choose(),
             KeyCode::Backspace => self.edit(|query| {
@@ -566,15 +748,18 @@ impl ModalView for FolderPickerView {
                 let Some(hit) = hit else {
                     return ViewAction::None;
                 };
-                let again = hit.row == self.selected;
+                let again = self.chosen() == Some(hit.row);
                 self.selected = hit.row;
-                let parent = self
+                if let Some(search) = &mut self.projects {
+                    search.picked = true;
+                }
+                let acts = self
                     .rows
                     .get(hit.row)
-                    .is_some_and(|row| row.kind == RowKind::Parent);
+                    .is_some_and(|row| matches!(row.kind, RowKind::Parent | RowKind::Find));
                 if hit.enters {
                     self.look_inside()
-                } else if again || parent {
+                } else if again || acts {
                     self.choose()
                 } else {
                     ViewAction::None
@@ -611,13 +796,22 @@ impl ModalView for FolderPickerView {
             true,
         );
         let action = |id| tr(self.locale, id).into_owned();
+        let enter = match self.chosen().map(|index| self.rows[index].kind) {
+            Some(RowKind::Find) => MessageId::SessionsActionSearch,
+            _ => MessageId::PickerActionSwitch,
+        };
+        let leave = if self.projects.is_some() {
+            MessageId::SetupActionBack
+        } else {
+            MessageId::PickerActionCancel
+        };
         let content = render_rounded_footer(
             inner,
             buf,
             &[
-                ActionHint::new("Enter", action(MessageId::PickerActionSwitch)),
+                ActionHint::new("Enter", action(enter)),
                 ActionHint::new("Tab", action(MessageId::WorkspacePickerActionOpen)),
-                ActionHint::new("Esc", action(MessageId::PickerActionCancel)),
+                ActionHint::new("Esc", action(leave)),
             ],
         );
         self.hits.borrow_mut().clear();
@@ -682,11 +876,15 @@ impl ModalView for FolderPickerView {
         }
         let visuals = self.visuals();
         if visuals.is_empty() {
-            Paragraph::new(Span::styled(
-                format!("  {}", action(MessageId::WorkspacePickerNoMatch)),
-                Style::default().fg(palette::TEXT_MUTED),
-            ))
-            .render(list, buf);
+            let message = action(self.empty_message());
+            let rows = wrap_rows(&message, width.saturating_sub(2).max(1));
+            for (y, row) in (list.y..list.bottom()).zip(rows) {
+                Paragraph::new(Span::styled(
+                    format!("  {row}"),
+                    Style::default().fg(palette::TEXT_MUTED),
+                ))
+                .render(Rect::new(list.x, y, list.width, 1), buf);
+            }
             return;
         }
         let height = usize::from(list.height);
@@ -716,8 +914,7 @@ impl ModalView for FolderPickerView {
                     Paragraph::new(self.row_line(*index, usize::from(list.width)))
                         .render(area, buf);
                     let mut hits = self.hits.borrow_mut();
-                    let enters = matches!(self.rows[*index].kind, RowKind::Recent | RowKind::Child)
-                        && area.width > ENTER_ZONE * 2;
+                    let enters = self.rows[*index].kind.enters() && area.width > ENTER_ZONE * 2;
                     if enters {
                         hits.push(RowHit {
                             area: Rect::new(area.right() - ENTER_ZONE, area.y, ENTER_ZONE, 1),
