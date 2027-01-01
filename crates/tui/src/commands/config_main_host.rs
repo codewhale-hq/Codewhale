@@ -453,6 +453,10 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
                 .and_then(|settings| settings.value(&key))
                 .unwrap_or_else(|| "false".to_string()),
         ),
+        "archive_idle" => match Settings::load_persisted_read_only() {
+            Ok(settings) => Some(settings.archive_idle),
+            Err(error) => return config_lookup_failed(app.ui_locale, &key, error),
+        },
         "default_model" => match saved_deepseek_default_model(app) {
             Ok(model) => Some(model),
             Err(error) => return ConfigReply::error(error),
@@ -1770,6 +1774,9 @@ pub(crate) fn set_explicit_setting(
     value: &str,
     persist: bool,
 ) -> ConfigReply {
+    if !persist && key.eq_ignore_ascii_case("archive_idle") {
+        return ConfigReply::error(tr(app.ui_locale, MessageId::ConfigArchiveIdleSave));
+    }
     let result = set_config_value(app, key, value, persist);
     if !result.is_error
         && let Some(canonical) = Settings::canonical_key(&key.to_ascii_lowercase())

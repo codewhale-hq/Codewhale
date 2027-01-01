@@ -3356,6 +3356,7 @@ impl ConfigView {
                 scope: ConfigScope::Saved,
                 facts: ConfigRowFacts::saved_setting().apply(SettingApplySemantics::NextSession),
             },
+            ConfigRow::saved("archive_idle", &settings.archive_idle),
             ConfigRow {
                 key: "auto_compact".to_string(),
                 value: settings.auto_compact.to_string(),
@@ -6085,7 +6086,7 @@ fn setting_operational_scope(row: &ConfigRow, apply: SettingApplySemantics) -> &
     }
     if matches!(
         key,
-        "auto_compact" | "auto_compact_threshold_percent" | "default_mode"
+        "archive_idle" | "auto_compact" | "auto_compact_threshold_percent" | "default_mode"
     ) {
         return "session & context behavior";
     }

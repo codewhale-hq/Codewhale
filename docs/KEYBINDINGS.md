@@ -291,6 +291,10 @@ disk and stays loadable, it just leaves the default list and stops being an
 auto-resume candidate. Press `e` again to bring it back. Delete (`d`) is the
 destructive one and keeps its confirmation.
 
+To archive idle sessions automatically, choose a day count in **Settings →
+Work**. This is off by default. Opening the picker checks read, closed sessions
+in this workspace. See [archive settings](CONFIGURATION.md) for the exclusions.
+
 ## Agent Board (`Ctrl-\` or `/dashboard`, alias `/board`)
 
 | Chord                | Action                                                          |

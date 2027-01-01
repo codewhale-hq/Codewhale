@@ -1015,6 +1015,23 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         None,
     ),
     def(
+        "archive_idle",
+        SettingKind::Enum(&[
+            SettingOption::new("never", "ConfigChoiceNever", ""),
+            SettingOption::new("1", "", ""),
+            SettingOption::new("3", "", ""),
+            SettingOption::new("7", "", ""),
+            SettingOption::new("30", "", ""),
+        ]),
+        "never",
+        ui(
+            TAB_WORK,
+            "history",
+            "ConfigLabelArchiveIdle",
+            "ConfigHintArchiveIdle",
+        ),
+    ),
+    def(
         "auto_compact",
         SettingKind::Bool(ON_OFF),
         "false",

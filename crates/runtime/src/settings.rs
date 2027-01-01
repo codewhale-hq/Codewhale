@@ -438,6 +438,7 @@ pub struct Settings {
     /// `crate::session_resume` for the decision table.
     #[serde(default, skip_serializing_if = "is_false")]
     pub session_auto_resume: bool,
+    pub archive_idle: String,
     /// Cost display currency: usd or cny.
     pub cost_currency: String,
     /// Maximum number of input history entries to save
@@ -713,6 +714,7 @@ impl Default for Settings {
             sessions_rail: false,
             agent_view_on_start: false,
             session_auto_resume: false,
+            archive_idle: "never".to_owned(),
             cost_currency: "usd".to_string(),
             max_input_history: 100,
             default_provider: None,
@@ -1717,6 +1719,7 @@ impl Settings {
             "sessions_rail" | "sessions_panel" | "session_rail" => "sessions_rail",
             "agent_view_on_start" | "agent_view" => "agent_view_on_start",
             "session_auto_resume" | "auto_resume" => "session_auto_resume",
+            "archive_idle" => "archive_idle",
             "cost_currency" | "currency" => "cost_currency",
             "max_history" | "history" => "max_history",
             "default_model" | "model" => "default_model",
@@ -2089,6 +2092,15 @@ impl Settings {
             }
             "session_auto_resume" | "auto_resume" => {
                 self.session_auto_resume = parse_bool(value)?;
+            }
+            "archive_idle" => {
+                anyhow::ensure!(
+                    codewhale_config::settings_schema::setting("archive_idle")
+                        .and_then(|field| field.option(value))
+                        .is_some(),
+                    "archive_idle: never, 1, 3, 7, 30"
+                );
+                self.archive_idle = value.to_owned();
             }
             "cost_currency" | "currency" => {
                 let Some(currency) = codewhale_config::pricing::CostCurrency::from_setting(value)

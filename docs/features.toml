@@ -906,7 +906,7 @@ owner = "crates/engine/src/keybinding_table.rs"
 [[feature]]
 id = "settings"
 name = "Settings"
-summary = "A saved bottom workbar moves to the top once. Settings keeps your next placement and the compact workbar preference and reports invalid configuration."
+summary = "A saved bottom workbar moves to the top once. Settings remembers workbar placement and density, reports invalid configuration and lets you opt into archiving idle sessions."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md"
@@ -989,7 +989,7 @@ owner = "crates/tui/src/tui/agent_view"
 [[feature]]
 id = "session-switcher"
 name = "Open session switcher"
-summary = "Press F7 to switch between open sessions. Pin, reorder, close and reopen them; each session keeps its unsent text."
+summary = "Press F7 to switch between open sessions. Pin, reorder, close and reopen them. The optional idle archive keeps unsent drafts and unread sessions visible."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/KEYBINDINGS.md#session-picker-ctrl-r-or-sessions"

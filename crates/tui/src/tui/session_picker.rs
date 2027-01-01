@@ -18,6 +18,7 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::tui::open_sessions::idle_archive;
 use crate::tui::views::rounded::{
     render_rounded_footer, render_rounded_surface, rounded_titled_block,
 };
@@ -138,24 +139,29 @@ impl SessionPickerView {
     /// other workspaces are hidden by default — press `a` inside the
     /// picker to expand to all workspaces (#1395).
     pub fn new(workspace: &Path, locale: Locale) -> Self {
-        Self::load(workspace, locale, None)
+        Self::load(workspace, locale, None, None)
     }
 
     /// Open over the session store. Listing it is blocking disk I/O that
     /// grows with the store, so inside a runtime it runs on the blocking pool
     /// and lands through `tick`; outside one (unit tests, headless callers)
     /// there is no loop to stall, so it loads inline.
-    fn load(workspace: &Path, locale: Locale, select: Option<String>) -> Self {
+    fn load(
+        workspace: &Path,
+        locale: Locale,
+        select: Option<String>,
+        idle: Option<idle_archive::Scope>,
+    ) -> Self {
         let mut view = Self::from_session_list(workspace, locale, Vec::new());
         view.open_rows = open_rows::OpenRows::load();
         if tokio::runtime::Handle::try_current().is_err() {
-            view.apply_session_list(list_session_store(), select);
+            view.apply_session_list(list_session_store(idle), select);
             return view;
         }
         let cell = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&cell);
         codewhale_util::utils::spawn_blocking_supervised("session-picker-list", move || {
-            let listed = list_session_store();
+            let listed = list_session_store(idle);
             if let Ok(mut guard) = slot.lock() {
                 *guard = Some(listed);
             }
@@ -285,7 +291,7 @@ impl SessionPickerView {
     /// anything, so widening the view cannot cross a workspace boundary
     /// behind the user's back.
     pub fn new_selecting(workspace: &Path, locale: Locale, session_id: &str) -> Self {
-        Self::load(workspace, locale, Some(session_id.to_string()))
+        Self::load(workspace, locale, Some(session_id.to_string()), None)
     }
 
     /// Land the selection on `session_id`, widening one browse filter at a
@@ -987,10 +993,19 @@ impl SessionPickerView {
     }
 }
 
-fn list_session_store() -> SessionListing {
-    SessionManager::default_location()
-        .and_then(|manager| manager.list_session_headers())
-        .map_err(|error| error.to_string())
+fn list_session_store(idle: Option<idle_archive::Scope>) -> SessionListing {
+    let manager = SessionManager::default_location()
+        .map_err(|error| error.to_string())?
+        .for_resume();
+    let (mut rows, recovery, warning) = manager
+        .list_session_headers()
+        .map_err(|error| error.to_string())?;
+    if warning.is_none()
+        && let Some(scope) = idle
+    {
+        scope.apply(&manager, &mut rows, &recovery);
+    }
+    Ok((rows, recovery, warning))
 }
 
 /// Metadata read for one highlighted row, without opening the transcript.
