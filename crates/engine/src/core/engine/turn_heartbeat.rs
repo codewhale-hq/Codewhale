@@ -409,15 +409,19 @@ fn spawn_turn_stall_watchdog_every(
 ) -> tokio::task::JoinHandle<()> {
     #[cfg(any(
         test,
-        feature = "test-support",
-        all(feature = "test-thread-scoped-state", debug_assertions)
+        all(
+            debug_assertions,
+            any(feature = "test-support", feature = "test-thread-scoped-state")
+        )
     ))]
     let test_dir = codewhale_runtime::stall_report::stall_record_dir();
     tokio::spawn(async move {
         #[cfg(any(
             test,
-            feature = "test-support",
-            all(feature = "test-thread-scoped-state", debug_assertions)
+            all(
+                debug_assertions,
+                any(feature = "test-support", feature = "test-thread-scoped-state")
+            )
         ))]
         codewhale_runtime::stall_report::set_test_stall_record_dir(test_dir);
         let mut ticker = tokio::time::interval(tick);
