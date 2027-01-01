@@ -161,12 +161,12 @@ tokio::task_local! {
     pub(crate) static OPENCODE_CONVERSATION: String;
 }
 
-/// Command Code's provider API rejects inference requests without a
-/// `CommandCode-Session-Id` header carrying one stable value per
-/// conversation. The bundled route is the `command-code` descriptor; a
-/// custom route pointing at the same host needs the header too.
-pub(crate) fn is_command_code_route(identity_key: &str, base_url: &str) -> bool {
-    identity_key == "command-code" || base_url.contains("api.commandcode.ai")
+fn is_command_code_route(identity_key: &str, base_url: &str) -> bool {
+    identity_key.trim().to_ascii_lowercase().replace('_', "-") == "command-code"
+        || reqwest::Url::parse(base_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .is_some_and(|host| host.eq_ignore_ascii_case("api.commandcode.ai"))
 }
 
 pub(crate) fn opencode_conversation_key(session: &str, child: Option<&str>) -> String {
@@ -9165,34 +9165,4 @@ mod deepseek_output_ceiling_tests {
 }
 
 #[cfg(test)]
-mod command_code_route_tests {
-    use super::is_command_code_route;
-
-    #[test]
-    fn bundled_descriptor_route_matches() {
-        assert!(is_command_code_route(
-            "command-code",
-            "https://api.commandcode.ai/provider/v1"
-        ));
-    }
-
-    #[test]
-    fn custom_route_to_command_code_host_matches() {
-        assert!(is_command_code_route(
-            "my-gateway",
-            "https://api.commandcode.ai/provider/v1"
-        ));
-    }
-
-    #[test]
-    fn other_routes_do_not_match() {
-        assert!(!is_command_code_route(
-            "deepseek",
-            "https://api.deepseek.com"
-        ));
-        assert!(!is_command_code_route(
-            "opencode-go",
-            "https://opencode.ai/zen/go/v1"
-        ));
-    }
-}
+mod command_code_route_tests;
