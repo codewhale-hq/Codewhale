@@ -25,6 +25,9 @@ use super::underwater::{LiveActivity, LiveActivityKind, ShellPhase, exec_is_veri
 use super::views::ModalKind;
 use super::widgets::tool_card::{ToolFamily, tool_family_for_name, tool_header_summary_for_name};
 
+mod radiance;
+pub(crate) use radiance::illuminate;
+
 const FINISHED: Duration = Duration::from_millis(2_600);
 const OPENS: Duration = Duration::from_millis(240);
 const RESTING_FRAME: Duration = Duration::from_millis(125);
@@ -40,6 +43,7 @@ pub(crate) struct ShoreView {
     work: Option<WorkKind>,
     size: Size,
     hidden: bool,
+    radiance: radiance::Radiance,
     pub(crate) away: bool,
     pub(crate) quiet: bool,
     pub(crate) cramped: bool,
@@ -98,6 +102,9 @@ impl ShoreView {
         let Some(view) = self.view else {
             return false;
         };
+        if self.radiance.moving() && !self.away {
+            return true;
+        }
         if self.water.next_frame().is_none() {
             return false;
         }
@@ -132,6 +139,9 @@ impl ShoreView {
     }
 
     pub(crate) fn interval(&self) -> u64 {
+        if self.radiance.moving() {
+            return 40;
+        }
         self.water
             .next_frame()
             .unwrap_or(Duration::from_millis(33))
@@ -253,9 +263,18 @@ impl ShoreView {
                     .unwrap_or_else(chrono::Utc::now),
             );
         }
+        let glowing = self.animates
+            && !self.away
+            && !self.hidden
+            && app.motion_policy().allows_decorative()
+            && app.theme_id == codewhale_palette::ThemeId::Underwater
+            && !app.attention_hold_active();
+        self.radiance.observe(app, glowing, Instant::now());
         let facts = PierFacts {
             open,
-            work: self.work,
+            work: self
+                .radiance
+                .shape(self.facts.work, self.work, now, glowing),
             context,
             reading: water_reading(app, &self.readings),
         };

@@ -114,7 +114,7 @@ impl Scene {
             || look.theme.ascii()
             || app.launch.visible
             || !ambient_life_motion_enabled(app)
-            || app.viewport.transcript_selection.anchor.is_some()
+            || app.viewport.transcript_selection.is_active()
         {
             return None;
         }
@@ -139,7 +139,9 @@ impl Scene {
                         .any(|other| clear.intersects(*other))
                         && clear.positions().all(|p| {
                             let cell = &buf[p];
-                            cell.symbol() == " " && cell.modifier.is_empty() && !cell.skip
+                            cell.symbol() == " "
+                                && cell.modifier.is_empty()
+                                && cell.diff_option == ratatui::buffer::CellDiffOption::None
                         })
                 })?;
             bottom = top.saturating_sub(1);
