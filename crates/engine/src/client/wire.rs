@@ -945,6 +945,24 @@ mod tests {
     }
 
     #[test]
+    fn account_connector_names_fit_every_route_and_come_back_exact() {
+        let account = "mcp_plugin-25-codewhale-account-plugins-codewhale-plugins_";
+        for (operation, wire) in [
+            ("linear__create_issue", "acct-mcp-linear__create_issue"),
+            ("walk-open__whoami", "acct-mcp-walk--open__whoami"),
+            ("files.v2__read", "acct-mcp-files-x00002E-v2__read"),
+        ] {
+            let name = format!("{account}{operation}");
+            assert_eq!(to_api_tool_name(&name), wire);
+            assert_eq!(from_api_tool_name(wire), name);
+            assert!(!tool_name_exceeds_limit(&name, TOOL_NAME_LIMIT_64));
+        }
+        for own in ["acct-mcp-linear__create_issue", "acct-mcp-", account] {
+            assert_eq!(from_api_tool_name(&to_api_tool_name(own)), own);
+        }
+    }
+
+    #[test]
     fn tool_name_limit_follows_the_wire_unless_the_provider_documents_one() {
         use ToolNameWire::{AnthropicMessages, OpenAiCompatible};
         assert_eq!(

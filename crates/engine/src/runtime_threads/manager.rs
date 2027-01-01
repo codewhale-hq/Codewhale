@@ -1,3 +1,5 @@
+pub(super) use self::session_features::SessionFeatures;
+use self::session_features::has_live_children;
 use super::*;
 use codewhale_app_server_protocol::runtime::watch_event::WatchEventReceipt;
 
@@ -15,6 +17,7 @@ mod refused_turn;
 pub mod search;
 mod session_coordination;
 mod session_cost;
+mod session_features;
 #[cfg(test)]
 mod session_key_admission;
 mod session_role;
@@ -3137,8 +3140,8 @@ pub(super) struct ActiveThreadState {
     /// Real engines client-preflight before an in-progress record is written.
     /// Explicitly injected test engines own their client seam.
     pub(super) client_preflight_required: bool,
-    pub(super) plugin_creator_enabled: bool,
     pub(super) search_config_stale: bool,
+    pub(super) features: SessionFeatures,
 }
 
 #[derive(Debug, Clone)]
@@ -4488,11 +4491,8 @@ impl RuntimeThreadManager {
         }
         crate::tools::workflow::set_session_workflow_config(&self.workspace, workflow_table);
 
-        let new_plugin_creator_enabled = self
-            .read_config()
-            .features()
-            .enabled(codewhale_runtime::features::Feature::PluginCreator);
-        let stale_creator_engines: Vec<(String, EngineHandle)> = {
+        let features = SessionFeatures::of(&self.read_config());
+        let stale_engines: Vec<(String, EngineHandle)> = {
             let mut active = self.active.lock().await;
             if search_changed {
                 active.refresh_search_options(&self.read_config());
@@ -4500,11 +4500,7 @@ impl RuntimeThreadManager {
             let stale_ids: Vec<String> = active
                 .engines
                 .iter()
-                .filter_map(|(id, state)| {
-                    (state.active_turn.is_none()
-                        && state.plugin_creator_enabled != new_plugin_creator_enabled)
-                        .then_some(id.clone())
-                })
+                .filter_map(|(id, state)| features.outdated(id, state).then_some(id.clone()))
                 .collect();
             let mut removed = Vec::with_capacity(stale_ids.len());
             for id in stale_ids {
@@ -4515,11 +4511,11 @@ impl RuntimeThreadManager {
             }
             removed
         };
-        let evicted_creator_threads: HashSet<&str> = stale_creator_engines
+        let evicted_threads: HashSet<&str> = stale_engines
             .iter()
             .map(|(thread_id, _)| thread_id.as_str())
             .collect();
-        for (thread_id, engine) in &stale_creator_engines {
+        for (thread_id, engine) in &stale_engines {
             self.auto_review_blocks.lock().remove(thread_id);
             let _ = engine.send(Op::Shutdown).await;
         }
@@ -4527,7 +4523,7 @@ impl RuntimeThreadManager {
         let settings = codewhale_runtime::settings::Settings::load().unwrap_or_default();
         let stream_chunk_timeout_secs = self.read_config().stream_chunk_timeout_secs();
         for (thread_id, engine, route, active_turn_id) in validated {
-            if evicted_creator_threads.contains(thread_id.as_str()) {
+            if evicted_threads.contains(thread_id.as_str()) {
                 continue;
             }
             let provider = route.identity.provider;
@@ -16251,22 +16247,15 @@ source_usage_records: Default::default(),
         Ok(RuntimeEventReplay { base_seq, batches })
     }
 
-    async fn cached_or_evict_stale_creator_engine(
-        &self,
-        thread_id: &str,
-    ) -> Result<Option<EngineHandle>> {
-        let plugin_creator_enabled = self
-            .read_config()
-            .features()
-            .enabled(codewhale_runtime::features::Feature::PluginCreator);
+    async fn cached_or_evict_stale_engine(&self, thread_id: &str) -> Result<Option<EngineHandle>> {
+        let features = SessionFeatures::of(&self.read_config());
         let stale_engine = {
             let mut active = self.active.lock().await;
             self.ensure_accepting_execution()?;
             let stale = match active.engines.get(thread_id) {
                 Some(state) => {
-                    state.active_turn.is_none()
-                        && (state.plugin_creator_enabled != plugin_creator_enabled
-                            || state.search_config_stale)
+                    features.outdated(thread_id, state)
+                        || (state.active_turn.is_none() && state.search_config_stale)
                 }
                 None => false,
             };
@@ -16303,10 +16292,7 @@ source_usage_records: Default::default(),
                 executor.agent_id
             );
         }
-        if let Some(engine) = self
-            .cached_or_evict_stale_creator_engine(&thread_hint.id)
-            .await?
-        {
+        if let Some(engine) = self.cached_or_evict_stale_engine(&thread_hint.id).await? {
             return Ok(engine);
         }
 
@@ -16315,10 +16301,7 @@ source_usage_records: Default::default(),
         let _engine_load = self.engine_load.lock().await;
         self.ensure_accepting_execution()?;
         loop {
-            if let Some(engine) = self
-                .cached_or_evict_stale_creator_engine(&thread_hint.id)
-                .await?
-            {
+            if let Some(engine) = self.cached_or_evict_stale_engine(&thread_hint.id).await? {
                 return Ok(engine);
             }
             let thread = {
@@ -16445,8 +16428,7 @@ source_usage_records: Default::default(),
                 manager
             };
             let features = cfg.features();
-            let plugin_creator_enabled =
-                features.enabled(codewhale_runtime::features::Feature::PluginCreator);
+            let session_features = SessionFeatures::of(&cfg);
             let assignment = self.native_assignment(&thread).await?;
             let engine_cfg = EngineConfig {
                 user_input_responder: true,
@@ -16810,7 +16792,7 @@ source_usage_records: Default::default(),
                     hook_executor: Some(Arc::clone(&thread_hooks)),
                     client_preflight_required: true,
                     search_config_stale: false,
-                    plugin_creator_enabled,
+                    features: session_features,
                 },
             );
             touch_lru(&mut active.lru, &thread.id);
@@ -20992,9 +20974,7 @@ source_usage_records: Default::default(),
                 hook_executor: None,
                 client_preflight_required: false,
                 search_config_stale: false,
-                plugin_creator_enabled: config
-                    .features()
-                    .enabled(codewhale_runtime::features::Feature::PluginCreator),
+                features: SessionFeatures::of(&config),
             },
         );
         touch_lru(&mut active.lru, thread_id);
@@ -21289,10 +21269,7 @@ pub(super) fn enforce_lru_capacity(
         .engines
         .iter()
         .filter_map(|(thread_id, state)| {
-            let manager = state.engine.subagent_manager();
-            let live_children = manager.try_read().map_or(true, |manager| {
-                manager.live_count_for_session(thread_id) > 0
-            });
+            let live_children = has_live_children(thread_id, state);
             if state.active_turn.is_some() || live_children || pending_commands.contains(thread_id)
             {
                 Some(thread_id.clone())
