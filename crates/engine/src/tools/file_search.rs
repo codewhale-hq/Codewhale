@@ -507,7 +507,7 @@ fn search_files(
         let undecodable = path
             .to_str()
             .is_none()
-            .then(|| path.as_os_str().as_encoded_bytes())
+            .then_some(path.as_os_str().as_encoded_bytes())
             .filter(|_| shown_path.contains('\u{fffd}'));
         Some(FileSearchMatch {
             path: name_key(shown_path, undecodable),
