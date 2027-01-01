@@ -124,6 +124,13 @@ impl ShoreView {
                 .is_some_and(|frame| frame <= TRAVEL_FRAME)
     }
 
+    pub(crate) fn wildlife(&self) -> Option<(Duration, f32)> {
+        if self.hidden || self.away || self.asks || !self.animates || !self.facts.open {
+            return None;
+        }
+        Some((self.clock, self.facts.context.unwrap_or_default()))
+    }
+
     pub(crate) fn interval(&self) -> u64 {
         self.water
             .next_frame()

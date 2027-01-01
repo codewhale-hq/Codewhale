@@ -6,6 +6,7 @@
 //! light field. The underwater theme also supports ambient life.
 
 mod launch;
+mod visitors;
 
 use std::time::Duration;
 
@@ -155,6 +156,9 @@ pub(crate) fn finish(
                 );
             }
         }
+        let visitors = conversation
+            .then(|| visitors::Scene::place(app, look, buf))
+            .flatten();
         if let Some(view) = app.shore.view.filter(|_| conversation) {
             codewhale_ratatui::Pier::new(look, &app.shore.water, view).finish(light, buf);
         } else {
@@ -162,6 +166,9 @@ pub(crate) fn finish(
         }
         for index in spaces {
             buf.content[index].set_symbol(" ");
+        }
+        if let Some(scene) = visitors {
+            scene.draw(look, buf);
         }
     });
 }
