@@ -903,7 +903,7 @@ owner = "crates/localization"
 [[feature]]
 id = "voice"
 name = "Voice input"
-summary = "/voice, /voicecontrol and /voicesend use the selected ASR backend and never switch your chat provider."
+summary = "/voice, /voicecontrol and /voicesend use the selected ASR backend and never switch your chat provider. An installed TinyASR pack keeps recordings on your machine."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 owner = "crates/engine/src/voice.rs"
@@ -911,7 +911,7 @@ owner = "crates/engine/src/voice.rs"
 [[feature]]
 id = "voice-setup-read-aloud"
 name = "Voice setup and read aloud"
-summary = "Run codewhale voice setup for dictation and speech. Right-click a finished reply to hear it read aloud."
+summary = "Run codewhale voice setup for dictation and speech, or to download local speech recognition. Right-click a finished reply to hear it read aloud."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 owner = "crates/engine/src/voice.rs"

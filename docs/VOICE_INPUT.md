@@ -21,15 +21,37 @@ redirected input or output, setup only prints unless you pass `--yes`.
 
 ```sh
 codewhale voice setup --print-only
-codewhale voice setup --tts os --asr local-whisper --yes
+codewhale voice setup --tts os --asr local-tiny --yes
 ```
 
 The shared config table is `[voice]`. Both `tts` and `asr` default to
 `"auto"`; optional `tts_model`, `tts_voice`, and `asr_model` set backend
-defaults. TTS choices are `auto`, `deepseek`, `xiaomi-mimo`, and `os`.
-ASR choices are `auto`, `deepseek`, `xiaomi-mimo`, `groq`, and
+defaults, and `language` sets the language for `local-tiny`. TTS choices are `auto`, `deepseek`, `xiaomi-mimo`, and `os`.
+ASR choices are `auto`, `local-tiny`, `deepseek`, `xiaomi-mimo`, `groq`, and
 `local-whisper`. Existing explicit settings are kept unless you override
 them. Saved `auto` settings keep detecting what's available.
+
+### Local speech recognition
+
+`local-tiny` runs [TinyASR](https://github.com/dkaraush/tinyasr) inside Codewhale,
+so recordings stay on your machine and no other program is needed. Codewhale does
+not include the model. `codewhale voice setup` offers to download one language
+pack (about 29 to 38 MiB) and the Silero voice detector (1.8 MiB) from
+`huggingface.co/TelegramMessenger/TinyASR`. It shows the size and source, then asks.
+Nothing is downloaded at startup or while you dictate.
+
+- `--yes` agrees to the download only together with `--asr local-tiny`.
+- Every file is checked against a size and SHA-256 fixed in Codewhale. A download
+  that is interrupted or does not match installs nothing.
+- Packs are stored under `models/tinyasr` in the Codewhale home.
+  `codewhale voice packs` lists them, and `codewhale voice remove <pack>` deletes one.
+
+Each recording is recognized in one language. By default that is your interface
+language. To dictate in another, run `codewhale voice setup --asr local-tiny
+--language es`, or set `language` under `[voice]`. There is no Catalan pack. We have
+tried only the English, Spanish, Italian and Portuguese pack ourselves, with English
+and Spanish; setup says so before it downloads any other. It is a small model, so
+check names, commands and code words before you send.
 
 Install one recorder. Codewhale uses the first one it finds:
 
@@ -55,8 +77,8 @@ The hotbar action `voice.toggle` runs `/voice`.
 ### Dictate
 
 Run `/voice` and speak. The status line shows `Recording... speak now · groq ·
-pause to finish`. The middle part says where the recording goes: `local-whisper`
-stays on this machine, and anything else (`groq`, `deepseek`, `xiaomi-mimo` or
+pause to finish`. The middle part says where the recording goes: `local-tiny` or
+`local-whisper` stays on this machine, and anything else (`groq`, `deepseek`, `xiaomi-mimo` or
 your provider's name) receives the audio. Recording stops after one second of
 silence or after 10 seconds, whichever comes first. No key stops it early. The
 words are not shown while you talk: the text appears in the composer after the
@@ -81,7 +103,7 @@ With voice control on, the speech model also receives your current draft as
 context for the transcription, for example the names and terms you have
 already typed. The result is still inserted at the cursor; your draft is not
 rewritten. This works only with the configured-provider backend below, which
-then uses the model `mimo-v2.5`. The local Whisper, Groq and DeepSeek backends
+then uses the model `mimo-v2.5`. The local, Groq and DeepSeek backends
 never see the draft and return a plain transcription.
 
 ## Where the audio goes
@@ -91,7 +113,9 @@ not change your chat provider:
 
 1. The backend named in `CODEWHALE_ASR_MODEL`, when set.
 2. An explicit `[voice].asr` selection, if set.
-3. Local whisper.cpp, when an installed `whisper-cli`, `whisper.cpp` or
+3. The installed TinyASR pack for your dictation language. The audio stays on your
+   machine.
+4. Local whisper.cpp, when an installed `whisper-cli`, `whisper.cpp` or
    `whisper-cpp` and a model file are both available. The audio stays on your
    machine. The program must be in a system location; being on `PATH` is not
    enough. On macOS and Linux use a folder such as `/usr/bin`, `/usr/local/bin`
@@ -99,20 +123,20 @@ not change your chat provider:
    `%USERPROFILE%\scoop\shims` or `%ProgramData%\chocolatey\bin`. Use
    `models/ggml-tiny.bin` under the Codewhale home, or set
    `CODEWHALE_WHISPER_MODEL` or `[voice].asr_model` to an absolute path.
-4. Groq, when `GROQ_API_KEY` is set (defaults to `whisper-large-v3-turbo`).
-5. Your chat provider, when it runs on this machine or uses a custom endpoint.
+5. Groq, when `GROQ_API_KEY` is set (defaults to `whisper-large-v3-turbo`).
+6. Your chat provider, when it runs on this machine or uses a custom endpoint.
    The recording goes to that endpoint with `mimo-v2.5-asr`, or the model in
    `[voice].asr_model`. A DeepSeek provider, or an endpoint at
    `api.deepseek.com`, uses DeepSeek speech recognition instead. The recording
    is not sent to any other service.
-6. Otherwise, authenticated active Xiaomi MiMo, then DeepSeek, then Xiaomi
+7. Otherwise, authenticated active Xiaomi MiMo, then DeepSeek, then Xiaomi
    MiMo on its official route. These use your saved key even when that provider
-   is not your chat provider. Without a usable selection, setup reports the
-   missing local Whisper dependency. No model is installed or downloaded
-   automatically.
+   is not your chat provider. Without a usable selection, Codewhale points you to
+   `codewhale voice setup`.
 
-Steps 4 to 6 are skipped when a `whisper`, `faster-whisper`, `whisper-cli`,
-`whisper.cpp` or `whisper-cpp` program is on your `PATH` but step 3 cannot run:
+Steps 5 to 7 are skipped when a TinyASR pack is installed for another language, or
+when a `whisper`, `faster-whisper`, `whisper-cli`, `whisper.cpp` or `whisper-cpp`
+program is on your `PATH` but step 4 cannot run:
 there is no model file, the program is `whisper` or `faster-whisper` (Codewhale
 runs only whisper.cpp), or whisper.cpp is outside the system locations.
 Codewhale then stops and says what is missing. It does not upload the recording,
@@ -123,6 +147,7 @@ it in `CODEWHALE_ASR_MODEL` or `[voice].asr`.
 
 | Value | Backend |
 | --- | --- |
+| `local-tiny` | The installed TinyASR pack for your dictation language. |
 | `local-whisper` | Local whisper.cpp. The binary and model must already be installed. |
 | `groq` | Groq. Needs `GROQ_API_KEY`. |
 | `deepseek` | DeepSeek Tools speech recognition. Needs a DeepSeek key; your chat provider can be a different one. |
@@ -167,7 +192,9 @@ uploads through the Runtime API is not affected; see
 | --- | --- |
 | `Voice: no recording tool found. Install sox, arecord, or rec.` | No recorder on `PATH`, or the microphone is disabled. |
 | `Voice: no API key configured for the active provider` | The backend that would run needs a key you have not set. Set the key, or choose another backend with `CODEWHALE_ASR_MODEL`. |
-| `local whisper is missing: ...` | Local Whisper was selected, or a Whisper program is on your `PATH`, but whisper.cpp or its model cannot be used. Add them, or name a cloud backend with `CODEWHALE_ASR_MODEL` or `[voice].asr`. |
+| `Voice: run codewhale voice setup in a shell to download local speech recognition` | Local recognition was selected, or a local speech program is present, but no pack is installed for your dictation language. Run setup, or name a cloud backend with `CODEWHALE_ASR_MODEL` or `[voice].asr`. |
+| `Voice: no local speech recognition for ...` | TinyASR has no pack for that language. Set `language` or `asr` under `[voice]`. |
+| `Voice: whisper.cpp or its model is missing. ...` | `local-whisper` was selected but cannot run. Add the missing part, or switch to `local-tiny`. |
 | `Voice: no speech detected, recording too short` | The recorder heard nothing above the speech threshold. |
 | `Voice: transcription request failed` | The backend returned an error; the reason follows the message. |
 | `Voice: nothing to send` | The transcript was empty, or you said "send it" with an empty composer. |

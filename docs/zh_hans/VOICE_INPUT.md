@@ -1,7 +1,7 @@
 # 语音输入
 
 > 英文原文：[VOICE_INPUT.md](../VOICE_INPUT.md)。
-> 最后与英文同步日期（last synced with English revision）：2026-12-23。
+> 最后与英文同步日期（last synced with English revision）：2026-12-31。
 
 用口述代替打字，把内容说进输入框（composer）。Codewhale 用命令行录音工具从麦克风录音，把音频发给一个语音转文字后端，再把文字放到光标处。在你运行语音命令之前，不会进行任何录音。
 
@@ -13,10 +13,20 @@
 
 ```sh
 codewhale voice setup --print-only
-codewhale voice setup --tts os --asr local-whisper --yes
+codewhale voice setup --tts os --asr local-tiny --yes
 ```
 
-共享配置表是 `[voice]`。`tts` 与 `asr` 的默认值都是 `"auto"`。可选的 `tts_model`、`tts_voice`、`asr_model` 用来设定后端默认值。TTS 可选 `auto`、`deepseek`、`xiaomi-mimo`、`os`；ASR 可选 `auto`、`deepseek`、`xiaomi-mimo`、`groq`、`local-whisper`。已有的显式设置会保留，除非你覆盖它们。已保存的 `auto` 设置会继续探测当前可用的后端。
+共享配置表是 `[voice]`。`tts` 与 `asr` 的默认值都是 `"auto"`。可选的 `tts_model`、`tts_voice`、`asr_model` 用来设定后端默认值，`language` 用来设定 `local-tiny` 的识别语言。TTS 可选 `auto`、`deepseek`、`xiaomi-mimo`、`os`；ASR 可选 `auto`、`local-tiny`、`deepseek`、`xiaomi-mimo`、`groq`、`local-whisper`。已有的显式设置会保留，除非你覆盖它们。已保存的 `auto` 设置会继续探测当前可用的后端。
+
+### 本地语音识别
+
+`local-tiny` 在 Codewhale 内部运行 [TinyASR](https://github.com/dkaraush/tinyasr)，录音留在你的本机，也不需要其他程序。Codewhale 不附带模型。`codewhale voice setup` 会询问你是否从 `huggingface.co/TelegramMessenger/TinyASR` 下载一个语言包（约 29 至 38 MiB）和 Silero 语音检测模型（1.8 MiB），询问前会显示大小与来源。启动时和口述时都不会下载任何内容。
+
+- 只有同时传入 `--asr local-tiny` 时，`--yes` 才表示同意下载。
+- 每个文件都会与 Codewhale 中固定的大小和 SHA-256 核对。下载中断或核对不符时，不会安装任何内容。
+- 语言包存放在 Codewhale 主目录下的 `models/tinyasr`。`codewhale voice packs` 列出语言包，`codewhale voice remove <pack>` 删除一个语言包。
+
+每次录音只按一种语言识别，默认使用界面语言。要用其他语言口述，请运行 `codewhale voice setup --asr local-tiny --language es`，或在 `[voice]` 中设置 `language`。目前没有加泰罗尼亚语的语言包。我们只试用过英语、西班牙语、意大利语和葡萄牙语共用的那个语言包，且只测试了英语和西班牙语；下载其他语言包前，setup 会说明这一点。这个模型很小，发送前请检查名称、命令和代码用语。
 
 请安装一个录音工具。Codewhale 使用找到的第一个：
 
@@ -40,7 +50,7 @@ codewhale voice setup --tts os --asr local-whisper --yes
 
 ### 口述
 
-运行 `/voice` 后开始说话。状态栏会显示 `Recording... speak now · pause to finish`。静音 1 秒或录满 10 秒后自动停止，以先到者为准；没有按键能提前结束。说话时不会显示文字：录音转写完成后，文字才出现在输入框里，发送前你可以继续编辑。
+运行 `/voice` 后开始说话。状态栏会显示 `Recording... speak now · groq · pause to finish`。中间一项说明录音的去向：`local-tiny` 或 `local-whisper` 留在本机，其他名称（`groq`、`deepseek`、`xiaomi-mimo` 或你的提供商名称）会收到音频。静音 1 秒或录满 10 秒后自动停止，以先到者为准；没有按键能提前结束。说话时不会显示文字：录音转写完成后，文字才出现在输入框里，发送前你可以继续编辑。
 
 每次 `/voice` 对应一次录音。说下一句时再次运行即可。
 
@@ -55,7 +65,7 @@ codewhale voice setup --tts os --asr local-whisper --yes
 
 ### 语音控制
 
-开启语音控制后，语音模型还会接收你当前的草稿，作为转写的上下文，例如你已经打好的名称和术语。结果仍然插入到光标处，不会改写你的草稿。该功能只适用于下文那个“当前激活提供商”后端，此时使用模型 `mimo-v2.5`。本地 Whisper、Groq 和 DeepSeek 后端不会看到草稿，只返回纯转写文本。
+开启语音控制后，语音模型还会接收你当前的草稿，作为转写的上下文，例如你已经打好的名称和术语。结果仍然插入到光标处，不会改写你的草稿。该功能只适用于下文那个“当前激活提供商”后端，此时使用模型 `mimo-v2.5`。本地后端、Groq 和 DeepSeek 后端不会看到草稿，只返回纯转写文本。
 
 ## 音频去向
 
@@ -63,17 +73,19 @@ codewhale voice setup --tts os --asr local-whisper --yes
 
 1. 已设置 `CODEWHALE_ASR_MODEL` 时，使用其中指定的后端。
 2. 配置中显式设置了 `[voice].asr` 时，使用该后端。
-3. 已安装的 `whisper-cli`、`whisper.cpp` 或 `whisper-cpp` 与模型文件同时可用时，使用本地 whisper.cpp。音频留在你的本机。程序必须位于系统目录中，仅在 `PATH` 中并不够：macOS 和 Linux 上使用 `/usr/bin`、`/usr/local/bin` 或 Homebrew 的 `bin` 等目录；Windows 上使用 `%LOCALAPPDATA%\Microsoft\WinGet\Links`、`%USERPROFILE%\scoop\shims` 或 `%ProgramData%\chocolatey\bin`。模型使用 Codewhale 主目录下的 `models/ggml-tiny.bin`，也可以将 `CODEWHALE_WHISPER_MODEL` 或 `[voice].asr_model` 设为绝对路径。
-4. 已设置 `GROQ_API_KEY` 时，使用 Groq（默认 `whisper-large-v3-turbo`）。
-5. 当前激活提供商（即你的聊天提供商）运行在本机或使用自定义端点时，录音发送到该端点，使用 `mimo-v2.5-asr` 或 `[voice].asr_model` 指定的模型。DeepSeek 提供商或位于 `api.deepseek.com` 的端点改用 DeepSeek 语音识别。录音不会发送给任何其他服务。
-6. 否则依次尝试：已认证且当前激活的 Xiaomi MiMo、DeepSeek、官方路由上的 Xiaomi MiMo。即使该提供商不是你的聊天提供商，也会使用你已保存的密钥。没有可用的选择时，设置向导会报告缺少本地 Whisper 依赖。不会自动安装或下载任何模型。
+3. 已安装与口述语言对应的 TinyASR 语言包时，使用该语言包。音频留在你的本机。
+4. 已安装的 `whisper-cli`、`whisper.cpp` 或 `whisper-cpp` 与模型文件同时可用时，使用本地 whisper.cpp。音频留在你的本机。程序必须位于系统目录中，仅在 `PATH` 中并不够：macOS 和 Linux 上使用 `/usr/bin`、`/usr/local/bin` 或 Homebrew 的 `bin` 等目录；Windows 上使用 `%LOCALAPPDATA%\Microsoft\WinGet\Links`、`%USERPROFILE%\scoop\shims` 或 `%ProgramData%\chocolatey\bin`。模型使用 Codewhale 主目录下的 `models/ggml-tiny.bin`，也可以将 `CODEWHALE_WHISPER_MODEL` 或 `[voice].asr_model` 设为绝对路径。
+5. 已设置 `GROQ_API_KEY` 时，使用 Groq（默认 `whisper-large-v3-turbo`）。
+6. 当前激活提供商（即你的聊天提供商）运行在本机或使用自定义端点时，录音发送到该端点，使用 `mimo-v2.5-asr` 或 `[voice].asr_model` 指定的模型。DeepSeek 提供商或位于 `api.deepseek.com` 的端点改用 DeepSeek 语音识别。录音不会发送给任何其他服务。
+7. 否则依次尝试：已认证且当前激活的 Xiaomi MiMo、DeepSeek、官方路由上的 Xiaomi MiMo。即使该提供商不是你的聊天提供商，也会使用你已保存的密钥。没有可用的选择时，Codewhale 会提示你运行 `codewhale voice setup`。
 
-如果 `PATH` 中有 `whisper`、`faster-whisper`、`whisper-cli`、`whisper.cpp` 或 `whisper-cpp` 程序，但第 3 步无法运行（没有模型文件；程序是 `whisper` 或 `faster-whisper`，而 Codewhale 只运行 whisper.cpp；或 whisper.cpp 不在系统目录中），则跳过第 4 至 6 步。此时 Codewhale 会停止并说明缺少什么，既不上传录音，也不会运行该程序来探测。如仍要使用云端后端，请在 `CODEWHALE_ASR_MODEL` 或 `[voice].asr` 中指定。
+如果已安装的 TinyASR 语言包属于其他语言，或者 `PATH` 中有 `whisper`、`faster-whisper`、`whisper-cli`、`whisper.cpp` 或 `whisper-cpp` 程序，但第 4 步无法运行（没有模型文件；程序是 `whisper` 或 `faster-whisper`，而 Codewhale 只运行 whisper.cpp；或 whisper.cpp 不在系统目录中），则跳过第 5 至 7 步。此时 Codewhale 会停止并说明缺少什么，既不上传录音，也不会运行该程序来探测。如仍要使用云端后端，请在 `CODEWHALE_ASR_MODEL` 或 `[voice].asr` 中指定。
 
 `CODEWHALE_ASR_MODEL` 接受的值如下：
 
 | 值 | 后端 |
 | --- | --- |
+| `local-tiny` | 与口述语言对应的已安装 TinyASR 语言包。 |
 | `local-whisper` | 本地 whisper.cpp。可执行文件与模型必须已提前安装。 |
 | `groq` | Groq。需要 `GROQ_API_KEY`。 |
 | `deepseek` | DeepSeek Tools 语音识别。需要 DeepSeek 密钥；聊天提供商可以是另一个。 |
@@ -99,6 +111,9 @@ codewhale voice setup --tts os --asr local-whisper --yes
 | --- | --- |
 | `Voice: no recording tool found. Install sox, arecord, or rec.` | `PATH` 中未找到录音工具，或麦克风已被禁用。 |
 | `Voice: no API key configured for the active provider` | 即将运行的后端需要尚未设置的密钥。请配置对应密钥，或通过 `CODEWHALE_ASR_MODEL` 选择其他后端。 |
+| `Voice: run codewhale voice setup in a shell to download local speech recognition` | 选择了本地识别，或本机有本地语音程序，但没有安装与口述语言对应的语言包。请运行 setup，或通过 `CODEWHALE_ASR_MODEL` 或 `[voice].asr` 指定云端后端。 |
+| `Voice: no local speech recognition for ...` | TinyASR 没有该语言的语言包。请在 `[voice]` 中设置 `language` 或 `asr`。 |
+| `Voice: whisper.cpp or its model is missing. ...` | 选择了 `local-whisper`，但它无法运行。请补齐缺少的部分，或改用 `local-tiny`。 |
 | `Voice: no speech detected, recording too short` | 录音工具未检测到高于语音阈值的声音。 |
 | `Voice: transcription request failed` | 后端返回错误，具体原因附在消息之后。 |
 | `Voice: nothing to send` | 转写结果为空，或在输入框为空时说了“send it”。 |

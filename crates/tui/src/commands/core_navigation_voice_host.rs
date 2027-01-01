@@ -72,17 +72,19 @@ fn asr_refusal(error: &DictateError) -> MessageId {
     match error {
         DictateError::NoRecorder => MessageId::VoiceErrNoRecorder,
         DictateError::NoProviderAuth => MessageId::VoiceErrNoAuth,
-        DictateError::InvalidInput(_) | DictateError::MissingDependency(_) => {
-            MessageId::VoiceErrUnsupported
-        }
+        DictateError::InvalidInput(_) => MessageId::VoiceErrUnsupported,
+        DictateError::MissingDependency(_) => MessageId::VoiceErrWhisperMissing,
+        DictateError::LocalPackMissing(_) => MessageId::VoiceErrLocalPackMissing,
+        DictateError::LocalLanguageUnavailable(_) => MessageId::VoiceErrLocalLanguage,
         _ => MessageId::VoiceErrNetwork,
     }
 }
 
 fn refusal_message(locale: codewhale_localization::Locale, error: &DictateError) -> String {
+    let message = tr(locale, asr_refusal(error));
     match error {
-        DictateError::MissingDependency(_) => error.to_string(),
-        _ => tr(locale, asr_refusal(error)).into_owned(),
+        DictateError::LocalLanguageUnavailable(language) => message.replace("{language}", language),
+        _ => message.into_owned(),
     }
 }
 
@@ -130,7 +132,12 @@ pub async fn capture_and_transcribe(
         app.voice_control_enabled.then_some(original_input.as_str()),
     )
     .await
-    .map_err(|error| format!("{}: {error}", tr(locale, MessageId::VoiceErrNetwork)))?;
+    .map_err(|error| match error {
+        DictateError::MissingDependency(_)
+        | DictateError::LocalPackMissing(_)
+        | DictateError::LocalLanguageUnavailable(_) => refusal_message(locale, &error),
+        _ => format!("{}: {error}", tr(locale, MessageId::VoiceErrNetwork)),
+    })?;
 
     let clean = text.trim();
     if app.voice_send_enabled {
@@ -161,7 +168,7 @@ pub async fn capture_and_transcribe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codewhale_engine::voice::{LOCAL_ASR_DEPENDENCY, check_asr};
+    use codewhale_engine::voice::check_asr;
 
     #[test]
     fn an_unsupported_recogniser_is_not_reported_as_a_missing_key() {
@@ -169,7 +176,7 @@ mod tests {
         assert_eq!(asr_refusal(&error), MessageId::VoiceErrUnsupported);
         assert_eq!(
             asr_refusal(&DictateError::MissingDependency("local whisper")),
-            MessageId::VoiceErrUnsupported
+            MessageId::VoiceErrWhisperMissing
         );
         assert_eq!(
             asr_refusal(&DictateError::NoProviderAuth),
@@ -178,11 +185,23 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_local_model_leads_the_message_so_the_footer_keeps_it() {
+    fn missing_local_recognition_names_the_setup_command_in_every_locale() {
         use codewhale_localization::Locale;
 
-        let missing = DictateError::MissingDependency(LOCAL_ASR_DEPENDENCY);
-        assert_eq!(refusal_message(Locale::En, &missing), LOCAL_ASR_DEPENDENCY);
+        for locale in Locale::shipped_complete() {
+            let pack = refusal_message(*locale, &DictateError::LocalPackMissing("en".into()));
+            assert!(pack.contains("codewhale voice setup"), "{pack}");
+            let whisper = refusal_message(*locale, &DictateError::MissingDependency("whisper"));
+            assert!(whisper.contains("--asr local-tiny"), "{whisper}");
+            let language = refusal_message(
+                *locale,
+                &DictateError::LocalLanguageUnavailable("ca".into()),
+            );
+            assert!(
+                language.contains("ca") && language.contains("[voice]") && !language.contains('{'),
+                "{language}"
+            );
+        }
         assert_eq!(
             refusal_message(Locale::En, &DictateError::NoProviderAuth),
             tr(Locale::En, MessageId::VoiceErrNoAuth)
@@ -235,7 +254,13 @@ mod tests {
     fn recording_destination_names_the_provider_behind_provider_asr() {
         let config: Config = toml::from_str("provider = 'openai'\n").unwrap();
         assert_eq!(asr_destination(&config, "provider"), "openai");
-        for kind in ["local-whisper", "groq", "deepseek", "xiaomi-mimo"] {
+        for kind in [
+            "local-tiny",
+            "local-whisper",
+            "groq",
+            "deepseek",
+            "xiaomi-mimo",
+        ] {
             assert_eq!(asr_destination(&config, kind), kind);
         }
     }

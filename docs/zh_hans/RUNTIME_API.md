@@ -2588,13 +2588,13 @@ basename 校验（无分隔符、无 `..`），列表有上限，读取是
   加 `send: true` 意味着提交客户端当前的草稿）
 - `POST /v1/voice/control` `{ "composer": "draft text" }` — 辅助
   听写，把输入框文本展示给模型；响应中的 `assisted: false` 意味着一个
-  免费的 ASR 后端（本地 whisper/Groq）处理了音频，且输入框上下文从未被看到
+  免费的 ASR 后端（本地后端/Groq）处理了音频，且输入框上下文从未被看到
 
 运行时拥有宿主麦克风与 ASR 分发——与 TUI 的 `/voice` 命令所运行的是同一套实现，只是无头运行。
 录音是每台主机一次阻塞式采集（请求串行化；输家得到
 `ok:false`/`no_speech`，而不是一个被争抢的设备）。提供商 ASR 惰性解析其
-密钥，因此本地 whisper 与 Groq 路径无需提供商认证即可工作。
-中间和最终转写均使用已选择的 ASR 后端。本地 whisper 或 Groq 失败时，
+密钥，因此 `local-tiny`、`local-whisper` 与 Groq 路径无需提供商认证即可工作。
+中间和最终转写均使用已选择的 ASR 后端。本地后端或 Groq 失败时，
 错误保留在该后端；运行时不会把录音或输入框文本改发给当前模型提供商重试。
 如需使用该提供商，必须显式选择提供商 ASR。
 失败也是数据：`no_recorder`、`no_speech`、`no_provider_auth`、
