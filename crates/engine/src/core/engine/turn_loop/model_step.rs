@@ -1571,17 +1571,34 @@ impl Engine {
                         job.authority.runtime.client.redact_model_bound_text(&note),
                     ))
                     .await;
-                tokio::select! {
-                    biased;
-                    () = self.cancel_token.cancelled() => Some(PhaseResult::Return((TurnOutcomeStatus::Interrupted, None))),
-                    () = job.authority.runtime.cancel_token.cancelled() => Some(PhaseResult::Return((TurnOutcomeStatus::Interrupted, None))),
-                    () = tokio::time::sleep(delay) => {
-                        progress.turn_error = None;
-                        progress.turn_error_source = None;
-                        Some(PhaseResult::Retry)
-                    }
+                if !child_retry_elapsed(
+                    self.turn_heartbeat.clone(),
+                    &self.cancel_token,
+                    &job.authority.runtime.cancel_token,
+                    delay,
+                )
+                .await
+                {
+                    return Some(PhaseResult::Return((TurnOutcomeStatus::Interrupted, None)));
                 }
+                progress.turn_error = None;
+                progress.turn_error_source = None;
+                Some(PhaseResult::Retry)
             }
         }
+    }
+}
+
+async fn child_retry_elapsed(
+    heartbeat: Arc<super::turn_heartbeat::TurnHeartbeat>,
+    turn: &CancellationToken,
+    child: &CancellationToken,
+    delay: Duration,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = turn.cancelled() => false,
+        () = child.cancelled() => false,
+        () = rate_limit::observe_waits(heartbeat, rate_limit::wait(delay)) => true,
     }
 }
