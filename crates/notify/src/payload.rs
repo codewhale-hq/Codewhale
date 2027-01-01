@@ -561,8 +561,10 @@ fn redact_structured(text: &str) -> String {
                 let structured = if frame.close_byte == b'}' {
                     frame.has_key_colon
                 } else {
-                    matches!(frame.array_state, ArrayState::ExpectCommaOrClose)
-                        && frame.has_quoted_or_obj
+                    matches!(
+                        frame.array_state,
+                        ArrayState::ExpectCommaOrClose | ArrayState::ExpectValue
+                    ) && frame.has_quoted_or_obj
                 };
                 if structured {
                     record_structured_span(&mut spans, frame.open_pos, i + 1);
@@ -994,6 +996,24 @@ mod tests {
         let payload = NotificationPayload::turn_complete("Turn complete")
             .with_preview(Some("see https://example.com/docs/page"));
         assert_eq!(payload.preview(), Some("see https://example.com/docs/page"));
+    }
+
+    #[test]
+    fn notification_arrays_allow_a_trailing_comma_without_showing_values() {
+        for array in [
+            r#"["sample phrase",]"#,
+            r#"[{"action":"sample phrase"}, ]"#,
+            r#"[["sample phrase",],]"#,
+            "[\n  \"sample phrase\",\n]",
+        ] {
+            let preview = format!("done {array} ok");
+            assert_eq!(
+                NotificationPayload::model_notify("Ran tool", Some(&preview)).body(),
+                "done [details hidden] ok"
+            );
+        }
+        assert_eq!(sanitize_field("done [draft] ok"), "done [draft] ok");
+        assert_eq!(sanitize_field("done [] ok"), "done [] ok");
     }
 
     #[test]
