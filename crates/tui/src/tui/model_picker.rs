@@ -1550,7 +1550,10 @@ impl ModelPickerView {
     }
 
     fn broaden_search(&self) -> bool {
-        self.in_page() && !self.query.trim().is_empty() && self.model_row_count() == 0
+        !self.editing_default
+            && self.in_page()
+            && !self.query.trim().is_empty()
+            && self.model_row_count() == 0
     }
 
     fn next_view(&self) -> ModelListView {
