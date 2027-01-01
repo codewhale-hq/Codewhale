@@ -7,8 +7,9 @@ does not copy your Vibe login into the Mistral API key field.
 
 1. Install Vibe from [Mistral](https://mistral.ai/products/vibe). This adds the
    `vibe` and `vibe-acp` commands.
-2. In first-run setup, type `vibe` and press Enter to choose between the Vibe
-   agent and an API key. In an existing session, open `/connect mistral`.
+2. In first-run setup, choose **Show more providers**, type `vibe` and press
+   Enter to choose between the Vibe agent and an API key. In an existing
+   session, open `/connect mistral`.
    Choose **Mistral Vibe · New session** to use the agent. If you
    already have a Mistral key, press **R** on the Mistral provider row to
    reopen setup. You can also run `codewhale --agent mistral-vibe` or choose

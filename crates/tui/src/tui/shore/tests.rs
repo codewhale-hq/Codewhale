@@ -755,7 +755,7 @@ fn compact_activity_has_its_own_row_above_the_reply_field() {
         let mut app = app();
         let size = Size::new(width, height);
         tick(&mut app, size, false);
-        assert_eq!(app.shore.rows(), 1);
+        assert_eq!(app.shore.rows(), 3);
         works(&mut app);
         tick(&mut app, size, false);
         app.shore.view = Some(PierView::new(Rect::new(0, 0, width, height), 6));

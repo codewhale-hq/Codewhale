@@ -490,7 +490,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Follow mentions, page through mail, match review replies and edit selected Fleet routes across paired clients."
+summary = "Compare replies from one-off agents in separate worktrees or track tasks and mentions for a saved Fleet."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
@@ -715,6 +715,16 @@ docs = "docs/GUIDE.md#how-do-i-work-in-another-folder"
 owner = "crates/tui/src/tui/folder_picker.rs"
 
 [[feature]]
+id = "conversation-preview"
+name = "Codex and Claude Code conversation preview"
+summary = "Preview conversations in the /cd picker opens local Codex and Claude Code history read-only, on request."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "0.10.7"
+docs = "docs/GUIDE.md#how-do-i-work-in-another-folder"
+owner = "crates/tui/src/tui/folder_picker/thread_preview.rs"
+
+[[feature]]
 id = "memory"
 name = "User memory"
 summary = "Keep preferences across sessions with opt-in local memory. Reuse expired checkpoint names without resetting revisions."
@@ -934,7 +944,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales explain model choices, workbar controls, context estimates, project search and blocked conversation switches, offer compact trust choices, show Fleet mail status and warn about edits lost on restore."
+summary = "All 15 locales cover first connections, model choices, agent comparisons, workbar controls, context estimates, project search, blocked session switches, trust choices, Fleet mail and edits lost on restore."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
@@ -1158,7 +1168,7 @@ owner = ".github/workflows/release-artifacts.yml"
 [[feature]]
 id = "mistral-vibe-sign-in"
 name = "Sign in with Mistral Vibe"
-summary = "Choose Mistral in /connect or run /connect mistral to use the installed Vibe agent or enter a Mistral API key."
+summary = "Choose Show more providers and search for Mistral, or run /connect mistral to use Vibe or enter a Mistral API key."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"

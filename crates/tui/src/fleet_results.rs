@@ -450,6 +450,36 @@ fn task_details(task: &FleetTaskSpec, result: &TaskResult<'_>, locale: Locale) -
     lines
 }
 
+pub(crate) fn comparison(run: &FleetRun) -> bool {
+    run.labels.get("comparison_base").is_some_and(|base| {
+        matches!(base.len(), 40 | 64) && base.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+fn comparison_answer(state: &FleetLedgerState, receipt: &FleetReceipt) -> Option<String> {
+    let key = format!(
+        "{}:{}:{}",
+        receipt.worker_id, receipt.run_id.0, receipt.task_id
+    );
+    let event = state.latest_events.get(&key)?;
+    if event.run_id != receipt.run_id
+        || event.task_id != receipt.task_id
+        || event.worker_id != receipt.worker_id
+        || Some(event.seq) != receipt.terminal_seq
+    {
+        return None;
+    }
+    let codewhale_protocol::fleet::FleetWorkerEventPayload::Completed {
+        summary: Some(summary),
+        ..
+    } = &event.payload
+    else {
+        return None;
+    };
+    let answer = codewhale_sanitize::redact::redact_secrets(summary);
+    Some(codewhale_lane::control::sanitize_label(&answer, 4096))
+}
+
 pub(crate) fn render(
     state: &FleetLedgerState,
     run: &FleetRun,
@@ -516,6 +546,14 @@ pub(crate) fn render(
         seen = true;
         let result = task_result(state, run, task);
         text.push_str(&format!("\n\n{}", result.summary(task, locale)));
+        if query.details
+            && comparison(run)
+            && let Some(answer) = result
+                .receipt
+                .and_then(|receipt| comparison_answer(state, receipt))
+        {
+            text.push_str(&format!("\n  {answer}"));
+        }
         if let Some(receipt) = result.receipt {
             for file in file_list(receipt).into_iter().skip(1) {
                 text.push_str(&format!("\n  {file}"));
@@ -827,7 +865,7 @@ pub(crate) async fn snapshot(
         } else {
             render(&state, run, &query, locale)?
         };
-        if query.kind == FleetReviewKind::Select {
+        if query.kind == FleetReviewKind::Select && !comparison(run) {
             select(&workspace, &run.id.0)?;
         }
         Ok(Report {
@@ -1073,6 +1111,43 @@ mod tests {
             details: false,
         };
         (run, state, query)
+    }
+
+    #[test]
+    fn comparison_only_includes_the_answer_from_the_receipted_attempt() {
+        let (mut run, mut state, mut review) = data();
+        run.labels.insert("comparison_base".into(), "a".repeat(40));
+        review.details = true;
+        review.kind = FleetReviewKind::Select;
+        let receipt = state.receipts.get_mut("fleet-1234abcd:layout").unwrap();
+        receipt.terminal_seq = Some(7);
+        let key = "worker-2:fleet-1234abcd:layout";
+        state.latest_events.insert(
+            key.into(),
+            codewhale_protocol::fleet::FleetWorkerEvent {
+                seq: 7,
+                run_id: run.id.clone(),
+                worker_id: "worker-2".into(),
+                task_id: "layout".into(),
+                timestamp: "now".into(),
+                payload: codewhale_protocol::fleet::FleetWorkerEventPayload::Completed {
+                    exit_code: Some(0),
+                    summary: Some("My answer".into()),
+                },
+                extra: Default::default(),
+            },
+        );
+        assert!(
+            render(&state, &run, &review, Locale::En)
+                .unwrap()
+                .contains("My answer")
+        );
+        state.latest_events.get_mut(key).unwrap().seq = 6;
+        assert!(
+            !render(&state, &run, &review, Locale::En)
+                .unwrap()
+                .contains("My answer")
+        );
     }
 
     #[test]

@@ -1237,6 +1237,8 @@ pub enum ViewEvent {
     /// blocked and open the provider auth/setup path when possible.
     /// Download the model list again and rebuild the open model picker's rows.
     ModelPickerRefresh,
+    AskSeveral,
+    ConfirmComparison,
     ModelPickerTogglePin {
         provider: codewhale_config::ProviderKind,
         /// Exact named route for `Custom`; built-in providers leave this unset.
@@ -2013,12 +2015,6 @@ impl ViewStack {
         true
     }
 
-    pub(crate) fn top_model_picker(
-        &mut self,
-    ) -> Option<&mut crate::tui::model_picker::ModelPickerView> {
-        self.views.last_mut()?.as_any_mut().downcast_mut()
-    }
-
     #[cfg(test)]
     pub(crate) fn top_approval_for_test(
         &mut self,
@@ -2194,23 +2190,9 @@ impl ViewStack {
             panel.refresh_snapshot(snapshot);
         }
     }
-
-    pub(crate) fn top_pager_mut(&mut self) -> Option<&mut crate::tui::pager::PagerView> {
-        self.views.last_mut()?.as_any_mut().downcast_mut()
-    }
-
-    pub(crate) fn top_fleet_missions_mut(
-        &mut self,
-    ) -> Option<&mut crate::tui::views::fleet_missions::FleetMissionsView> {
-        self.views.last_mut()?.as_any_mut().downcast_mut()
-    }
-
-    pub(crate) fn top_session_picker(
-        &mut self,
-    ) -> Option<&mut crate::tui::session_picker::SessionPickerView> {
-        self.views.last_mut()?.as_any_mut().downcast_mut()
-    }
 }
+
+mod stack_views;
 
 impl fmt::Debug for ViewStack {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

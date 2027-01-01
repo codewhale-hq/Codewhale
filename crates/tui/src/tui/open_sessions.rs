@@ -99,20 +99,30 @@ impl StoredSessions {
     }
 
     fn save(&self, path: &Path) {
-        let Ok(json) = serde_json::to_string_pretty(self) else {
-            return;
-        };
-        let path = path.to_path_buf();
-        let _ = std::thread::spawn(move || {
-            let saved = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| codewhale_util::utils::write_atomic(&path, json.as_bytes()));
-            if let Err(error) = saved {
-                tracing::warn!(path = %path.display(), %error, "open sessions not saved");
+        let json = match serde_json::to_vec_pretty(self) {
+            Ok(json) => json,
+            Err(error) => {
+                tracing::warn!(%error, "could not encode open sessions");
+                return;
             }
-        })
-        .join();
+        };
+        let destination = path.to_path_buf();
+        let worker = std::thread::Builder::new()
+            .name("save-open-sessions".into())
+            .spawn(move || {
+                if let Some(parent) = destination.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                codewhale_util::utils::write_atomic(&destination, &json)
+            });
+        let saved = worker.and_then(|handle| {
+            handle
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("open sessions writer panicked")))
+        });
+        if let Err(error) = saved {
+            tracing::warn!(path = %path.display(), %error, "open sessions not saved");
+        }
     }
 }
 

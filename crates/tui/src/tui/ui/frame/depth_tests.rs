@@ -441,12 +441,18 @@ fn prompt_has_room_for_a_caret_and_light_without_moving_the_footer() {
             layout.text.positions().any(|p| before[p].bg != after[p].bg),
             "no light at {width}x{height}"
         );
-        assert!(
-            layout
-                .foot
-                .unwrap()
-                .positions()
-                .all(|p| before[p].bg == after[p].bg)
-        );
+        let look = crate::tui::ocean::frame_look(crate::tui::ocean::frame_theme(&app));
+        let caret = (layout.text.x + 5, layout.text.bottom() - 1);
+        let mut water = before.clone();
+        for position in layout.pool.positions() {
+            water[position].reset();
+            water[position].set_bg(Color::Rgb(10, 30, 48));
+        }
+        let mut lit = water.clone();
+        crate::tui::shore::illuminate(&app, &look, layout, Some(caret), &mut lit);
+        assert_ne!(lit[caret].bg, water[caret].bg);
+        for position in layout.foot.unwrap().positions() {
+            assert_eq!(lit[position], water[position]);
+        }
     }
 }

@@ -857,7 +857,7 @@ mod tests {
         let output = dir.path().join("out.tar.xz");
         fs::write(&output, b"keep").unwrap();
         let mut session = fixture_session();
-        for id in ["latest", "Checkpoints", "-option", &"x".repeat(129)] {
+        for id in ["latest", "Checkpoints", "-", "--option", &"x".repeat(129)] {
             session.metadata.id = id.to_owned();
             let failed = write_session_archive(
                 &session,

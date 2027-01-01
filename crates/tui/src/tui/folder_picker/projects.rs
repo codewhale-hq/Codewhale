@@ -2,26 +2,27 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-const MAX_TRANSCRIPTS: usize = 10_000;
-const MAX_HEAD_BYTES: u64 = 1024 * 1024;
+pub(super) const MAX_TRANSCRIPTS: usize = 10_000;
+pub(super) const MAX_HEAD_BYTES: u64 = 1024 * 1024;
 const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_HEAD_LINES: usize = 64;
-const CODEX_DEPTH: usize = 3;
-const CLAUDE_DEPTH: usize = 1;
+pub(super) const MAX_HEAD_LINES: usize = 64;
+pub(super) const CODEX_DEPTH: usize = 3;
+pub(super) const CLAUDE_DEPTH: usize = 1;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct HistorySources {
     home: Option<PathBuf>,
-    codex: Option<PathBuf>,
-    claude: Option<PathBuf>,
+    pub(super) codex: Option<PathBuf>,
+    pub(super) claude: Option<PathBuf>,
     claude_state: Option<PathBuf>,
-    invalid: bool,
+    pub(super) invalid: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -30,10 +31,31 @@ pub(super) struct FoundProjects {
     pub(super) unreadable: bool,
 }
 
-#[derive(Clone, Copy)]
-enum Tool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tool {
     Codex,
     Claude,
+}
+
+impl Tool {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+        }
+    }
+
+    pub(super) fn recorded_folder(self, line: &[u8]) -> Option<PathBuf> {
+        match self {
+            Self::Codex => serde_json::from_slice::<CodexLine>(line)
+                .ok()
+                .filter(|line| matches!(line.kind.as_str(), "session_meta" | "turn_context"))
+                .map(|line| line.payload.cwd),
+            Self::Claude => serde_json::from_slice::<ClaudeLine>(line)
+                .ok()
+                .and_then(|line| line.cwd),
+        }
+    }
 }
 
 struct Transcript {
@@ -101,90 +123,125 @@ impl HistorySources {
         sources
     }
 
-    pub(super) fn find(&self, current: &Path, cancel: &AtomicBool) -> FoundProjects {
-        let mut found = FoundProjects {
-            unreadable: self.invalid,
-            ..FoundProjects::default()
-        };
-        let mut transcripts = Vec::new();
-        let roots = [
-            (Tool::Codex, &self.codex, "sessions", CODEX_DEPTH),
-            (Tool::Codex, &self.codex, "archived_sessions", CODEX_DEPTH),
-            (Tool::Claude, &self.claude, "projects", CLAUDE_DEPTH),
-        ];
-        for (tool, root, name, depth) in roots {
-            if let Some(root) = root {
-                found.unreadable |=
-                    !collect(tool, &root.join(name), depth, cancel, &mut transcripts);
-            }
-        }
-        transcripts.sort_by(|a, b| {
-            b.modified
-                .cmp(&a.modified)
-                .then_with(|| a.path.cmp(&b.path))
-        });
-        transcripts.truncate(MAX_TRANSCRIPTS);
-
-        let home = self
-            .home
-            .as_ref()
-            .and_then(|home| Some((home.canonicalize().ok()?, home.clone())));
-        let mut seen: HashSet<PathBuf> = current.canonicalize().into_iter().collect();
-        let mut tried = HashSet::new();
-        let mut add = |recorded: PathBuf, paths: &mut Vec<PathBuf>| {
-            if !tried.insert(recorded.clone()) {
-                return;
-            }
-            if let Some(folder) = existing_folder(&recorded)
-                && seen.insert(folder.clone())
-            {
-                let shown = plain_path(folder, home.as_ref());
-                if openable(&shown) {
-                    paths.push(shown);
+    pub(super) fn spawn<T: Send + 'static>(
+        self,
+        current: PathBuf,
+        cancel: Arc<AtomicBool>,
+        finish: impl FnOnce(FoundProjects) -> T + Send + 'static,
+    ) -> std::io::Result<std::thread::JoinHandle<T>> {
+        std::thread::Builder::new()
+            .name("folder-projects".into())
+            .spawn(move || {
+                let mut found = FoundProjects {
+                    unreadable: self.invalid,
+                    ..FoundProjects::default()
+                };
+                let mut transcripts = Vec::new();
+                let roots = [
+                    (Tool::Codex, &self.codex, "sessions", CODEX_DEPTH),
+                    (Tool::Codex, &self.codex, "archived_sessions", CODEX_DEPTH),
+                    (Tool::Claude, &self.claude, "projects", CLAUDE_DEPTH),
+                ];
+                for (tool, root, name, depth) in roots {
+                    let Some(root) = root else { continue };
+                    let mut folders = vec![(root.join(name), depth)];
+                    while let Some((dir, depth)) = folders.pop() {
+                        if cancel.load(Ordering::Relaxed) {
+                            return finish(found);
+                        }
+                        match std::fs::read_dir(&dir) {
+                            Ok(entries) => {
+                                found.unreadable |= !collect(
+                                    tool,
+                                    entries,
+                                    depth,
+                                    &cancel,
+                                    &mut folders,
+                                    &mut transcripts,
+                                )
+                            }
+                            Err(error) => found.unreadable |= error.kind() != ErrorKind::NotFound,
+                        }
+                    }
                 }
-            }
-        };
+                transcripts.sort_by(|a, b| {
+                    b.modified
+                        .cmp(&a.modified)
+                        .then_with(|| a.path.cmp(&b.path))
+                });
+                transcripts.truncate(MAX_TRANSCRIPTS);
+
+                let home = self
+                    .home
+                    .as_ref()
+                    .and_then(|home| Some((home.canonicalize().ok()?, home.clone())));
+                let mut seen: HashSet<PathBuf> = current.canonicalize().into_iter().collect();
+                let mut tried = HashSet::new();
+                let add = |recorded: PathBuf, paths: &mut Vec<PathBuf>| {
+                    if !recorded.is_absolute() || !tried.insert(recorded.clone()) {
+                        return;
+                    }
+                    if let Ok(folder) = recorded.canonicalize()
+                        && folder.is_dir()
+                        && seen.insert(folder.clone())
+                    {
+                        let shown = plain_path(folder, home.as_ref());
+                        if openable(&shown) {
+                            paths.push(shown);
+                        }
+                    }
+                };
+                found.read_folders(transcripts, self.claude_state.as_deref(), &cancel, add);
+                finish(found)
+            })
+    }
+}
+
+impl FoundProjects {
+    fn read_folders(
+        &mut self,
+        transcripts: Vec<Transcript>,
+        state: Option<&Path>,
+        cancel: &AtomicBool,
+        mut add: impl FnMut(PathBuf, &mut Vec<PathBuf>),
+    ) {
         for transcript in transcripts {
             if cancel.load(Ordering::Relaxed) {
-                return found;
+                return;
             }
             match recorded_folder(&transcript) {
-                Ok(Some(path)) => add(path, &mut found.paths),
+                Ok(Some(path)) => add(path, &mut self.paths),
                 Ok(None) => {}
-                Err(error) => found.unreadable |= error.kind() != ErrorKind::NotFound,
+                Err(error) => self.unreadable |= error.kind() != ErrorKind::NotFound,
             }
         }
         if cancel.load(Ordering::Relaxed) {
-            return found;
+            return;
         }
-        if let Some(path) = &self.claude_state {
+        if let Some(path) = state {
             match claude_state_folders(path) {
                 Ok(folders) => {
                     for folder in folders {
                         if cancel.load(Ordering::Relaxed) {
-                            return found;
+                            return;
                         }
-                        add(folder, &mut found.paths);
+                        add(folder, &mut self.paths);
                     }
                 }
-                Err(error) => found.unreadable |= error.kind() != ErrorKind::NotFound,
+                Err(error) => self.unreadable |= error.kind() != ErrorKind::NotFound,
             }
         }
-        found
     }
 }
 
 fn collect(
     tool: Tool,
-    dir: &Path,
+    entries: std::fs::ReadDir,
     depth: usize,
     cancel: &AtomicBool,
+    folders: &mut Vec<(PathBuf, usize)>,
     out: &mut Vec<Transcript>,
 ) -> bool {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) => return error.kind() == ErrorKind::NotFound,
-    };
     let mut readable = true;
     for entry in entries {
         if cancel.load(Ordering::Relaxed) {
@@ -200,7 +257,7 @@ fn collect(
         };
         let path = entry.path();
         if kind.is_dir() && depth > 0 {
-            readable &= collect(tool, &path, depth - 1, cancel, out);
+            folders.push((path, depth - 1));
         } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
             out.push(Transcript {
                 tool,
@@ -223,15 +280,7 @@ fn recorded_folder(transcript: &Transcript) -> std::io::Result<Option<PathBuf>> 
         if reader.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        let folder = match transcript.tool {
-            Tool::Codex => serde_json::from_slice::<CodexLine>(&line)
-                .ok()
-                .filter(|line| matches!(line.kind.as_str(), "session_meta" | "turn_context"))
-                .map(|line| line.payload.cwd),
-            Tool::Claude => serde_json::from_slice::<ClaudeLine>(&line)
-                .ok()
-                .and_then(|line| line.cwd),
-        };
+        let folder = transcript.tool.recorded_folder(&line);
         if folder.is_some() {
             return Ok(folder);
         }
@@ -246,13 +295,6 @@ fn claude_state_folders(path: &Path) -> std::io::Result<Vec<PathBuf>> {
     let reader = BufReader::new(File::open(path)?.take(MAX_STATE_BYTES));
     let state: ClaudeState = serde_json::from_reader(reader)?;
     Ok(state.projects.into_keys().collect())
-}
-
-fn existing_folder(path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
-        return None;
-    }
-    path.canonicalize().ok().filter(|path| path.is_dir())
 }
 
 fn openable(path: &Path) -> bool {

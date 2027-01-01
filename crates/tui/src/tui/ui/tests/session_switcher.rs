@@ -76,6 +76,7 @@ async fn each_session_keeps_its_own_draft_cursor_and_selection() {
         .and_then(|state| state.composer)
         .expect("alpha is parked on disk");
     assert_eq!(parked.message.display, "unsent alpha");
+    assert_eq!(parked.message.skill_instruction.as_deref(), Some("review"));
 
     apply_loaded_session(&mut app, &mut config, &alpha).expect("return to alpha");
     assert_eq!(app.input, "unsent alpha");
@@ -104,7 +105,9 @@ async fn each_session_keeps_its_own_draft_cursor_and_selection() {
     app.is_loading = false;
     app.clear_input();
 
+    app.active_skill = Some("alpha only".into());
     apply_loaded_session(&mut app, &mut config, &beta).expect("return to beta");
+    assert!(app.active_skill.is_none());
     assert_eq!(app.input, "unsent beta");
     assert_eq!(app.cursor_position, 2);
 

@@ -52,7 +52,7 @@ impl KeyPlace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LastRow {
     ConnectAnother,
-    ShowEvery(usize),
+    ShowEvery,
 }
 
 #[derive(Default)]
@@ -116,7 +116,7 @@ impl ProviderPickerView {
     pub(super) fn last_row(&self) -> Option<LastRow> {
         let hidden = self.hidden_catalog_provider_count();
         if hidden > 0 {
-            Some(LastRow::ShowEvery(hidden))
+            Some(LastRow::ShowEvery)
         } else if self.everyday_list()
             && !self.searching()
             && self.view != ProviderListView::Catalog
@@ -136,7 +136,7 @@ impl ProviderPickerView {
     pub(super) fn open_last_row(&mut self) {
         match self.last_row() {
             Some(LastRow::ConnectAnother) => self.show_provider_view(ProviderListView::Catalog),
-            Some(LastRow::ShowEvery(_)) | None => self.toggle_show_all_providers(),
+            Some(LastRow::ShowEvery) | None => self.toggle_show_all_providers(),
         }
     }
 
@@ -454,12 +454,8 @@ impl ProviderPickerView {
                 name_tone: Tone::Accent,
                 ..TableRow::new(self.tr(MessageId::ProviderConnectAnother))
             }),
-            Some(LastRow::ShowEvery(more)) => rows.push(TableRow {
+            Some(LastRow::ShowEvery) => rows.push(TableRow {
                 name_tone: Tone::Accent,
-                cells: vec![
-                    self.tr(MessageId::ProviderShowEveryCount)
-                        .replace("{more}", &more.to_string()),
-                ],
                 ..TableRow::new(self.tr(MessageId::ProviderShowEvery))
             }),
             None => {}
@@ -617,12 +613,11 @@ impl ProviderPickerView {
         SetupSearch {
             typed: self.query.clone(),
             resting: if searching {
-                self.tr(MessageId::ProviderSearchPrompt)
-                    .replace("{count}", &self.rows.len().to_string())
+                self.tr(MessageId::ProviderSearchPrompt).into_owned()
             } else {
                 self.tr(MessageId::ModelPickerSearch).into_owned()
             },
-            found: if searching {
+            found: if !self.query.trim().is_empty() {
                 self.tr(MessageId::PickerMatches)
                     .replace("{count}", &self.filtered_rows().len().to_string())
             } else {

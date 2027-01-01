@@ -437,9 +437,7 @@ impl ProviderPickerView {
         window.field(SetupField {
             mark: "/".to_string(),
             typed: self.query.clone(),
-            resting: self
-                .tr(MessageId::ProviderSearchPrompt)
-                .replace("{count}", &self.rows.len().to_string()),
+            resting: self.tr(MessageId::ProviderSearchPrompt).into_owned(),
             resting_tone: Tone::Muted,
             aside: if self.query.trim().is_empty() || shelf.is_some() {
                 String::new()
@@ -521,12 +519,7 @@ impl ProviderPickerView {
                     self.tr(MessageId::ProviderShowEvery),
                     self.toggle_row_selected,
                 )
-                .name_tone(Tone::Accent)
-                .status(
-                    Tone::Muted,
-                    self.tr(MessageId::ProviderShowEveryCount)
-                        .replace("{more}", &hidden.to_string()),
-                ),
+                .name_tone(Tone::Accent),
             );
         }
         window.list(rows);
