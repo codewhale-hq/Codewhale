@@ -686,6 +686,17 @@ impl Engine {
                 ));
             }
         };
+        let stream = if progress.stream_partial_output_retry_budget.spent() > 0
+            && let Some(message) = self.session.messages.last()
+            && message.role == Role::InterruptedAssistant
+            && let Some(text) = message.content.iter().find_map(|block| match block {
+                ContentBlock::Text { text, .. } => Some(text),
+                _ => None,
+            }) {
+            continued_text::skip_repeated_prefix(stream, text.clone())
+        } else {
+            stream
+        };
         let StreamOutcome {
             current_text_raw,
             current_text_visible,

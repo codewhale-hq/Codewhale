@@ -122,6 +122,7 @@ struct AcceptedModelStep {
 }
 
 mod continuation;
+mod continued_text;
 mod image_recovery;
 mod inline_repl;
 mod mcp_catalog;
