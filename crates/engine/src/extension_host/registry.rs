@@ -89,10 +89,6 @@ impl OwnerEntry {
     pub fn loaded_in_cohort(&self, cohort: &HostCohort) -> bool {
         self.cohort == *cohort && self.live()
     }
-
-    pub fn loaded_in_plugin_host(&self) -> bool {
-        self.cohort.tier() == HostTier::Plugin && self.live()
-    }
 }
 
 /// Most schema violations one refused call reports back to the model.
@@ -510,11 +506,6 @@ impl OwnerRegistry {
             .filter(|entry| entry.loaded_in_cohort(cohort))
             .filter_map(|entry| entry.authority.clone())
             .collect()
-    }
-
-    #[must_use]
-    pub fn plugin_host_authorities(&self) -> Vec<PluginAuthority> {
-        self.cohort_authorities(&HostCohort::reviewed())
     }
 
     #[must_use]
@@ -1863,18 +1854,6 @@ impl OwnerRegistry {
         {
             self.departed_cohorts.insert(entry.cohort.clone());
         }
-    }
-
-    /// Forget owners that are not live (failed, faulted, revoked) so a new
-    /// explicit plugin mutation retries them.
-    pub fn forget_inactive(&mut self) {
-        for owner in self.owners.values_mut() {
-            owner
-                .scopes
-                .retain(|_, state| matches!(state, OwnerState::Activating | OwnerState::Active));
-        }
-        self.owners
-            .retain(|_, entry| matches!(entry.state, OwnerState::Activating | OwnerState::Active));
     }
 
     pub fn forget_inactive_for_cohort(&mut self, cohort: &HostCohort) {
