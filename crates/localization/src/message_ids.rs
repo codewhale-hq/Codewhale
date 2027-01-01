@@ -3397,7 +3397,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::ProviderSectionAvailable,
     MessageId::ProviderSectionSuggested,
     MessageId::ProviderShowEvery,
-    MessageId::ProviderShowEveryCount,
     MessageId::ProviderSearchPrompt,
     MessageId::AuthSignedInAs,
     MessageId::AuthSignedInWithoutEmail,

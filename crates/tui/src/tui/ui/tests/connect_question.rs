@@ -38,7 +38,7 @@ async fn provider_and_f3_ask_how_to_connect_until_a_route_is_chosen() {
         "Sign in to Codewhale",
         "Sign in to ChatGPT / Codex",
         "Sign in to xAI / Grok",
-        "Show all providers",
+        "Show more providers",
         "Other agents",
         "Use a model on this computer",
     ] {

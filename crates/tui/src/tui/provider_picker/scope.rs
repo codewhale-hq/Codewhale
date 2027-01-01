@@ -67,6 +67,10 @@ impl ProviderPickerView {
     #[must_use]
     pub(crate) fn first_connection(mut self, target: Option<ProviderKind>) -> Self {
         self.show_all_providers = true;
+        if target.is_none() {
+            self.view = ProviderListView::Catalog;
+            self.toggle_row_selected = false;
+        }
         if let Some(kind) = target
             && let Some(identity) = self.selected_identity()
             && identity.provider == kind
@@ -141,8 +145,13 @@ mod tests {
             )
             .first_connection(kind)
         };
-        let all = open(None);
+        let mut all = open(None);
         assert!(all.show_all_providers);
+        assert!(all.last_row().is_none());
+        assert_eq!(all.visible_row_count(), all.rows.len());
+        all.update_query("xai".to_owned());
+        assert!(all.visible_row_count() > 0 && all.visible_row_count() < all.rows.len());
+        assert!(all.last_row().is_none());
         assert_eq!(all.stage, Stage::List);
         for (kind, stage) in [
             (ProviderKind::OpenaiCodex, Stage::ChatgptAuthChoice),
