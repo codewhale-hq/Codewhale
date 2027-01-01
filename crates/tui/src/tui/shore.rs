@@ -26,7 +26,7 @@ use super::views::ModalKind;
 use super::widgets::tool_card::{ToolFamily, tool_family_for_name, tool_header_summary_for_name};
 
 mod radiance;
-pub(crate) use radiance::illuminate;
+pub(super) use radiance::illuminate;
 
 const FINISHED: Duration = Duration::from_millis(2_600);
 const OPENS: Duration = Duration::from_millis(240);
