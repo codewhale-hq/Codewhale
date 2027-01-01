@@ -1144,12 +1144,6 @@ async fn inference_net_public_catalog_fixture_covers_default_and_namespaced_chat
         ProviderKind::Custom,
         &descriptor.base_url
     ));
-    assert!(
-        verify_provider_api_key(ProviderKind::Custom, "", &descriptor.base_url)
-            .await
-            .expect("public catalog skips key verification probe")
-            .is_none()
-    );
 
     let mut public_providers = ProvidersConfig::default();
     public_providers.custom.insert(

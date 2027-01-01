@@ -40,6 +40,19 @@
   },
   {
     "reason": "unknown_billing_basis",
+    "review": "Inference.net publishes per-token catalog rates at https://api.inference.net/v1/models (checked 2027-01-01). This offline route has no captured pay mode or Inference.net quote. The matching DeepSeek model ID does not establish this gateway's billing basis.",
+    "routes": [
+      [
+        "inference-net",
+        "deepseek-v4.1-flash-1017",
+        "https://api.inference.net/v1",
+        "chat_completions",
+        "unknown"
+      ]
+    ]
+  },
+  {
+    "reason": "unknown_billing_basis",
     "review": "Tencent TokenHub is a named compatible descriptor using hy4 at the international endpoint (https://www.tencentcloud.com/document/product/1300/80695, verified 2026-11-05). Its documented authenticated /v1/models response establishes availability, not per-account rates. No direct pricing row or billing product has been reviewed and frozen; OpenRouter's separate tencent/hy4 prices do not apply to this endpoint.",
     "routes": [
       [
