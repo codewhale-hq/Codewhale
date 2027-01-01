@@ -3063,7 +3063,14 @@ impl SessionManager {
                 format!("Session id '{trimmed}' collides with a reserved checkpoint file"),
             ));
         }
-        Ok(self.checkpoints_dir().join(format!("{trimmed}.json")))
+        let path = self.checkpoints_dir().join(format!("{trimmed}.json"));
+        if is_cold_guard(&path) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "this file protects compacted sessions and cannot be used as a checkpoint",
+            ));
+        }
+        Ok(path)
     }
 
     /// Create a new `SessionManager` with the specified sessions directory

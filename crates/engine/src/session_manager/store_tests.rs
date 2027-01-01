@@ -132,6 +132,11 @@ fn compaction_keeps_preexisting_session_ids_and_their_checkpoints() {
     let compact = manager.compact_sessions(&apply(), || false).unwrap();
     assert_eq!(compact.changed, 1, "{compact:?}");
     assert_eq!(manager.list_checkpoints().unwrap().len(), 2);
+    let guard = checks.join(format!("{COLD_GUARD_ID}.json"));
+    assert!(SessionManager::is_session_document(&guard));
+    assert!(is_cold_guard(&guard));
+    assert!(manager.clear_session_checkpoint(COLD_GUARD_ID).is_err());
+    assert!(guard.is_file());
     for id in ["archived", "xz-cold-sessions"] {
         assert_eq!(manager.load_session_metadata_by_id(id).unwrap().id, id);
         let saved = manager.load_session_checkpoint(id).unwrap().unwrap();
@@ -142,6 +147,30 @@ fn compaction_keeps_preexisting_session_ids_and_their_checkpoints() {
     assert_eq!(flat_hashes(dir), before);
     assert_eq!(flat_hashes(&checks), check_before);
     assert_eq!(fs::read_to_string(&output).unwrap(), "kept");
+}
+
+#[test]
+fn existing_session_with_the_marker_name_still_owns_its_checkpoint() {
+    let (_root, manager) = store(1);
+    let dir = manager.sessions_dir();
+    let mut legacy = document(42, false, 2);
+    legacy["metadata"]["id"] = COLD_GUARD_ID.into();
+    put(dir, &legacy);
+    let report = manager.compact_sessions(&apply(), || false).unwrap();
+    assert_eq!((report.changed, report.failed.len()), (0, 1));
+    let checks = dir.join("checkpoints");
+    fs::create_dir_all(&checks).unwrap();
+    let checkpoint = put(&checks, &legacy);
+    let original = fs::read(&checkpoint).unwrap();
+    assert!(!is_cold_guard(&checkpoint));
+    let report = manager.compact_sessions(&apply(), || false).unwrap();
+    assert_eq!((report.changed, report.failed.len()), (0, 1));
+    let loaded = manager
+        .load_session_checkpoint(COLD_GUARD_ID)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.metadata.id, COLD_GUARD_ID);
+    assert_eq!(fs::read(&checkpoint).unwrap(), original);
 }
 
 #[test]
