@@ -134,3 +134,78 @@ pub(crate) fn illuminate(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codewhale_ratatui::{MotionMode, Paint, WorkShape};
+
+    #[test]
+    fn short_changes_coalesce_and_input_never_waits_for_animation() {
+        let mut light = Radiance::default();
+        let time = Duration::from_millis;
+        let current = Some(WorkKind::Reading);
+        for i in 0..9 {
+            let work = [WorkKind::Testing, WorkKind::Thinking, WorkKind::Editing][i % 3];
+            assert_eq!(
+                light.shape(current, Some(work), time(i as u64 * 20), true),
+                current
+            );
+        }
+        let writing = Some(WorkKind::Writing);
+        assert_eq!(light.shape(current, writing, time(180), true), writing);
+        for work in [
+            WorkKind::Asking,
+            WorkKind::Approving,
+            WorkKind::Compacting,
+            WorkKind::Done,
+        ] {
+            assert_eq!(
+                light.shape(writing, Some(work), time(182), true),
+                Some(work)
+            );
+        }
+        assert_eq!(light.shape(writing, current, time(183), false), current);
+        let now = Instant::now();
+        light.edited = Some(now);
+        assert!(light.strength(now) > light.strength(now + time(360)));
+        assert_eq!(light.strength(now + time(850)), 0.0);
+    }
+
+    #[test]
+    fn every_shape_stays_inside_its_seat_through_fast_changes() {
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options("."),
+        );
+        app.viewport.ocean_caps = Some(codewhale_ratatui::Caps {
+            depth: codewhale_ratatui::color::ColorDepth::TrueColor,
+            ascii: false,
+            appearance: codewhale_ratatui::detect::Appearance::Dark,
+        });
+        let look = crate::tui::ocean::frame_look(crate::tui::ocean::frame_theme(&app));
+        let seat = Rect::new(2, 2, 10, 4);
+        let area = Rect::new(0, 0, 15, 8);
+        let mut before = Buffer::empty(area);
+        for at in area.positions().filter(|at| !seat.contains(*at)) {
+            before[at].set_symbol("X");
+        }
+        for kind in WorkKind::ALL {
+            for ms in [0, 16, 80, 180, 520, 700, 930, 1600] {
+                let mut buf = before.clone();
+                let elapsed = Duration::from_millis(ms);
+                WorkShape::new(&look.coat, kind)
+                    .clock(elapsed, MotionMode::Full)
+                    .since(elapsed)
+                    .paint(seat, &mut buf, &look.theme);
+                assert!(
+                    seat.positions().any(|p| buf[p].symbol() != " "),
+                    "{kind:?} {ms}"
+                );
+                assert!(
+                    area.positions()
+                        .all(|p| seat.contains(p) || buf[p] == before[p])
+                );
+            }
+        }
+    }
+}
