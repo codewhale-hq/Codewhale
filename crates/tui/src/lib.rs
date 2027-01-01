@@ -59,6 +59,8 @@ mod mcp_cli;
 mod sandbox_stay_tests;
 #[path = "lib/session_choice.rs"]
 mod session_choice;
+#[path = "lib/sessions_storage.rs"]
+mod sessions_storage;
 // Acceptance matrix for #2934 / #4397. Test-only: the table documents the
 // contract for reviewers and is enforced by the tests beside it, so it does
 // not need to exist in a shipped binary.
@@ -518,10 +520,15 @@ enum SessionsCommand {
         #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
         json: bool,
     },
+    #[command(about = codewhale_localization::tr(
+        codewhale_localization::resolve_locale("auto"),
+        codewhale_localization::MessageId::SessionsCompactAbout,
+    ))]
+    Compact(sessions_storage::SessionsCompactArgs),
 }
 
 #[derive(Subcommand, Debug, Clone)]
-enum SessionsArchiveCommand {
+pub(crate) enum SessionsArchiveCommand {
     #[command(about = "List journal archive disk usage by session (default)")]
     List {
         #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
@@ -681,6 +688,11 @@ struct ExecArgs {
     /// JSON Schema (inline JSON or `@file`) the final answer must satisfy.
     #[arg(long = "json-schema", value_name = "SCHEMA")]
     json_schema: Option<String>,
+    #[arg(long, default_value_t = false, help = codewhale_localization::tr(
+        codewhale_localization::resolve_locale("auto"),
+        codewhale_localization::MessageId::ExecEphemeralHelp,
+    ))]
+    ephemeral: bool,
     #[command(flatten)]
     export: exec_export_args::ExecExportArgs,
     #[arg(
@@ -1173,6 +1185,7 @@ fn spawn_signal_cleanup_task() {
             codewhale_runtime::process_tree::kill_contained_trees_for_exit();
             crate::tui::ui::emergency_restore_terminal();
         }
+        codewhale_config::ephemeral_sessions::discard_ephemeral_sessions();
         std::process::exit(exit_code);
     });
 }
@@ -3163,7 +3176,10 @@ async fn run_async_main_dispatch(
                     apply,
                 }) => run_sessions_trim(id, keep_mib, apply).await,
                 Some(SessionsCommand::Archive { command, json }) => {
-                    run_sessions_archive(command, json).await
+                    sessions_storage::run_sessions_archive(command, json).await
+                }
+                Some(SessionsCommand::Compact(args)) => {
+                    sessions_storage::run_sessions_compact(args).await
                 }
             },
             Commands::Receipts {
@@ -6213,326 +6229,6 @@ fn run_sessions_trim_blocking(id: &str, keep_mib: f64, apply: bool) -> Result<()
         println!(
             "  Re-run with --apply to archive removed entries and rewrite this session: codewhale sessions trim {} --keep-mib {} --apply",
             report.session_id, keep_mib
-        );
-    }
-    Ok(())
-}
-
-async fn run_sessions_archive(command: Option<SessionsArchiveCommand>, json: bool) -> Result<()> {
-    #[cfg(test)]
-    let ticket = crate::test_support::env_scope_ticket();
-    tokio::task::spawn_blocking(move || {
-        #[cfg(test)]
-        let _membership = crate::test_support::join_env_scope(ticket);
-        match command {
-            None => run_sessions_archive_list_blocking(json),
-            Some(SessionsArchiveCommand::List { json: list_json }) => {
-                run_sessions_archive_list_blocking(json || list_json)
-            }
-            Some(SessionsArchiveCommand::Compact {
-                session_id,
-                apply,
-                json: compact_json,
-            }) => run_sessions_archive_compact_blocking(
-                session_id.as_deref(),
-                apply,
-                json || compact_json,
-            ),
-            Some(SessionsArchiveCommand::Prune {
-                orphans_only,
-                session,
-                older_than_days,
-                apply,
-                json: prune_json,
-            }) => run_sessions_archive_prune_blocking(
-                orphans_only,
-                session.as_deref(),
-                older_than_days,
-                apply,
-                json || prune_json,
-            ),
-        }
-    })
-    .await?
-}
-
-fn archive_status_label(status: session_manager::JournalArchiveSessionStatus) -> &'static str {
-    match status {
-        session_manager::JournalArchiveSessionStatus::Active => "active",
-        session_manager::JournalArchiveSessionStatus::Archived => "archived",
-        session_manager::JournalArchiveSessionStatus::Orphaned => "orphaned",
-    }
-}
-
-fn run_sessions_archive_list_blocking(json: bool) -> Result<()> {
-    let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
-    let inventory = SessionManager::inspect_journal_archives_read_only(&sessions_dir)?;
-    if json {
-        println!("{}", serde_json::to_string_pretty(&inventory)?);
-        return Ok(());
-    }
-    if inventory.sessions.is_empty() && inventory.unreadable.is_empty() {
-        println!(
-            "No journal archives found under {}.",
-            inventory.archive_dir.display()
-        );
-        return Ok(());
-    }
-    println!(
-        "Journal archives in {} ({} session(s), {} total; {} raw, {} compressed across {} segment(s)):",
-        inventory.archive_dir.display(),
-        inventory.sessions.len(),
-        format_bytes(inventory.total_bytes),
-        format_bytes(inventory.raw_bytes),
-        format_bytes(inventory.compressed_bytes),
-        inventory.compressed_segments,
-    );
-    for record in &inventory.sessions {
-        let modified = record.modified_at.map_or_else(
-            || "unknown".to_string(),
-            |ts| ts.format("%Y-%m-%d %H:%M UTC").to_string(),
-        );
-        println!(
-            "  {}  {:<8}  {:>2} seg(s)  {} (raw {}, xz {})  modified {}",
-            record.session_id,
-            archive_status_label(record.status),
-            record.segment_count,
-            format_bytes(record.total_bytes),
-            format_bytes(record.raw_bytes),
-            format_bytes(record.compressed_bytes),
-            modified,
-        );
-    }
-    if inventory.orphaned_sessions > 0 {
-        println!(
-            "  orphaned: {} session(s), {} — run `codewhale sessions archive prune --orphans-only --apply` to remove orphaned files",
-            inventory.orphaned_sessions,
-            format_bytes(inventory.orphaned_bytes),
-        );
-    }
-    if !inventory.unreadable.is_empty() {
-        println!(
-            "  skipped {} unreadable or linked path(s):",
-            inventory.unreadable.len()
-        );
-        for item in &inventory.unreadable {
-            println!("    {item}");
-        }
-    }
-    Ok(())
-}
-
-fn run_sessions_archive_compact_blocking(
-    session_id: Option<&str>,
-    apply: bool,
-    json: bool,
-) -> Result<()> {
-    let manager = if apply {
-        SessionManager::default_location()?
-    } else {
-        let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
-        let Some(manager) = SessionManager::open_read_only(sessions_dir)? else {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &session_manager::JournalArchiveCompactReport::default()
-                    )?
-                );
-            } else {
-                println!("No journal archives found.");
-            }
-            return Ok(());
-        };
-        manager
-    };
-    let report = manager.compact_journal_archives(session_id, apply)?;
-    if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-        return Ok(());
-    }
-    if report.entries.is_empty() && report.skipped_live_sessions.is_empty() {
-        println!("No journal archives need compaction.");
-        return Ok(());
-    }
-    let header = if report.applied {
-        "Compacted journal archives (lossless, 0 entries deleted):"
-    } else {
-        "Dry run for lossless journal archive compaction (0 entries deleted):"
-    };
-    println!("{header}");
-    let mut any_live = false;
-    for entry in &report.entries {
-        any_live |= entry.session_is_live;
-        let saved = entry.before_bytes.saturating_sub(entry.after_bytes);
-        println!(
-            "  {}  {} → {} (saved {}, {} unique entries, {} duplicate line(s) removed, {} → {} seg(s)){}",
-            entry.session_id,
-            format_bytes(entry.before_bytes),
-            format_bytes(entry.after_bytes),
-            format_bytes(saved),
-            entry.unique_entries,
-            entry.duplicate_lines_removed,
-            entry.before_segments,
-            entry.after_segments,
-            if entry.session_is_live {
-                " [live session]"
-            } else {
-                ""
-            },
-        );
-    }
-    if !report.entries.is_empty() {
-        let total_saved = report.before_bytes.saturating_sub(report.after_bytes);
-        println!(
-            "  total: {} → {} (saved {}, {} duplicate line(s) removed)",
-            format_bytes(report.before_bytes),
-            format_bytes(report.after_bytes),
-            format_bytes(total_saved),
-            report.duplicate_lines_removed,
-        );
-    }
-    if !report.skipped_live_sessions.is_empty() {
-        println!(
-            "  skipped {} open session(s) (close them and re-run --apply): {}",
-            report.skipped_live_sessions.len(),
-            report.skipped_live_sessions.join(", "),
-        );
-    }
-    if !report.applied {
-        if any_live {
-            println!(
-                "  warning: one or more sessions appear open in another process; close them before running --apply"
-            );
-        }
-        let target_arg = session_id.map_or_else(String::new, |id| format!(" {id}"));
-        println!(
-            "  Re-run with --apply to write compressed segments losslessly: codewhale sessions archive compact{target_arg} --apply"
-        );
-    }
-    Ok(())
-}
-
-fn run_sessions_archive_prune_blocking(
-    orphans_only: bool,
-    session: Option<&str>,
-    older_than_days: Option<u64>,
-    apply: bool,
-    json: bool,
-) -> Result<()> {
-    if !orphans_only && session.is_none() && older_than_days.is_none() {
-        anyhow::bail!(
-            "specify --orphans-only, --session <ID>, or --older-than-days <DAYS> to select which journal archives to prune"
-        );
-    }
-    let manager = if apply {
-        SessionManager::default_location()?
-    } else {
-        let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
-        let Some(manager) = SessionManager::open_read_only(sessions_dir)? else {
-            if json {
-                let empty = session_manager::JournalArchivePruneReport {
-                    orphans_only,
-                    ..session_manager::JournalArchivePruneReport::default()
-                };
-                println!("{}", serde_json::to_string_pretty(&empty)?);
-            } else {
-                println!("No matching journal archives found.");
-            }
-            return Ok(());
-        };
-        manager
-    };
-    let report = manager.prune_journal_archives(&session_manager::JournalArchivePruneOptions {
-        orphans_only,
-        session_id: session.map(str::to_owned),
-        older_than_days,
-        apply,
-    })?;
-    if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-        return Ok(());
-    }
-    if report.targets.is_empty() && report.skipped_live_sessions.is_empty() {
-        println!("No matching journal archives found.");
-        return Ok(());
-    }
-    let header = if report.applied {
-        "Pruned journal archives:"
-    } else {
-        "Dry run for journal archive prune:"
-    };
-    println!("{header}");
-    let mut total_bytes = 0u64;
-    let mut any_live = false;
-    let mut non_orphaned_ids = Vec::new();
-    for target in &report.targets {
-        total_bytes = total_bytes.saturating_add(target.bytes);
-        any_live |= target.session_is_live;
-        if target.status != session_manager::JournalArchiveSessionStatus::Orphaned {
-            non_orphaned_ids.push(target.session_id.as_str());
-        }
-        println!(
-            "  {}  {:<8}  {:>2} file(s)  {}{}",
-            target.session_id,
-            archive_status_label(target.status),
-            target.segment_count,
-            format_bytes(target.bytes),
-            if target.session_is_live {
-                " [live session]"
-            } else {
-                ""
-            },
-        );
-    }
-    if report.applied {
-        if !report.targets.is_empty() {
-            println!(
-                "  removed {} file(s) ({}) across {} session(s)",
-                report.removed_files,
-                format_bytes(report.removed_bytes),
-                report.targets.len(),
-            );
-        }
-    } else {
-        println!(
-            "  would remove {} across {} session(s)",
-            format_bytes(total_bytes),
-            report.targets.len(),
-        );
-        if any_live {
-            println!(
-                "  warning: one or more sessions appear open in another process; close them before running --apply"
-            );
-        }
-        if !non_orphaned_ids.is_empty() {
-            let example_id = if non_orphaned_ids.len() == 1 {
-                non_orphaned_ids[0]
-            } else {
-                "<id>"
-            };
-            println!("  Preserve a full backup first: codewhale sessions export {example_id}");
-        }
-        let mut flags = Vec::new();
-        if orphans_only {
-            flags.push("--orphans-only".to_string());
-        }
-        if let Some(id) = session {
-            flags.push(format!("--session {id}"));
-        }
-        if let Some(days) = older_than_days {
-            flags.push(format!("--older-than-days {days}"));
-        }
-        println!(
-            "  Re-run with --apply to delete the listed journal archive files: codewhale sessions archive prune {} --apply",
-            flags.join(" "),
-        );
-    }
-    if !report.skipped_live_sessions.is_empty() {
-        println!(
-            "  skipped {} open session(s) (close them and re-run --apply): {}",
-            report.skipped_live_sessions.len(),
-            report.skipped_live_sessions.join(", "),
         );
     }
     Ok(())
@@ -10711,6 +10407,7 @@ async fn run_interactive_with_notice(
 
 fn exit_refused(program: &str, message: &str) -> ! {
     eprintln!("{program}: {message}");
+    codewhale_config::ephemeral_sessions::discard_ephemeral_sessions();
     std::process::exit(2)
 }
 
@@ -10868,6 +10565,7 @@ async fn run_interactive_prepared(
     let janitor_snapshots_enabled = snapshots.enabled;
     let janitor_max_age = snapshots.max_age();
     let janitor_workspace = workspace.clone();
+    let janitor_compacts_sessions = config.compact_sessions_in_background();
     // Session cleanup races session restore: skip it entirely when a session
     // is being resumed/continued this launch (the just-resumed session could
     // be pruned before its first save bumps `updated_at`). It runs next
@@ -10899,6 +10597,7 @@ async fn run_interactive_prepared(
         {
             let _ = manager.cleanup_old_sessions_keeping(janitor_resume_id.as_deref());
         }
+        sessions_storage::maintain_in_background(janitor_compacts_sessions, || false);
     });
 
     // A launcher can forward `--yolo` to this binary via the CODEWHALE_YOLO

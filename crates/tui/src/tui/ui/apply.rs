@@ -1744,35 +1744,14 @@ async fn apply_command_result_inner(
                 // Session files can be large; this is the UI action path, so
                 // the read must not park a Tokio worker (blocking-call
                 // convention, #6149).
-                use crate::commands::contract::MAX_LOAD_SESSION_BYTES;
+                let read_path = path.clone();
                 let read = async {
-                    let len = tokio::fs::metadata(&path)
-                        .await
-                        .map_err(|err| err.to_string())?
-                        .len();
-                    if len > MAX_LOAD_SESSION_BYTES {
-                        return Err(format!(
-                            "session file is {len} bytes, over the {MAX_LOAD_SESSION_BYTES}-byte load limit"
-                        ));
-                    }
-                    let mut raw = String::new();
-                    tokio::io::AsyncReadExt::read_to_string(
-                        &mut tokio::io::AsyncReadExt::take(
-                            tokio::fs::File::open(&path)
-                                .await
-                                .map_err(|err| err.to_string())?,
-                            MAX_LOAD_SESSION_BYTES + 1,
-                        ),
-                        &mut raw,
-                    )
+                    tokio::task::spawn_blocking(move || {
+                        let raw = crate::commands::contract::read_session_file_capped(&read_path)?;
+                        serde_json::from_str::<SavedSession>(&raw).map_err(|err| err.to_string())
+                    })
                     .await
-                    .map_err(|err| err.to_string())?;
-                    if raw.len() as u64 > MAX_LOAD_SESSION_BYTES {
-                        return Err(format!(
-                            "session file is over the {MAX_LOAD_SESSION_BYTES}-byte load limit"
-                        ));
-                    }
-                    serde_json::from_str::<SavedSession>(&raw).map_err(|err| err.to_string())
+                    .map_err(|err| err.to_string())?
                 };
                 let parsed: SavedSession = match read.await {
                     Ok(session) => session,

@@ -36,9 +36,26 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+mod catalog;
+mod cold_store;
+mod compact;
+mod faults;
 mod list_headers;
+mod metadata_index;
 mod offline_queue;
 mod snapshot;
+#[cfg(test)]
+mod store_tests;
+pub use catalog::{IndexBackfillReport, stored_documents};
+pub(crate) use cold_store::{COLD_GUARD_ID, is_cold_guard};
+pub use cold_store::{
+    COLD_SESSIONS_DIR, DocumentReader, StoredDocument, cold_document_id, document_exists,
+    open_document, unshadowed_cold_documents,
+};
+pub use compact::{
+    COMPACT_BACKGROUND_BUDGET, COMPACT_COMMAND, COMPACT_COMMAND_BUDGET, COMPACT_MIN_IDLE_DAYS,
+    CompactOptions, CompactReport,
+};
 pub use offline_queue::{OfflineQueueState, QueuedSessionMessage};
 
 /// Maximum active transcripts to retain separately for exec and interactive modes.
@@ -796,7 +813,7 @@ impl SessionCatalog {
 
 pub(crate) fn read_session_reference_bytes(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::Read as _;
-    let file = open_private_read_file(path)?;
+    let file = open_document(path)?;
     let mut bytes = Vec::new();
     file.take(SESSION_METADATA_READ_LIMIT as u64)
         .read_to_end(&mut bytes)?;
@@ -2797,6 +2814,7 @@ pub struct SessionManager {
     /// cleanup per archived transcript instead of draining in one pass.
     retention_in_progress: AtomicBool,
     defer_automatic_retention: bool,
+    read_only: bool,
 }
 
 /// One interactive editor owns a session's unsent text until its last queued
@@ -2912,7 +2930,10 @@ impl SessionManager {
                 format!("Invalid session id '{id}'"),
             ));
         }
-        if trimmed == SESSION_BOOT_OWNERS_STEM {
+        if matches!(
+            trimmed,
+            SESSION_BOOT_OWNERS_STEM | COLD_SESSIONS_DIR | COLD_GUARD_ID
+        ) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!("Session id '{trimmed}' collides with a reserved sessions file"),
@@ -3051,6 +3072,7 @@ impl SessionManager {
             sessions_dir,
             retention_in_progress: AtomicBool::new(false),
             defer_automatic_retention: false,
+            read_only: false,
         })
     }
 
@@ -3067,6 +3089,7 @@ impl SessionManager {
                 sessions_dir,
                 retention_in_progress: AtomicBool::new(false),
                 defer_automatic_retention: false,
+                read_only: true,
             })),
             Ok(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -3330,7 +3353,7 @@ impl SessionManager {
     #[must_use]
     pub fn session_document_exists(&self, session_id: &str) -> bool {
         self.validated_session_path(session_id)
-            .is_ok_and(|path| path.is_file())
+            .is_ok_and(|path| document_exists(&path))
     }
 
     fn late_usage_paths(&self, session_id: &str) -> io::Result<(PathBuf, PathBuf)> {
@@ -4337,7 +4360,7 @@ impl SessionManager {
     fn hash_session_record(path: &Path) -> io::Result<Option<String>> {
         use sha2::{Digest, Sha256};
         use std::io::Read;
-        let mut file = match open_private_read_file(path) {
+        let mut file = match open_document(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if path
@@ -4563,7 +4586,7 @@ impl SessionManager {
                 let session_path = self.validated_session_path(&id)?;
                 fs::create_dir_all(self.checkpoints_dir())?;
                 let path = self.validated_checkpoint_path(&id)?;
-                let already_persisted = path.exists() || session_path.exists();
+                let already_persisted = path.exists() || document_exists(&session_path);
                 self.hydrate_approval_receipts(&mut session)?;
                 session.make_storage_compatible();
                 self.compact_usage_source_fingerprints_admitted(&mut session.metadata);
@@ -4800,7 +4823,7 @@ impl SessionManager {
         let path = self.validated_session_path(&session_id)?;
 
         if !apply {
-            let file_bytes = open_private_read_file(&path)?.metadata()?.len();
+            let file_bytes = DocumentReader::document_len(&path)?;
             let session = self.load_session_snapshot_with_limit(&session_id, None, false)?;
             let plan = self.plan_session_trim(&session, file_bytes, target_bytes)?;
             let session_is_live = self.is_session_live_anywhere(&session_id);
@@ -4828,7 +4851,7 @@ impl SessionManager {
         self.promote_interrupted_checkpoint(&session_id, None)?;
         let report = self
             .with_session_write_admission(&session_id, || {
-                let file_bytes = open_private_read_file(&path)?.metadata()?.len();
+                let file_bytes = DocumentReader::document_len(&path)?;
                 let session = self.load_session_snapshot_with_limit(&session_id, None, true)?;
                 let plan = self.plan_session_trim(&session, file_bytes, target_bytes)?;
                 if plan.entries_to_archive.is_empty() && !plan.pruned_ended_operations {
@@ -4874,7 +4897,7 @@ impl SessionManager {
                 };
                 let persisted = self.load_session_write_metadata(&session_id)?;
                 self.write_session_admitted(plan.candidate, JournalPrune::Keep, true, &persisted)?;
-                let after_file_bytes = open_private_read_file(&path)?.metadata()?.len();
+                let after_file_bytes = DocumentReader::document_len(&path)?;
                 Ok(SessionTrimReport {
                     session_id: session_id.clone(),
                     applied: true,
@@ -4913,7 +4936,7 @@ impl SessionManager {
             ));
         }
         if let Ok(path) = self.validated_session_path(trimmed) {
-            match open_private_read_file(&path) {
+            match open_document(&path) {
                 Ok(_) => return Ok(trimmed.to_string()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
@@ -5225,6 +5248,7 @@ impl SessionManager {
     ) -> io::Result<SessionMetadata> {
         let session_id = session.metadata.id.clone();
         let path = self.validated_session_path(&session_id)?;
+        self.thaw_admitted(&path)?;
         Self::prepare_session_write(&mut session, persisted, preserve_lifecycle)?;
         let already_persisted =
             path.exists() || self.validated_checkpoint_path(&session_id)?.exists();
@@ -5331,7 +5355,7 @@ impl SessionManager {
             Self::prepare_session_write(&mut durable_session, &persisted, true)?;
             let session_path = self.validated_session_path(&session_id)?;
             fs::create_dir_all(self.checkpoints_dir())?;
-            let already_persisted = path.exists() || session_path.exists();
+            let already_persisted = path.exists() || document_exists(&session_path);
             self.hydrate_approval_receipts(&mut durable_session)?;
             durable_session.metadata.publication_id = Some(Uuid::new_v4().to_string());
             let content = serialize_saved_session(durable_session)?;
@@ -5359,7 +5383,7 @@ impl SessionManager {
     /// this session id?
     fn session_record_exists(&self, session_id: &str) -> bool {
         self.validated_session_path(session_id)
-            .is_ok_and(|path| path.exists())
+            .is_ok_and(|path| document_exists(&path))
             || self
                 .validated_checkpoint_path(session_id)
                 .is_ok_and(|path| path.exists())
@@ -5702,7 +5726,18 @@ impl SessionManager {
         let checkpoint_path = sessions_dir
             .join("checkpoints")
             .join(format!("{session_id}.json"));
-        for candidate in [&session_path, &checkpoint_path] {
+        let cold_path = match cold_store::cold_path_for(&session_path) {
+            Ok(path) => path,
+            Err(_) => return JournalArchiveSessionStatus::Active,
+        };
+        for candidate in [
+            Some(&session_path),
+            cold_path.as_ref(),
+            Some(&checkpoint_path),
+        ]
+        .into_iter()
+        .flatten()
+        {
             match fs::symlink_metadata(candidate) {
                 Ok(metadata) => {
                     if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata)
@@ -6953,7 +6988,7 @@ impl SessionManager {
         use std::io::Read as _;
         let path = self.validated_session_path(id)?;
         let mut content = Vec::new();
-        open_private_read_file(&path)?
+        open_document(&path)?
             .take((limit as u64).saturating_add(1))
             .read_to_end(&mut content)?;
         if content.len() > limit {
@@ -6977,13 +7012,12 @@ impl SessionManager {
         let content = match limit {
             None => {
                 let mut content = String::new();
-                open_private_read_file(&path)?.read_to_string(&mut content)?;
+                open_document(&path)?.read_to_string(&mut content)?;
                 content
             }
             Some(limit) => {
-                let mut file = open_private_read_file(&path)?;
-                if file.metadata()?.len() > limit as u64 {
-                    let before = file.metadata()?.len();
+                let before = DocumentReader::document_len(&path)?;
+                if before > limit as u64 {
                     let mib = |bytes: u64| bytes as f64 / 1_048_576.0;
                     let snapshot =
                         self.load_session_snapshot_with_limit(id, None, admission_held)?;
@@ -7017,9 +7051,9 @@ impl SessionManager {
                             ),
                         ));
                     }
-                    file = open_private_read_file(&path)?;
-                    oversized = file.metadata()?.len() > limit as u64;
+                    oversized = DocumentReader::document_len(&path)? > limit as u64;
                 }
+                let mut file = open_document(&path)?;
                 let mut bytes = Vec::new();
                 if oversized {
                     file.read_to_end(&mut bytes)?;
@@ -7283,7 +7317,9 @@ impl SessionManager {
                 }
             } else {
                 let path = self.validated_session_path(id)?;
-                if !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound) {
+                if cold_store::cold_path_for(&path)?.is_some()
+                    || !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+                {
                     return Err(io::Error::new(io::ErrorKind::AlreadyExists, "session destination is not vacant"));
                 }
                 Some(self.write_session_admitted(checkpoint, JournalPrune::Keep, true, &persisted)?)
@@ -7364,9 +7400,14 @@ impl SessionManager {
             return false;
         };
         managed == path
-            || managed
-                .canonicalize()
-                .is_ok_and(|managed| path.canonicalize().is_ok_and(|path| managed == path))
+            || [
+                Some(managed.clone()),
+                cold_store::cold_path_for(&managed).ok().flatten(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|managed| managed.canonicalize().ok())
+            .any(|managed| path.canonicalize().is_ok_and(|path| managed == path))
     }
 
     /// Load a session by ID for the standalone CodeWhale resume flow.
@@ -7442,14 +7483,9 @@ impl SessionManager {
 
     /// List all saved sessions, sorted by most recently updated
     pub fn list_sessions(&self) -> std::io::Result<Vec<SessionMetadata>> {
-        Ok(self
-            .list_session_records()?
-            .into_iter()
-            .map(|(_, mut metadata)| {
-                self.apply_late_usage_to_metadata(&mut metadata);
-                metadata
-            })
-            .collect())
+        let mut records = self.list_session_records()?;
+        self.apply_late_usage_to_all(records.iter_mut().map(|(_, metadata)| metadata));
+        Ok(records.into_iter().map(|(_, metadata)| metadata).collect())
     }
 
     pub fn list_sessions_lenient(&self) -> Vec<SessionMetadata> {
@@ -7466,11 +7502,9 @@ impl SessionManager {
         let mut sessions: Vec<_> = catalog
             .records
             .into_iter()
-            .map(|(_, mut metadata)| {
-                self.apply_late_usage_to_metadata(&mut metadata);
-                metadata
-            })
+            .map(|(_, metadata)| metadata)
             .collect();
+        self.apply_late_usage_to_all(&mut sessions);
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
         sessions
     }
@@ -7527,71 +7561,8 @@ impl SessionManager {
                 })
     }
 
-    pub fn saved_session_count(&self) -> io::Result<usize> {
-        let mut count = 0;
-        for entry in fs::read_dir(&self.sessions_dir)? {
-            let path = entry?.path();
-            if !Self::is_session_document(&path) {
-                continue;
-            }
-            if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
-                match self.with_session_read_lock(stem, Self::late_usage_is_deleted) {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(error) => {
-                        tracing::warn!(session_id = %stem, %error, "late usage deletion check failed during session count");
-                    }
-                }
-            }
-            count += 1;
-        }
-        Ok(count)
-    }
-
     fn scan_session_records(&self) -> io::Result<SessionCatalog> {
         self.scan_session_records_named(|_| true)
-    }
-
-    fn scan_session_records_named(
-        &self,
-        wanted: impl Fn(&str) -> bool,
-    ) -> io::Result<SessionCatalog> {
-        let mut catalog = SessionCatalog::default();
-        for entry in fs::read_dir(&self.sessions_dir)? {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    catalog.failures.push((self.sessions_dir.clone(), error));
-                    continue;
-                }
-            };
-            let path = entry.path();
-            if !Self::is_session_document(&path)
-                || !path
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .is_some_and(&wanted)
-            {
-                continue;
-            }
-            match Self::load_session_metadata(&path) {
-                Ok(metadata) => {
-                    match self.with_session_read_lock(&metadata.id, Self::late_usage_is_deleted) {
-                        Ok(true) => continue,
-                        Ok(false) => catalog.records.push((path, metadata)),
-                        Err(error) => {
-                            tracing::warn!(session_id = %metadata.id, %error, "late usage deletion check failed during catalog scan");
-                            catalog.records.push((path, metadata));
-                        }
-                    }
-                }
-                Err(error) => catalog.failures.push((path, error)),
-            }
-        }
-        catalog
-            .records
-            .sort_by_key(|(_, metadata)| std::cmp::Reverse(metadata.updated_at));
-        Ok(catalog)
     }
 
     /// Set the durable archive flag on a saved session and return the
@@ -7644,7 +7615,7 @@ impl SessionManager {
         use std::io::Read as _;
 
         const PREFIX_BYTES: usize = 64 * 1024;
-        let mut file = open_private_read_file(path)?;
+        let mut file = open_document(path)?;
         let mut bytes = Vec::with_capacity(PREFIX_BYTES);
         let mut target = PREFIX_BYTES;
         loop {
@@ -7701,6 +7672,9 @@ impl SessionManager {
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
+        }
+        if cold_store::cold_path_for(path)?.is_some() {
+            return Ok(true);
         }
         if let Ok(checkpoint) = self.validated_checkpoint_path(id)
             && checkpoint.try_exists()?
@@ -7802,7 +7776,9 @@ impl SessionManager {
             // tombstone, however, lets a retry finish interrupted cleanup.
             match fs::symlink_metadata(&path) {
                 Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound && has_recovery => {}
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        && (has_recovery || cold_store::cold_path_for(&path)?.is_some()) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -7825,11 +7801,7 @@ impl SessionManager {
         if matches!(removal, SessionRemoval::Retention) && has_recovery && !already_deleted {
             // Retention owns the ordinary snapshot, not crash recovery. Keep
             // the origin and its accounting/evidence writable for resume.
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+            self.remove_documents(id, &path)?;
             // The pre-import copy is an older ordinary snapshot, not recovery.
             let result = self.remove_import_archive_copy(&path);
             sync_directory(&self.sessions_dir);
@@ -7850,11 +7822,7 @@ impl SessionManager {
         if !already_deleted {
             write_atomic(&late_path.with_extension("deleted"), LATE_USAGE_DELETED)?;
         }
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        self.remove_documents(id, &path)?;
         match fs::remove_file(&late_path) {
             Ok(()) => {
                 if let Some(parent) = late_path.parent()
@@ -8081,6 +8049,12 @@ impl SessionManager {
     /// there first) is already removed, not an error.
     fn retire_empty_stub(&self, listed_path: &Path, id: &str) -> std::io::Result<()> {
         let canonical = self.validated_session_path(id)?;
+        match Self::load_session_metadata(listed_path) {
+            Ok(metadata) if !metadata.archived && is_empty_auto_created_session(&metadata) => {}
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
         let result = if listed_path == canonical {
             self.remove_session(id, SessionRemoval::Retention)
         } else {
@@ -8141,7 +8115,11 @@ impl SessionManager {
             if keep.is_some_and(|id| id == session.id) {
                 continue;
             }
-            if session.updated_at < cutoff {
+            if session.updated_at < cutoff
+                && self
+                    .load_session_metadata_by_id_raw(&session.id)
+                    .is_ok_and(|saved| saved.updated_at < cutoff)
+            {
                 if let Err(err) = self.remove_session(&session.id, SessionRemoval::Retention) {
                     tracing::warn!(
                         target: "session",
@@ -9199,6 +9177,9 @@ pub fn default_sessions_dir() -> std::io::Result<PathBuf> {
     if let Some(dir) = unsealed_sessions_dir() {
         return Ok(dir);
     }
+    if codewhale_config::ephemeral_sessions::ephemeral_sessions_root().is_some() {
+        return codewhale_config::resolve_state_dir("sessions").map_err(io::Error::other);
+    }
     let dir = codewhale_config::ensure_state_dir("sessions")
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()))?;
     match merge_missing_legacy_session_entries(&dir) {
@@ -9248,10 +9229,18 @@ fn merge_missing_legacy_session_entries(primary: &Path) -> io::Result<usize> {
         return Ok(0);
     }
 
-    copy_missing_dir_entries(&legacy, primary)
+    let compacted = cold_store::cold_documents(primary)?
+        .into_iter()
+        .filter_map(|document| document.logical_path.file_name().map(ToOwned::to_owned))
+        .collect();
+    copy_missing_dir_entries(&legacy, primary, &compacted)
 }
 
-fn copy_missing_dir_entries(src: &Path, dst: &Path) -> io::Result<usize> {
+fn copy_missing_dir_entries(
+    src: &Path,
+    dst: &Path,
+    compacted: &std::collections::HashSet<std::ffi::OsString>,
+) -> io::Result<usize> {
     fs::create_dir_all(dst)?;
     let mut copied = 0;
     for entry in fs::read_dir(src)? {
@@ -9264,8 +9253,8 @@ fn copy_missing_dir_entries(src: &Path, dst: &Path) -> io::Result<usize> {
             if entry.file_name() == std::ffi::OsStr::new("checkpoints") || target.exists() {
                 continue;
             }
-            copied += copy_missing_dir_entries(&source, &target)?;
-        } else if file_type.is_file() {
+            copied += copy_missing_dir_entries(&source, &target, &Default::default())?;
+        } else if file_type.is_file() && !compacted.contains(&entry.file_name()) {
             copied += usize::from(copy_file_create_new(&source, &target)?);
         }
     }

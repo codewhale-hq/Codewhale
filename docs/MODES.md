@@ -428,6 +428,7 @@ the inherited prefix can be matched, and mark the export partial when it
 cannot be reconstructed. Child transcripts include request nudges but do not
 persist per-checkpoint LLM usage. The export marks those compaction steps as
 unmeasured and reports measured child-run usage separately from step totals.
+- `codewhale exec --ephemeral <PROMPT>`: keep no session, checkpoint or transcript. The run uses a private temporary folder and removes it at the end; a folder left by a killed run is removed by the next `--ephemeral` run. Nothing is listed, and there is no session id to resume. Workspace snapshots and automations are off. Files you ask for, such as `--atif-trajectory`, are still written. Cannot be combined with `--resume`, `--session-id`, `--continue` or `--agent`.
 - `codewhale exec --resume <ID|PREFIX> <PROMPT>` / `--session-id <ID|PREFIX>`: continue a saved session non-interactively
 - `codewhale exec --continue <PROMPT>`: continue the most recent saved session for this workspace non-interactively
 - `codewhale fork <ID|PREFIX>` / `codewhale fork --last`: copy a saved session into a new sibling session; forked sessions retain additive parent-session metadata and show that lineage in session listings

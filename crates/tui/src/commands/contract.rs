@@ -1728,7 +1728,8 @@ fn probe_resume_source(raw: &str, workspace: &Path) -> Result<ResumeProbe, Strin
                 .sessions_dir()
                 .join(format!("{}.json", sess.metadata.id));
             Ok(ResumeProbe::Session {
-                load_path: path.exists().then_some(path),
+                load_path: codewhale_engine::session_manager::document_exists(&path)
+                    .then_some(path),
                 truncated_id: codewhale_engine::session_manager::truncate_id(&sess.metadata.id)
                     .to_string(),
                 title: sess.metadata.title,
@@ -3258,18 +3259,22 @@ where
 pub(crate) const MAX_LOAD_SESSION_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(crate) fn read_session_file_capped(path: &Path) -> Result<String, String> {
+    use codewhale_engine::session_manager::{cold_document_id, open_document};
     use std::io::Read as _;
-    let len = std::fs::metadata(path)
-        .map_err(|err| err.to_string())?
-        .len();
-    if len > MAX_LOAD_SESSION_BYTES {
-        return Err(format!(
-            "session file is {len} bytes, over the {MAX_LOAD_SESSION_BYTES}-byte load limit"
-        ));
-    }
+    let source: Box<dyn std::io::Read> = match std::fs::metadata(path) {
+        Ok(metadata) if cold_document_id(path).is_none() => {
+            let len = metadata.len();
+            if len > MAX_LOAD_SESSION_BYTES {
+                return Err(format!(
+                    "session file is {len} bytes, over the {MAX_LOAD_SESSION_BYTES}-byte load limit"
+                ));
+            }
+            Box::new(std::fs::File::open(path).map_err(|err| err.to_string())?)
+        }
+        _ => Box::new(open_document(path).map_err(|err| err.to_string())?),
+    };
     let mut raw = String::new();
-    std::fs::File::open(path)
-        .map_err(|err| err.to_string())?
+    source
         .take(MAX_LOAD_SESSION_BYTES + 1)
         .read_to_string(&mut raw)
         .map_err(|err| err.to_string())?;

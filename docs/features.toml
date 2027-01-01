@@ -665,6 +665,36 @@ docs = "docs/READ_MEDIA.md#pasted-image-storage"
 owner = "crates/engine/src/session_image_prune.rs"
 
 [[feature]]
+id = "session-index"
+name = "Session index"
+summary = "Large session stores list, search and open the picker from a local index that is rebuilt from the session files."
+status = "stable"
+surfaces = { tui = "stable", api = "stable" }
+since = "unreleased"
+docs = "docs/CONFIGURATION.md#session-storage"
+owner = "crates/engine/src/session_manager/metadata_index.rs"
+
+[[feature]]
+id = "sessions-compact"
+name = "Compact archived sessions"
+summary = "codewhale sessions compact compresses archived sessions idle for seven days; --restore brings the plain files back."
+status = "experimental"
+surfaces = { tui = "preview", api = "stable" }
+since = "unreleased"
+docs = "docs/CONFIGURATION.md#session-storage"
+owner = "crates/engine/src/session_manager/compact.rs"
+
+[[feature]]
+id = "exec-ephemeral"
+name = "Exec without a saved session"
+summary = "codewhale exec --ephemeral keeps no session, checkpoint or transcript."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "unreleased"
+docs = "docs/MODES.md"
+owner = "crates/config/src/ephemeral_sessions.rs"
+
+[[feature]]
 id = "sessions-migrate"
 name = "Workspace session migration"
 summary = "Move sessions, checkpoints and thread references after a workspace rename. Session search ignores case."

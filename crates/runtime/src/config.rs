@@ -783,6 +783,7 @@ impl SnapshotsConfig {
 // re-exported below so `crate::config::SearchProvider` (and siblings) resolve
 // unchanged (#3311).
 mod search;
+pub mod sessions;
 pub use search::*;
 
 /// Model-visible tool catalog controls (`[tools]` table in config.toml).
@@ -2109,6 +2110,9 @@ pub struct Config {
     /// retention when the table is absent.
     #[serde(default)]
     pub snapshots: Option<SnapshotsConfig>,
+
+    #[serde(default)]
+    pub sessions: Option<sessions::SessionsConfig>,
 
     /// Web search provider configuration. When absent, defaults to keyless
     /// Firecrawl. Other API services require credentials; SearXNG requires a
@@ -10405,6 +10409,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         advisor: override_cfg.advisor.or(base.advisor),
         skills: merge_skills_config(base.skills, override_cfg.skills),
         snapshots: override_cfg.snapshots.or(base.snapshots),
+        sessions: override_cfg.sessions.or(base.sessions),
         search: search::layer_search(
             base.search,
             override_cfg.search,

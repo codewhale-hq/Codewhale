@@ -1599,6 +1599,17 @@ base_url = "https://integrate.api.nvidia.com/v1"
 #                         # monorepos.
 
 # ─────────────────────────────────────────────────────────────────────────────────
+# Session storage
+# ─────────────────────────────────────────────────────────────────────────────────
+# Compress archived sessions that have been idle for seven days or more, for up
+# to one minute after each launch. Off by default: older Codewhale versions
+# cannot see compacted sessions. `codewhale sessions compact` does the same on
+# request, and `codewhale sessions compact --restore --apply` undoes it.
+#
+# [sessions]
+# compact_in_background = false
+
+# ─────────────────────────────────────────────────────────────────────────────────
 # LSP Diagnostics (post-edit) (#136)
 # ─────────────────────────────────────────────────────────────────────────────────
 # After every successful file edit (`edit_file`, `apply_patch`, `write_file`),

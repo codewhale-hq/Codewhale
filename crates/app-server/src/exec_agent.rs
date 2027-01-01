@@ -748,7 +748,9 @@ pub async fn run_exec_agent(
             .is_some_and(|sandbox| sandbox.eq_ignore_ascii_case("danger-full-access"));
     let exec_shell_manager =
         codewhale_engine::tools::shell::new_shared_shell_manager(workspace.clone());
-    let exec_automations = exec_automation_services(fleet_authority_active || one_shot)?;
+    let ephemeral_root = codewhale_config::ephemeral_sessions::ephemeral_sessions_root();
+    let exec_automations =
+        exec_automation_services(fleet_authority_active || one_shot || ephemeral_root.is_some())?;
     let runtime_services = codewhale_engine::tools::spec::RuntimeToolServices {
         accounting_origin,
         shell_manager: Some(exec_shell_manager.clone()),
@@ -768,7 +770,7 @@ pub async fn run_exec_agent(
         session_checkpoint_backend: Some(
             codewhale_engine::core::events::SessionCheckpointProjection::Exact,
         ),
-        subagent_state_root: None,
+        subagent_state_root: ephemeral_root.clone(),
         child_posture: None,
         plugin_registry: Some(std::sync::Arc::clone(&engine_plugin_registry)),
         allow_shell: exec_allow_shell,
@@ -830,6 +832,7 @@ pub async fn run_exec_agent(
         network_policy,
         snapshots_enabled: !fleet_authority_active
             && !one_shot
+            && ephemeral_root.is_none()
             && execution_config.snapshots_config().enabled,
         snapshots_max_workspace_bytes: execution_config
             .snapshots_config()
@@ -1740,10 +1743,13 @@ pub async fn run_exec_agent(
                     match saved {
                         Ok(publication) => {
                             let id = publication.metadata.id.clone();
-                            if output_format == ExecOutputFormat::Text && !json_output {
+                            if ephemeral_root.is_none()
+                                && output_format == ExecOutputFormat::Text
+                                && !json_output
+                            {
                                 eprintln!("{}", exec_saved_session_line(&id));
                             }
-                            Some(id)
+                            ephemeral_root.is_none().then_some(id)
                         }
                         Err(err) => {
                             let error = format!(
@@ -3546,6 +3552,7 @@ fn write_exec_stdout(text: &str) -> Result<()> {
                 libc::signal(libc::SIGPIPE, libc::SIG_DFL);
                 libc::raise(libc::SIGPIPE);
             }
+            codewhale_config::ephemeral_sessions::discard_ephemeral_sessions();
             std::process::exit(141);
         }
         result => result.map_err(Into::into),

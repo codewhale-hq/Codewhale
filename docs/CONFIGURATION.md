@@ -3292,6 +3292,10 @@ deferred follow-up.
     `~/.codewhale/snapshots/<project_hash>/<worktree_hash>/.git` (startup
     migration moves a legacy `~/.deepseek/snapshots` tree into the canonical
     root), and never use the workspace's own `.git` directory
+- `sessions.compact_in_background` (bool, default `false`): compress archived
+  sessions idle for seven days or more after each launch, for up to one minute.
+  Older Codewhale versions cannot see compacted sessions. See
+  [Session storage](#session-storage).
 - `context.*` (optional):
   - `[context].project_pack` (bool, default `false`): include a deterministic
     project context pack (a large pretty-printed directory listing) in the
@@ -4838,3 +4842,55 @@ codewhale sessions scrub-secrets --apply  # rewrite the affected files
 so it never loses a concurrent save. A session that is still open can write
 its in-memory copy back on its next save, so close open sessions first, and
 rotate any credential that was exposed — masking a stored copy cannot un-leak it.
+
+### Session storage
+
+Each conversation is one JSON file in `~/.codewhale/sessions`. Those files are
+the record. Two things sit beside them.
+
+**Index.** When a store has 64 or more sessions, Codewhale keeps a small
+SQLite index in `sessions/.index` so the session list, picker, search and
+retention read only the files that changed. It holds titles and workspace
+paths, so it is readable only by you. It is never sent anywhere. It is only a
+cache: delete it or damage it and Codewhale rebuilds it from the session
+files. Files written by another version or another running copy of Codewhale
+are noticed and read again.
+
+**Compacted sessions.** Archived sessions can be compressed. This is never
+automatic unless you turn it on:
+
+```sh
+codewhale sessions compact                    # report only
+codewhale sessions compact --apply            # compress
+codewhale sessions compact --restore          # report only
+codewhale sessions compact --restore --apply  # back to plain files
+```
+
+`--apply` moves each archived session that has been idle for at least seven
+days to `sessions/archived/YYYY/MM/DD/<id>.json.xz`, by creation date. The
+compressed copy is read back and compared with the original before the original
+is removed. Sessions that are open, in use by a running Codewhale server or
+waiting for crash recovery are left alone, and so are attachments and saved
+tool output. One run stops after 30 minutes; run it again to continue. Use
+`--older-than-days` to choose a longer idle time.
+
+Compacted sessions keep their ids. They stay in the list and still open,
+export, fork, search and delete. Changing one turns it back into a plain file.
+The files are ordinary xz, so `xz -d` also reads them.
+
+**Before you use an older version.** Codewhale 0.10.6 and earlier cannot see
+compacted sessions. Run `codewhale sessions compact --restore --apply` first.
+It restores every file exactly as it was. Until you do, do not run
+`sessions archive prune --orphans-only` with the older version: it would treat
+the saved history of compacted sessions as left over.
+
+To compact a little after each launch, set this in `config.toml`. Each launch
+works for at most one minute:
+
+```toml
+[sessions]
+compact_in_background = true
+```
+
+`codewhale exec --ephemeral` keeps no session at all. See
+[MODES.md](MODES.md).

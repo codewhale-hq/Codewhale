@@ -24,13 +24,11 @@ impl SessionManager {
         let mut sessions: Vec<_> = catalog
             .records
             .into_iter()
-            .map(|(_, mut metadata)| {
-                if include_usage {
-                    self.apply_late_usage_to_metadata(&mut metadata);
-                }
-                metadata
-            })
+            .map(|(_, metadata)| metadata)
             .collect();
+        if include_usage {
+            self.apply_late_usage_to_all(&mut sessions);
+        }
         let mut positions: std::collections::HashMap<String, usize> = sessions
             .iter()
             .enumerate()
