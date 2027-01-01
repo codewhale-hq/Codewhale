@@ -444,16 +444,17 @@ pub(super) async fn resume_session_thread(
     Path(id): Path<String>,
     Json(req): Json<ResumeSessionRequest>,
 ) -> Result<(StatusCode, Json<ResumeSessionResponse>), ApiError> {
+    let runtime_threads = std::sync::Arc::clone(&state.runtime_threads);
+    let sessions_dir = state.sessions_dir.clone();
+    let config_path = state.config_path.clone();
+    let config_profile = state.config_profile.clone();
     tokio::spawn(async move {
         resume_session_in_runtime(
-            &state.runtime_threads,
-            &state.sessions_dir,
+            &runtime_threads,
+            &sessions_dir,
             &id,
             req,
-            (
-                state.config_path.as_deref(),
-                state.config_profile.as_deref(),
-            ),
+            (config_path.as_deref(), config_profile.as_deref()),
             None,
         )
         .await
@@ -1085,15 +1086,17 @@ pub(super) async fn delete_session(
     // (409) a document an interactive session holds open: its next autosave,
     // in whichever process holds it, would undo the delete. Taking the lease
     // may retry with short sleeps, so all of it runs off the async worker.
+    let sessions_dir = state.sessions_dir.clone();
+    let runtime_threads = std::sync::Arc::clone(&state.runtime_threads);
     tokio::task::spawn_blocking(move || {
-        let manager = SessionManager::new(state.sessions_dir.clone())
+        let manager = SessionManager::new(sessions_dir)
             .map_err(|e| ApiError::internal(format!("Failed to open sessions dir: {e}")))?;
         manager
             .delete_session(&id)
             .map_err(|e| map_session_err(&id, e, "delete"))?;
         // Threads bound to the document keep their turns; drop the dead link
         // so they load from those instead of failing (#6144).
-        if let Err(error) = state.runtime_threads.unbind_session_threads(&id) {
+        if let Err(error) = runtime_threads.unbind_session_threads(&id) {
             tracing::warn!(session_id = %id, %error, "deleted session's threads were not unbound");
         }
         Ok::<_, ApiError>(StatusCode::NO_CONTENT)
@@ -1533,8 +1536,9 @@ pub(super) async fn read_session_artifact(
     Query(query): Query<SessionArtifactReadQuery>,
 ) -> Result<Json<SessionArtifactReadResponse>, ApiError> {
     let (offset, limit) = super::workspace::parse_read_window(query.offset, query.limit)?;
+    let sessions_dir = state.sessions_dir.clone();
     tokio::task::spawn_blocking(move || {
-        read_session_artifact_window(&state.sessions_dir, &id, &artifact_id, offset, limit)
+        read_session_artifact_window(&sessions_dir, &id, &artifact_id, offset, limit)
     })
     .await
     .map_err(|_| ApiError::internal("session artifact read failed"))?
