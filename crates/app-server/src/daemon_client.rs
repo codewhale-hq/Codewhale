@@ -727,6 +727,12 @@ mod platform {
         #[cfg(unix)]
         let socket_path = publication.socket_path.clone();
         let receipt = publication.receipt.clone();
+        anyhow::ensure!(
+            expected_owner
+                .as_ref()
+                .is_none_or(|expected| expected == &receipt),
+            PublicationChangedBeforeAttach
+        );
         #[cfg(unix)]
         let (stream, peer) = {
             let stream = match tokio::time::timeout(
@@ -823,12 +829,6 @@ mod platform {
             Ok(())
         })
         .await?;
-        anyhow::ensure!(
-            expected_owner
-                .as_ref()
-                .is_none_or(|expected| expected == &receipt),
-            "selected owner changed before frontend admission"
-        );
         let (read, write) = tokio::io::split(stream);
         let transport = crate::websocket::connect(read, write).await?;
         let (read, mut write) = tokio::io::split(transport);

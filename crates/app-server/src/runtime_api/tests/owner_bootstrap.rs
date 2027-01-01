@@ -484,6 +484,31 @@ async fn live_owner_at_another_endpoint_of_the_same_store_is_attached() -> Resul
 }
 
 #[tokio::test]
+async fn replaced_owner_before_alternate_probe_can_be_observed_again() -> Result<()> {
+    let _env = lock_test_env();
+    let rig = Rig::new()?;
+    let manager = rig.manager(None, None)?;
+    let owner = rig.receipt(&manager).await?;
+    let live = rig.serve(&owner).await?;
+    let mut stale = owner.clone();
+    stale.lease_generation = uuid::Uuid::new_v4().to_string();
+    let error = crate::daemon_client::probe_located_owner(stale)
+        .await
+        .err()
+        .context("a replaced publication must be observed again")?;
+    assert!(error.is::<crate::daemon_client::PublicationChangedBeforeAttach>());
+    let RuntimeHostAdmission::Attached(client) = rig.admit_from(&rig.other_endpoint()).await?
+    else {
+        bail!("the current publication must be used on the next observation")
+    };
+    assert_eq!(client.receipt(), &owner);
+    drop(client);
+    live.stop().await?;
+    manager.shutdown_and_wait().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn owner_that_publishes_elsewhere_while_a_start_waits_is_attached() -> Result<()> {
     let _env = lock_test_env();
     let rig = Rig::new()?;
