@@ -1324,6 +1324,7 @@ pub struct ChildJob {
     initial_submission_assigned: std::sync::atomic::AtomicBool,
     response_received: std::sync::atomic::AtomicBool,
     selected_model: std::sync::Mutex<String>,
+    pub(super) accepted_steers: std::sync::Mutex<Vec<String>>,
     stop_reason: std::sync::Mutex<Option<(String, AgentLimitKind)>>,
     activation_provider_stop: std::sync::Mutex<Option<String>>,
     activation_admission_index: std::sync::Mutex<Option<usize>>,
@@ -1406,6 +1407,7 @@ impl ChildJob {
             initial_submission_assigned: std::sync::atomic::AtomicBool::new(false),
             response_received: std::sync::atomic::AtomicBool::new(false),
             selected_model: std::sync::Mutex::new(selected_model),
+            accepted_steers: Default::default(),
             stop_reason: std::sync::Mutex::new(None),
             activation_provider_stop: std::sync::Mutex::new(None),
             activation_admission_index: std::sync::Mutex::new(None),
@@ -1584,12 +1586,7 @@ impl ChildJob {
             true,
         );
         let metadata = checkpoint.without_messages(checkpoint.message_count);
-        self.authority
-            .runtime
-            .manager
-            .write()
-            .await
-            .update_checkpoint(&self.authority.owner_agent_id, checkpoint);
+        self.project_checkpoint(checkpoint).await?;
         self.publish_running_transcript(RunningTranscript {
             messages: messages.snapshot(),
             steps,
@@ -2742,9 +2739,9 @@ pub async fn drive_child_actor(
                     Err(_) => drop(input), // Core closed before admission: explicitly dropped.
                 }
             },
-            Some((input, outcome)) = steers.next(), if !steers.is_empty() => {
+            Some((input, _outcome)) = steers.next(), if !steers.is_empty() => {
                 // Core's commit/drop outcome, not transport admission, retires it.
-                continuity::settle_child_input(&runtime, &agent_id, &input.0.text, outcome).await;
+                drop(input);
             },
             Some((id, decision)) = approvals.next(), if !approvals.is_empty() => {
                 if settled_by_withdrawal(&mut withdrawn_approvals, &id, &decision) {
@@ -2912,8 +2909,8 @@ pub async fn drive_child_actor(
             tracing::warn!(%error, "child approval did not match a durable Core decision");
         }
     }
-    while let Some((input, outcome)) = steers.next().await {
-        continuity::settle_child_input(&runtime, &agent_id, &input.0.text, outcome).await;
+    while let Some((input, _outcome)) = steers.next().await {
+        drop(input);
     }
     drop(pending_input);
     while let Ok(input) = input_rx.try_recv() {

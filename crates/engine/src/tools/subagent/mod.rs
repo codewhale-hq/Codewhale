@@ -9329,10 +9329,10 @@ impl SubAgentManager {
             .collect::<Vec<_>>();
         let mut foreign = Vec::new();
         for descendant in descendants {
-            if self
-                .refuse_foreign_live_worker(&descendant, "stop")
-                .is_err()
-            {
+            if self.foreign_live_owners.contains(&descendant) {
+                self.refresh_foreign_live_workers()?;
+            }
+            if self.foreign_live_owners.contains(&descendant) {
                 foreign.push(descendant);
                 continue;
             }
@@ -9375,6 +9375,7 @@ impl SubAgentManager {
             .get(&agent_id)
             .map(|agent| subagent_status_name(&agent.status).to_string())
             .ok_or_else(|| anyhow!("Agent {agent_id} not found"))?;
+        self.require_parent_mail_owner(&agent_id)?;
         let entry = QueuedParentMessage {
             text,
             queued_at_ms: epoch_millis_now(),
@@ -9402,6 +9403,34 @@ impl SubAgentManager {
         }
         queue.push_back(entry);
         let queue_depth = queue.len();
+        let previous_delivery = self.worker_records.get_mut(&agent_id).map(|record| {
+            let latest = queue.back().expect("newly queued message");
+            record
+                .follow_up
+                .latest_delivery
+                .replace(AgentRunFollowUpDelivery {
+                    delivered: false,
+                    timestamp_ms: latest.queued_at_ms,
+                    message_preview: Some(truncate_preview(&latest.text, 120)),
+                    reason: Some("queued for the child".to_string()),
+                    interrupt: false,
+                    continued_from_checkpoint: false,
+                })
+        });
+        if let Err(error) = self.persist_state_synchronously() {
+            if let Some(previous) = previous_delivery
+                && let Some(record) = self.worker_records.get_mut(&agent_id)
+            {
+                record.follow_up.latest_delivery = previous;
+            }
+            if let Some(queue) = self.queued_mail.get_mut(&agent_id) {
+                queue.pop_back();
+                if queue.is_empty() {
+                    self.queued_mail.remove(&agent_id);
+                }
+            }
+            return Err(error.context("Could not save the parent message"));
+        }
         Ok(ParentMailReceipt {
             agent_id,
             status,
@@ -9444,7 +9473,6 @@ impl SubAgentManager {
         if live {
             self.deliver_queued_mail_to_running_child(&agent_id, &text, &mut receipt);
         }
-        self.persist_state_best_effort();
         Ok(receipt)
     }
 
@@ -9510,7 +9538,7 @@ impl SubAgentManager {
         receipt.continuation_handle = None;
         receipt.note = if receipt.woke && receipt.queue_depth == 0 {
             self.woken_agents.insert(agent_id.clone(), true);
-            "queued and delivered to running child".to_string()
+            "queued for the running child's next step".to_string()
         } else if receipt.woke {
             self.woken_agents.insert(agent_id.clone(), true);
             format!(
@@ -9524,10 +9552,10 @@ impl SubAgentManager {
             && let Some(record) = self.worker_records.get_mut(&agent_id)
         {
             record.follow_up.latest_delivery = Some(AgentRunFollowUpDelivery {
-                delivered: true,
+                delivered: false,
                 timestamp_ms: epoch_millis_now(),
                 message_preview: Some(truncate_preview(text, 120)),
-                reason: None,
+                reason: Some(receipt.note.clone()),
                 interrupt: false,
                 continued_from_checkpoint: false,
             });
@@ -9613,7 +9641,6 @@ impl SubAgentManager {
                 );
             }
         }
-        self.persist_state_best_effort();
         Ok(receipt)
     }
 
@@ -9896,7 +9923,23 @@ impl SubAgentManager {
         policy: ResumePolicy,
         route_override: Option<engine::VerifiedModelSwitch>,
     ) -> Result<ParentMailReceipt> {
-        self.refresh_foreign_live_workers()?;
+        if self.state_path.is_some()
+            && !self
+                .store_authority
+                .as_ref()
+                .is_some_and(|store| store.is_current_transaction())
+        {
+            return self.with_store_transaction(|held| {
+                held.resume_from_checkpoint_with_policy_and_override(
+                    manager_handle,
+                    runtime,
+                    agent_ref,
+                    followup_text,
+                    policy,
+                    route_override,
+                )
+            });
+        }
         let agent_id = self.resolve_agent_ref(agent_ref)?;
         let target = self.continuation_target(&agent_id)?;
         if target != agent_id {
@@ -10214,7 +10257,6 @@ impl SubAgentManager {
             None,
         )?;
         self.fleet_board_continue_worker(&agent_id, &resumed, &fleet);
-        self.forget_delivered_parent_mail(&agent_id);
         Ok(ParentMailReceipt {
             agent_id: resumed.agent_id.clone(),
             status: subagent_status_name(&resumed.status).to_string(),
@@ -11555,9 +11597,10 @@ impl SubAgentManager {
         // commit their source link in this same snapshot, even for read-only
         // workers, so a crash cannot preserve the worker but lose its lineage.
         if durable_registration {
-            if let Some(source) = continuation_from.as_ref() {
+            let continued_mail = continuation_from.as_ref().and_then(|source| {
                 self.resume_targets.insert(source.clone(), agent_id.clone());
-            }
+                self.queued_mail.remove(source)
+            });
             self.agents.insert(agent_id.clone(), agent);
             let persist_result = self
                 .admitted_store_authority()
@@ -11569,6 +11612,9 @@ impl SubAgentManager {
             if let Err(error) = persist_result {
                 if let Some(source) = continuation_from.as_ref() {
                     self.resume_targets.remove(source);
+                    if let Some(queue) = continued_mail {
+                        self.queued_mail.insert(source.clone(), queue);
+                    }
                 }
                 let (worker_records, coordination, origins, schema) = durable_launch_snapshot
                     .expect("durable launch captured a registration snapshot");
@@ -12666,16 +12712,14 @@ impl SubAgentManager {
             {
                 if agent.status != SubAgentStatus::Running
                     || agent.completion_claimed
-                    || (agent.requested_stop.is_some() && !agent.stop_outlived_its_task())
+                    || agent.requested_stop.is_some()
                 {
                     return Ok(false);
                 }
-                if agent.requested_stop.is_none() {
-                    agent.requested_stop = Some((result.status, result.result));
-                    token.cancel();
-                    agent.input_tx = None;
-                    return Ok(true);
-                }
+                agent.requested_stop = Some((result.status, result.result));
+                token.cancel();
+                agent.input_tx = None;
+                return Ok(true);
             }
             if !self.claim_terminal_delivery(agent_id) {
                 return Ok(false);
@@ -13065,7 +13109,7 @@ impl SubAgentManager {
         Ok(true)
     }
 
-    fn update_checkpoint(&mut self, agent_id: &str, checkpoint: SubAgentCheckpoint) -> bool {
+    fn install_checkpoint(&mut self, agent_id: &str, checkpoint: SubAgentCheckpoint) -> bool {
         let Some(agent) = self.agents.get_mut(agent_id) else {
             return false;
         };
@@ -13073,6 +13117,13 @@ impl SubAgentManager {
         agent.checkpoint = Some(checkpoint);
         agent.last_activity_at = Instant::now();
         agent.persisted_updated_at_ms = epoch_millis_now();
+        true
+    }
+
+    fn update_checkpoint(&mut self, agent_id: &str, checkpoint: SubAgentCheckpoint) -> bool {
+        if !self.install_checkpoint(agent_id, checkpoint) {
+            return false;
+        }
         // #freeze: hot per-step path — coalesce the full-fleet persist so 20
         // agents stepping concurrently do not serialize the whole fleet (with
         // full transcripts) to disk under the write lock on every step.
@@ -15252,34 +15303,39 @@ impl ToolSpec for AgentTool {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                let (post, routed_to, head_seq) = {
-                    let mut manager = self.manager.write().await;
-                    let author = manager
-                        .fleet_board_resolve_caller_name(self.runtime.parent_agent_id.as_deref());
-                    let board = self.caller_board(&manager, &context.state_namespace);
-                    let post = manager.fleet_board_post(
-                        &board,
-                        author,
-                        channel,
-                        explicit_mentions,
-                        body,
-                        board::FleetBoardPostKind::Message,
-                    );
-                    let routed = manager.fleet_board_route_mentions(&board, &post);
-                    let head = manager
-                        .fleet_boards
-                        .get(&board)
-                        .map_or(post.seq, board::FleetBoardState::head_seq);
-                    self.emit_board(
-                        &context.state_namespace,
-                        &board,
-                        MailboxMessage::FleetBoardPost {
-                            agent_id: self.fleet_caller(),
-                            post: post.clone(),
-                        },
-                    );
-                    (post, routed, head)
-                };
+                let manager = Arc::clone(&self.manager);
+                let parent = self.runtime.parent_agent_id.clone();
+                let session = context.state_namespace.clone();
+                let (board, post, routed_to, head_seq) =
+                    codewhale_runtime::runtime_control::owner_work(move || {
+                        let mut manager = manager.blocking_write();
+                        let author = manager.fleet_board_resolve_caller_name(parent.as_deref());
+                        let board = manager.fleet_board_key(&session, parent.as_deref());
+                        let post = manager.fleet_board_post(
+                            &board,
+                            author,
+                            channel,
+                            explicit_mentions,
+                            body,
+                            board::FleetBoardPostKind::Message,
+                        );
+                        let routed = manager.fleet_board_route_mentions(&board, &post);
+                        let head = manager
+                            .fleet_boards
+                            .get(&board)
+                            .map_or(post.seq, board::FleetBoardState::head_seq);
+                        Ok((board, post, routed, head))
+                    })
+                    .await
+                    .map_err(|error| ToolError::execution_failed(error.to_string()))?;
+                self.emit_board(
+                    &context.state_namespace,
+                    &board,
+                    MailboxMessage::FleetBoardPost {
+                        agent_id: self.fleet_caller(),
+                        post: post.clone(),
+                    },
+                );
                 let payload = json!({
                     "action": "post_board",
                     "seq": post.seq,

@@ -1980,6 +1980,9 @@ impl Engine {
             self.queue_fleet_mission(fleet);
         }
         let (text, owner_steer, person_text, images) = pending.commit_with_owner_intent();
+        if let Some(job) = self.child_job() {
+            job.record_accepted_steer(&text);
+        }
         if let Some(approval) = self.team_approval.upgrade() {
             approval.invalidate();
         }

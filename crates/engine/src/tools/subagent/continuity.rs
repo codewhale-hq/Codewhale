@@ -1,21 +1,57 @@
 use super::*;
-use crate::core::engine::handle::SteerOutcome;
 
-type SteerReceipt = std::result::Result<SteerOutcome, tokio::sync::oneshot::error::RecvError>;
+impl engine::ChildJob {
+    pub(crate) fn record_accepted_steer(&self, text: &str) {
+        self.accepted_steers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(text.to_owned());
+    }
 
-pub(super) async fn settle_child_input(
+    pub(super) async fn project_checkpoint(&self, checkpoint: SubAgentCheckpoint) -> Result<()> {
+        let accepted = std::mem::take(
+            &mut *self
+                .accepted_steers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        project_checkpoint(
+            &self.authority.runtime,
+            &self.authority.owner_agent_id,
+            checkpoint,
+            accepted,
+        )
+        .await
+    }
+}
+
+pub(super) async fn project_checkpoint(
     runtime: &SubAgentRuntime,
     agent_id: &str,
-    text: &str,
-    outcome: SteerReceipt,
-) {
-    if matches!(outcome, Ok(SteerOutcome::Accepted)) {
+    checkpoint: SubAgentCheckpoint,
+    accepted: Vec<String>,
+) -> Result<()> {
+    if accepted.is_empty() {
         runtime
             .manager
             .write()
             .await
-            .acknowledge_parent_mail(agent_id, text);
+            .update_checkpoint(agent_id, checkpoint);
+        return Ok(());
     }
+    let manager = Arc::clone(&runtime.manager);
+    let id = agent_id.to_string();
+    codewhale_runtime::runtime_control::owner_work(move || {
+        let mut held = manager.blocking_write();
+        if held.install_checkpoint(&id, checkpoint) {
+            for text in accepted {
+                held.acknowledge_parent_mail(&id, &text);
+            }
+            held.persist_state_synchronously()?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 pub(super) fn unresolved_tool_calls_note(messages: &[Message]) -> Option<String> {
@@ -41,18 +77,6 @@ pub(super) fn unresolved_tool_calls_note(messages: &[Message]) -> Option<String>
                 .join(", ")
         )
     })
-}
-
-impl SubAgent {
-    pub(super) fn stop_outlived_its_task(&self) -> bool {
-        self.requested_stop.is_some()
-            && self.activation.is_none()
-            && self.unsettled_launch.is_some()
-            && self
-                .task_handle
-                .as_ref()
-                .is_none_or(tokio::task::JoinHandle::is_finished)
-    }
 }
 
 impl SubAgentManager {
@@ -131,6 +155,22 @@ impl SubAgentManager {
             .then_some((claim, manifest.worktree))
     }
 
+    pub(super) fn require_parent_mail_owner(&mut self, agent_id: &str) -> Result<()> {
+        if self.owns_store_record(agent_id)
+            || self
+                .agents
+                .get(agent_id)
+                .is_some_and(|agent| agent.session_boot_id == self.current_session_boot_id)
+        {
+            return Ok(());
+        }
+        self.with_store_transaction(|held| {
+            anyhow::ensure!(held.owns_store_record(agent_id),
+                "Cannot queue a message for agent {agent_id} while another Codewhale process owns its record.");
+            Ok(())
+        })
+    }
+
     pub(super) fn acknowledge_parent_mail(&mut self, agent_id: &str, text: &str) {
         let Some(handed) = self.handed_mail.get_mut(agent_id) else {
             return;
@@ -140,6 +180,18 @@ impl SubAgentManager {
         }
         if handed.is_empty() {
             self.handed_mail.remove(agent_id);
+            if !self.queued_mail.contains_key(agent_id)
+                && let Some(record) = self.worker_records.get_mut(agent_id)
+            {
+                record.follow_up.latest_delivery = Some(AgentRunFollowUpDelivery {
+                    delivered: true,
+                    timestamp_ms: epoch_millis_now(),
+                    message_preview: Some(truncate_preview(text, 120)),
+                    reason: None,
+                    interrupt: false,
+                    continued_from_checkpoint: false,
+                });
+            }
         }
     }
 
@@ -177,22 +229,12 @@ impl SubAgentManager {
     }
 
     pub(super) fn restore_parent_mail(&mut self, persisted: &PersistedSubAgent) {
-        if self.foreign_live_owners.contains(&persisted.id) {
+        if self.foreign_live_owners.contains(&persisted.id) || persisted.queued_mail.is_empty() {
             self.queued_mail.remove(&persisted.id);
-            return;
+        } else {
+            self.queued_mail
+                .insert(persisted.id.clone(), persisted.queued_mail.clone().into());
         }
-        if persisted.queued_mail.is_empty() {
-            return;
-        }
-        let queue = self.queued_mail.entry(persisted.id.clone()).or_default();
-        for mail in &persisted.queued_mail {
-            if !queue.contains(mail) {
-                queue.push_back(mail.clone());
-            }
-        }
-        queue
-            .make_contiguous()
-            .sort_by_key(|mail| mail.queued_at_ms);
     }
 
     pub(super) fn followup_with_unread_parent_mail(
@@ -215,12 +257,6 @@ impl SubAgentManager {
         format!(
             "Earlier parent messages that were not read before the session stopped, oldest first:\n\n{earlier}\n\nLatest parent message:\n\n{followup}"
         )
-    }
-
-    pub(super) fn forget_delivered_parent_mail(&mut self, agent_id: &str) {
-        if self.queued_mail.remove(agent_id).is_some() {
-            self.persist_state_best_effort();
-        }
     }
 
     pub(super) fn prune_parent_mail(&mut self) {
