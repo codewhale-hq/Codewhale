@@ -113,12 +113,21 @@ impl NoticeCell {
         self.compaction.as_ref().map(|receipt| receipt.id.as_str())
     }
 
-    pub(crate) fn compaction_detail(&self) -> Option<Cow<'_, str>> {
+    pub(crate) fn compaction_detail(&self) -> Option<(Cow<'_, str>, usize)> {
         let receipt = self.compaction.as_ref()?;
-        Some(match &receipt.summary {
-            Some(summary) => Cow::Owned(format!("{summary}\n\n{}", self.title)),
-            None => Cow::Borrowed(&self.title),
-        })
+        let Some(summary) = &receipt.summary else {
+            return Some((Cow::Borrowed(&self.title), 0));
+        };
+        let first_line = summary
+            .split_once("\n\n")
+            .filter(|(header, body)| {
+                *header == codewhale_engine::compaction::SUMMARY_HEADER && !body.trim().is_empty()
+            })
+            .map_or(0, |(header, _)| header.lines().count() + 1);
+        Some((
+            Cow::Owned(format!("{summary}\n\n{}", self.title)),
+            first_line,
+        ))
     }
 
     #[must_use]

@@ -207,7 +207,7 @@ impl ToolSpec for ScriptPluginTool {
         self.metadata.approval
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(ScriptPluginTool, self, input, context, {
         let (interpreter, script_args) = script_command_parts(&self.script_path, &self.args);
         self.executor
             .run(
@@ -218,7 +218,7 @@ impl ToolSpec for ScriptPluginTool {
                 context,
             )
             .await
-    }
+    });
 }
 
 /// A tool backed by an arbitrary shell command from config.toml overrides.
@@ -275,7 +275,7 @@ impl ToolSpec for CommandPluginTool {
         self.approval
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(CommandPluginTool, self, input, context, {
         // On Windows, if the command doesn't have an extension, try wrapping
         // in `cmd /c` or use `powershell` for `.ps1` files. For portability
         // we let tokio::process::Command resolve via PATH.
@@ -292,7 +292,7 @@ impl ToolSpec for CommandPluginTool {
         self.executor
             .run(&program, args, &label, input, context)
             .await
-    }
+    });
 }
 
 // ---------------------------------------------------------------------------

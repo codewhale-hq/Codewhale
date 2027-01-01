@@ -130,14 +130,14 @@ impl ToolSpec for LoadSkillTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(LoadSkillTool, self, input, context, {
         let context = context.clone();
         spawn_skill_task(move || Self::execute_sync(input, &context))
             .await
             .map_err(|error| {
                 ToolError::execution_failed(format!("load skill task failed: {error}"))
             })?
-    }
+    });
 }
 
 impl LoadSkillTool {

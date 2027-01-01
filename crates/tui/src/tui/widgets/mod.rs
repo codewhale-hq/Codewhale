@@ -6,12 +6,16 @@ pub mod pending_input_preview;
 #[cfg(test)]
 mod perf_cache_tests;
 mod permission_changes;
+mod receipt;
 mod renderable;
 mod revisions;
 pub mod tool_card;
 pub(crate) mod workbar;
 pub mod workflow_panel;
 
+use receipt::apply_receipt_settle_cascade;
+#[cfg(test)]
+use receipt::receipt_is_settling;
 pub use renderable::Renderable;
 pub(crate) use revisions::active_entry_revision;
 #[cfg(test)]
@@ -885,47 +889,6 @@ impl ChatWidget {
     pub(crate) fn ocean_column(&self) -> Option<crate::tui::ocean::OceanColumn> {
         self.ocean_column
     }
-}
-
-fn apply_receipt_settle_cascade(
-    lines: &mut [Line<'static>],
-    top: usize,
-    line_meta: &[TranscriptLineMeta],
-    filtered_to_original: &[usize],
-    history: &[HistoryCell],
-    start: usize,
-    elapsed_ms: u128,
-) {
-    for (visible_index, line) in lines.iter_mut().enumerate() {
-        let Some((filtered_cell, _)) = line_meta
-            .get(top + visible_index)
-            .and_then(TranscriptLineMeta::cell_line)
-        else {
-            continue;
-        };
-        let original_cell = filtered_to_original
-            .get(filtered_cell)
-            .copied()
-            .unwrap_or(filtered_cell);
-        if original_cell < start
-            || !matches!(
-                history.get(original_cell),
-                Some(HistoryCell::Tool(_) | HistoryCell::SubAgent(_))
-            )
-            || !receipt_is_settling(original_cell - start, elapsed_ms)
-        {
-            continue;
-        }
-        for span in &mut line.spans {
-            span.style = span.style.add_modifier(Modifier::DIM);
-        }
-    }
-}
-
-#[must_use]
-fn receipt_is_settling(receipt_order: usize, elapsed_ms: u128) -> bool {
-    let delay = u128::try_from(receipt_order.min(6)).unwrap_or(6) * 70;
-    elapsed_ms < delay + 140
 }
 
 fn tool_run_summary_cell(run: &ToolRun, locale: codewhale_localization::Locale) -> HistoryCell {

@@ -19,6 +19,31 @@ pub(crate) fn rail_panel_shortcut(app: &mut App, panel: crate::tui::work_surface
     }
 }
 
+pub(crate) fn apply_alt_4_shortcut(app: &mut App, _modifiers: KeyModifiers) {
+    rail_panel_shortcut(app, crate::tui::work_surface::RailPanel::Files);
+}
+
+pub(crate) fn apply_alt_0_shortcut(app: &mut App, modifiers: KeyModifiers) {
+    if modifiers.contains(KeyModifiers::CONTROL) {
+        toggle_workbar(app);
+    }
+}
+
+pub(crate) fn toggle_workbar(app: &mut App) {
+    use crate::tui::work_surface::WorkSurfacePlacement;
+    app.work_surface.placement = if app.work_surface.placement == WorkSurfacePlacement::Off {
+        WorkSurfacePlacement::default()
+    } else {
+        crate::tui::work_surface::release_focus(app);
+        let message = app
+            .tr(codewhale_localization::MessageId::OneSeaBarOff)
+            .replace("{command}", "/workbar top");
+        app.show_command_result(message, StatusToastLevel::Info);
+        WorkSurfacePlacement::Off
+    };
+    app.needs_redraw = true;
+}
+
 /// #3033: gate progress-driven repaints to at most one per 100ms.
 ///
 /// Returns whether the current `AgentProgress` event may request a redraw,

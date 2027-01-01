@@ -168,10 +168,10 @@ impl ToolSpec for GrepFilesTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(GrepFilesTool, self, input, context, {
         self.search_until(input, context, |elapsed| elapsed >= GREP_FILES_BUDGET)
             .await
-    }
+    });
 }
 
 impl GrepFilesTool {

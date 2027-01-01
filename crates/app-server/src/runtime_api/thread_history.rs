@@ -857,13 +857,17 @@ pub(super) async fn mutate_thread_history_as(
     request: CanonicalThreadMutationRequest,
 ) -> Result<Json<CanonicalThreadReceipt>, ApiError> {
     let automations = admit_history_resume(&state, &authority, &request).await?;
+    let runtime_threads = Arc::clone(&state.runtime_threads);
+    let sessions_dir = state.sessions_dir.clone();
+    let config_path = state.config_path.clone();
+    let config_profile = state.config_profile.clone();
     tokio::spawn(async move {
         let _automations = automations;
         mutate_thread_history_in_runtime(
-            &state.runtime_threads,
-            &state.sessions_dir,
-            state.config_path.as_deref(),
-            state.config_profile.as_deref(),
+            &runtime_threads,
+            &sessions_dir,
+            config_path.as_deref(),
+            config_profile.as_deref(),
             request,
         )
         .await

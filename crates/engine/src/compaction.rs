@@ -28,8 +28,10 @@ mod subagent_handles;
 #[cfg(test)]
 #[path = "compaction/survival_contract.rs"]
 mod survival_contract;
+mod text_bounds;
 #[cfg(test)]
 pub(crate) use checkpoint::gate_next_history_write;
+use text_bounds::{tail_chars, truncate_chars};
 pub(crate) mod progress;
 pub use last_round::last_round_start;
 pub use last_round::{
@@ -829,32 +831,6 @@ pub(crate) fn compaction_decision_with_todos(
 pub fn has_compactable_history(messages: &[impl AsRef<Message>]) -> bool {
     messages.len() >= MIN_SUMMARIZE_MESSAGES
         || !plan_tool_result_prunes(messages, KEEP_RECENT_MESSAGES).is_empty()
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> &str {
-    if max_chars == 0 {
-        return "";
-    }
-    match text.char_indices().nth(max_chars) {
-        Some((idx, _)) => &text[..idx],
-        None => text,
-    }
-}
-
-fn tail_chars(text: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let total_chars = text.chars().count();
-    if total_chars <= max_chars {
-        return text.to_string();
-    }
-    let start_char = total_chars.saturating_sub(max_chars);
-    let start_idx = text
-        .char_indices()
-        .nth(start_char)
-        .map_or(0, |(idx, _)| idx);
-    text[start_idx..].to_string()
 }
 
 #[derive(Debug, Clone)]

@@ -527,7 +527,7 @@ impl ToolSpec for WebRunTool {
             .map(ToolResult::success)
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(WebRunTool, self, input, context, {
         let operation_count = [
             "search_query",
             "image_query",
@@ -794,7 +794,7 @@ impl ToolSpec for WebRunTool {
             metadata["source_failure_severity"] = json!("neutral");
         }
         Ok(result)
-    }
+    });
 }
 
 /// Where an `open` ref would be fetched from, for the failure receipt.
