@@ -82,3 +82,55 @@ impl ContinuedText {
         text.trim().is_empty()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn interrupted(parts: &[&str]) -> ContinuedText {
+        let history = parts
+            .iter()
+            .map(|text| Message::interrupted_assistant(text).into())
+            .collect::<Vec<_>>();
+        ContinuedText::new(&history, parts.len() as u32)
+    }
+
+    #[test]
+    fn continued_text_matches_split_unicode_and_multiple_interruptions() {
+        let mut content = interrupted(&["深海", "🪼 "]);
+        assert_eq!(content.visible(1, "深".into()), None);
+        assert_eq!(content.visible(1, "海🪼 ".into()), None);
+        assert_eq!(content.visible(1, "next".into()).as_deref(), Some("next"));
+        assert_eq!(content.finish_block(), None);
+        let mut answer = "深海🪼 next".to_owned();
+        assert!(!content.remove_from_answer(&mut answer));
+        assert_eq!(answer, "next");
+        assert_eq!(content.suffix("深海🪼 "), "");
+        assert_eq!(content.suffix("other"), "other");
+        assert!(content.remove_from_answer(&mut "深海🪼 ".to_owned()));
+    }
+
+    #[test]
+    fn continued_text_releases_short_or_divergent_prefix_once() {
+        let mut content = interrupted(&["first"]);
+        assert_eq!(content.visible(2, "fir".into()), None);
+        assert_eq!(content.visible(2, "e".into()).as_deref(), Some("fire"));
+        assert_eq!(content.finish_block(), None);
+        let mut content = interrupted(&["first"]);
+        assert_eq!(content.visible(3, "fir".into()), None);
+        assert_eq!(content.finish_block(), Some((3, "fir".into())));
+        assert_eq!(content.finish_block(), None);
+        assert_eq!(content.visible(4, "first".into()).as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn continued_text_stays_out_of_mixed_content_and_fresh_requests() {
+        let mut prior = Message::interrupted_assistant("text");
+        prior.content.push(ContentBlock::thinking("state"));
+        for (message, attempts) in [(prior, 1), (Message::interrupted_assistant("text"), 0)] {
+            let mut content = ContinuedText::new(&[message.into()], attempts);
+            assert_eq!(content.visible(0, "text".into()).as_deref(), Some("text"));
+            assert_eq!(content.suffix("text"), "text");
+        }
+    }
+}
