@@ -275,6 +275,7 @@ pub(super) fn resolve_message(key: &str) -> Option<MessageId> {
         "voice_control_disabled" => MessageId::VoiceControlDisabled,
         "cmd_translate_on" => MessageId::CmdTranslateOn,
         "cmd_translate_off" => MessageId::CmdTranslateOff,
+        "workspace_current" => MessageId::WorkspaceCurrent,
         "workspace_not_found" => MessageId::WorkspaceNotFound,
         "workspace_not_directory" => MessageId::WorkspaceNotDirectory,
         "workspace_switching" => MessageId::WorkspaceSwitching,

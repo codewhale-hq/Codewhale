@@ -909,6 +909,7 @@
   "LinksDocs": "文档：",
   "LinksKimiCodeRouteNote": "Kimi Code 会员套餐路由：`{route}`（套餐控制台：`{console}`；使用模型 k3）。Codewhale 绝不会导入 Kimi CLI 凭据。",
   "LinksTip": "提示：使用所显示提供商的环境变量，或通过 `codewhale auth set --provider <id>` 保存密钥。",
+  "WorkspaceCurrent": "当前工作区：{path}",
   "WorkspaceNotFound": "工作区不存在：{path}",
   "WorkspaceNotDirectory": "工作区不是目录：{path}",
   "WorkspaceSwitching": "正在切换工作区到 {path}...",

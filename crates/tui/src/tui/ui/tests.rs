@@ -10450,7 +10450,10 @@ fn apply_loaded_session_updates_current_workspace_display() {
 
     assert_eq!(app.workspace, workspace.path());
     assert_eq!(result.action, Some(AppAction::OpenFolderPicker));
-    assert!(result.message.is_none());
+    assert_eq!(
+        result.message,
+        Some(format!("Current workspace: {}", workspace.path().display()))
+    );
 }
 
 #[test]

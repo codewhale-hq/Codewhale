@@ -62,7 +62,15 @@ fn workspace(contexts: CommandContexts<'_>, arg: Option<&str>) -> CommandResult 
         return CommandResult::error("Command capability unavailable: presentation");
     };
     match arg.map(str::trim).filter(|arg| !arg.is_empty()) {
-        None => CommandResult::action(Action::OpenFolderPicker),
+        None => presentation
+            .translate(
+                "workspace_current",
+                &[("path", &workspace.workspace().display().to_string())],
+            )
+            .map(|message| {
+                CommandResult::with_message_and_action(message, Action::OpenFolderPicker)
+            })
+            .unwrap_or_else(CommandResult::error),
         Some("worktrees" | "worktree" | "wt") => CommandResult::action(Action::OpenWorktreeManager),
         Some(path) => {
             workspace_switch(workspace, presentation, path).unwrap_or_else(CommandResult::error)

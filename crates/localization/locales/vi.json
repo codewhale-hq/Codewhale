@@ -909,6 +909,7 @@
   "LinksDocs": "Tài liệu:",
   "LinksKimiCodeRouteNote": "Tuyến gói thành viên Kimi Code: `{route}` (bảng điều khiển gói: `{console}`; dùng mô hình k3). Codewhale không bao giờ nhập thông tin xác thực Kimi CLI.",
   "LinksTip": "Mẹo: Dùng biến môi trường được hiển thị cho nhà cung cấp, hoặc lưu khóa bằng `codewhale auth set --provider <id>`.",
+  "WorkspaceCurrent": "Không gian làm việc hiện tại: {path}",
   "WorkspaceNotFound": "Không gian làm việc không tồn tại: {path}",
   "WorkspaceNotDirectory": "Không gian làm việc không phải là thư mục: {path}",
   "WorkspaceSwitching": "Đang chuyển sang không gian làm việc {path}...",

@@ -894,6 +894,7 @@
   "LinksDocs": "Документы:",
   "LinksKimiCodeRouteNote": "Маршрут плана подписки Kimi Code: `{route}` (консоль плана: `{console}`; используйте модель k3). Codewhale никогда не импортирует учётные данные Kimi CLI.",
   "LinksTip": "Совет: используйте переменную окружения вашего провайдера или сохраните ключ командой `codewhale auth set --provider <id>`.",
+  "WorkspaceCurrent": "Текущая рабочая область: {path}",
   "WorkspaceNotFound": "Рабочая область не существует: {path}",
   "WorkspaceNotDirectory": "Рабочая область не является каталогом: {path}",
   "WorkspaceSwitching": "Переключение на рабочую область {path}...",

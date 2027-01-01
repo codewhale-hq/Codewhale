@@ -894,6 +894,7 @@
   "LinksDocs": "दस्तावेज़:",
   "LinksKimiCodeRouteNote": "Kimi Code मेंबरशिप-प्लान रूट: `{route}` (प्लान कंसोल: `{console}`; मॉडल k3 उपयोग करें)। Codewhale Kimi CLI क्रेडेंशियल कभी इम्पोर्ट नहीं करता।",
   "LinksTip": "सुझाव: अपने प्रोवाइडर के लिए दिखाया गया env var उपयोग करें, या `codewhale auth set --provider <id>` से कुंजी सहेजें।",
+  "WorkspaceCurrent": "वर्तमान वर्कस्पेस: {path}",
   "WorkspaceNotFound": "वर्कस्पेस मौजूद नहीं है: {path}",
   "WorkspaceNotDirectory": "वर्कस्पेस कोई डायरेक्टरी नहीं है: {path}",
   "WorkspaceSwitching": "वर्कस्पेस {path} पर बदला जा रहा है...",

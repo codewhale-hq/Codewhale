@@ -894,6 +894,7 @@
   "LinksDocs": "Documentació:",
   "LinksKimiCodeRouteNote": "Ruta del pla de membresia de Kimi Code: `{route}` (consola del pla: `{console}`; usa el model k3). Codewhale mai no importa credencials de Kimi CLI.",
   "LinksTip": "Consell: usa la variable d'entorn mostrada per al teu proveïdor, o desa la clau amb `codewhale auth set --provider <id>`.",
+  "WorkspaceCurrent": "Espai de treball actual: {path}",
   "WorkspaceNotFound": "L'espai de treball no existeix: {path}",
   "WorkspaceNotDirectory": "L'espai de treball no és un directori: {path}",
   "WorkspaceSwitching": "Canviant a l'espai de treball {path}...",

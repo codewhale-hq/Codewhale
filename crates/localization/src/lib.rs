@@ -1319,6 +1319,7 @@ pub enum MessageId {
     LinksDocs,
     LinksKimiCodeRouteNote,
     LinksTip,
+    WorkspaceCurrent,
     WorkspaceNotFound,
     WorkspaceNotDirectory,
     WorkspaceSwitching,

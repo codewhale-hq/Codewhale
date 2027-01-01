@@ -909,6 +909,7 @@
   "LinksDocs": "문서:",
   "LinksKimiCodeRouteNote": "Kimi Code 멤버십 플랜 경로: `{route}` (플랜 콘솔: `{console}`; 모델 k3 사용). Codewhale은 Kimi CLI 자격 증명을 절대 가져오지 않습니다.",
   "LinksTip": "팁: 프로바이더에 표시된 환경 변수를 사용하거나, `codewhale auth set --provider <id>`로 키를 저장하세요.",
+  "WorkspaceCurrent": "현재 작업 공간: {path}",
   "WorkspaceNotFound": "작업 공간이 없습니다: {path}",
   "WorkspaceNotDirectory": "작업 공간이 디렉터리가 아닙니다: {path}",
   "WorkspaceSwitching": "작업 공간을 {path}(으)로 전환하는 중...",

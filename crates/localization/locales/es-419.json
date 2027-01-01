@@ -909,6 +909,7 @@
   "LinksDocs": "Documentación:",
   "LinksKimiCodeRouteNote": "Ruta del plan de membresía Kimi Code: `{route}` (consola del plan: `{console}`; usa el modelo k3). Codewhale nunca importa credenciales de Kimi CLI.",
   "LinksTip": "Tip: usa la variable de entorno mostrada para tu proveedor o guarda la clave con `codewhale auth set --provider <id>`.",
+  "WorkspaceCurrent": "Workspace actual: {path}",
   "WorkspaceNotFound": "El workspace no existe: {path}",
   "WorkspaceNotDirectory": "El workspace no es un directorio: {path}",
   "WorkspaceSwitching": "Cambiando al workspace {path}...",

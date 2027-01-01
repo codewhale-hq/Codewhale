@@ -1300,6 +1300,7 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::LinksDocs,
     MessageId::LinksKimiCodeRouteNote,
     MessageId::LinksTip,
+    MessageId::WorkspaceCurrent,
     MessageId::WorkspaceNotFound,
     MessageId::WorkspaceNotDirectory,
     MessageId::WorkspaceSwitching,
