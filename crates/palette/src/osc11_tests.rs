@@ -64,7 +64,7 @@ fn terminal_reply_reader_leaves_one_burst_typed_suffix_on_the_descriptor() {
             .expect("read remaining typed input");
 
         assert!(
-            answered,
+            answered.is_ok(),
             "complete reply was already on the pipe: {:?}",
             case.response
         );
@@ -99,9 +99,9 @@ fn terminal_reply_reader_retains_incomplete_control_reply_separately_from_typeah
         false,
     );
 
-    assert!(
-        !answered,
-        "an unterminated control reply is not a valid answer"
+    assert_eq!(
+        answered.unwrap_err().kind(),
+        std::io::ErrorKind::UnexpectedEof
     );
     assert_eq!(
         reply, incomplete,
@@ -111,4 +111,20 @@ fn terminal_reply_reader_retains_incomplete_control_reply_separately_from_typeah
         carried, prefix,
         "control payload and its Enters must not become user input"
     );
+}
+
+#[test]
+fn silent_device_query_times_out_without_losing_early_input() {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"draft").unwrap();
+    let (result, reply, carried) = read_terminal_reply(
+        reader.as_raw_fd(),
+        b"\x1b[c",
+        Duration::from_millis(30),
+        true,
+    );
+
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    assert!(reply.is_empty());
+    assert_eq!(carried, b"draft");
 }

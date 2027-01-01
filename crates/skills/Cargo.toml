@@ -29,7 +29,6 @@ codewhale-plugins = { path = "../plugins", version = "0.10.6" }
 codewhale-runtime = { path = "../runtime", version = "0.10.6" }
 codewhale-skill-install = { path = "../skill-install", version = "0.10.6" }
 codewhale-util = { path = "../util", version = "0.10.6" }
-flate2 = "1.1"
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
 sha2.workspace = true
@@ -45,3 +44,4 @@ codewhale-plugins = { path = "../plugins", version = "0.10.6", features = ["test
 codewhale-runtime = { path = "../runtime", version = "0.10.6", features = ["test-support", "test-thread-scoped-state"] }
 codewhale-skill-install = { path = "../skill-install", version = "0.10.6", features = ["test-support"] }
 codewhale-util = { path = "../util", version = "0.10.6", features = ["test-support"] }
+flate2 = "1.1"

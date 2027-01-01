@@ -24,8 +24,7 @@ use codewhale_dependencies::{ExternalTool, run_bounded_git_with_timeout};
 use super::batch::regular_file_blob;
 use super::nested::{add_work_tree, git_command};
 use super::paths::{ensure_snapshot_dir, snapshot_git_dir};
-use super::size::forget_store_size;
-
+mod reclaim;
 mod record;
 pub use record::RecordedSnapshot;
 pub(crate) mod size_state;
@@ -766,7 +765,11 @@ impl SnapshotRepo {
     /// snapshot.
     fn prune_size_pressure(&self, max_bytes: u64, target_bytes: u64) -> io::Result<usize> {
         self.with_write_lock(|| {
-            let current_bytes = self.measure_store_size()?;
+            let mut current_bytes = self.measure_store_size()?;
+            if current_bytes > max_bytes && self.reclaim_is_pending() {
+                self.reclaim_unreachable();
+                current_bytes = self.measure_store_size()?;
+            }
             if current_bytes <= max_bytes {
                 return Ok(0);
             }
@@ -1818,24 +1821,6 @@ impl SnapshotRepo {
         Ok(removed)
     }
 
-    /// Expire the reflog and gc every unreachable object now, reclaiming the
-    /// space of the snapshots a prune dropped. Runs only under the snapshot
-    /// write lock: an immediate prune is safe because no other writer that
-    /// takes the lock can hold a new, not yet referenced object meanwhile.
-    fn reclaim_unreachable(&self) {
-        let _ = run_git(
-            &self.git_dir,
-            &self.work_tree,
-            &["reflog", "expire", "--expire=now", "--all"],
-        );
-        let _ = run_git(
-            &self.git_dir,
-            &self.work_tree,
-            &["gc", "--prune=now", "--quiet"],
-        );
-        forget_store_size(&self.git_dir);
-    }
-
     /// Run `op` holding the side repo's cross-process write lock (see
     /// [`SNAPSHOT_LOCK_FILE`]). Reentrant on one thread, so a locked
     /// operation may call another.
@@ -2010,7 +1995,13 @@ impl SnapshotRepo {
     /// unreachable for gc to reclaim.
     #[cfg(any(test, feature = "test-support"))]
     pub fn prune_keep_last_n(&self, max_count: usize) -> io::Result<usize> {
-        self.with_write_lock(|| self.prune_keep_last_n_locked(max_count, 1))
+        self.with_write_lock(|| {
+            let removed = self.prune_keep_last_n_locked(max_count, 1)?;
+            if removed > 0 {
+                self.reclaim_unreachable();
+            }
+            Ok(removed)
+        })
     }
 
     /// `Self::prune_keep_last_n` for the prune that follows every snapshot:
@@ -2020,7 +2011,13 @@ impl SnapshotRepo {
     /// in front of every later turn's provider request. The store then holds
     /// at most half a window more than `Self::prune_keep_last_n` would keep.
     pub fn prune_keep_last_n_batched(&self, max_count: usize) -> io::Result<usize> {
-        self.with_write_lock(|| self.prune_keep_last_n_locked(max_count, (max_count / 2).max(1)))
+        self.with_write_lock(|| {
+            let removed = self.prune_keep_last_n_locked(max_count, (max_count / 2).max(1))?;
+            if removed > 0 {
+                self.defer_reclaim();
+            }
+            Ok(removed)
+        })
     }
 
     fn prune_keep_last_n_locked(&self, max_count: usize, min_removed: usize) -> io::Result<usize> {
@@ -2049,7 +2046,6 @@ impl SnapshotRepo {
             return Ok(0);
         }
         self.rebuild_survivor_chain(&survivors, &snapshots[0].id)?;
-        self.reclaim_unreachable();
         Ok(removed)
     }
 
@@ -2579,6 +2575,7 @@ pub(crate) mod tests {
     use std::fs::{File, FileTimes};
     use tempfile::tempdir;
 
+    mod reclaim_tests;
     mod skip_scan_tests;
 
     #[test]

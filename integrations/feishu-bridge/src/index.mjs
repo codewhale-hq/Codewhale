@@ -471,11 +471,16 @@ async function reattachActiveTurns(onlyThreadIds = null, noticePrefix = "Bridge 
         const turns = Array.isArray(detail?.turns) ? detail.turns : null;
         const savedTurn = turns ? turns.find((turn) => turn?.id === turnId) || null : null;
         if (turns && !savedTurn) {
-          await sendText(
-            chatId,
-            `${noticePrefix}Recorded turn ${turnId} was not found on ${threadId}.`,
-            deliveryOptions
-          );
+          try {
+            await sendText(
+              chatId,
+              `${noticePrefix}Recorded turn ${turnId} was not found on ${threadId}.`,
+              deliveryOptions
+            );
+          } catch (error) {
+            console.error(`failed to send Feishu missing turn notice for ${chatId}`, errorText(error));
+          }
+          if (controller?.signal.aborted) return;
           await patchTurnCursor(threadStore, chatId, threadId, turnId, {
             activeTurnId: null,
             activeReplyToMessageId: null,
@@ -487,11 +492,15 @@ async function reattachActiveTurns(onlyThreadIds = null, noticePrefix = "Bridge 
 
         const isRunning = !savedTurn || ["queued", "in_progress"].includes(savedTurn.status);
         if (isRunning) {
-          await sendText(
-            chatId,
-            `${noticePrefix}Reattaching to active turn ${turnId} from seq ${sinceSeq}.`,
-            deliveryOptions
-          );
+          try {
+            await sendText(
+              chatId,
+              `${noticePrefix}Reattaching to active turn ${turnId} from seq ${sinceSeq}.`,
+              deliveryOptions
+            );
+          } catch (error) {
+            console.error(`failed to send Feishu reattach notice for ${chatId}`, errorText(error));
+          }
           if (controller?.signal.aborted) return;
         }
 

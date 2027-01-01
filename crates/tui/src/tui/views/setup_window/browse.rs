@@ -303,7 +303,7 @@ impl SetupTable {
                 y += 1;
             }
             let band = Rect::new(rect.x, y, content_width + 2, 1);
-            self.paint_row(index, row, band, width, &columns, buf, look);
+            self.paint_row(index, row, band, width, &columns, buf, look, hits);
             hits.rows.push((band, index));
             y += 1;
         }
@@ -352,6 +352,7 @@ impl SetupTable {
         columns: &Columns,
         buf: &mut Buffer,
         look: &Look,
+        hits: &mut SetupHits,
     ) {
         let selected = index == self.selected;
         let hovered = self.hovered == Some(index);
@@ -443,16 +444,17 @@ impl SetupTable {
                 } else {
                     quiet
                 };
-                buf.set_string(
-                    x + rows(at),
-                    band.y,
-                    if cell == 0 && row.cell_is_name {
-                        fit_identifier(text, room)
-                    } else {
-                        semantic_truncate(text, room)
-                    },
-                    look.on(tone, ground),
-                );
+                let text = if cell == 0 && row.cell_is_name {
+                    fit_identifier(text, room)
+                } else {
+                    semantic_truncate(text, room)
+                };
+                let width = text.width().min(room);
+                if width > 0 {
+                    hits.cells
+                        .push((Rect::new(x + rows(at), band.y, rows(width), 1), index, cell));
+                }
+                buf.set_string(x + rows(at), band.y, text, look.on(tone, ground));
             }
             at += cell_width + columns.gap;
         }

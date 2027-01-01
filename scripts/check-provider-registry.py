@@ -37,7 +37,7 @@ WEB_FACTS_GENERATED = ROOT / "web" / "lib" / "facts.generated.ts"
 README_MD = ROOT / "README.md"
 CONFIG_EXAMPLE_TOML = ROOT / "config.example.toml"
 PROVIDER_READINESS_RS = ROOT / "crates" / "engine" / "src" / "provider_readiness.rs"
-TUI_LIB_RS = ROOT / "crates" / "tui" / "src" / "lib.rs"
+DOCTOR_REPORT_RS = ROOT / "crates" / "tui" / "src" / "doctor" / "report.rs"
 
 
 LEGACY_PROVIDER_TOMBSTONE_IDS = {"antigravity"}
@@ -235,7 +235,7 @@ def report_tui_catalog_contract(tui_config_rs: str) -> list[str]:
 
 
 def report_tombstone_runtime_contract(
-    provider_kind_rs: str, provider_readiness_rs: str, tui_lib_rs: str
+    provider_kind_rs: str, provider_readiness_rs: str, doctor_report_rs: str
 ) -> list[str]:
     """The tombstone must resolve under every legacy spelling and never read
     as a credentialed or advertised slot on a running-product surface."""
@@ -265,8 +265,8 @@ def report_tombstone_runtime_contract(
             "ProviderKind::Antigravity as CredentialState::Legacy"
         )
 
-    if "for provider in doctor_api_key_providers()" not in tui_lib_rs or (
-        "*provider != codewhale_config::ProviderKind::Antigravity" not in tui_lib_rs
+    if "for provider in doctor_api_key_providers()" not in doctor_report_rs or (
+        "*provider != codewhale_config::ProviderKind::Antigravity" not in doctor_report_rs
     ):
         errors.append(
             "`codewhale doctor` API Keys rows must iterate doctor_api_key_providers() "
@@ -583,7 +583,7 @@ def main() -> int:
         readme_md = read(README_MD)
         config_example_toml = read(CONFIG_EXAMPLE_TOML)
         provider_readiness_rs = read(PROVIDER_READINESS_RS)
-        tui_lib_rs = read(TUI_LIB_RS)
+        doctor_report_rs = read(DOCTOR_REPORT_RS)
 
         variant_to_id = provider_kind_ids(config_rs)
         canonical_ids = set(variant_to_id.values())
@@ -602,7 +602,7 @@ def main() -> int:
         errors += report_provider_kind_selector_contract(provider_kind_rs)
         errors += report_tui_catalog_contract(tui_config_rs)
         errors += report_tombstone_runtime_contract(
-            provider_kind_rs, provider_readiness_rs, tui_lib_rs
+            provider_kind_rs, provider_readiness_rs, doctor_report_rs
         )
         errors += report_set(
             "legacy provider identities in ProviderKind::ALL",

@@ -830,8 +830,8 @@ pub enum Event {
         outcome: Result<crate::tools::subagent::UserFollowUpOutcome, String>,
     },
 
-    /// Sub-agent listing plus the same bounded typed coordination projection
-    /// used by machine-readable `agents/coordinate inspect`.
+    /// Sub-agent listing with checkpoint metadata and the same bounded typed
+    /// coordination projection used by machine-readable `agents/coordinate inspect`.
     AgentList {
         owner_session_id: String,
         agents: Vec<SubAgentResult>,

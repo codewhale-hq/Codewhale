@@ -480,10 +480,6 @@ pub const STOPSHIP_REQUIRED_ROLES: &[&str] =
 
 /// Parse a fleet TOML document.
 pub fn parse_named_fleet(toml_text: &str) -> Result<NamedFleet, NamedFleetError> {
-    // Minimal TOML subset without adding a toml dep to workflow:
-    // accept JSON as well for tests; for TOML use a tiny hand parser for
-    // the documented shape, or serde via json for unit tests.
-    // Prefer JSON if the text looks like JSON; otherwise use line-oriented TOML.
     let trimmed = toml_text.trim();
     if trimmed.starts_with('{') {
         return serde_json::from_str(trimmed).map_err(|e| NamedFleetError::Parse {
@@ -491,7 +487,7 @@ pub fn parse_named_fleet(toml_text: &str) -> Result<NamedFleet, NamedFleetError>
             message: e.to_string(),
         });
     }
-    parse_fleet_toml_minimal(trimmed)
+    toml::from_str(trimmed).or_else(|_| parse_fleet_toml_minimal(trimmed))
 }
 
 /// Strip comments from the single-line basic and literal strings supported by
@@ -714,6 +710,30 @@ release_lead = "manager"
         assert_eq!(fleet.name, "stopship");
         assert_eq!(fleet.description.as_deref(), Some("a \"quoted\" fleet"));
         assert_eq!(fleet.resolve("explore").unwrap(), "scout");
+    }
+
+    #[test]
+    fn named_fleet_file_resolves_quoted_role_keys() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let fleets = root.path().join("fleets");
+        std::fs::create_dir(&fleets).expect("fleets directory");
+        std::fs::write(
+            fleets.join("example.toml"),
+            r#"name = "example"
+
+[roles]
+"implement" = "builder"
+'reviewer' = "review-profile"
+test = "verifier"
+"#,
+        )
+        .expect("write named fleet");
+
+        let fleet = load_named_fleet("example", &[FleetSearchRoot::new("workspace", root.path())])
+            .expect("load named fleet");
+        assert_eq!(fleet.resolve("implement").unwrap(), "builder");
+        assert_eq!(fleet.resolve("reviewer").unwrap(), "review-profile");
+        assert_eq!(fleet.resolve("test").unwrap(), "verifier");
     }
 
     #[test]

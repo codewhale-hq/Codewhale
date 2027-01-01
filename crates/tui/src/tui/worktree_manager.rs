@@ -125,6 +125,13 @@ pub(crate) fn open_from_app(app: &mut crate::tui::app::App) {
     app.view_stack.push(view);
 }
 
+pub(super) fn stale_worktrees(locale: Locale, error: &str) -> String {
+    format!(
+        "/worktree · {} — {error}",
+        tr(locale, MessageId::ModelPickerListStale)
+    )
+}
+
 impl WorktreeManagerView {
     #[must_use]
     pub fn new(workspace: impl Into<PathBuf>) -> Self {
@@ -562,7 +569,16 @@ impl ModalView for WorktreeManagerView {
                 } => {
                     self.adopt_snapshot(snapshot);
                     self.worktree_statuses = statuses;
-                    self.set_status(message, false);
+                    if let Some(error) = self
+                        .last_snapshot
+                        .worktrees_error
+                        .as_ref()
+                        .or(self.last_snapshot.error.as_ref())
+                    {
+                        self.set_status(error.clone(), true);
+                    } else {
+                        self.set_status(message, false);
+                    }
                 }
                 WorktreeOpOutcome::Created {
                     path,
@@ -751,6 +767,12 @@ impl WorktreeManagerView {
                         &repo_root, &worktrees, &entry,
                     ))
                 });
+                ViewAction::None
+            }
+            KeyCode::Char('m' | 'x') if self.last_snapshot.worktrees_error.is_some() => {
+                if let Some(error) = &self.last_snapshot.worktrees_error {
+                    self.set_status(stale_worktrees(self.locale, error), true);
+                }
                 ViewAction::None
             }
             KeyCode::Char('m') => {
@@ -1002,11 +1024,22 @@ impl WorktreeManagerView {
         )));
         lines.push(Line::from(""));
 
-        if self.entries().is_empty() {
+        if let Some(error) = self.last_snapshot.worktrees_error.as_deref() {
             lines.push(Line::from(Span::styled(
-                tr(self.locale, MessageId::WorktreeNoneListed),
-                Style::default().fg(palette::TEXT_MUTED),
+                truncate_line_to_width(
+                    &stale_worktrees(self.locale, error),
+                    usize::from(area.width),
+                ),
+                Style::default().fg(palette::STATUS_WARNING),
             )));
+        }
+        if self.entries().is_empty() {
+            if self.last_snapshot.worktrees_error.is_none() {
+                lines.push(Line::from(Span::styled(
+                    tr(self.locale, MessageId::WorktreeNoneListed),
+                    Style::default().fg(palette::TEXT_MUTED),
+                )));
+            }
         } else {
             let entries = self.entries();
             let header_lines = lines.len();
@@ -1336,6 +1369,44 @@ mod tests {
 
         view.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
         assert_eq!(view.mode, Mode::Create);
+    }
+
+    #[test]
+    fn stale_worktrees_cannot_be_merged_or_removed() {
+        let mut view = WorktreeManagerView::new(std::env::temp_dir());
+        view.last_snapshot.worktrees = ["main", "topic"]
+            .map(|name| WorktreeEntry {
+                path: view.workspace.join(name),
+                branch: Some(name.into()),
+                bare: false,
+                locked: false,
+            })
+            .to_vec();
+        view.last_snapshot.worktrees_error = Some("timed out".into());
+        view.selected = 1;
+        for key in ['m', 'x'] {
+            view.status = None;
+            let _ = view.handle_list_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+            assert!(view.pending_op.is_none());
+            assert!(view.status_is_error);
+            assert!(view.status.as_ref().unwrap().contains("timed out"));
+        }
+    }
+    #[test]
+    fn render_reports_an_unreadable_worktree_list_instead_of_an_empty_one() {
+        let mut view = WorktreeManagerView::new(std::env::temp_dir());
+        view.last_snapshot.worktrees = Vec::new();
+        view.last_snapshot.worktrees_error = Some("timed out".to_string());
+        let area = Rect::new(0, 0, 90, 24);
+        let mut buf = Buffer::empty(area);
+        view.render_list(area, &mut buf);
+        let text = buf
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(text.contains("/worktree · may be out of date — timed out"));
+        assert!(!text.contains(tr(Locale::En, MessageId::WorktreeNoneListed).as_ref()));
     }
 
     #[test]

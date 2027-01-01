@@ -733,6 +733,8 @@ mod tests {
             scheduled_here,
             execution_ownership: AutomationExecutionOwnership::Owned,
             paused_reason: None,
+            blocking_foreign_runs: Vec::new(),
+            schedule_block_reason: None,
         }
     }
 

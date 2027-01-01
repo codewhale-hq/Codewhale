@@ -27,10 +27,13 @@ use codewhale_util::path_identity::windows_file_identity;
 pub mod gc;
 mod revocation;
 mod state_json;
+mod state_read;
 mod withdrawn;
 
 use state_json::save_state;
 pub(crate) use state_json::save_state_with_size_check;
+pub use state_read::PluginStateReadCache;
+use state_read::{load_state, load_state_unlocked};
 
 const STATE_SCHEMA_VERSION: u32 = 1;
 const MAX_REVIEW_HISTORY: usize = 32;
@@ -1587,54 +1590,6 @@ impl PluginRegistry {
     pub fn is_empty(&self) -> bool {
         self.plugins.is_empty()
     }
-}
-
-fn load_state(path: &Path) -> Result<PluginStateFile, String> {
-    validate_existing_plugin_state_parent(path)?;
-    let lock_path = state_lock_path(path);
-    let lock_exists = path_entry_exists(&lock_path)?;
-    if lock_exists {
-        let lock_file = open_state_lock(&lock_path, false)?;
-        let lock = fd_lock::RwLock::new(lock_file);
-        let _guard = lock
-            .read()
-            .map_err(|e| format!("failed to read-lock plugin state: {e}"))?;
-        return load_state_unlocked(path);
-    }
-    load_state_unlocked(path)
-}
-
-/// Maximum bytes read from the plugin state file.
-const MAX_PLUGIN_STATE_BYTES: u64 = 16 * 1024 * 1024;
-
-fn load_state_unlocked(path: &Path) -> Result<PluginStateFile, String> {
-    let Some(file) = open_existing_regular_file(path, false)? else {
-        return Ok(PluginStateFile::default());
-    };
-    load_state_from_file(path, file)
-}
-
-fn load_state_from_file(path: &Path, file: fs::File) -> Result<PluginStateFile, String> {
-    let mut raw = String::new();
-    file.take(MAX_PLUGIN_STATE_BYTES + 1)
-        .read_to_string(&mut raw)
-        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-    if raw.len() as u64 > MAX_PLUGIN_STATE_BYTES {
-        return Err(format!(
-            "plugin state {} exceeds the {} MiB limit",
-            path.display(),
-            MAX_PLUGIN_STATE_BYTES / (1024 * 1024)
-        ));
-    }
-    let state: PluginStateFile = serde_json::from_str(&raw)
-        .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
-    if state.schema_version != STATE_SCHEMA_VERSION {
-        return Err(format!(
-            "unsupported plugin state schema {}; expected {STATE_SCHEMA_VERSION}",
-            state.schema_version
-        ));
-    }
-    Ok(state)
 }
 
 /// Publish a hardened JSON document atomically. Generic over the schema so
@@ -3535,11 +3490,27 @@ pub fn verify_plugin_state_authority(authority: &PluginAuthority) -> Result<(), 
     capture_plugin_state_authority(authority, None).map(drop)
 }
 
+/// Same revocation probe as [`verify_plugin_state_authority`], reusing the
+/// parsed plugin state when the state bytes just read are byte-identical
+/// to the last valid read on this watcher. All policy, directory, lock, and
+/// file-read checks still execute on every call.
+pub fn verify_plugin_state_authority_cached(
+    authority: &PluginAuthority,
+    cache: &mut PluginStateReadCache,
+) -> Result<(), String> {
+    let result = read_active_receipt_cached(authority, None, cache);
+    if !matches!(&result, Ok((Some(_), _))) {
+        cache.clear();
+    }
+    result.map(drop)
+}
+
 pub fn capture_plugin_state_authority(
     authority: &PluginAuthority,
     expected: Option<&fs::File>,
 ) -> Result<Option<fs::File>, String> {
-    read_active_receipt(authority, expected).map(|(state_file, _)| state_file)
+    read_active_receipt_cached(authority, expected, &mut PluginStateReadCache::default())
+        .map(|(state_file, _)| state_file)
 }
 
 pub fn granted_host_services(authority: &PluginAuthority) -> Result<Vec<HostService>, String> {
@@ -3553,10 +3524,12 @@ pub struct ReviewedRecord {
 }
 
 pub fn reviewed_record(authority: &PluginAuthority) -> Result<ReviewedRecord, String> {
-    read_active_receipt(authority, None).map(|(_, receipt)| ReviewedRecord {
-        host_services: receipt.granted(),
-        approved_by: receipt.approved_by,
-    })
+    read_active_receipt_cached(authority, None, &mut PluginStateReadCache::default()).map(
+        |(_, receipt)| ReviewedRecord {
+            host_services: receipt.granted(),
+            approved_by: receipt.approved_by,
+        },
+    )
 }
 
 fn default_bundled_trust_receipt(authority: &PluginAuthority) -> TrustReceipt {
@@ -3571,9 +3544,10 @@ fn default_bundled_trust_receipt(authority: &PluginAuthority) -> TrustReceipt {
     }
 }
 
-fn read_active_receipt(
+fn read_active_receipt_cached(
     authority: &PluginAuthority,
     expected: Option<&fs::File>,
+    cache: &mut PluginStateReadCache,
 ) -> Result<(Option<fs::File>, TrustReceipt), String> {
     let policy_path = authority
         .managed_policy_source
@@ -3637,7 +3611,11 @@ fn read_active_receipt(
     let lock_path = state_lock_path(&authority.state_path);
     let lock_file = match open_state_lock(&lock_path, false) {
         Ok(file) => file,
-        Err(_) if is_default_bundled && expected.is_none() && !authority.state_path.exists() => {
+        Err(_)
+            if is_default_bundled
+                && expected.is_none()
+                && matches!(path_entry_exists(&authority.state_path), Ok(false)) =>
+        {
             return Ok((None, default_bundled_trust_receipt(authority)));
         }
         Err(_) => {
@@ -3665,15 +3643,16 @@ fn read_active_receipt(
     {
         return Err("Plugin authority state changed after UI authorization".to_string());
     }
-    let state = load_state_from_file(
-        &authority.state_path,
-        state_file
-            .try_clone()
-            .map_err(|_| "Plugin authority state could not be read safely".to_string())?,
-    )
-    .map_err(|_| {
-        "Plugin authority state is invalid; the bundle is disabled fail-closed".to_string()
-    })?;
+    let state = cache
+        .read(
+            &authority.state_path,
+            state_file
+                .try_clone()
+                .map_err(|_| "Plugin authority state could not be read safely".to_string())?,
+        )
+        .map_err(|_| {
+            "Plugin authority state is invalid; the bundle is disabled fail-closed".to_string()
+        })?;
     if let Some(entry) = state.plugins.get(&authority.plugin_id) {
         let receipt = Some(entry)
             .filter(|entry| entry.generation == authority.state_generation && entry.enabled)
