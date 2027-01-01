@@ -101,6 +101,7 @@ mod activity;
 pub mod advisor;
 pub mod board;
 pub mod budget_handback;
+mod continuity;
 pub mod coord;
 mod delivery;
 pub mod engine;
@@ -812,7 +813,7 @@ pub struct AgentRunFollowUpDelivery {
 }
 
 /// Parent → child mail queued by `agents/message` / `agents/followup`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedParentMessage {
     pub text: String,
     pub queued_at_ms: u64,
@@ -2423,6 +2424,8 @@ struct PersistedSubAgent {
     owner_session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<AgentRunUsage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    queued_mail: Vec<QueuedParentMessage>,
 }
 
 /// Captured at admission, before execution cwd/worktree changes. A legacy
@@ -4317,6 +4320,7 @@ pub struct SubAgentManager {
     /// child whose channel is closed, or `agents/followup` mail not yet sent).
     /// `agents/followup` drains into `input_tx` when a live wake is possible.
     queued_mail: HashMap<String, VecDeque<QueuedParentMessage>>,
+    handed_mail: HashMap<String, VecDeque<QueuedParentMessage>>,
     /// Follow-ups handed to a running child's live input channel that the
     /// child has not yet taken at a round boundary. Read by the rail rows.
     pending_follow_ups: HashMap<String, Arc<std::sync::atomic::AtomicUsize>>,
@@ -4988,6 +4992,7 @@ impl SubAgentManager {
             persist_pending: false,
             last_cleanup_at: None,
             queued_mail: HashMap::new(),
+            handed_mail: HashMap::new(),
             pending_follow_ups: HashMap::new(),
             woken_agents: HashMap::new(),
             pending_handle_evictions: Vec::new(),
@@ -6608,6 +6613,7 @@ impl SubAgentManager {
         let mut adopted = Vec::new();
         for persisted in &image.state.agents {
             if !owned.contains(&persisted.id) {
+                self.restore_parent_mail(persisted);
                 let agent = self.restore_persisted_agent(persisted.clone());
                 self.agents.insert(agent.id.clone(), agent);
                 self.activity_generation = self.activity_generation.wrapping_add(1);
@@ -6728,6 +6734,21 @@ impl SubAgentManager {
         } else {
             self.persist_state_synchronously()
         };
+        let before = adoption.is_ok().then(|| {
+            (
+                authority
+                    .transaction
+                    .lock()
+                    .as_ref()
+                    .map(|tx| tx.image.revision),
+                authority.owned.lock().clone(),
+                self.worker_records.clone(),
+                self.worker_origins.clone(),
+                self.worker_origin_schema,
+                self.resume_targets.clone(),
+                self.coordination.clone(),
+            )
+        });
         let mut result = match adoption {
             Ok(()) => operation(self),
             Err(error) => Err(error),
@@ -6745,6 +6766,19 @@ impl SubAgentManager {
         if result.is_err() {
             let committed = read_durable_subagent_store(&authority.state_root, &authority.path)
                 .or_else(|_| authority.current_image())?;
+            if let Some((revision, owned, records, origins, schema, targets, coordination)) = before
+                && revision == Some(committed.revision)
+            {
+                *authority.owned.lock() = owned;
+                self.worker_records = records;
+                self.worker_origins = origins;
+                self.worker_origin_schema = schema;
+                self.resume_targets = targets;
+                self.coordination = coordination;
+                self.apply_store_evictions();
+                drop(lease);
+                return result;
+            }
             *authority.owned.lock() = committed
                 .record_writers
                 .iter()
@@ -6890,6 +6924,7 @@ impl SubAgentManager {
                             .clone()
                             .filter(AgentRunUsage::has_measured_values)
                     }),
+                queued_mail: self.persistable_parent_mail(&agent.id),
             });
         }
         agents.sort_by(|a, b| a.id.cmp(&b.id));
@@ -7183,6 +7218,7 @@ impl SubAgentManager {
         self.coordination = coordination;
         self.resume_targets = state.resume_targets;
         for persisted in state.agents {
+            self.restore_parent_mail(&persisted);
             let agent = self.restore_persisted_agent(persisted);
             self.agents.insert(agent.id.clone(), agent);
             self.activity_generation = self.activity_generation.wrapping_add(1);
@@ -7495,6 +7531,7 @@ impl SubAgentManager {
             self.agents.remove(&agent_id);
         }
         self.prune_worker_origins();
+        self.prune_parent_mail();
         self.resume_targets.retain(|source, target| {
             self.agents.contains_key(source)
                 || self.worker_records.contains_key(source)
@@ -9116,6 +9153,7 @@ impl SubAgentManager {
         suppress_parent_completion: bool,
     ) -> Result<SubAgentResult> {
         let agent_id = self.resolve_agent_ref(agent_ref)?;
+        self.refuse_foreign_live_worker(&agent_id, "stop")?;
         if suppress_parent_completion && let Some(agent) = self.agents.get_mut(&agent_id) {
             agent.suppress_parent_completion = true;
         }
@@ -9273,6 +9311,7 @@ impl SubAgentManager {
         // cannot be rebound between the owner check and the exact-id action.
         let source = self.resolve_agent_ref_for_session(active_session_id, agent_ref)?;
         let agent_id = self.continuation_target(&source)?;
+        self.refuse_foreign_live_worker(&agent_id, "stop")?;
         let descendants = self
             .agents
             .values()
@@ -9288,18 +9327,32 @@ impl SubAgentManager {
             })
             .map(|agent| agent.id.clone())
             .collect::<Vec<_>>();
+        let mut foreign = Vec::new();
         for descendant in descendants {
+            if self
+                .refuse_foreign_live_worker(&descendant, "stop")
+                .is_err()
+            {
+                foreign.push(descendant);
+                continue;
+            }
             if suppress_parent_completion {
                 self.cancel_agent_suppressing_parent_completion(&descendant)?;
             } else {
                 self.cancel_agent(&descendant)?;
             }
         }
-        if suppress_parent_completion {
+        let stopped = if suppress_parent_completion {
             self.cancel_agent_suppressing_parent_completion(&agent_id)
         } else {
             self.cancel_agent(&agent_id)
-        }
+        }?;
+        anyhow::ensure!(
+            foreign.is_empty(),
+            "Agent {agent_id} was told to stop, but its child agents {} are running in another Codewhale process and were not stopped. Use the session that started them.",
+            foreign.join(", ")
+        );
+        Ok(stopped)
     }
 
     /// Queue parent mail for a child; callers decide whether to deliver it.
@@ -9316,6 +9369,7 @@ impl SubAgentManager {
             ));
         }
         let agent_id = self.resolve_agent_ref(agent_ref)?;
+        self.refuse_foreign_live_worker(&agent_id, "message")?;
         let status = self
             .agents
             .get(&agent_id)
@@ -9326,13 +9380,21 @@ impl SubAgentManager {
             queued_at_ms: epoch_millis_now(),
             wake,
         };
+        let (handed_count, handed_bytes) =
+            self.handed_mail.get(&agent_id).map_or((0, 0), |handed| {
+                (
+                    handed.len(),
+                    handed.iter().map(|mail| mail.text.len()).sum::<usize>(),
+                )
+            });
         let queue = self.queued_mail.entry(agent_id.clone()).or_default();
-        if queue.len() >= MAX_QUEUED_PARENT_MESSAGES {
+        if queue.len().saturating_add(handed_count) >= MAX_QUEUED_PARENT_MESSAGES {
             return Err(anyhow!(
                 "Agent {agent_id} already has {MAX_QUEUED_PARENT_MESSAGES} queued parent messages; wait for it to read them before sending more"
             ));
         }
-        let queued_bytes: usize = queue.iter().map(|queued| queued.text.len()).sum();
+        let queued_bytes =
+            handed_bytes.saturating_add(queue.iter().map(|queued| queued.text.len()).sum());
         if queued_bytes.saturating_add(entry.text.len()) > MAX_QUEUED_PARENT_MAIL_BYTES {
             return Err(anyhow!(
                 "Agent {agent_id} queued parent mail would exceed {MAX_QUEUED_PARENT_MAIL_BYTES} bytes; wait for it to read pending messages before sending more"
@@ -9362,6 +9424,7 @@ impl SubAgentManager {
         text: String,
     ) -> Result<ParentMailReceipt> {
         let agent_id = self.resolve_agent_ref(agent_ref)?;
+        self.refuse_foreign_live_worker(&agent_id, "message")?;
         let status = self
             .agents
             .get(&agent_id)
@@ -9381,6 +9444,7 @@ impl SubAgentManager {
         if live {
             self.deliver_queued_mail_to_running_child(&agent_id, &text, &mut receipt);
         }
+        self.persist_state_best_effort();
         Ok(receipt)
     }
 
@@ -9422,6 +9486,10 @@ impl SubAgentManager {
                     .is_ok()
                 {
                     delivered = delivered.saturating_add(1);
+                    self.handed_mail
+                        .entry(agent_id.clone())
+                        .or_default()
+                        .push_back(mail);
                 } else {
                     counter.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
                     undelivered.push_back(mail);
@@ -9469,6 +9537,7 @@ impl SubAgentManager {
     /// Queue mail and attempt a live wake (`agents/followup`).
     pub fn followup_child(&mut self, agent_ref: &str, text: String) -> Result<ParentMailReceipt> {
         let agent_id = self.resolve_agent_ref(agent_ref)?;
+        self.refuse_foreign_live_worker(&agent_id, "message")?;
         let status = self
             .agents
             .get(&agent_id)
@@ -9544,6 +9613,7 @@ impl SubAgentManager {
                 );
             }
         }
+        self.persist_state_best_effort();
         Ok(receipt)
     }
 
@@ -9698,6 +9768,7 @@ impl SubAgentManager {
         agent_ref: &str,
         text: &str,
     ) -> Result<UserFollowUpOutcome> {
+        self.refresh_foreign_live_workers()?;
         let agent_id = self.resolve_agent_ref(agent_ref)?;
         let status = self
             .agents
@@ -9825,6 +9896,7 @@ impl SubAgentManager {
         policy: ResumePolicy,
         route_override: Option<engine::VerifiedModelSwitch>,
     ) -> Result<ParentMailReceipt> {
+        self.refresh_foreign_live_workers()?;
         let agent_id = self.resolve_agent_ref(agent_ref)?;
         let target = self.continuation_target(&agent_id)?;
         if target != agent_id {
@@ -9896,6 +9968,7 @@ impl SubAgentManager {
         }
         let runtime = self.fleet_member_resume_runtime(&agent_id, runtime);
         let fleet = FleetBoardLink::of(&runtime);
+        let followup_text = &self.followup_with_unread_parent_mail(&agent_id, followup_text);
         let followup_text = &self.fleet_board_followup_text(&agent_id, followup_text, &fleet);
         let saved_identity = self.worker_records.get(&agent_id).map(|record| {
             (
@@ -9985,12 +10058,7 @@ impl SubAgentManager {
             // scope instead of inheriting the caller's unchecked write surface.
             // The ledger claim is already namespaced and carries the isolation
             // flag; both are passed through to the spawn seam.
-            let claim = self
-                .coordination
-                .write_claims
-                .iter()
-                .find(|record| record.claim.owner == agent_id)
-                .map(|record| (record.claim.clone(), record.isolated_worktree));
+            let claim = self.saved_write_claim(&agent_id);
             // Preserve the interrupted child's runtime posture (read_only /
             // denied tools / shell) instead of rebuilding from the caller's
             // role, which could widen the resumed child's authority.
@@ -10146,6 +10214,7 @@ impl SubAgentManager {
             None,
         )?;
         self.fleet_board_continue_worker(&agent_id, &resumed, &fleet);
+        self.forget_delivered_parent_mail(&agent_id);
         Ok(ParentMailReceipt {
             agent_id: resumed.agent_id.clone(),
             status: subagent_status_name(&resumed.status).to_string(),
@@ -10186,6 +10255,7 @@ impl SubAgentManager {
             caller_agent_id,
             "agent action=interrupt",
         )?;
+        self.refuse_foreign_live_worker(&agent_id, "interrupt")?;
 
         let prior = self.get_result_by_ref(&agent_id)?;
         if prior.status != SubAgentStatus::Running
@@ -12362,6 +12432,7 @@ impl SubAgentManager {
             return Err(error);
         }
 
+        self.prune_parent_mail();
         let pending_terminals = self
             .agents
             .values()
@@ -12595,14 +12666,16 @@ impl SubAgentManager {
             {
                 if agent.status != SubAgentStatus::Running
                     || agent.completion_claimed
-                    || agent.requested_stop.is_some()
+                    || (agent.requested_stop.is_some() && !agent.stop_outlived_its_task())
                 {
                     return Ok(false);
                 }
-                agent.requested_stop = Some((result.status, result.result));
-                token.cancel();
-                agent.input_tx = None;
-                return Ok(true);
+                if agent.requested_stop.is_none() {
+                    agent.requested_stop = Some((result.status, result.result));
+                    token.cancel();
+                    agent.input_tx = None;
+                    return Ok(true);
+                }
             }
             if !self.claim_terminal_delivery(agent_id) {
                 return Ok(false);
@@ -12970,6 +13043,7 @@ impl SubAgentManager {
         drop(agent.unsettled_launch.take());
         drop(agent.unsettled_foreground.take());
         agent.terminal_delivery = None;
+        self.requeue_unread_parent_mail(agent_id);
         release_resident_leases_for(agent_id);
         if worker.is_some() {
             self.reconcile_worker_lifecycle(agent_id);
@@ -19672,10 +19746,11 @@ fn build_resume_prompt(
          continue the work from where it left off. The parent follow-up below is the latest \
          instruction.\n\n\
          --- prior conversation (tail) ---\n{}\n--- end prior conversation ---\n\n\
-         Parent follow-up: {followup_text}",
+         {}Parent follow-up: {followup_text}",
         checkpoint.checkpoint_id,
         checkpoint.steps_taken,
         checkpoint_messages_to_text(&checkpoint.messages),
+        continuity::unresolved_tool_calls_note(&checkpoint.messages).unwrap_or_default(),
     )
 }
 
@@ -24049,6 +24124,8 @@ fn blank_tool_names_do_not_request_a_tool_free_child() {
 mod budget_handback_tests;
 #[cfg(test)]
 mod completion_usage_tests;
+#[cfg(test)]
+mod continuity_tests;
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
