@@ -831,6 +831,68 @@ mod tests {
     }
 
     #[test]
+    fn session_archive_bounds_match_the_restore_path() {
+        for (name, limit) in [
+            (SESSION_RECORD_MEMBER, 512_u64 << 20),
+            (SESSION_CONTAINER_MEMBER, 512 << 20),
+            (SESSION_GOAL_MEMBER, 64 << 20),
+            (ARCHIVE_MANIFEST_MEMBER, 64 << 20),
+            ("artifacts/output.txt", 4 << 30),
+        ] {
+            assert!(session_import::check_member(name, limit).is_ok());
+            assert!(session_import::check_member(name, limit + 1).is_err());
+        }
+        assert_eq!(session_import::expansion_limit(u64::MAX), 16 << 30);
+        assert!(session_import::check_name(&format!("artifacts/{}", "a".repeat(4096))).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.tar.xz");
+        fs::write(&output, b"keep").unwrap();
+        let mut session = fixture_session();
+        for id in ["latest", "Checkpoints", "-option", &"x".repeat(129)] {
+            session.metadata.id = id.to_owned();
+            let failed = write_session_archive(
+                &session,
+                None,
+                &output,
+                SessionArchiveOptions {
+                    overwrite: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(fs::read(&output).unwrap(), b"keep");
+        }
+    }
+
+    #[test]
+    fn session_archive_respects_the_expanded_size_limit_before_replacing_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.tar.xz");
+        fs::write(&output, b"keep").unwrap();
+        let session = fixture_session();
+        let sessions = dir.path().join("sessions");
+        let artifacts = sessions.join(&session.metadata.id).join(ARTIFACTS_DIR_NAME);
+        fs::create_dir_all(&artifacts).unwrap();
+        fs::File::create(artifacts.join("output.txt"))
+            .unwrap()
+            .set_len(9 << 20)
+            .unwrap();
+        let error = write_session_archive(
+            &session,
+            Some(&sessions),
+            &output,
+            SessionArchiveOptions {
+                overwrite: true,
+                compression_level: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&output).unwrap(), b"keep");
+    }
+
+    #[test]
     fn session_archive_rejects_out_of_range_compression_level() {
         let session = fixture_session();
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1163,17 +1225,21 @@ mod tests {
         let sessions = dir.path().join("sessions");
         let artifacts = sessions.join(&session.metadata.id).join(ARTIFACTS_DIR_NAME);
         fs::create_dir_all(&artifacts).unwrap();
-        fs::write(artifacts.join("report:private"), b"owned content").unwrap();
         let output = dir.path().join("out.tar.xz");
-        let error = write_session_archive(
-            &session,
-            Some(&sessions),
-            &output,
-            SessionArchiveOptions::default(),
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(!output.exists());
+        for name in ["report:private", "report\npart", r"one\two"] {
+            let member = artifacts.join(name);
+            fs::write(&member, b"owned content").unwrap();
+            let error = write_session_archive(
+                &session,
+                Some(&sessions),
+                &output,
+                SessionArchiveOptions::default(),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(!output.exists());
+            fs::remove_file(member).unwrap();
+        }
     }
 
     #[cfg(unix)]
