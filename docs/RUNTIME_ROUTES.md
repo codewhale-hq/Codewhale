@@ -266,6 +266,7 @@ registration index.
 | POST | `/v1/threads/{id}/resume` |
 | POST | `/v1/threads/{id}/retry` |
 | POST | `/v1/threads/{id}/reviews` |
+| DELETE / GET / PUT | `/v1/threads/{id}/search-provider` |
 | GET | `/v1/threads/{id}/terminals` |
 | POST | `/v1/threads/{id}/terminals/{terminal_id}/input` |
 | POST | `/v1/threads/{id}/terminals/{terminal_id}/kill` |
@@ -314,4 +315,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 294 distinct literal paths in this table.
+The source contains 295 distinct literal paths in this table.
