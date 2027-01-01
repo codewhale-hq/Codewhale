@@ -315,7 +315,7 @@ fn open_compaction_receipt(app: &mut App, cell_index: usize) -> bool {
     let Some(HistoryCell::Notice(notice)) = app.cell_at_virtual_index(cell_index) else {
         return false;
     };
-    let Some(detail) = notice.compaction_detail() else {
+    let Some((detail, first_line)) = notice.compaction_detail() else {
         return false;
     };
     let width = app
@@ -327,7 +327,8 @@ fn open_compaction_receipt(app: &mut App, cell_index: usize) -> bool {
         app.tr(MessageId::NoticeWhatItKept),
         &detail,
         width.saturating_sub(2),
-    );
+    )
+    .with_initial_line(first_line);
     app.view_stack.push(pager);
     true
 }
@@ -2007,6 +2008,57 @@ mod tests {
             ..crate::tui::test_support::test_tui_options(PathBuf::from("."))
         };
         App::new(options, &Config::default())
+    }
+
+    #[test]
+    fn compact_receipt_shows_the_summary_and_preserves_the_full_note() {
+        use crate::tui::history::NoticeCell;
+        use crate::tui::views::{ModalView, ViewAction, ViewEvent};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::{buffer::Buffer, layout::Rect};
+
+        let screen = |pager: &dyn ModalView, width, height| {
+            let area = Rect::new(0, 0, width, height);
+            let mut buffer = Buffer::empty(area);
+            pager.render(area, &mut buffer);
+            buffer
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        let summary = format!("Reef readings saved\n{}", "Next reading\n".repeat(30));
+        let note = codewhale_engine::compaction::build_compaction_summary_block_text(&summary, "");
+        let mut app = test_app();
+        let index = app.history.len();
+        app.add_message(HistoryCell::Notice(NoticeCell::made_room(
+            "checkpoint",
+            "receipt".into(),
+            Some(note.clone()),
+        )));
+        assert!(open_compaction_receipt(&mut app, index));
+        let mut pager = app.view_stack.pop().expect("compaction pager");
+        for (width, height) in [(80, 24), (60, 16)] {
+            let first = screen(&*pager, width, height);
+            assert!(first.contains("Reef readings saved"), "{first}");
+        }
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let _ = pager.handle_key(key(KeyCode::Home));
+        assert!(screen(&*pager, 60, 16).contains("Codewhale handoff note"));
+        let _ = pager.handle_key(key(KeyCode::End));
+        assert!(screen(&*pager, 60, 16).contains("receipt"));
+        let ViewAction::Emit(ViewEvent::CopyToClipboard { text, .. }) =
+            pager.handle_key(key(KeyCode::Char('c')))
+        else {
+            panic!("expected a copy request");
+        };
+        assert_eq!(text, format!("{note}\n\nreceipt"));
+
+        assert!(open_compaction_receipt(&mut app, index));
+        let wide = app.view_stack.pop().expect("wide compaction pager");
+        let first = screen(&*wide, 120, 36);
+        assert!(first.contains("Codewhale handoff note"));
+        assert!(first.contains("Reef readings saved"));
     }
 
     #[test]
