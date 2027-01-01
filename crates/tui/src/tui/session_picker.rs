@@ -2324,7 +2324,7 @@ mod tests {
             hide_empty_sessions: true,
             current_session_id: None,
             last_row_hitboxes: RefCell::new(Vec::new()),
-            open_rows: open_rows::OpenRows::default(),
+            open_rows: super::open_rows::OpenRows::default(),
             locale: Locale::En,
         };
         view.apply_sort_and_filter();
@@ -3551,7 +3551,7 @@ mod tests {
             hide_empty_sessions: false,
             current_session_id: None,
             last_row_hitboxes: RefCell::new(Vec::new()),
-            open_rows: open_rows::OpenRows::default(),
+            open_rows: super::open_rows::OpenRows::default(),
             locale: Locale::En,
         };
 
