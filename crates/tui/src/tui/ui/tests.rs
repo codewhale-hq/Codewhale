@@ -2929,6 +2929,8 @@ impl SettingsHomeGuard {
     }
 }
 
+mod provider_startup;
+
 fn assert_saved_startup_route(provider: &str, provider_key: &str, model: &str) -> toml::Value {
     let path = codewhale_runtime::config::home_config_path().expect("isolated global config path");
     let saved: toml::Value =
@@ -23829,11 +23831,7 @@ fn external_grant_reuse_completes_provider_onboarding() {
     assert_eq!(app.onboarding_provider, codewhale_config::ProviderKind::Xai);
     assert!(!app.onboarding_needs_api_key);
     assert!(!app.offline_mode);
-    assert_saved_startup_route(
-        "xai",
-        "xai",
-        codewhale_config::descriptors::defaults::DEFAULT_XAI_MODEL,
-    );
+    provider_startup::assert_recommended_xai_startup();
 }
 
 #[test]
@@ -39329,9 +39327,10 @@ async fn approval_prompt_docks_one_row_and_emits_settled_receipt() {
         let composer = app.viewport.last_composer_area.expect("composer area");
         assert_eq!(prompt.height, 1, "{width} cols: {prompt:?}\n{rendered}");
         let written = app.viewport.last_composer_content.expect("message text");
+        assert!(prompt.bottom() <= written.y, "{width} cols: {rendered}");
         assert_eq!(
             prompt.bottom(),
-            written.y,
+            crate::tui::composer_chrome::water(&app, composer).pool.y,
             "{width} cols: {prompt:?} sits on the message in {composer:?}\n{rendered}"
         );
         assert!(rendered.contains("Allow"), "{width} cols: {rendered}");

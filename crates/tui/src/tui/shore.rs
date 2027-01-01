@@ -78,8 +78,8 @@ impl ShoreView {
             _ if self.hidden => 0,
             0..=9 => 0,
             _ if self.roomy() => 4,
-            18.. if self.words.is_some() => 3,
-            14.. if self.words.is_some() => 2,
+            18.. => 3,
+            14.. => 2,
             _ => 1,
         }
     }
