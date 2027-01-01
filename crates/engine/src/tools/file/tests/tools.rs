@@ -1914,7 +1914,7 @@ fn test_c_preprocessor_rejects_missing_close() {
     let after = "#if FEATURE\nnew code\n";
     assert_eq!(
         invalid_preprocessor_edit(Path::new("source.c"), before, after),
-        Some(PREPROCESSOR_CONDITIONAL_ERROR)
+        Some(preprocessor::PREPROCESSOR_CONDITIONAL_ERROR)
     );
 }
 
@@ -1924,7 +1924,7 @@ fn test_c_preprocessor_rejects_extra_close() {
     let after = "#if FEATURE\nnew code\n#endif\n#endif\n";
     assert_eq!(
         invalid_preprocessor_edit(Path::new("source.hpp"), before, after),
-        Some(PREPROCESSOR_CONDITIONAL_ERROR)
+        Some(preprocessor::PREPROCESSOR_CONDITIONAL_ERROR)
     );
 }
 
