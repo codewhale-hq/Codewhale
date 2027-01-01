@@ -74,54 +74,33 @@ fn normalize_locale_input(input: &str) -> String {
 }
 
 fn parse_locale(value: &str) -> Option<Locale> {
-    if value == "c" || value == "posix" || value.starts_with("en") {
-        return Some(Locale::En);
+    match value {
+        "c" | "posix" => return Some(Locale::En),
+        "br" => return Some(Locale::PtBr),
+        _ => {}
     }
-    if value.starts_with("ja") {
-        return Some(Locale::Ja);
+    let mut subtags = value.split('-');
+    match subtags.next()? {
+        "en" => Some(Locale::En),
+        "ja" => Some(Locale::Ja),
+        "zh" => subtags
+            .find_map(|subtag| match subtag {
+                "hans" => Some(Locale::ZhHans),
+                "hant" | "tw" | "hk" | "mo" => Some(Locale::ZhHant),
+                _ => None,
+            })
+            .or(Some(Locale::ZhHans)),
+        "pt" => Some(Locale::PtBr),
+        "es" => Some(Locale::Es419),
+        "vi" => Some(Locale::Vi),
+        "ko" => Some(Locale::Ko),
+        "ca" => Some(Locale::Ca),
+        "de" => Some(Locale::De),
+        "fr" => Some(Locale::Fr),
+        "id" => Some(Locale::Id),
+        "hi" => Some(Locale::Hi),
+        "ru" => Some(Locale::Ru),
+        "uk" => Some(Locale::Uk),
+        _ => None,
     }
-    if value.starts_with("zh") {
-        if value.contains("hant")
-            || value.contains("-tw")
-            || value.contains("-hk")
-            || value.contains("-mo")
-        {
-            return Some(Locale::ZhHant);
-        }
-        return Some(Locale::ZhHans);
-    }
-    if value.starts_with("pt") || value == "br" {
-        return Some(Locale::PtBr);
-    }
-    if value.starts_with("es") {
-        return Some(Locale::Es419);
-    }
-    if value.starts_with("vi") {
-        return Some(Locale::Vi);
-    }
-    if value.starts_with("ko") {
-        return Some(Locale::Ko);
-    }
-    if value.starts_with("ca") {
-        return Some(Locale::Ca);
-    }
-    if value.starts_with("de") {
-        return Some(Locale::De);
-    }
-    if value.starts_with("fr") {
-        return Some(Locale::Fr);
-    }
-    if value.starts_with("id") {
-        return Some(Locale::Id);
-    }
-    if value.starts_with("hi") {
-        return Some(Locale::Hi);
-    }
-    if value.starts_with("ru") {
-        return Some(Locale::Ru);
-    }
-    if value.starts_with("uk") {
-        return Some(Locale::Uk);
-    }
-    None
 }

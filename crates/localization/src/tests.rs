@@ -26,6 +26,27 @@ fn locale_setting_normalizes_supported_tags() {
 }
 
 #[test]
+fn locale_matches_whole_subtags_only() {
+    for unsupported in ["default", "estonian", "kok_IN.UTF-8", "hif_FJ.UTF-8"] {
+        assert_eq!(
+            normalize_configured_locale(unsupported),
+            None,
+            "{unsupported}"
+        );
+    }
+    assert_eq!(
+        resolve_locale_with_env("auto", |key| {
+            (key == "LANG").then(|| "kok_IN.UTF-8".to_string())
+        }),
+        Locale::En
+    );
+    assert_eq!(normalize_configured_locale("br_FR.UTF-8"), None);
+    assert_eq!(normalize_configured_locale("zh-Hans-HK"), Some("zh-Hans"));
+    assert_eq!(normalize_configured_locale("zh_Hans_TW"), Some("zh-Hans"));
+    assert_eq!(normalize_configured_locale("zh-Hant-CN"), Some("zh-Hant"));
+}
+
+#[test]
 fn partial_pack_status_tracks_the_shipped_locale_registry() {
     assert!(!configured_locale_is_partial_pack("auto"));
     assert!(!configured_locale_is_partial_pack("system"));
