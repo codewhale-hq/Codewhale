@@ -8126,15 +8126,8 @@ async fn require_destination_thread(
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
-struct TriggerListQuery {
-    #[serde(default)]
-    thread_id: Option<String>,
-    #[serde(default)]
-    status: Option<DelayedTriggerStatus>,
-    #[serde(default)]
-    limit: Option<usize>,
-}
+mod trigger_pages;
+use trigger_pages::list_triggers;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CreateTriggerApiRequest {
@@ -8149,23 +8142,6 @@ struct CreateTriggerApiRequest {
     workspace: Option<PathBuf>,
     #[serde(default)]
     owner_session_id: Option<String>,
-}
-
-async fn list_triggers(
-    State(state): State<RuntimeApiState>,
-    Query(query): Query<TriggerListQuery>,
-) -> Result<Json<Vec<DelayedTriggerRecord>>, ApiError> {
-    let mut triggers = state
-        .automations
-        .lock()
-        .await
-        .list_triggers(query.status, None)
-        .map_err(|e| ApiError::internal(format!("Failed to list triggers: {e}")))?;
-    if let Some(thread_id) = query.thread_id.as_deref() {
-        triggers.retain(|trigger| trigger.destination_thread_id.as_deref() == Some(thread_id));
-    }
-    triggers.truncate(query.limit.unwrap_or(50).clamp(1, 200));
-    Ok(Json(triggers))
 }
 
 async fn get_trigger(
@@ -15370,6 +15346,8 @@ fn cors_layer(extra_origins: &[String], authenticated: bool) -> CorsLayer {
             HeaderName::from_static("x-deepseek-runtime-token"),
         ])
         .expose_headers([
+            HeaderName::from_static("x-codewhale-next-cursor"),
+            HeaderName::from_static("x-codewhale-has-more"),
             HeaderName::from_static("x-codewhale-stream-end"),
             HeaderName::from_static("x-codewhale-event-progress"),
         ])

@@ -203,6 +203,7 @@
       ],
       "file_search": [
         "query",
+        "cursor?",
         "exclude?",
         "extensions?",
         "limit?",
@@ -222,6 +223,7 @@
         "replace_default_excludes?"
       ],
       "list_dir": [
+        "cursor?",
         "path?"
       ],
       "load_skill": [

@@ -1369,7 +1369,16 @@ as quoted third-party text inside a directional isolate (such as `<bdi>`) beside
 
 **Sessions** (durable session manager)
 - `GET /v1/sessions?limit=50&search=<fuzzy>&include_archived=false&archived_only=false&include_non_interactive=false&workspace=<path>&sort=recent|name|size`
-- `GET /v1/sessions/summary?…` (same query params; projected row shape)
+- `GET /v1/sessions/summary?…` (same query parameters, projected row shape)
+
+  Both listings default to 50 rows and return up to 500 per page. When
+  `X-Codewhale-Has-More` is `true`, pass `X-Codewhale-Next-Cursor` as the
+  next request’s `cursor` parameter. Keep the same filters and sort order.
+  Start without a cursor after changing them. If the last row was removed
+  or its sort key changed, the server returns HTTP 400 so you can restart.
+  The metadata response remains an object containing `sessions`, and the
+  summary response remains an array.
+
 - `GET /v1/sessions/{id}` (add `?peek=true&entries=12` for a bounded, redacted
   read-only peek instead of the full transcript). The full response carries
   `turn_outcomes` when a turn ended `Failed`: `{ status, error, ended_at,
@@ -2722,9 +2731,12 @@ the raised access. Before you raise a thread, review the automations and
 triggers that name it: `GET /v1/automations` and `GET /v1/triggers?thread_id=`.
 
 **Delayed triggers** (one-shot messages; the HTTP face of `send_later`)
-- `GET /v1/triggers?thread_id=&status=&limit=50` — newest first; `thread_id`
-  filters by destination thread, `status` is one of `pending`,
-  `dispatching`, `fired`, `canceled`, `failed`
+- `GET /v1/triggers?thread_id=&status=&limit=50&cursor=` returns an array,
+  newest first, with ties ordered by trigger ID. The page size is 1–200.
+  Filter by destination with `thread_id` and by `status` with `pending`,
+  `dispatching`, `fired`, `canceled` or `failed`. When
+  `X-Codewhale-Has-More` is `true`, pass the `X-Codewhale-Next-Cursor`
+  response header as `cursor` and keep the filters unchanged.
 - `POST /v1/triggers` — `{"message", "fire_at" | "delay_minutes",
   "thread_id"?, "workspace"?, "owner_session_id"?}`; exactly one of `fire_at`
   (RFC 3339, in the future) or `delay_minutes` (>= 1). `owner_session_id`

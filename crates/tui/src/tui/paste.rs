@@ -356,6 +356,12 @@ pub(crate) fn pending_paste_poll_delay(app: &App) -> Option<Duration> {
     app.pending_paste.as_ref().map(|_| PENDING_PASTE_POLL)
 }
 
+pub(crate) fn composer_paste_pending(app: &App) -> bool {
+    app.pending_paste
+        .as_ref()
+        .is_some_and(|pending| pending.target == PasteTarget::Composer)
+}
+
 fn finish_paste(
     app: &mut App,
     target: PasteTarget,

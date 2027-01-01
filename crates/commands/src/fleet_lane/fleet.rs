@@ -54,7 +54,7 @@ fn generated_run_id(id: &str) -> bool {
 }
 
 fn review_request(verb: &str, target: Option<&str>) -> Result<FleetReview, &'static str> {
-    const USAGE: &str = "/fleet status|changes|checks [<run-id>] [--task <id>] [--details] · /fleet watch|resources [<run-id>] · /fleet select <run-id>";
+    const USAGE: &str = "/fleet status|changes|checks [<run-id>] [--task <id>] [--page <number>] [--details] · /fleet watch|resources [<run-id>] · /fleet select <run-id>";
     let kind = match verb {
         "changes" => FleetReviewKind::Changes,
         "resources" => FleetReviewKind::Resources,
@@ -64,6 +64,7 @@ fn review_request(verb: &str, target: Option<&str>) -> Result<FleetReview, &'sta
         _ => FleetReviewKind::Status,
     };
     let mut request = FleetReview {
+        page: None,
         kind,
         run_id: None,
         task: None,
@@ -72,6 +73,9 @@ fn review_request(verb: &str, target: Option<&str>) -> Result<FleetReview, &'sta
     let mut args = target.unwrap_or_default().split_whitespace();
     while let Some(part) = args.next() {
         match part {
+            "--page" if request.page.is_none() => {
+                request.page = Some(args.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?);
+            }
             "--details" if !request.details => request.details = true,
             "--task" if request.task.is_none() => {
                 request.task = Some(
@@ -99,7 +103,7 @@ fn review_request(verb: &str, target: Option<&str>) -> Result<FleetReview, &'sta
         || (matches!(
             kind,
             FleetReviewKind::Select | FleetReviewKind::Watch | FleetReviewKind::Resources
-        ) && (request.task.is_some() || request.details))
+        ) && (request.task.is_some() || request.page.is_some() || request.details))
     {
         return Err(USAGE);
     }
@@ -176,12 +180,12 @@ fn help_text(operations: &[ControlOperationHelp]) -> String {
          Shared project context and task board (.codewhale/context/):\n\
          /fleet context [list|read <name>] inspects shared project markdown notes. \
          /fleet board [list|add <title>|claim <id> <owner>|done <id>] manages the local shared task board.\n\n\
-         /fleet status <run-id> [--task <id>] [--details] shows assignments and their checks.\n\
+         /fleet status <run-id> [--task <id>] [--page <number>] [--details] shows assignments and their checks.\n\
          /fleet watch [<run-id>] follows one mission on the board for up to a minute.\n\
          /fleet resources [<run-id>] shows assignments in progress, recorded tokens and worker samples.\n\
          /fleet select <run-id> remembers a mission for this project. Use --run <id> for custom IDs.\n\
-         /fleet changes [<run-id>] [--task <id>] shows recorded changes for the current attempt.\n\
-         /fleet checks [<run-id>] [--task <id>] shows checks and their outcomes.\n\
+         /fleet changes [<run-id>] [--task <id>] [--page <number>] shows recorded changes for the current attempt.\n\
+         /fleet checks [<run-id>] [--task <id>] [--page <number>] shows checks and their outcomes.\n\
          /fleet builds [<run-id>] lists saved builds in this project.\n\
          /fleet compare <full-id> <full-id> shows changes between saved builds.\n\
          /fleet restore <full-id> opens a saved preview without changing project files.\n\

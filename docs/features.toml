@@ -109,7 +109,7 @@ owner = "crates/engine/src/core/engine/tool_catalog.rs"
 [[feature]]
 id = "subagents"
 name = "Sub-agents"
-summary = "Check model, tool and image support before delegating. Click a Fleet Board post to read it in the pager."
+summary = "Check tools and image support, verify up to 32 files per worker and open Fleet Board posts in the pager."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 since = "0.1.0"
@@ -490,7 +490,7 @@ owner = "crates/tui/src/commands/traits.rs"
 [[feature]]
 id = "fleet"
 name = "Fleet"
-summary = "Follow mentions, page through mail, match review replies and edit selected Fleet routes across paired clients."
+summary = "Follow mentions, page through mail and task evidence, match review replies and edit Fleet routes across paired clients."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/FLEET.md"
@@ -545,7 +545,7 @@ owner = "crates/engine/src/tools/goal.rs"
 [[feature]]
 id = "thread-scheduled-turns"
 name = "Reminders into the same thread"
-summary = "Schedule a message with send_later or /v1/triggers. Use /automation settle if a blocking run lost its runtime."
+summary = "Schedule with send_later. Page through /v1/triggers. Use /automation settle if a blocking run lost its runtime."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -759,7 +759,7 @@ owner = "crates/lsp/src"
 [[feature]]
 id = "runtime-api"
 name = "Runtime API"
-summary = "Paired clients can inspect search settings and distinguish the saved provider from the service used at runtime."
+summary = "Page through sessions and triggers, check Fleet route revisions and see which search provider answered."
 status = "stable"
 surfaces = { api = "stable" }
 docs = "docs/RUNTIME_API.md"
@@ -768,7 +768,7 @@ owner = "crates/app-server/src/runtime_api.rs"
 [[feature]]
 id = "runtime-watch-events"
 name = "Attested watch events"
-summary = "Check where replayed events came from. Starting a watch turn requires the dedicated endpoint and a master token."
+summary = "Check the origin of replayed events. To start a watch turn, use the dedicated endpoint and a master token."
 status = "experimental"
 surfaces = { api = "preview" }
 since = "0.10.3"
@@ -894,7 +894,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn."
+summary = "All 15 interface languages show upgrade summaries and explain when a draft could not be saved."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"

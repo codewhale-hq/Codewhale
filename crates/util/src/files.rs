@@ -11,7 +11,21 @@ thread_local! {
 
 pub struct ConfinedDirEntry {
     pub name: String,
+    pub undecodable_name: Option<Vec<u8>>,
     pub is_dir: bool,
+}
+
+impl ConfinedDirEntry {
+    pub fn new(name: &std::ffi::OsStr, is_dir: bool) -> Self {
+        Self {
+            name: name.to_string_lossy().into_owned(),
+            undecodable_name: name
+                .to_str()
+                .is_none()
+                .then(|| name.as_encoded_bytes().to_vec()),
+            is_dir,
+        }
+    }
 }
 
 pub struct ConfinedDirListing {
@@ -283,12 +297,52 @@ impl Drop for DirStream {
     }
 }
 
+fn collect_listing(
+    max_entries: usize,
+    walk: impl FnOnce(&mut dyn FnMut(ConfinedDirEntry) -> io::Result<()>) -> io::Result<()>,
+) -> io::Result<ConfinedDirListing> {
+    let mut entries = Vec::new();
+    let mut total_entries = 0;
+    walk(&mut |entry| {
+        total_entries += 1;
+        if entries.len() < max_entries {
+            entries.push(entry);
+        }
+        Ok(())
+    })?;
+    Ok(ConfinedDirListing {
+        entries,
+        total_entries,
+    })
+}
+
+pub fn read_confined_dir(
+    workspace: &Path,
+    relative: Option<&Path>,
+    max_entries: usize,
+) -> io::Result<ConfinedDirListing> {
+    collect_listing(max_entries, |visit| {
+        visit_confined_dir(workspace, relative, visit)
+    })
+}
+
 #[cfg(unix)]
 pub fn read_dir_from_fd(
     dir_file: &File,
     max_entries: usize,
-    mut cancelled: impl FnMut() -> bool,
+    cancelled: impl FnMut() -> bool,
 ) -> io::Result<ConfinedDirListing> {
+    collect_listing(max_entries, |visit| {
+        visit_dir_from_fd(dir_file, visit, cancelled)
+    })
+}
+
+#[cfg(unix)]
+pub fn visit_dir_from_fd(
+    dir_file: &File,
+    mut visit: impl FnMut(ConfinedDirEntry) -> io::Result<()>,
+    mut cancelled: impl FnMut() -> bool,
+) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let iter_fd = unsafe { libc::dup(dir_file.as_raw_fd()) };
     if iter_fd < 0 {
@@ -301,8 +355,7 @@ pub fn read_dir_from_fd(
         return Err(error);
     }
     let stream = DirStream(raw_dir);
-    let mut entries = Vec::new();
-    let mut total_entries = 0usize;
+
     loop {
         if cancelled() {
             return Err(io::Error::new(
@@ -317,10 +370,6 @@ pub fn read_dir_from_fd(
         let name_cstr = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
         let name_bytes = name_cstr.to_bytes();
         if name_bytes == b"." || name_bytes == b".." {
-            continue;
-        }
-        total_entries += 1;
-        if entries.len() >= max_entries {
             continue;
         }
         let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
@@ -338,26 +387,23 @@ pub fn read_dir_from_fd(
         } else {
             false
         };
-        entries.push(ConfinedDirEntry {
-            name: String::from_utf8_lossy(name_bytes).into_owned(),
+        visit(ConfinedDirEntry::new(
+            std::os::unix::ffi::OsStrExt::from_bytes(name_bytes),
             is_dir,
-        });
+        ))?;
     }
-    Ok(ConfinedDirListing {
-        entries,
-        total_entries,
-    })
+    Ok(())
 }
 
 #[cfg(unix)]
-pub fn read_confined_dir(
+pub fn visit_confined_dir(
     workspace: &Path,
     relative: Option<&Path>,
-    max_entries: usize,
-) -> io::Result<ConfinedDirListing> {
+    visit: impl FnMut(ConfinedDirEntry) -> io::Result<()>,
+) -> io::Result<()> {
     let normalized = relative.filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."));
     let dir_file = open_confined_dir_fd(workspace, normalized, false, true, true, None)?;
-    read_dir_from_fd(&dir_file, max_entries, || false)
+    visit_dir_from_fd(&dir_file, visit, || false)
 }
 
 #[cfg(unix)]
@@ -960,11 +1006,11 @@ fn exclusive_rename_outcome(renamed: bool) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
-pub fn read_confined_dir(
+pub fn visit_confined_dir(
     workspace: &Path,
     relative: Option<&Path>,
-    max_entries: usize,
-) -> io::Result<ConfinedDirListing> {
+    mut visit: impl FnMut(ConfinedDirEntry) -> io::Result<()>,
+) -> io::Result<()> {
     let normalized = relative.filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."));
     if let Some(rel) = normalized
         && !path_is_confined(rel)
@@ -977,29 +1023,21 @@ pub fn read_confined_dir(
         Some(rel) => WindowsDirectory::open_inner(&resolved.join(rel), false, false)?,
         None => WindowsDirectory::open(&resolved)?,
     };
-    let mut entries = Vec::new();
-    let mut total_entries = 0usize;
+
     for entry in std::fs::read_dir(&pinned.directory)? {
         let entry = entry?;
-        total_entries += 1;
-        if entries.len() >= max_entries {
-            continue;
-        }
         let file_type = entry.file_type()?;
         let is_reparse = file_type.is_symlink()
             || std::fs::symlink_metadata(entry.path())
                 .ok()
                 .is_some_and(|meta| crate::path_identity::metadata_is_link_or_reparse(&meta));
-        entries.push(ConfinedDirEntry {
-            name: entry.file_name().to_string_lossy().to_string(),
-            is_dir: file_type.is_dir() && !is_reparse,
-        });
+        visit(ConfinedDirEntry::new(
+            &entry.file_name(),
+            file_type.is_dir() && !is_reparse,
+        ))?;
     }
     let _keep_root_pinned = root;
-    Ok(ConfinedDirListing {
-        entries,
-        total_entries,
-    })
+    Ok(())
 }
 
 /// Windows path fence shared by Fleet publication and Native sandbox ACL
@@ -1922,7 +1960,11 @@ mod windows_root_link_tests {
 }
 
 #[cfg(all(not(unix), not(windows)))]
-pub fn read_confined_dir(_: &Path, _: Option<&Path>, _: usize) -> io::Result<ConfinedDirListing> {
+pub fn visit_confined_dir(
+    _: &Path,
+    _: Option<&Path>,
+    _: impl FnMut(ConfinedDirEntry) -> io::Result<()>,
+) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "Confined Fleet artifact I/O is unavailable on this platform",

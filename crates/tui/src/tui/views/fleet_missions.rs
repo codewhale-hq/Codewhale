@@ -457,6 +457,7 @@ impl FleetMissionsView {
         let workspace = self.workspace.clone();
         let locale = self.locale;
         let query = FleetReview {
+            page: None,
             kind,
             run_id: Some(mission.id.clone()),
             task: self.focused().map(|task| task.id.clone()),
