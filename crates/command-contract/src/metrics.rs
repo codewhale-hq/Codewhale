@@ -94,7 +94,10 @@ pub fn format_duration(duration: Duration) -> String {
     let secs = duration.as_secs();
     if secs < 60 {
         let tenths = (ms + 50) / 100;
-        return format!("{}.{}s", tenths / 10, tenths % 10);
+        if tenths < 600 {
+            return format!("{}.{}s", tenths / 10, tenths % 10);
+        }
+        return "1m00s".to_string();
     }
     if secs < 3_600 {
         return format!("{}m{:02}s", secs / 60, secs % 60);
@@ -277,5 +280,30 @@ impl RenderedStrip {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seconds_rounding_rolls_over_at_the_minute_boundary() {
+        assert_eq!(format_duration(Duration::from_millis(59_949)), "59.9s");
+        assert_eq!(format_duration(Duration::from_millis(59_950)), "1m00s");
+        assert_eq!(format_duration(Duration::from_millis(59_999)), "1m00s");
+        assert_eq!(format_duration(Duration::from_millis(60_000)), "1m00s");
+    }
+
+    #[test]
+    fn formats_other_duration_ranges() {
+        assert_eq!(format_duration(Duration::ZERO), "0s");
+        assert_eq!(format_duration(Duration::from_millis(320)), "320ms");
+        assert_eq!(format_duration(Duration::from_millis(1_500)), "1.5s");
+        assert_eq!(format_duration(Duration::from_secs(11 * 60 + 46)), "11m46s");
+        assert_eq!(
+            format_duration(Duration::from_secs(3 * 3600 + 5 * 60)),
+            "3h05m"
+        );
     }
 }
