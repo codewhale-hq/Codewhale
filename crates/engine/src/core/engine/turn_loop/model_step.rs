@@ -686,17 +686,10 @@ impl Engine {
                 ));
             }
         };
-        let stream = if progress.stream_partial_output_retry_budget.spent() > 0
-            && let Some(message) = self.session.messages.last()
-            && message.role == Role::InterruptedAssistant
-            && let Some(text) = message.content.iter().find_map(|block| match block {
-                ContentBlock::Text { text, .. } => Some(text),
-                _ => None,
-            }) {
-            continued_text::skip_repeated_prefix(stream, text.clone())
-        } else {
-            stream
-        };
+        let mut continuation = continued_text::ContinuedText::new(
+            &self.session.messages,
+            progress.stream_partial_output_retry_budget.spent(),
+        );
         let StreamOutcome {
             current_text_raw,
             current_text_visible,
@@ -724,7 +717,8 @@ impl Engine {
             deferred_partial_error,
             deferred_unknown_outcome_error,
         } = self
-            .process_stream(
+            .process_continued_stream(
+                &mut continuation,
                 stream,
                 &stream_request,
                 request_dispatched_at,
@@ -1254,6 +1248,9 @@ impl Engine {
             && tool_uses.is_empty()
             && final_text.trim().is_empty()
             && contains_fake_tool_wrapper(&current_text_raw);
+        let repeated_answer = continuation.remove_from_answer(&mut final_text)
+            && tool_uses.is_empty()
+            && server_blocks.is_empty();
         if !final_text.is_empty() && !zero_tool_text_call {
             content_blocks.push(ContentBlock::Text {
                 text: final_text,
@@ -1283,11 +1280,12 @@ impl Engine {
         // DeepSeek chat API rejects assistant messages that contain only
         // Keep thinking for UI stream events, but persist only sendable
         // assistant turns in the conversation state.
-        let has_sendable_assistant_content = content_blocks.iter().any(|block| match block {
-            ContentBlock::Text { text, .. } => !text.trim().is_empty(),
-            ContentBlock::ToolUse { .. } => true,
-            _ => false,
-        });
+        let has_sendable_assistant_content = repeated_answer
+            || content_blocks.iter().any(|block| match block {
+                ContentBlock::Text { text, .. } => !text.trim().is_empty(),
+                ContentBlock::ToolUse { .. } => true,
+                _ => false,
+            });
         let has_provider_reasoning = content_blocks.iter().any(|block| {
             matches!(
                 block,
@@ -1312,7 +1310,15 @@ impl Engine {
         let no_sendable_assistant_content = !has_sendable_assistant_content;
 
         // Add assistant message to session
-        if has_sendable_assistant_content {
+        if repeated_answer {
+            if !response_stream_failed
+                && let Some(previous) = self.session.messages.last_mut()
+                && previous.role == Role::InterruptedAssistant
+            {
+                previous.role = Role::Assistant;
+                self.emit_session_updated().await;
+            }
+        } else if has_sendable_assistant_content {
             self.add_session_message(Message {
                 role: if response_stream_failed {
                     Role::InterruptedAssistant

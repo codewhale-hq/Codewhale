@@ -6628,8 +6628,27 @@ impl Engine {
         }
         Ok(accounting_record)
     }
+    #[cfg(test)]
     async fn process_stream(
         &mut self,
+        stream: crate::llm_client::StreamEventBox,
+        stream_request: &codewhale_models::MessageRequest,
+        request_dispatched_at: Instant,
+        request_receipt: Option<PendingProviderRequestReceipt>,
+    ) -> StreamOutcome {
+        self.process_continued_stream(
+            &mut continued_text::ContinuedText::default(),
+            stream,
+            stream_request,
+            request_dispatched_at,
+            request_receipt,
+        )
+        .await
+    }
+
+    async fn process_continued_stream(
+        &mut self,
+        continuation: &mut continued_text::ContinuedText,
         stream: crate::llm_client::StreamEventBox,
         stream_request: &codewhale_models::MessageRequest,
         request_dispatched_at: Instant,
@@ -6989,9 +7008,11 @@ impl Engine {
                             })
                             .await;
                         if !filtered.is_empty() {
-                            let _ = self
-                                .send_stream_event(visible_delta(index as usize, filtered))
-                                .await;
+                            if let Some(content) = continuation.visible(index as usize, filtered) {
+                                let _ = self
+                                    .send_stream_event(visible_delta(index as usize, content))
+                                    .await;
+                            }
                         }
                     }
                     ContentBlockStart::Thinking { thinking } => {
@@ -7201,9 +7222,11 @@ impl Engine {
                         }
                         if !filtered.is_empty() {
                             current_text_visible.push_str(&filtered);
-                            let _ = self
-                                .send_stream_event(visible_delta(index as usize, filtered))
-                                .await;
+                            if let Some(content) = continuation.visible(index as usize, filtered) {
+                                let _ = self
+                                    .send_stream_event(visible_delta(index as usize, content))
+                                    .await;
+                            }
                         }
                     }
                     Delta::ThinkingDelta { thinking } => {
@@ -7338,9 +7361,12 @@ impl Engine {
                             let flushed = flush_tool_call_delta_state(&mut tool_call_filter);
                             if !flushed.is_empty() {
                                 current_text_visible.push_str(&flushed);
-                                let _ = self
-                                    .send_stream_event(visible_delta(index as usize, flushed))
-                                    .await;
+                                if let Some(content) = continuation.visible(index as usize, flushed)
+                                {
+                                    let _ = self
+                                        .send_stream_event(visible_delta(index as usize, content))
+                                        .await;
+                                }
                             }
                             pending_message_complete = true;
                             last_text_index = Some(index as usize);
@@ -7465,6 +7491,11 @@ impl Engine {
                 };
                 self.finalize_streamed_tool_input(tool_state).await;
             }
+        }
+        if !self.cancel_token.is_cancelled()
+            && let Some((index, text)) = continuation.pending()
+        {
+            let _ = self.send_stream_event(visible_delta(index, text)).await;
         }
         let receipt_outcome = if self.cancel_token.is_cancelled() {
             "cancelled"

@@ -1,64 +1,72 @@
-use crate::llm_client::StreamEventBox;
-use codewhale_models::{ContentBlockStart, Delta, StreamEvent};
-use futures_util::StreamExt;
+use super::{ContentBlock, Message, Role};
 
-pub(super) fn skip_repeated_prefix(mut stream: StreamEventBox, previous: String) -> StreamEventBox {
-    if previous.trim().is_empty() {
-        return stream;
-    }
-    Box::pin(async_stream::stream! {
-        let mut matched = 0;
-        let mut block = None;
-        let mut checking = true;
-        while let Some(mut event) = stream.next().await {
-            if checking {
-                match &mut event {
-                    Ok(StreamEvent::ContentBlockStart {
-                        index,
-                        content_block: ContentBlockStart::Text { text },
-                    } | StreamEvent::ContentBlockDelta {
-                        index,
-                        delta: Delta::TextDelta { text },
-                    }) if block.is_none_or(|i| i == *index) => {
-                        block = Some(*index);
-                        let rest = &previous[matched..];
-                        if text.starts_with(rest) {
-                            text.drain(..rest.len());
-                            checking = false;
-                            matched = 0;
-                        } else if rest.starts_with(text.as_str()) {
-                            matched += text.len();
-                            text.clear();
-                        } else {
-                            text.insert_str(0, &previous[..matched]);
-                            checking = false;
-                            matched = 0;
-                        }
-                    }
-                    Ok(StreamEvent::Ping) => {}
-                    _ if block.is_some() => {
-                        if let Some(index) = block && matched != 0 {
-                            yield Ok(prefix_delta(index, &previous[..matched]));
-                        }
-                        checking = false;
-                        matched = 0;
-                    }
-                    _ => {}
-                }
-            }
-            yield event;
-        }
-        if let Some(index) = block && matched != 0 {
-            yield Ok(prefix_delta(index, &previous[..matched]));
-        }
-    })
+#[derive(Default)]
+pub(super) struct ContinuedText {
+    prior: String,
+    matched: usize,
+    first: Option<usize>,
+    repeated: bool,
 }
 
-fn prefix_delta(index: u32, text: &str) -> StreamEvent {
-    StreamEvent::ContentBlockDelta {
-        index,
-        delta: Delta::TextDelta {
-            text: text.to_owned(),
-        },
+impl ContinuedText {
+    pub(super) fn new(history: &[std::sync::Arc<Message>], attempts: u32) -> Self {
+        let interrupted = history
+            .iter()
+            .rev()
+            .take(attempts as usize)
+            .take_while(|message| message.role == Role::InterruptedAssistant)
+            .count();
+        let mut prior = String::new();
+        for message in &history[history.len() - interrupted..] {
+            for block in &message.content {
+                if let ContentBlock::Text { text, .. } = block {
+                    prior.push_str(text);
+                }
+            }
+        }
+        Self {
+            prior,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn visible(&mut self, index: usize, mut text: String) -> Option<String> {
+        if self.prior.is_empty() || self.repeated {
+            return Some(text);
+        }
+        let rest = &self.prior[self.matched..];
+        if *self.first.get_or_insert(index) == index {
+            if text.starts_with(rest) {
+                text.drain(..rest.len());
+                self.repeated = true;
+                self.matched = 0;
+                return (!text.is_empty()).then_some(text);
+            }
+            if rest.starts_with(text.as_str()) {
+                self.matched += text.len();
+                return None;
+            }
+        }
+        text.insert_str(0, &self.prior[..self.matched]);
+        self.matched = 0;
+        self.prior.clear();
+        Some(text)
+    }
+
+    pub(super) fn pending(&self) -> Option<(usize, String)> {
+        (self.matched > 0).then(|| {
+            (
+                self.first.unwrap_or_default(),
+                self.prior[..self.matched].to_owned(),
+            )
+        })
+    }
+
+    pub(super) fn remove_from_answer(&self, text: &mut String) -> bool {
+        if !self.repeated || !text.starts_with(&self.prior) {
+            return false;
+        }
+        text.drain(..self.prior.len());
+        text.trim().is_empty()
     }
 }
