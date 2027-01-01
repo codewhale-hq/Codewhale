@@ -1605,6 +1605,69 @@ async fn chat_stream_drains_chunks_carrying_more_lines_than_the_per_chunk_cap() 
 }
 
 #[tokio::test]
+async fn chat_stream_malformed_json_cannot_complete_a_partial_reply() {
+    let prefix = concat!(
+        ": keep-alive\r\n\r\n",
+        "data:   \r\n\r\n",
+        "data: {\"choices\":[\r\n",
+        "data: {\"delta\":{\"content\":\"kept\"}}]}\r\n\r\n",
+    );
+    for (tail, valid) in [
+        ("data: [DONE]\n\n", true),
+        ("data: {not-json\n\ndata: [DONE]\n\n", false),
+        (
+            concat!(
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {not-json",
+            ),
+            false,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(format!("{prefix}{tail}")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = deepseek_request_boundary_client("https://api.deepseek.com/v1", server.uri());
+        let request = k3_request_fixture("deepseek-v4-pro", Some("off"), true);
+        let mut stream = client
+            .create_message_stream(request)
+            .await
+            .expect("HTTP 200");
+        let mut text = String::new();
+        let mut stops = 0;
+        let mut errors = 0;
+        while let Some(event) = stream.next().await {
+            assert_eq!(errors, 0, "no events may follow a parse failure");
+            match event {
+                Ok(StreamEvent::ContentBlockDelta {
+                    delta: Delta::TextDelta { text: chunk },
+                    ..
+                }) => text.push_str(&chunk),
+                Ok(StreamEvent::MessageStop) => stops += 1,
+                Err(error) => {
+                    assert!(matches!(
+                        error.downcast_ref::<crate::llm_client::LlmError>(),
+                        Some(crate::llm_client::LlmError::ParseError(_))
+                    ));
+                    assert!(!error.to_string().contains("not-json"));
+                    errors += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(text, "kept");
+        assert_eq!((stops, errors), if valid { (1, 0) } else { (0, 1) });
+    }
+}
+
+#[tokio::test]
 async fn chat_stream_eof_without_done_or_finish_reason_is_error() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

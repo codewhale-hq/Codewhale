@@ -2057,11 +2057,16 @@ impl CodewhaleClient {
                                 &mut inline_reasoning_tags,
                                 reasoning_stream_style,
                             ) {
-                                SseDataFrame::Done => {
+                                Err(error) => {
+                                    release_stream_buffer(byte_buf);
+                                    yield Err(error);
+                                    return;
+                                }
+                                Ok(SseDataFrame::Done) => {
                                     saw_done = true;
                                     break 'stream;
                                 }
-                                SseDataFrame::Events(events) => {
+                                Ok(SseDataFrame::Events(events)) => {
                                     for mut event in events {
                                         saw_finish_reason |= matches!(
                                             &event,
@@ -2159,8 +2164,13 @@ impl CodewhaleClient {
                         &mut inline_reasoning_tags,
                         reasoning_stream_style,
                     ) {
-                        SseDataFrame::Done => saw_done = true,
-                        SseDataFrame::Events(events) => {
+                        Err(error) => {
+                            release_stream_buffer(byte_buf);
+                            yield Err(error);
+                            return;
+                        }
+                        Ok(SseDataFrame::Done) => saw_done = true,
+                        Ok(SseDataFrame::Events(events)) => {
                             for mut event in events {
                                 saw_finish_reason |= matches!(
                                     &event,
@@ -4977,26 +4987,30 @@ fn parse_sse_data_frame(
     reasoning_detail_buffers: &mut std::collections::HashMap<u32, String>,
     inline_reasoning_tags: &mut InlineReasoningTagState,
     reasoning_stream_style: ReasoningStreamStyle,
-) -> SseDataFrame {
-    if data.trim() == "[DONE]" {
-        return SseDataFrame::Done;
+) -> Result<SseDataFrame> {
+    match data.trim() {
+        "[DONE]" => return Ok(SseDataFrame::Done),
+        "" => return Ok(SseDataFrame::Events(Vec::new())),
+        _ => {}
     }
-    let events = serde_json::from_str::<Value>(data).map_or_else(
-        |_| Vec::new(),
-        |chunk_json| {
-            parse_sse_chunk_with_reasoning_style(
-                &chunk_json,
-                content_index,
-                text_started,
-                thinking_started,
-                tool_indices,
-                reasoning_detail_buffers,
-                inline_reasoning_tags,
-                reasoning_stream_style,
-            )
-        },
+    // A corrupt frame can hide part of the answer or a tool call. It must
+    // terminate the stream before a later [DONE] can certify a partial reply.
+    let chunk = serde_json::from_str::<Value>(data).map_err(|_| {
+        crate::llm_client::LlmError::ParseError(
+            "Invalid JSON in a Chat Completions stream event".to_string(),
+        )
+    })?;
+    let events = parse_sse_chunk_with_reasoning_style(
+        &chunk,
+        content_index,
+        text_started,
+        thinking_started,
+        tool_indices,
+        reasoning_detail_buffers,
+        inline_reasoning_tags,
+        reasoning_stream_style,
     );
-    SseDataFrame::Events(events)
+    Ok(SseDataFrame::Events(events))
 }
 
 /// Parse a single SSE chunk from the Chat Completions streaming API into
