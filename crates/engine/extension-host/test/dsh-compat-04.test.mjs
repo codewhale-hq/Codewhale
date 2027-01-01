@@ -301,6 +301,7 @@ test('agent/request-finish and agent/request-error listeners load with a warning
 })
 
 const CHILDREN = `
+import { join } from 'node:path'
 export const inject = ['tools', 'subagents', 'agents', 'workspaceRegistry']
 export function apply(ctx) {
   const stopped = []
@@ -356,7 +357,7 @@ export function apply(ctx) {
       same: environments.get(environment.id).id === environment.id,
       none: environments.get('other') === undefined,
       resources: environment.resources, sessionIds: workspace.sessionIds, errors,
-      unavailable: await environments.unavailable([...environment.resources, { kind: 'dir', path: workspace.path + '/absent' }]),
+      unavailable: await environments.unavailable([...environment.resources, { kind: 'dir', path: join(workspace.path, 'absent') }]),
     }
   })
 }
