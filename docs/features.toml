@@ -120,7 +120,7 @@ owner = "crates/engine/src/tools/subagent"
 [[feature]]
 id = "web-search"
 name = "Web search"
-summary = "Use Web or web.run to search and fetch pages. Search providers include DeepSeek, SpecStream and TinyFish."
+summary = "Use Web or web.run to search and fetch pages. Search providers include DeepSeek, SpecStream, TinyFish and SerpApi."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.1.0"

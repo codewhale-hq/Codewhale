@@ -1739,7 +1739,7 @@ fn pinned_search_provider_wins_over_provider_native_search() {
     });
 }
 
-const SEARCH_CONSENT_ENV: [&str; 14] = [
+const SEARCH_CONSENT_ENV: [&str; 15] = [
     "CODEWHALE_SEARCH_PROVIDER",
     "DEEPSEEK_SEARCH_PROVIDER",
     "CODEWHALE_SEARCH_API_KEY",
@@ -1753,6 +1753,7 @@ const SEARCH_CONSENT_ENV: [&str; 14] = [
     "SOFYA_API_KEY",
     "SERPLY_API_KEY",
     "SEARCHAPI_API_KEY",
+    "SERPAPI_API_KEY",
     "DEEPSEEK_API_KEY",
 ];
 
@@ -1761,11 +1762,7 @@ pub(super) fn with_search_consent_env<R>(
     body: impl FnOnce() -> R,
 ) -> R {
     let _lock = lock_test_env();
-    let _cleared: Vec<EnvVarGuard> = SEARCH_CONSENT_ENV
-        .iter()
-        .copied()
-        .map(EnvVarGuard::remove)
-        .collect();
+    let _cleared = SEARCH_CONSENT_ENV.map(EnvVarGuard::remove);
     let _set: Vec<EnvVarGuard> = set
         .iter()
         .map(|&(key, value)| EnvVarGuard::set(key, value))

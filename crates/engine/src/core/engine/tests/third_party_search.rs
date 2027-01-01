@@ -42,6 +42,7 @@ struct Scenario<'a> {
     unwritable_config: bool,
     specstream: Option<(&'a str, &'a str)>,
     tinyfish: Option<(&'a str, &'a str)>,
+    serpapi: Option<(&'a str, &'a str)>,
     allowed_host: Option<&'a str>,
 }
 
@@ -59,6 +60,7 @@ impl Default for Scenario<'_> {
             unwritable_config: false,
             specstream: None,
             tinyfish: None,
+            serpapi: None,
             allowed_host: None,
         }
     }
@@ -156,6 +158,13 @@ async fn run_search(scenario: Scenario<'_>) -> Run {
     };
     let _tinyfish_endpoint = scenario.tinyfish.map(|(_, endpoint)| {
         crate::tools::web_search::tinyfish::test_endpoint::Override::set(endpoint.to_string())
+    });
+    let _serpapi_key = match scenario.serpapi {
+        Some((key, _)) => EnvVarGuard::set("SERPAPI_API_KEY", key),
+        None => EnvVarGuard::remove("SERPAPI_API_KEY"),
+    };
+    let _serpapi_endpoint = scenario.serpapi.map(|(_, endpoint)| {
+        crate::tools::web_search::serpapi::test_endpoint::Override::set(endpoint.to_string())
     });
     let workspace = dir.path().join("workspace");
     fs::create_dir_all(&workspace).expect("workspace");
@@ -1196,4 +1205,49 @@ async fn tinyfish_is_offered_on_the_card_and_contacted_only_after_allow() {
     );
     assert_eq!(allowed.persisted.provider, Some(SearchProvider::TinyFish));
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn serpapi_requires_consent_before_sending_the_query() {
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search.json"))
+        .and(query_param("engine", "google"))
+        .and(query_param("api_key", "synthetic-serpapi-key"))
+        .and(query_param("q", "rust let chains"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "search_metadata":{"status":"Success"},
+            "organic_results":[{"title":"Let chains","link":"https://example.com/let"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let endpoint = format!("{}/search.json", server.uri());
+    let scenario = |answer| Scenario {
+        answer,
+        pin_before_answer: Some(SearchProvider::SerpApi),
+        serpapi: Some(("synthetic-serpapi-key", &endpoint)),
+        allowed_host: Some("serpapi.com"),
+        ..Scenario::default()
+    };
+
+    let denied = run_search(scenario(Answer::Deny)).await;
+    let card = &denied.cards[0].input["third_party_search"];
+    assert_eq!(
+        card["providers"].as_array().unwrap().last().unwrap(),
+        &json!({"id": "serpapi", "label": "SerpApi", "keyless": false})
+    );
+    assert!(!card.to_string().contains("synthetic-serpapi-key"));
+    declined(&denied.result);
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    let allowed = run_search(scenario(Answer::Allow)).await;
+    assert_eq!(allowed.consent_cards(), 1);
+    assert_eq!(allowed.persisted.provider, Some(SearchProvider::SerpApi));
+    let content = allowed.result.unwrap().content;
+    assert!(content.contains("https://example.com/let"));
+    assert!(!content.contains("synthetic-serpapi-key"));
 }

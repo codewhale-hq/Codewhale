@@ -335,6 +335,11 @@ function provider(input) {
       snippetKeys = ["snippet"];
       trim2 = false;
       break;
+    case "serpapi":
+      items = array(parsed.organic_results);
+      urlKeys = ["link"];
+      snippetKeys = ["snippet"];
+      break;
     case "specstream": {
       const data2 = parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data) ? row(parsed.data) : {};
       items = array(data2.sources).map((value) => {
@@ -482,6 +487,20 @@ Schema: {"results":[{"title":"...","url":"https://...","snippet":"..."}]}
     case "searchapi":
       pairs = [["q", query], ["engine", "google"], ["num", String(max)], ...window === void 0 ? [] : [["time_period", `last_${window}`]], ...language === void 0 ? [] : [["hl", language]], ...region === void 0 ? [] : [["gl", region.toLowerCase()]]];
       break;
+    case "serpapi": {
+      let hl = language, gl = region?.toLowerCase();
+      if (language === "fil") hl = gl === "ph" ? "fil-ph" : "tl";
+      if (language === "nb") hl = gl === "sj" ? "nb-sj" : "nb-no";
+      if (language === "zh") {
+        const parts = locale?.split(/[-_]/), script = parts?.[1]?.toLowerCase();
+        if (script === "hant" || script === "hans") {
+          hl = script === "hant" ? "zh-tw" : "zh-cn";
+          gl = parts?.[2] && /^[A-Za-z]{2}$/.test(parts[2]) ? parts[2].toLowerCase() : void 0;
+        } else hl = gl && ["tw", "hk", "mo", "sg"].includes(gl) ? `zh-${gl}` : "zh-cn";
+      }
+      pairs = [["q", query], ["engine", "google"], ...window === void 0 ? [] : [["tbs", `qdr:${window[0]}`]], ...hl === void 0 ? [] : [["hl", hl]], ...gl === void 0 ? [] : [["gl", gl]]];
+      break;
+    }
     case "searxng":
       pairs = [["q", query], ["format", "json"], ...window === void 0 ? [] : [["time_range", window]], ...locale === void 0 ? [] : [["language", locale]]];
       break;

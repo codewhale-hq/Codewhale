@@ -58,7 +58,7 @@ fn provider_snapshot_removes_unknown_credentials_and_uses_opaque_source_handles(
     assert!(!urls.restore("invented-source").unwrap_err().content());
 }
 #[tokio::test(flavor = "current_thread")]
-async fn real_host_all_nine_provider_decoders_match_current_rust_semantics() {
+async fn real_host_provider_decoders_match_current_rust_semantics() {
     let _home = crate::test_support::SealedHome::new();
     let _policy = TestPolicyGuard::extension_host(false);
     let Some(node) = node_for_tests("real_host_web_provider_parity") else {
@@ -118,6 +118,11 @@ async fn real_host_all_nine_provider_decoders_match_current_rust_semantics() {
             "tinyfish",
             json!({"query":"q","results":[{"position":1,"site_name":"example.com","title":" A ","url":" https://example.com/a ","snippet":" body "},{"position":2,"title":"","url":"https://example.com/empty","snippet":"x"},{"position":3,"title":"B","url":"https://example.com/b","snippet":""}],"total_results":3,"page":0}),
             tinyfish::parse_results,
+        ),
+        (
+            "serpapi",
+            json!({"organic_results":[{"title":" A ","link":" https://example.com/a ","snippet":" body "},{"title":"no link"},{"title":"B","link":"https://example.com/b","snippet":""}]}),
+            serpapi::parse_results,
         ),
     ];
     for (name, raw, parse) in cases {
@@ -195,6 +200,14 @@ async fn real_host_keyless_requests_and_final_receipt_match_rust() {
             .unwrap()
             .pairs,
         tinyfish::query_pairs(&query.query, filters)
+    );
+    assert_eq!(
+        host_request("serpapi", &query.query, filters, 5, &context, 5_000)
+            .await
+            .unwrap()
+            .unwrap()
+            .pairs,
+        serpapi::query_pairs(&query.query, filters)
     );
     let mut expected = volcengine_search_payload(&query.query, 5);
     for key in ["model", "stream", "tools"] {
