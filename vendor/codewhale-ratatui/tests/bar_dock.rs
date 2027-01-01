@@ -103,7 +103,7 @@ fn disconnected_dock_uses_the_space_between_tabs_and_chevron() {
                 }
             };
             check(BarTarget::Tab(0));
-            check(BarTarget::MoreTabs);
+            assert!(!hits.iter().any(|h| h.target == BarTarget::MoreTabs));
             check(BarTarget::Chevron);
             check(BarTarget::Fact(7));
             check(BarTarget::NewTab);
@@ -655,7 +655,6 @@ fn a_compact_strip_keeps_the_steady_reading_and_the_title_as_it_narrows() {
         let hits = bar.hitboxes(frame, &theme);
         for target in [
             BarTarget::Tab(0),
-            BarTarget::MoreTabs,
             BarTarget::NewTab,
             BarTarget::Fact(2),
             BarTarget::Fact(3),
@@ -666,6 +665,10 @@ fn a_compact_strip_keeps_the_steady_reading_and_the_title_as_it_narrows() {
                 "{width}: {target:?} {row}"
             );
         }
+        assert!(
+            !hits.iter().any(|hit| hit.target == BarTarget::MoreTabs),
+            "{width}: unexpected MoreTabs in {row}"
+        );
         let areas: Vec<_> = hits
             .iter()
             .filter(|hit| !matches!(hit.target, BarTarget::Grip | BarTarget::Edge))
@@ -711,7 +714,7 @@ fn compact_controls_stay_disjoint_with_wide_titles_and_many_saved_sessions() {
             }
         }
         assert!(controls.iter().any(|hit| hit.target == BarTarget::NewTab));
-        assert!(controls.iter().any(|hit| hit.target == BarTarget::MoreTabs));
+        assert!(!controls.iter().any(|hit| hit.target == BarTarget::MoreTabs));
         if width >= 32 {
             assert!(controls.iter().any(|hit| hit.target == BarTarget::Fact(0)));
         }

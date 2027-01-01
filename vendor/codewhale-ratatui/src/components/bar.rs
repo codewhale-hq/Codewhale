@@ -563,7 +563,7 @@ impl<'a> Bar<'a> {
     const LEAST: u16 = 5;
     /// A tab needs its edges, padding and one cell of text.
     const TAB_MIN: u16 = 5;
-    /// Space after the selected tab for a gap and the new-tab or overflow control.
+    /// Space after the selected tab for a gap and the new-tab control.
     const TAB_CONTROLS: u16 = 5;
 
     #[must_use]
@@ -1020,15 +1020,10 @@ impl<'a> Bar<'a> {
         };
         let mut plan = Plan::default();
         let compact_strip = line.width < 80 && self.open_fact.is_none() && self.keys.is_none();
-        let overflow = if compact_strip {
-            self.overflow_width()
-        } else {
-            0
-        };
         let start = if layout.place == WorkbarPlacement::Top && layout.brand.width > 0 {
             layout.brand.right() + 2
         } else {
-            line.x + 3u16.saturating_sub(overflow)
+            line.x + 3
         };
         let tab_gap = if compact_strip { 1 } else { 2 };
         let mut end = line.right().saturating_sub(1);
@@ -1056,7 +1051,7 @@ impl<'a> Bar<'a> {
             // space back to the tab labels once the facts have been fitted.
             let mut room = end.saturating_sub(start);
             if !self.tabs.is_empty() {
-                room = room.saturating_sub(Self::TAB_MIN + Self::TAB_CONTROLS + tab_gap + overflow);
+                room = room.saturating_sub(Self::TAB_MIN + Self::TAB_CONTROLS + tab_gap);
             }
             let facts = self.fitted(usize::from(room), compact_strip);
             let wide = facts.last().map_or(0, |f| f.start + f.width);
@@ -1076,19 +1071,6 @@ impl<'a> Bar<'a> {
         plan
     }
 
-    fn overflow_width(&self) -> u16 {
-        let hidden = self
-            .tabs
-            .len()
-            .saturating_sub(1)
-            .saturating_add(self.hidden_tabs());
-        if self.selected.is_some_and(|i| i < self.tabs.len()) && hidden > 0 {
-            hidden.ilog10() as u16 + 2
-        } else {
-            0
-        }
-    }
-
     /// The open tab keeps its name longest; the others share what is left.
     fn plan_tabs(&self, plan: &mut Plan, start: u16, end: u16, at: impl Fn(u16, u16) -> Rect) {
         let room = end.saturating_sub(start);
@@ -1102,11 +1084,6 @@ impl<'a> Bar<'a> {
         };
         let mut left = room - Self::TAB_CONTROLS;
         let current = self.selected.filter(|i| *i < self.tabs.len());
-        if left < Self::TAB_MIN + 17 {
-            left = left
-                .saturating_sub(self.overflow_width())
-                .max(Self::TAB_MIN);
-        }
         let mine = current.map_or(0, |i| {
             full(&self.tabs[i]).min(left.saturating_sub(4).clamp(18.min(left), 40))
         });
@@ -1131,15 +1108,6 @@ impl<'a> Bar<'a> {
             };
             plan.tabs.push((i, at(x, width)));
             x += width + 1;
-        }
-        let hidden = (others.len() - fit).saturating_add(self.hidden_tabs());
-        if hidden > 0 {
-            let label = format!("+{hidden}");
-            let width = label.len() as u16;
-            if x + width < end {
-                plan.more = Some((hidden, at(x, width)));
-                x += width + 1;
-            }
         }
         if x + 2 < end {
             plan.new_tab = Some(at(x, 3));
@@ -1386,11 +1354,6 @@ impl<'a> Bar<'a> {
         }
         for (i, area) in &plan.tabs {
             self.paint_tab(*i, *area, top, buf, theme);
-        }
-        if let Some((n, area)) = plan.more {
-            let label = plan.more_label.clone().unwrap_or_else(|| format!("+{n}"));
-            buf.set_string(area.x, area.y, label, theme.fg(Role::Muted));
-            self.touch(BarTarget::MoreTabs, area, buf, theme);
         }
         if let Some(area) = plan.new_tab {
             let ink = theme.fg(Role::Foreground).add_modifier(Modifier::BOLD);
@@ -1856,7 +1819,6 @@ struct Plan {
     tabs: Vec<(usize, Rect)>,
     facts: Vec<PlannedFact>,
     more: Option<(usize, Rect)>,
-    more_label: Option<String>,
     new_tab: Option<Rect>,
     chevron: Option<Rect>,
     keys: Option<Rect>,

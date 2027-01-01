@@ -2486,11 +2486,12 @@ Common settings keys:
   Drag an empty part of the bar to an edge, or press Ctrl+Alt+B, choose an
   edge with an arrow key and press Enter. Escape cancels the move.
 - `work_surface_compact` (`on`/`off`; default `on`) keeps the closed workbar
-  to one row at the top or bottom, with short conversation titles. `+ New`
-  starts a conversation, `+2 more` opens the session list, and the context
-  reading shows how full the window is, such as `Context 42% · 84k / 200k`.
-  `~` marks an estimate made here. Without it, the provider reported the
-  count. Turn it off for longer titles and a row of space under the bar.
+  to one row at the top or bottom, with short conversation titles. Clicking
+  the active title opens the session list, `+ New` starts a conversation, and
+  the context reading shows how full the window is, such as
+  `Context 42% · 84k / 200k`. `~` marks an estimate made here. Without it,
+  the provider reported the count. Turn it off for longer titles and a row of
+  space under the bar.
 - `rail_panel` chooses the panel to open. Click a reading or use Ctrl+]
   to cycle through Tasks (`tasks`), Fleet (`agents`), Terminal (`terminal`),
   Files (`files`), Context (`context`), Git (`git`), Cost (`price`),

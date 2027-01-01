@@ -63,24 +63,14 @@ impl Bar<'_> {
             60..100 => 16,
             _ => 20,
         };
-        let hidden = others.len().saturating_add(self.hidden_tabs());
         let mut fresh = 3;
-        let more = (hidden > 0)
-            .then(|| format!("+{hidden}"))
-            .filter(|label| label.len() + 1 + fresh <= room);
-        let title_room =
-            room.saturating_sub(fresh + more.as_ref().map_or(0, |label| label.len() + 1) + 1);
+        let title_room = room.saturating_sub(fresh + 1);
         let mut mine = if title_room >= usize::from(Self::TAB_MIN) {
             want.min(floor).min(title_room)
         } else {
             0
         };
-        let controls = |mine: usize, more: &Option<String>, fresh: usize| {
-            mine + usize::from(mine > 0)
-                + more.as_ref().map_or(0, |label| text::width(label) + 1)
-                + fresh
-        };
-        let limit = room.saturating_sub(controls(mine, &more, fresh) + gap);
+        let limit = room.saturating_sub(mine + usize::from(mine > 0) + fresh + gap);
         let mut items = self.compact_facts(line.width, limit, gap);
         let total = |items: &[Item]| {
             items.iter().map(|item| item.width).sum::<usize>() + gap * items.len().saturating_sub(1)
@@ -119,19 +109,6 @@ impl Bar<'_> {
         spare -= grown;
         let shown = (spare / 17).min(others.len());
         let each = spare.checked_div(shown).unwrap_or(0).min(24);
-        let left = hidden - shown;
-        let more = more.filter(|_| left > 0).map(|_| {
-            let short = format!("+{left}");
-            let long = self.words.more.replace("{count}", &short);
-            if shown == 0
-                && self.words.more.contains("{count}")
-                && text::width(&long) <= short.len() + spare
-            {
-                long
-            } else {
-                short
-            }
-        });
 
         let mut plan = Plan::default();
         let mut x = start;
@@ -151,12 +128,6 @@ impl Bar<'_> {
                 continue;
             }
             plan.tabs.push((i, at(x, width)));
-            x += width + 1;
-        }
-        if let Some(label) = more {
-            let width = text::width(&label) as u16;
-            plan.more = Some((left, at(x, width)));
-            plan.more_label = Some(label);
             x += width + 1;
         }
         plan.new_tab = Some(at(x, fresh as u16));

@@ -827,6 +827,16 @@ mod tests {
         app.last_billed_input_tokens = Some(84_000);
     }
 
+    fn has_hit(app: &App, target: BarTarget) -> bool {
+        let session = &app.work_surface.bar;
+        let drawn = session.drawn.as_ref().unwrap();
+        drawn
+            .widget(session.state)
+            .hitboxes(drawn.frame, &drawn.theme)
+            .into_iter()
+            .any(|hit| hit.target == target)
+    }
+
     fn hit(app: &App, target: BarTarget) -> Rect {
         let session = &app.work_surface.bar;
         let drawn = session.drawn.as_ref().unwrap();
@@ -860,7 +870,7 @@ mod tests {
             assert!(bar.contains('…'), "{width}: {bar}");
             assert!(hit(&app, BarTarget::Tab(0)).width <= 32, "{width}: {bar}");
             assert!(!hit(&app, BarTarget::NewTab).is_empty());
-            assert!(!hit(&app, BarTarget::MoreTabs).is_empty());
+            assert!(!has_hit(&app, BarTarget::MoreTabs), "{width}: {bar}");
             if width >= 120 {
                 assert!(bar.contains("+ New"), "{width}: {bar}");
             }
@@ -897,10 +907,8 @@ mod tests {
                         );
                         assert!(bar.contains("42%"), "{width}: {bar}");
                         let new = hit(&app, BarTarget::NewTab);
-                        let more = hit(&app, BarTarget::MoreTabs);
+                        assert!(!has_hit(&app, BarTarget::MoreTabs), "{width}: {bar}");
                         assert!(tab.intersection(new).is_empty());
-                        assert!(tab.intersection(more).is_empty());
-                        assert!(new.intersection(more).is_empty());
                     }
                 }
             }
@@ -908,12 +916,11 @@ mod tests {
     }
 
     #[test]
-    fn the_new_and_more_controls_answer_a_shaky_click_across_redraws() {
+    fn the_new_and_switch_controls_answer_a_shaky_click_across_redraws() {
         for loading in [false, true] {
             for width in [40, 60, 80, 120, 160] {
                 for (target, action) in [
                     (BarTarget::NewTab, LaunchAction::NewSession),
-                    (BarTarget::MoreTabs, LaunchAction::BrowseSessions),
                     (BarTarget::Tab(0), LaunchAction::BrowseSessions),
                 ] {
                     let mut app = app();
@@ -927,8 +934,6 @@ mod tests {
                     let (_, tip) = draw(&mut app, width, 24);
                     let name = if target == BarTarget::NewTab {
                         "New conversation"
-                    } else if target == BarTarget::MoreTabs {
-                        "Sessions"
                     } else {
                         "Switch conversation"
                     };
@@ -952,6 +957,27 @@ mod tests {
                 }
             }
         }
+        let mut side = app();
+        conversations(&mut side);
+        side.work_surface.placement = WorkSurfacePlacement::Left;
+        draw(&mut side, 120, 24);
+        let area = hit(&side, BarTarget::MoreTabs);
+        let start = Position::new(area.x, area.y);
+        assert!(mouse(&mut side, pointer(start, MouseEventKind::Moved)));
+        let (_, tip) = draw(&mut side, 120, 24);
+        assert!(tip.contains("Sessions"), "{tip}");
+        mouse(
+            &mut side,
+            pointer(start, MouseEventKind::Down(MouseButton::Left)),
+        );
+        mouse(
+            &mut side,
+            pointer(start, MouseEventKind::Up(MouseButton::Left)),
+        );
+        assert_eq!(
+            side.pending_launch_action,
+            Some(LaunchAction::BrowseSessions)
+        );
     }
 
     #[test]
