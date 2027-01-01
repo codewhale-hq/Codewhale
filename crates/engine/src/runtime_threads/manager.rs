@@ -3137,6 +3137,7 @@ pub(super) struct ActiveThreadState {
     /// Explicitly injected test engines own their client seam.
     pub(super) client_preflight_required: bool,
     pub(super) plugin_creator_enabled: bool,
+    pub(super) search_config_stale: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -4462,6 +4463,13 @@ impl RuntimeThreadManager {
         // engine from the accepted config before its process-wide read/tool
         // byte limits are active. Rejected reloads leave the prior limits in
         // place.
+        let search_changed = {
+            let previous = self.read_config();
+            previous.search != new_config.search
+                || previous.search_layer_outranks_document
+                    != new_config.search_layer_outranks_document
+                || previous.runtime_chat_isolated != new_config.runtime_chat_isolated
+        };
         new_config.retain_compatible_session_keys();
         let workshop_activation = codewhale_runtime::active_workshop::install_active_workshop(
             new_config.workshop.as_ref(),
@@ -4485,8 +4493,8 @@ impl RuntimeThreadManager {
             .enabled(codewhale_runtime::features::Feature::PluginCreator);
         let stale_creator_engines: Vec<(String, EngineHandle)> = {
             let mut active = self.active.lock().await;
-            if self.read_config().saved_search_provider_is_outranked() {
-                active.search_pins.clear();
+            if search_changed {
+                active.refresh_search_options(&self.read_config());
             }
             let stale_ids: Vec<String> = active
                 .engines
@@ -16254,7 +16262,8 @@ source_usage_records: Default::default(),
             let stale = match active.engines.get(thread_id) {
                 Some(state) => {
                     state.active_turn.is_none()
-                        && state.plugin_creator_enabled != plugin_creator_enabled
+                        && (state.plugin_creator_enabled != plugin_creator_enabled
+                            || state.search_config_stale)
                 }
                 None => false,
             };
@@ -16768,8 +16777,10 @@ source_usage_records: Default::default(),
                 continue;
             }
 
-            if let Some(&provider) = active.search_pins.get(&thread.id) {
-                search::send_choice(&engine, provider, true)?;
+            if let Err(error) = active.restore_search_pin(&thread.id, &engine) {
+                engine.cancel_with_reason(crate::core::engine::CancelReason::Internal);
+                let _ = engine.try_send(Op::Shutdown);
+                return Err(error);
             }
 
             let pending_commands = self
@@ -16792,6 +16803,7 @@ source_usage_records: Default::default(),
                     route_model,
                     hook_executor: Some(Arc::clone(&thread_hooks)),
                     client_preflight_required: true,
+                    search_config_stale: false,
                     plugin_creator_enabled,
                 },
             );
@@ -20982,6 +20994,7 @@ source_usage_records: Default::default(),
         }
         let engine = self.route_engine_events(&thread, engine).await;
         let mut active = self.active.lock().await;
+        active.restore_search_pin(thread_id, &engine)?;
         active.engines.insert(
             thread_id.to_string(),
             ActiveThreadState {
@@ -20991,6 +21004,7 @@ source_usage_records: Default::default(),
                 route_model: route.model,
                 hook_executor: None,
                 client_preflight_required: false,
+                search_config_stale: false,
                 plugin_creator_enabled: config
                     .features()
                     .enabled(codewhale_runtime::features::Feature::PluginCreator),

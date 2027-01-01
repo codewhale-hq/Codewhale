@@ -19,7 +19,33 @@ pub enum SearchChangeError {
     Busy,
 }
 
-pub(super) fn send_choice(
+impl ActiveThreads {
+    pub(super) fn restore_search_pin(&self, id: &str, engine: &EngineHandle) -> Result<()> {
+        if let Some(&provider) = self.search_pins.get(id) {
+            send_choice(engine, provider, true)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn refresh_search_options(&mut self, config: &Config) {
+        for state in self.engines.values_mut() {
+            state.search_config_stale = true;
+        }
+        if config.saved_search_provider_is_outranked() || config.runtime_chat_isolated {
+            self.search_pins.clear();
+        } else {
+            let options = config.search_provider_options();
+            let auto = config.clone().select_search_provider(None);
+            self.search_pins.retain(|_, provider| {
+                options
+                    .iter()
+                    .any(|option| option.id == provider.unwrap_or(auto).as_str())
+            });
+        }
+    }
+}
+
+fn send_choice(
     engine: &EngineHandle,
     provider: Option<SearchProvider>,
     session_only: bool,
@@ -77,7 +103,11 @@ impl RuntimeThreadManager {
             .load_thread(id)
             .with_context(|| format!("Thread not found: {id}"))?;
         let config = self.read_config();
-        if thread.archived || thread.executor.is_some() || config.runtime_chat_isolated {
+        if thread.archived
+            || thread.executor.is_some()
+            || thread.environment.is_some()
+            || config.runtime_chat_isolated
+        {
             return Err(SearchChangeError::Unsupported.into());
         }
         if config.saved_search_provider_is_outranked() {
@@ -90,7 +120,9 @@ impl RuntimeThreadManager {
         let (provider, session_only) = match change {
             SearchChange::Read => return Ok(selected.map(search_id)),
             SearchChange::Select(provider) => {
-                let selected = search_id(provider);
+                let selected = provider
+                    .unwrap_or_else(|| config.clone().select_search_provider(None))
+                    .as_str();
                 if !config
                     .search_provider_options()
                     .iter()
@@ -107,7 +139,9 @@ impl RuntimeThreadManager {
             if state.active_turn.is_some() {
                 return Err(SearchChangeError::Busy.into());
             }
-            send_choice(&state.engine, provider, session_only)?;
+            if !state.search_config_stale {
+                send_choice(&state.engine, provider, session_only)?;
+            }
         }
         if session_only {
             active.search_pins.insert(id.to_owned(), provider);
