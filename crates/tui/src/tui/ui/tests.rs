@@ -40147,3 +40147,5 @@ fn turn_end_settles_recorded_steer_without_reclaiming_index_for_repeated_identic
         1
     );
 }
+
+mod thought_heading;
