@@ -74,6 +74,8 @@ pub enum MessageId {
     AccountModelsLoadFailed,
     ConnectionSetupTitle,
     ConnectionSetupQuestion,
+    ConnectionSetupAgents,
+    ConnectionSetupAgentsDetail,
     ConnectionSetupAccount,
     ConnectionSetupAccountDetail,
     ConnectionSetupExisting,

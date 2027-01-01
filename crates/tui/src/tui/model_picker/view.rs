@@ -72,6 +72,9 @@ impl ModelPickerView {
     }
 
     fn window_title(&self) -> String {
+        if self.agents_only {
+            return tr(self.locale, MessageId::ConnectionSetupAgents).into_owned();
+        }
         if self.in_page() {
             return self.crumbs().join(" > ");
         }
@@ -84,6 +87,9 @@ impl ModelPickerView {
     }
 
     fn view_tabs(&self) -> Vec<SetupOption> {
+        if self.agents_only {
+            return Vec::new();
+        }
         let shown = self.effective_view();
         ModelListView::ALL
             .into_iter()
@@ -408,6 +414,9 @@ impl ModelPickerView {
     }
 
     pub(super) fn show_view(&mut self, view: ModelListView) {
+        if self.agents_only {
+            return;
+        }
         self.sort = self.sort.filter(|sort| {
             !matches!(
                 sort.column,

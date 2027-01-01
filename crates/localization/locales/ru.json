@@ -2890,6 +2890,8 @@
   "AccountLogoutFailed": "Не удалось выйти. Повторите попытку с помощью {command}.",
   "AccountLogoutCancelled": "Выход отменён.",
   "ConnectionSetupTitle": "Подключить модель",
+  "ConnectionSetupAgents": "Другие агенты",
+  "ConnectionSetupAgentsDetail": "Используйте агент командной строки, установленный на этом компьютере.",
   "ConnectionSetupQuestion": "Как вы хотите подключить модель?",
   "ConnectionSetupAccount": "Войти в Codewhale",
   "ConnectionSetupAccountDetail": "Откроет браузер, затем покажет модели вашего аккаунта.",

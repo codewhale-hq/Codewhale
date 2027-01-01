@@ -2890,6 +2890,8 @@
   "AccountLogoutFailed": "No se pudo cerrar sesión. Usa {command} para reintentar.",
   "AccountLogoutCancelled": "Cierre de sesión cancelado.",
   "ConnectionSetupTitle": "Conectar un modelo",
+  "ConnectionSetupAgents": "Otros agentes",
+  "ConnectionSetupAgentsDetail": "Usa un agente de línea de comandos instalado en esta computadora.",
   "ConnectionSetupQuestion": "¿Cómo quieres conectar un modelo?",
   "ConnectionSetupAccount": "Iniciar sesión en Codewhale",
   "ConnectionSetupAccountDetail": "Abre tu navegador y luego muestra los modelos de tu cuenta.",

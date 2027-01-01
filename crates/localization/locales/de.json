@@ -2890,6 +2890,8 @@
   "AccountLogoutFailed": "Abmeldung fehlgeschlagen. Versuche es mit {command} erneut.",
   "AccountLogoutCancelled": "Abmeldung abgebrochen.",
   "ConnectionSetupTitle": "Ein Modell verbinden",
+  "ConnectionSetupAgents": "Andere Agenten",
+  "ConnectionSetupAgentsDetail": "Verwende einen auf diesem Computer installierten Kommandozeilenagenten.",
   "ConnectionSetupQuestion": "Wie möchtest du ein Modell verbinden?",
   "ConnectionSetupAccount": "Bei Codewhale anmelden",
   "ConnectionSetupAccountDetail": "Öffnet deinen Browser und zeigt dann die Modelle deines Kontos.",

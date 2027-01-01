@@ -2890,6 +2890,8 @@
   "AccountLogoutFailed": "No s’ha pogut tancar la sessió. Fes servir {command} per tornar-ho a provar.",
   "AccountLogoutCancelled": "S’ha cancel·lat el tancament de sessió.",
   "ConnectionSetupTitle": "Connecta un model",
+  "ConnectionSetupAgents": "Altres agents",
+  "ConnectionSetupAgentsDetail": "Utilitza un agent de línia d’ordres instal·lat en aquest ordinador.",
   "ConnectionSetupQuestion": "Com vols connectar un model?",
   "ConnectionSetupAccount": "Inicia la sessió a Codewhale",
   "ConnectionSetupAccountDetail": "Obre el navegador i després mostra els models del teu compte.",

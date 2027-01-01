@@ -2890,6 +2890,8 @@
   "AccountLogoutFailed": "로그아웃하지 못했습니다. {command}로 다시 시도하세요.",
   "AccountLogoutCancelled": "로그아웃을 취소했습니다.",
   "ConnectionSetupTitle": "모델 연결",
+  "ConnectionSetupAgents": "다른 에이전트",
+  "ConnectionSetupAgentsDetail": "이 컴퓨터에 설치된 명령줄 에이전트를 사용합니다.",
   "ConnectionSetupQuestion": "모델을 어떻게 연결하시겠어요?",
   "ConnectionSetupAccount": "Codewhale에 로그인",
   "ConnectionSetupAccountDetail": "브라우저를 연 다음 계정의 모델을 보여 줍니다.",

@@ -2890,6 +2890,8 @@
   "AccountLogoutFailed": "Não foi possível sair. Use {command} para tentar novamente.",
   "AccountLogoutCancelled": "Saída cancelada.",
   "ConnectionSetupTitle": "Conectar um modelo",
+  "ConnectionSetupAgents": "Outros agentes",
+  "ConnectionSetupAgentsDetail": "Use um agente de linha de comando instalado neste computador.",
   "ConnectionSetupQuestion": "Como você quer conectar um modelo?",
   "ConnectionSetupAccount": "Entrar no Codewhale",
   "ConnectionSetupAccountDetail": "Abre o navegador e depois mostra os modelos da sua conta.",

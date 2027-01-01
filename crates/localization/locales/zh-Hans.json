@@ -2890,6 +2890,8 @@
   "AccountLogoutFailed": "无法退出登录，请使用 {command} 重试。",
   "AccountLogoutCancelled": "已取消退出登录。",
   "ConnectionSetupTitle": "连接模型",
+  "ConnectionSetupAgents": "其他智能体",
+  "ConnectionSetupAgentsDetail": "使用已安装在这台电脑上的命令行智能体。",
   "ConnectionSetupQuestion": "你想如何连接模型？",
   "ConnectionSetupAccount": "登录 Codewhale",
   "ConnectionSetupAccountDetail": "打开浏览器，然后显示你账号中的模型。",

@@ -51,6 +51,14 @@ pub(super) fn start_model_list_refresh(app: &mut App, config: &Config) {
 }
 
 pub(super) fn refresh_from_picker(app: &mut App, config: &mut Config) {
+    if app
+        .view_stack
+        .top_model_picker()
+        .is_some_and(|picker| picker.agents_only())
+    {
+        crate::tui::external_agent::start_external_agent_discovery(app);
+        return;
+    }
     sync_config_provider_from_app(config, app);
     crate::tui::external_agent::start_external_agent_discovery(app);
     codewhale_engine::client::CodewhaleClient::spawn_local_provider_catalog_refresh(config);
@@ -211,7 +219,12 @@ pub(super) fn model_list_refresh_message(
 }
 
 pub(super) fn poll_open_model_picker(app: &mut App, config: &Config) -> bool {
-    if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
+    if app.view_stack.top_kind() != Some(ModalKind::ModelPicker)
+        || app
+            .view_stack
+            .top_model_picker()
+            .is_some_and(|picker| picker.agents_only())
+    {
         app.model_list.picker_revision = None;
         app.model_list.migration_check = None;
         return false;

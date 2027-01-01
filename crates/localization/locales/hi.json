@@ -2890,6 +2890,8 @@
   "AccountLogoutFailed": "साइन आउट नहीं हो सका। फिर से कोशिश करने के लिए {command} इस्तेमाल करें।",
   "AccountLogoutCancelled": "साइन आउट रद्द किया गया।",
   "ConnectionSetupTitle": "मॉडल कनेक्ट करें",
+  "ConnectionSetupAgents": "अन्य एजेंट",
+  "ConnectionSetupAgentsDetail": "इस कंप्यूटर पर इंस्टॉल किए गए कमांड लाइन एजेंट का इस्तेमाल करें।",
   "ConnectionSetupQuestion": "आप मॉडल कैसे कनेक्ट करना चाहते हैं?",
   "ConnectionSetupAccount": "Codewhale में साइन इन करें",
   "ConnectionSetupAccountDetail": "आपका ब्राउज़र खुलता है, फिर आपके खाते के मॉडल दिखते हैं।",

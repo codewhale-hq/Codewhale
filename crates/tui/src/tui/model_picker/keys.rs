@@ -83,7 +83,7 @@ impl ModelPickerView {
                 push(shift, KeyCode::Char('W'), "Shift+W", what, now);
             }
         }
-        if !searching {
+        if !searching && !self.agents_only {
             let what = words(MessageId::ModelPickerKeysProvider);
             let now = self
                 .provider_filter
@@ -94,10 +94,13 @@ impl ModelPickerView {
         }
         let what = words(MessageId::ModelPickerKeysSort);
         push(ctrl, KeyCode::Char('s'), "Ctrl+S", what, String::new());
-        if !searching {
+        if !searching && !self.agents_only {
             let what = words(MessageId::ModelPickerKeysView)
                 .replace("{name}", &self.view_words(self.next_view()));
             push(shift, KeyCode::Char('A'), "Shift+A", what, String::new());
+        }
+        if self.agents_only {
+            return rows;
         }
         let what = words(MessageId::ModelPickerKeysRefresh);
         let status = if self.checking_list {

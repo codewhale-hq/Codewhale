@@ -2890,6 +2890,8 @@
   "AccountLogoutFailed": "Couldn’t sign out. Use {command} to try again.",
   "AccountLogoutCancelled": "Sign-out cancelled.",
   "ConnectionSetupTitle": "Connect a model",
+  "ConnectionSetupAgents": "Other agents",
+  "ConnectionSetupAgentsDetail": "Use a command-line agent installed on this computer.",
   "ConnectionSetupQuestion": "How do you want to connect a model?",
   "ConnectionSetupAccount": "Sign in to Codewhale",
   "ConnectionSetupAccountDetail": "Opens your browser, then shows the models in your account.",

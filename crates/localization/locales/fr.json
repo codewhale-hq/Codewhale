@@ -2890,6 +2890,8 @@
   "AccountLogoutFailed": "Impossible de se déconnecter. Utilisez {command} pour réessayer.",
   "AccountLogoutCancelled": "Déconnexion annulée.",
   "ConnectionSetupTitle": "Connecter un modèle",
+  "ConnectionSetupAgents": "Autres agents",
+  "ConnectionSetupAgentsDetail": "Utilisez un agent en ligne de commande installé sur cet ordinateur.",
   "ConnectionSetupQuestion": "Comment voulez-vous connecter un modèle ?",
   "ConnectionSetupAccount": "Se connecter à Codewhale",
   "ConnectionSetupAccountDetail": "Ouvre votre navigateur, puis affiche les modèles de votre compte.",

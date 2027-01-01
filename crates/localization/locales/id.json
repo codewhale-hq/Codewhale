@@ -2890,6 +2890,8 @@
   "AccountLogoutFailed": "Tidak dapat keluar. Gunakan {command} untuk mencoba lagi.",
   "AccountLogoutCancelled": "Proses keluar dibatalkan.",
   "ConnectionSetupTitle": "Hubungkan model",
+  "ConnectionSetupAgents": "Agen lain",
+  "ConnectionSetupAgentsDetail": "Gunakan agen baris perintah yang terpasang di komputer ini.",
   "ConnectionSetupQuestion": "Bagaimana Anda ingin menghubungkan model?",
   "ConnectionSetupAccount": "Masuk ke Codewhale",
   "ConnectionSetupAccountDetail": "Membuka browser, lalu menampilkan model di akun Anda.",

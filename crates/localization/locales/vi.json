@@ -2890,6 +2890,8 @@
   "AccountLogoutFailed": "Không thể đăng xuất. Dùng {command} để thử lại.",
   "AccountLogoutCancelled": "Đã hủy đăng xuất.",
   "ConnectionSetupTitle": "Kết nối mô hình",
+  "ConnectionSetupAgents": "Tác nhân khác",
+  "ConnectionSetupAgentsDetail": "Dùng tác nhân dòng lệnh đã cài trên máy tính này.",
   "ConnectionSetupQuestion": "Bạn muốn kết nối mô hình bằng cách nào?",
   "ConnectionSetupAccount": "Đăng nhập Codewhale",
   "ConnectionSetupAccountDetail": "Mở trình duyệt, rồi hiện các mô hình trong tài khoản của bạn.",
