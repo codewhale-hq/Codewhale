@@ -163,9 +163,9 @@ requests follow.
 - The Engine never loads the tool by itself. Version 0.10.5 added it to the live
   tool list when context passed half the window, which re-pinned the whole
   prefix even when nothing was pruned (#7810).
-- The model hears about the tool from tool discovery and from one `[harness]`
-  notice when context reaches half the window or nears compaction. The base prompt does not
-  mention it.
+- The model can find the tool through discovery. When pruning is available,
+  the context advisory also describes the cost of using it. The base prompt
+  does not mention it.
 
 To guarantee that the model cannot rewrite history, turn the tool off. This also
 removes the pruning suggestion. The compaction warning can still appear.
