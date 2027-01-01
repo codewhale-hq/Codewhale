@@ -45,6 +45,10 @@ only at exact raw key parity with it, enforced by
 `crates/localization/src/lib.rs`. See `crates/localization/locales/AGENTS.md` for the
 authoring contract.
 
+The session picker and Agent View group history by local calendar date.
+Every pack supplies the date ranges, month names and month/year order.
+The terminal's time zone determines when a new day begins.
+
 | Locale | File | Keys vs `en.json` | Status | Notes |
 |--------|------|--------------------------|--------|-------|
 | English | `en.json` | all | **shipped** | Reference pack. |

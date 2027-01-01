@@ -944,7 +944,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales cover first connections, model choices, agent comparisons, workbar controls, context estimates, project search, blocked session switches, trust choices, Fleet mail and edits lost on restore."
+summary = "All 15 locales cover first connections, model choices, agent comparisons, workbar controls, context estimates, project search, local history dates, blocked session switches, trust choices, Fleet mail and edits lost on restore."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
@@ -1007,7 +1007,7 @@ owner = "crates/tui/src/commands/groups/core/home.rs"
 [[feature]]
 id = "home-question-resume"
 name = "Answer-required row on Home"
-summary = "Open a waiting question from Home. The conversation returns to the original prompt so you can answer in place."
+summary = "A waiting question takes priority over Continue on Home. Return to the original prompt and answer in place."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
