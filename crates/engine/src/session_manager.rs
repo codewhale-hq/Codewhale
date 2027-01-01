@@ -2936,6 +2936,7 @@ impl SessionManager {
             }
         }
         self.load_session_metadata_by_id_raw(id)
+            .map(SessionMetadata::with_display_title)
     }
 
     fn load_session_metadata_by_id_raw(&self, id: &str) -> std::io::Result<SessionMetadata> {
@@ -4291,8 +4292,7 @@ impl SessionManager {
 
     fn preserve_lifecycle(metadata: &mut SessionMetadata, persisted: &SessionMetadata) {
         if persisted.title_is_custom
-            || persisted.title != DEFAULT_SESSION_TITLE
-            || persisted.message_count != 0
+            || !crate::session_title::title_should_refine(&persisted.title, &metadata.title)
         {
             metadata.title.clone_from(&persisted.title);
         }
@@ -7047,6 +7047,7 @@ impl SessionManager {
             );
         } else {
             self.apply_late_usage_to_metadata(&mut session.metadata);
+            session.metadata = session.metadata.with_display_title();
         }
         if let Some(limit) = limit.filter(|_| oversized)
             && Self::snapshot_bytes(&session.transport_form())? > limit as u64
@@ -7212,9 +7213,11 @@ impl SessionManager {
             }
             Err(error) => return Err(error),
         }
-        recovered.ok_or_else(|| {
+        let mut recovery = recovered.ok_or_else(|| {
             io::Error::other("session recovery completed without a captured history")
-        })
+        })?;
+        recovery.session.metadata = recovery.session.metadata.with_display_title();
+        Ok(recovery)
     }
 
     /// [`Self::resume_session`] for a surface that will own and autosave the
@@ -7501,7 +7504,7 @@ impl SessionManager {
         if self.with_session_read_lock(id, Self::late_usage_is_deleted)? {
             return Ok(None);
         }
-        Ok(Some(metadata))
+        Ok(Some(metadata.with_display_title()))
     }
 
     fn load_checkpoint_metadata(path: &Path) -> io::Result<SessionMetadata> {
@@ -7576,6 +7579,7 @@ impl SessionManager {
             }
             match Self::load_session_metadata(&path) {
                 Ok(metadata) => {
+                    let metadata = metadata.with_display_title();
                     match self.with_session_read_lock(&metadata.id, Self::late_usage_is_deleted) {
                         Ok(true) => continue,
                         Ok(false) => catalog.records.push((path, metadata)),
@@ -9326,9 +9330,9 @@ pub fn create_saved_session(
 }
 
 /// Placeholder title used for a session that has no first user message yet.
-/// `build_session_snapshot` (tui/ui/frame.rs) treats a title equal to this
-/// constant as an auto-generated placeholder and lets the conversation-derived
-/// title win once a user message exists. Keep this string stable on purpose.
+/// `session_title::title_should_refine` treats a title equal to this constant
+/// as a placeholder and lets the conversation-derived title win once a user
+/// message exists. Keep this string stable on purpose.
 pub const DEFAULT_SESSION_TITLE: &str = "New Session";
 
 /// Create a new `SavedSession` from conversation state with optional mode label
@@ -9921,9 +9925,9 @@ pub(crate) fn truncate_title(s: &str, max_len: usize) -> String {
 /// (sub-agent handoffs, the Operate contract, restore checkpoints) through
 /// `role = "user"`, but an internal envelope is not what the person typed.
 /// Prompt eligibility comes from the existing user-turn classifier; the live
-/// title fallback shares the same selection through `conversation_title_prompt`.
+/// title uses the same derivation.
 fn conversation_derived_title(messages: &[impl AsRef<Message>]) -> Option<String> {
-    conversation_title_prompt(messages).map(|prompt| truncate_title(prompt, 50))
+    crate::session_title::derived_session_title(messages)
 }
 
 /// Select the first real user turn's text for persisted and live titles.

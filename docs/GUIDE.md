@@ -875,7 +875,10 @@ hidden from `codewhale sessions`, the session picker, and the default
 opens it by id and makes it visible. Pass `include_non_interactive=true` to
 list the hidden sessions through the Runtime API.
 
-Use `/rename <name>` to change the saved session name shown in the picker.
+Codewhale names a session with a short phrase from your first real request. It
+does this locally, without a model call, and keeps the name afterwards.
+Use `/rename <name>` to choose your own name; it is never replaced. A session
+with no messages, name or draft is not saved.
 Use `/title <name>` to set the terminal tab title for the current session.
 Run `/title` to see the effective title or `/title off` to clear the session
 setting. The configured default applies again if one exists.

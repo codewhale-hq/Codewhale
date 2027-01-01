@@ -116,7 +116,10 @@
         let messages = vec![make_test_message("user", typed)];
         let session = create_saved_session(&messages, "test-model", tmp.path(), 0, None);
         let stored = truncate_title(typed, 50);
-        assert_eq!(session.metadata.title, stored);
+        assert_eq!(
+            session.metadata.title,
+            "<codewhale:runtime_event"
+        );
         assert_eq!(loaded_title(&session, &stored), stored);
     }
 
@@ -201,7 +204,7 @@
     }
 
     #[test]
-    fn title_derivation_keeps_the_first_image_only_user_boundary() {
+    fn an_image_only_opening_is_named_by_the_next_request() {
         let tmp = tempdir().expect("tempdir");
         for with_metadata in [false, true] {
             let mut first = Message {
@@ -221,14 +224,14 @@
             let messages = vec![first, make_test_message("user", "A later request")];
             assert_eq!(conversation_title_prompt(&messages), None);
             let session = create_saved_session(&messages, "test-model", tmp.path(), 0, None);
-            assert_eq!(session.metadata.title, DEFAULT_SESSION_TITLE);
+            assert_eq!(session.metadata.title, "A later request");
             let imported = SavedSession::import_foreign(
                 container_with(messages, tmp.path()),
                 tmp.path().to_path_buf(),
                 "test-model".to_string(),
             )
             .expect("import succeeds");
-            assert_eq!(imported.metadata.title, DEFAULT_SESSION_TITLE);
+            assert_eq!(imported.metadata.title, "A later request");
         }
     }
 

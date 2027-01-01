@@ -78,6 +78,7 @@ pub mod session_reconcile;
 pub mod session_resume;
 pub mod session_roles;
 pub mod session_secret_scrub;
+pub mod session_title;
 mod session_usage_persistence;
 mod session_usage_store;
 pub mod session_visibility;

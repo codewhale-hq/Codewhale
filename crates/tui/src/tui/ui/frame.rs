@@ -1439,8 +1439,10 @@ pub(crate) fn build_session_snapshot(
         session.metadata.runtime_store = Some(binding);
     }
     if !session.metadata.title_is_custom
-        && session.metadata.title == codewhale_engine::session_manager::DEFAULT_SESSION_TITLE
-        && computed_title != codewhale_engine::session_manager::DEFAULT_SESSION_TITLE
+        && codewhale_engine::session_title::title_should_refine(
+            &session.metadata.title,
+            &computed_title,
+        )
     {
         session.metadata.title = computed_title;
     }
@@ -2521,26 +2523,6 @@ pub(crate) fn find_user_cell_index_from_tail(app: &App, depth: usize) -> Option<
     None
 }
 
-/// Truncate `text` to at most `max_chars` characters, cutting at the last
-/// natural phrase boundary (`.`, `,`, `:`, `;`, `—`, `-`, or whitespace)
-/// so words are never split. Appends `…` only when text was actually cut.
-pub(crate) fn short_title_truncate(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    // Find the boundary as a character index. `str::rfind` returns a byte
-    // offset, which mis-counts multi-byte UTF-8 text when fed back into
-    // `chars().take()`, so operate on `Vec<char>` instead.
-    let candidate: Vec<char> = text.chars().take(max_chars).collect();
-    let boundary = candidate
-        .iter()
-        .rposition(|&c| matches!(c, '.' | ',' | ':' | ';' | '—' | '-'))
-        .or_else(|| candidate.iter().rposition(|&c| c == ' '))
-        .unwrap_or(max_chars.min(candidate.len()).saturating_sub(1));
-    let cut: String = text.chars().take(boundary.max(1)).collect();
-    format!("{cut}…")
-}
-
 pub(crate) fn compact_user_context_display(content: &str) -> String {
     content
         .split("\n\n---\n\nLocal context from @mentions:")
@@ -2696,7 +2678,7 @@ mod tests {
 
     use super::{
         drain_text_block, estimate_output_tokens_from_text, register_info_interaction_targets,
-        render_info_row, short_title_truncate,
+        render_info_row,
     };
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -3031,41 +3013,6 @@ mod tests {
             ),
             "{segments:?}"
         );
-    }
-
-    /// "Where did the github info go?" — the workspace segment names the
-    /// repository when `origin` resolves to a forge slug, and only falls back
-    /// to the folder basename when it does not. The basename rides along as
-    /// the segment's shorter form so a long slug never costs the row a whole
-    /// fact.
-    #[test]
-    fn truncates_at_ascii_word_boundary() {
-        assert_eq!(short_title_truncate("hello world foo", 10), "hello…");
-    }
-
-    #[test]
-    fn truncates_non_ascii_titles_by_char_count_not_bytes() {
-        // `str::rfind` returns a byte offset; using it as a char count used to
-        // cut past the limit and mid-word on multi-byte input.
-        assert_eq!(
-            short_title_truncate("你好 world and more", 10),
-            "你好 world…"
-        );
-    }
-
-    #[test]
-    fn truncates_at_punctuation_boundary() {
-        assert_eq!(short_title_truncate("hello, world", 8), "hello…");
-    }
-
-    #[test]
-    fn truncates_mid_word_when_no_boundary_exists() {
-        assert_eq!(short_title_truncate("abcdefghij", 5), "abcd…");
-    }
-
-    #[test]
-    fn leaves_short_titles_untouched() {
-        assert_eq!(short_title_truncate("short", 10), "short");
     }
 
     // ── #5950: the bottom chrome is the user's to compose ─────────────

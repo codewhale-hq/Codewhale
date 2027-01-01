@@ -1944,42 +1944,13 @@ pub(crate) fn resolve_loaded_session_route(app: &mut App, config: &Config) {
     }
 }
 
-/// Derive a short display title from the API message list.
-///
-/// Tries several strategies in order:
-/// 1. If the first user message starts with a known slash command (`/goal`,
-///    `/fleet`, `/workflow`, etc.), use the command + first argument.
-/// 2. Otherwise, take the first meaningful line and cut it at a natural
-///    phrase boundary (period, comma, colon, or word boundary) within
-///    `SESSION_TITLE_MAX_CHARS`, never splitting mid-word.
-///
-/// Never leaks raw prompt text — the result is always a concise label.
 pub(crate) fn derive_session_title(messages: &[impl AsRef<Message>]) -> Option<String> {
-    let text = codewhale_engine::session_manager::conversation_title_prompt(messages)?;
-
-    let first_line = codewhale_engine::session_manager::sanitize_session_title(
-        text.lines().next().unwrap_or("").trim(),
-    );
-    let first_line = first_line.trim();
-    if first_line.is_empty() {
-        return None;
-    }
-
-    // Slash command: extract command name + first reasonable argument.
-    if let Some(rest) = first_line.strip_prefix('/') {
-        let parts: Vec<&str> = rest.split_whitespace().collect();
-        return match parts.as_slice() {
-            [] => None,
-            [cmd] => Some(format!("/{cmd}")),
-            [cmd, arg, ..] => {
-                let arg_short = short_title_truncate(arg, 24);
-                Some(format!("/{cmd} {arg_short}"))
-            }
-        };
-    }
-
-    Some(short_title_truncate(first_line, SESSION_TITLE_MAX_CHARS))
+    codewhale_engine::session_title::derived_session_title(messages)
 }
+
+#[cfg(test)]
+#[path = "tests/session_names.rs"]
+mod session_names;
 
 #[cfg(test)]
 mod derived_title_tests {
@@ -2005,7 +1976,6 @@ mod derived_title_tests {
             derive_session_title(&msgs).as_deref(),
             Some("Fix ]0;PWNEDthe build 会議")
         );
-        // Controls alone leave no title to derive.
         assert_eq!(derive_session_title(&[user("\u{1b}\u{7}\u{200b}")]), None);
     }
 
@@ -2016,7 +1986,7 @@ mod derived_title_tests {
         let messages = [handoff, user("/goal Fix the diagnostic display")];
         assert_eq!(
             derive_session_title(&messages).as_deref(),
-            Some("/goal Fix")
+            Some("Fix the diagnostic display")
         );
         assert_eq!(
             codewhale_engine::session_manager::conversation_title_prompt(&messages),
