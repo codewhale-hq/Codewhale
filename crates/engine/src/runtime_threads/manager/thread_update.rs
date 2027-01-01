@@ -954,7 +954,10 @@ impl RuntimeThreadManager {
             let op = Op::ChangeMode {
                 mode: held.policy.mode,
                 allow_shell: held.allow_shell,
-                trust_mode: held.trust_mode(thread.trust_mode),
+                trust_mode: held.trust_mode(
+                    self.workspace_file_access(&thread, self.thread_trusts_workspace(&thread))
+                        .await,
+                ),
                 auto_approve: held.policy.auto_approve(),
                 approval_mode: held.policy.permission,
                 configured_sandbox_mode: held.sandbox_mode(configured_sandbox_mode.clone()),

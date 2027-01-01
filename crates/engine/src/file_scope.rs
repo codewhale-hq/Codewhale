@@ -30,6 +30,7 @@ pub enum FileScopeLimit {
     ManagedPolicy,
     Plan,
     RemoteSession,
+    WorkspaceUntrusted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -82,6 +83,7 @@ mod tests {
             FileScopeLimit::ManagedPolicy,
             FileScopeLimit::Plan,
             FileScopeLimit::RemoteSession,
+            FileScopeLimit::WorkspaceUntrusted,
         ] {
             let held = FileScopeState::resolve(FileScope::Machine, Some(limit));
             assert_eq!(held.selected(), FileScope::Machine);

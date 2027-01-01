@@ -29,6 +29,7 @@ impl TaskExecutor for HeldExecutor {
 }
 
 struct Rig {
+    threads: SharedRuntimeThreadManager,
     origin: String,
     client: reqwest::Client,
     automations: SharedAutomationManager,
@@ -69,7 +70,7 @@ impl Rig {
             .map_err(|error| anyhow::anyhow!("web session: {error:?}"))?;
         let (mobile, _nonce) = mobile::RuntimeMobileState::new();
         let phone = mobile.issue_session();
-        let Some((addr, _threads, server)) =
+        let Some((addr, threads, server)) =
             spawn_test_server_with_root_token_mobile_workspace_and_overrides(
                 root.path().to_path_buf(),
                 root.path().join("sessions"),
@@ -137,6 +138,7 @@ impl Rig {
             None => callers.push(("unauthenticated", Vec::new())),
         }
         Ok(Some(Self {
+            threads,
             origin,
             client,
             automations,
@@ -204,6 +206,11 @@ impl Rig {
     }
 
     async fn thread(&self, settings: Value) -> Result<String> {
+        if settings["trust_mode"] == true {
+            let mut request: CreateThreadRequest = serde_json::from_value(settings)?;
+            request.workspace = Some(self._root.path().join("workspace"));
+            return Ok(self.threads.create_thread(request).await?.id);
+        }
         let (status, thread) = self
             .call(&self.host, "POST", "/v1/threads", settings.clone())
             .await?;
@@ -609,7 +616,7 @@ async fn assert_only_the_owner_raises(rig: &Rig, thread: &str) -> Result<()> {
     assert_eq!(stored["thread"]["permission_posture"], "accept_edits");
     assert_eq!(stored["thread"]["trust_mode"], false);
     if !rig.host.is_empty() {
-        let body = json!({"permission_posture": "full_access", "trust_mode": true});
+        let body = json!({"permission_posture": "full_access"});
         let (status, answer) = rig.call(&rig.host, "PATCH", &path, body).await?;
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(answer["permission_posture"], "full_access");
@@ -698,7 +705,7 @@ async fn sessions_may_lower_rename_and_archive_a_thread_with_scheduled_work() ->
                     headers,
                     "PATCH",
                     &format!("/v1/threads/{free}"),
-                    json!({"permission_posture": "full_access", "trust_mode": true}),
+                    json!({"permission_posture": "full_access"}),
                 )
                 .await?;
             assert_eq!(status, StatusCode::OK, "{label}: {answer}");
@@ -1176,5 +1183,44 @@ async fn only_the_owner_opens_the_machine_and_only_after_confirming() -> Result<
         assert_eq!(status, StatusCode::OK, "{report}");
         assert_eq!(report["effective"], "project");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn generic_requests_cannot_grant_machine_file_scope() -> Result<()> {
+    let Some(rig) = Rig::new(Some(OWNER)).await? else {
+        return Ok(());
+    };
+    let id = rig.thread(full_access_thread()).await?;
+    let path = format!("/v1/threads/{id}");
+    let turn = format!("{path}/turns");
+    for headers in std::iter::once(&rig.host).chain(rig.callers.iter().map(|(_, headers)| headers))
+    {
+        for (method, route, body) in [
+            ("POST", "/v1/threads", json!({"trust_mode":true})),
+            ("PATCH", path.as_str(), json!({"trust_mode":true})),
+            (
+                "POST",
+                turn.as_str(),
+                json!({"prompt":"hello","trust_mode":true}),
+            ),
+            (
+                "POST",
+                "/v1/stream",
+                json!({"prompt":"hello","trust_mode":true}),
+            ),
+        ] {
+            let (status, reply) = rig.call(headers, method, route, body).await?;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{route} {reply}");
+            assert_eq!(
+                reply["error"]["code"], "confirmation_required",
+                "{route} {reply}"
+            );
+        }
+    }
+    let (_, reply) = rig
+        .call(&rig.host, "GET", &format!("{path}/file-scope"), Value::Null)
+        .await?;
+    assert_eq!(reply["selected"], "project");
     Ok(())
 }

@@ -14,6 +14,15 @@ pub(super) struct SelectFileScope {
     confirm_machine: bool,
 }
 
+pub(super) fn require_scope_route(requested: Option<bool>) -> Result<(), ApiError> {
+    if requested == Some(true) {
+        return Err(ApiError::forbidden(
+            "Machine access needs owner confirmation. Use PUT /v1/threads/{id}/file-scope after choosing a trusted folder.",
+        ).with_code("confirmation_required"));
+    }
+    Ok(())
+}
+
 fn file_scope_error(error: anyhow::Error) -> ApiError {
     match error.downcast::<FileScopeRefusal>() {
         Ok(refusal) => {

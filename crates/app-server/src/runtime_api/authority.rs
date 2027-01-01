@@ -126,6 +126,7 @@ impl CallerAuthority {
             || update.mode.is_some()
             || update.whale_id.is_some();
         if self.is_owner() || !may_raise {
+            super::file_scope::require_scope_route(update.trust_mode)?;
             return Ok(None);
         }
         let automations = state.automations.clone().lock_owned().await;
@@ -142,6 +143,7 @@ impl CallerAuthority {
                 .into_api_error());
             }
         }
+        super::file_scope::require_scope_route(update.trust_mode)?;
         Ok(Some(automations))
     }
 

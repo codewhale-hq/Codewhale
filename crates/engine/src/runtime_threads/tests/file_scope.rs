@@ -293,3 +293,37 @@ async fn choosing_ask_clears_the_machine_grant_until_explicit_confirmation() -> 
     assert_eq!(rig.select(&thread.id, FileScope::Machine).await?, MACHINE);
     Ok(())
 }
+
+#[tokio::test]
+async fn revoking_folder_trust_limits_the_next_turn_without_enabling_retry() -> Result<()> {
+    let rig = Rig::new()?;
+    let folder = rig.folder("revocable", true)?;
+    let thread = rig.thread(folder.clone()).await?;
+    assert_eq!(rig.select(&thread.id, FileScope::Machine).await?, MACHINE);
+    assert!(!rig.manager.unsandboxed_retry_is_allowed().await);
+    codewhale_runtime::config::set_workspace_trust(&folder, false)?;
+    assert_eq!(
+        rig.read(&thread.id).await?,
+        held_by(FileScopeLimit::WorkspaceUntrusted)
+    );
+    let mut harness = install_mock_engine(&rig.manager, &thread.id).await;
+    rig.manager
+        .start_turn(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "go".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    loop {
+        let op = tokio::time::timeout(Duration::from_secs(10), harness.rx_op.recv())
+            .await?
+            .context("engine mailbox closed")?;
+        if let Op::SendMessage(spec) = op {
+            assert!(!spec.trust_mode);
+            break;
+        }
+    }
+    Ok(())
+}

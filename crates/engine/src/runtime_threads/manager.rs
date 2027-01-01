@@ -14948,7 +14948,10 @@ impl RuntimeThreadManager {
         let allow_shell = req.allow_shell.unwrap_or(thread.allow_shell)
             && may_shell
             && assignment.as_ref().is_none_or(|binding| binding.runtime.authority.shell != crate::tools::spec::ToolShellAuthority::None);
-        let trust_mode = req.trust_mode.unwrap_or(thread.trust_mode) && may_trust;
+        let trust_mode = self.workspace_file_access(
+            &thread,
+            req.trust_mode.unwrap_or(thread.trust_mode) && may_trust,
+        ).await;
         let mut allowed_tools = req
             .allowed_tools
             .clone()
@@ -16106,6 +16109,9 @@ source_usage_records: Default::default(),
             anyhow!("Failed to trigger compaction: engine operation channel closed")
         })?;
 
+        let trusted_for_compaction = self
+            .workspace_file_access(&thread, self.thread_trusts_workspace(&thread))
+            .await;
         let acceptance_rx = {
             let mut active = self.active.lock().await;
             let Some(state) = active.engines.get_mut(thread_id) else {
@@ -16160,7 +16166,7 @@ source_usage_records: Default::default(),
             engine.publish_turn_authority(
                 policy.mode,
                 held.allow_shell,
-                held.trust_mode(current_thread.trust_mode),
+                held.trust_mode(trusted_for_compaction),
                 policy.auto_approve(),
                 policy.permission,
                 configured_sandbox_mode,
@@ -16488,7 +16494,10 @@ source_usage_records: Default::default(),
                 }),
                 plugin_registry: thread_plugin_registry.clone(),
                 allow_shell: held.allow_shell,
-                trust_mode: held.trust_mode(thread.trust_mode),
+                trust_mode: held.trust_mode(
+                    self.workspace_file_access(&thread, self.thread_trusts_workspace(&thread))
+                        .await,
+                ),
                 mcp_config_path: cfg.mcp_config_path(),
                 mcp_auth_context: if isolated_chat || self.host_profile.is_acp() {
                     self.manager_cfg.mcp_auth_context.clone()
@@ -19548,10 +19557,10 @@ source_usage_records: Default::default(),
                             approval_mode: ApprovalMode::Suggest,
                         });
                     let auto_approve = authority.auto_approve;
-                    let trust_mode = authority.trust_mode
-                        && auto_approve
+                    let retry_allowed = auto_approve
+                        && authority.approval_mode == ApprovalMode::Bypass
                         && self.unsandboxed_retry_is_allowed().await;
-                    match Self::approval_decision(auto_approve, trust_mode, true) {
+                    match Self::approval_decision(auto_approve, retry_allowed, true) {
                         RuntimeApprovalDecision::RetryWithFullAccess => {
                             let _ = engine
                                 .retry_tool_with_policy_by(
@@ -20750,25 +20759,6 @@ source_usage_records: Default::default(),
 
     pub async fn active_turn_id(&self, thread_id: &str) -> Option<String> {
         self.active.lock().await.active_turn_id(thread_id)
-    }
-
-    pub(super) fn approval_decision(
-        auto_approve: bool,
-        trust_mode: bool,
-        requires_full_access: bool,
-    ) -> RuntimeApprovalDecision {
-        if !auto_approve {
-            return RuntimeApprovalDecision::DenyTool;
-        }
-        if requires_full_access {
-            if trust_mode {
-                RuntimeApprovalDecision::RetryWithFullAccess
-            } else {
-                RuntimeApprovalDecision::DenyTool
-            }
-        } else {
-            RuntimeApprovalDecision::ApproveTool
-        }
     }
 
     pub(super) fn recover_interrupted_state(&self) -> Result<()> {

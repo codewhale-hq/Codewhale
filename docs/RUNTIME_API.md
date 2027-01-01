@@ -2030,7 +2030,7 @@ They never decide which files the file tools can reach. That is the file scope,
 
 `selected` is the saved choice. `effective` is what file tools get now, after
 every limit, and `limited_by` names the limit when the two differ:
-`delegated_worker`, `managed_policy`, `plan` or `remote_session`. A
+`delegated_worker`, `managed_policy`, `workspace_untrusted`, `plan` or `remote_session`. A
 `remote_session` limit ends when the owner sends the next message.
 `active_turn` is present only while a turn runs and is the scope that turn holds.
 `machine_refused` is present when `machine` cannot be chosen now, with the same
@@ -2048,10 +2048,15 @@ control that agent's file access.
 
 Choosing `ask` resets file scope to `project`, even when the same update requests
 `trust_mode: true`. Switching back to Full Access leaves it there.
-Moving a thread to another `workspace` returns it to `project`, unless the same
-`PATCH` sends `trust_mode: true`. `trust_mode` on existing requests keeps its
-meaning. Clients with a person present should use this route, which asks for the
-confirmation.
+Moving a thread to another `workspace` returns it to `project`. A fork starts
+in the project. Removing folder trust limits the next turn to the project.
+Thread creation, generic updates, history overrides and turn requests cannot
+grant machine access with `trust_mode: true`. Clients should check for
+`thread_file_scope`, confirm the choice with the user, then use the dedicated
+route and check `effective`. Narrowing with `trust_mode: false` remains supported.
+Machine access does not enable unsandboxed retries. Automatic runtime retries
+require a separately configured `danger-full-access` sandbox and Full Access
+approval, subject to managed policy.
 
 **Turns** (within a thread)
 - `POST /v1/threads/{id}/turns`

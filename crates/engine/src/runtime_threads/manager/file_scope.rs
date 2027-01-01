@@ -57,6 +57,22 @@ pub struct ThreadFileScope {
 }
 
 impl RuntimeThreadManager {
+    pub(super) async fn workspace_file_access(
+        &self,
+        thread: &ThreadRecord,
+        requested: bool,
+    ) -> bool {
+        if !requested {
+            return false;
+        }
+        let workspace = thread.workspace.clone();
+        codewhale_runtime::runtime_control::owner_work(move || {
+            Ok(codewhale_runtime::config::is_workspace_trusted(&workspace))
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     pub async fn file_scope(&self, id: &str) -> Result<ThreadFileScope> {
         let thread = self.get_thread(id).await?;
         self.thread_file_scope(&thread).await
@@ -117,6 +133,8 @@ impl RuntimeThreadManager {
             Some(FileScopeLimit::Plan)
         } else if remote {
             Some(FileScopeLimit::RemoteSession)
+        } else if !workspace_trusted {
+            Some(FileScopeLimit::WorkspaceUntrusted)
         } else {
             None
         };

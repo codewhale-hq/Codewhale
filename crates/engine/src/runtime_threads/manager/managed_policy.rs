@@ -225,7 +225,10 @@ impl RuntimeThreadManager {
         let op = Op::ChangeMode {
             mode: held.policy.mode,
             allow_shell: held.allow_shell,
-            trust_mode: held.trust_mode(thread.trust_mode),
+            trust_mode: held.trust_mode(
+                self.workspace_file_access(&thread, self.thread_trusts_workspace(&thread))
+                    .await,
+            ),
             auto_approve: held.policy.auto_approve(),
             approval_mode: held.policy.permission,
             configured_sandbox_mode: held.sandbox_mode(self.read_config().sandbox_mode.clone()),
@@ -268,10 +271,32 @@ impl RuntimeThreadManager {
         }
     }
 
-    pub(super) async fn unsandboxed_retry_is_allowed(&self) -> bool {
-        self.with_policy_config(Config::unsandboxed_retry_is_allowed)
-            .await
-            .unwrap_or(false)
+    pub(in crate::runtime_threads) fn approval_decision(
+        auto_approve: bool,
+        retry_allowed: bool,
+        requires_full_access: bool,
+    ) -> RuntimeApprovalDecision {
+        if !auto_approve {
+            return RuntimeApprovalDecision::DenyTool;
+        }
+        if requires_full_access {
+            if retry_allowed {
+                RuntimeApprovalDecision::RetryWithFullAccess
+            } else {
+                RuntimeApprovalDecision::DenyTool
+            }
+        } else {
+            RuntimeApprovalDecision::ApproveTool
+        }
+    }
+
+    pub(in crate::runtime_threads) async fn unsandboxed_retry_is_allowed(&self) -> bool {
+        self.with_policy_config(|config| {
+            config.sandbox_mode.as_deref() == Some("danger-full-access")
+                && config.unsandboxed_retry_is_allowed()
+        })
+        .await
+        .unwrap_or(false)
     }
 
     pub async fn allowed_permission(&self, thread: &ThreadRecord) -> Option<&'static str> {

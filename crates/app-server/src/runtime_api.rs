@@ -4340,6 +4340,7 @@ async fn create_prepared_thread(
     state: RuntimeApiState,
     mut req: CreateThreadRequest,
 ) -> Result<(StatusCode, Json<ThreadRecord>), ApiError> {
+    file_scope::require_scope_route(req.trust_mode)?;
     if req.workspace.is_none() {
         req.workspace = Some(state.workspace.clone());
     }
@@ -10266,6 +10267,7 @@ async fn start_thread_turn_for_caller(
     if scope.is_some() {
         remote_pairings::sanitize_turn_request(&mut req)?;
     }
+    file_scope::require_scope_route(req.trust_mode)?;
     let target = state
         .runtime_threads
         .get_thread(&id)
@@ -11399,6 +11401,7 @@ async fn stream_turn(
     State(state): State<RuntimeApiState>,
     Json(req): Json<StreamTurnRequest>,
 ) -> Result<Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+    file_scope::require_scope_route(req.trust_mode)?;
     if req.prompt.trim().is_empty() {
         return Err(ApiError::bad_request("prompt is required"));
     }

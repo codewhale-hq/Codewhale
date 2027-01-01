@@ -14,7 +14,7 @@ const MACHINE: (FileScope, FileScope, Option<FileScopeLimit>) =
 
 fn work_app() -> App {
     let mut app = create_test_app();
-    app.ui_locale = Locale::En;
+    app.ui_locale = codewhale_localization::Locale::En;
     app.set_mode(AppMode::Agent);
     app.set_agent_runtime_baseline(true, false, ApprovalMode::Suggest);
     app
