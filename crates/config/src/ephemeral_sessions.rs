@@ -26,17 +26,16 @@ struct EphemeralStore(Mutex<State>);
 
 static STORE: EphemeralStore = EphemeralStore(Mutex::new(State::Persistent));
 
-pub struct EphemeralSessions(());
+pub struct EphemeralSessionCleanup;
 
-impl Drop for EphemeralSessions {
+impl Drop for EphemeralSessionCleanup {
     fn drop(&mut self) {
         discard_ephemeral_sessions();
     }
 }
 
-pub fn begin_ephemeral_sessions() -> Result<EphemeralSessions> {
-    STORE.begin_in(&std::env::temp_dir())?;
-    Ok(EphemeralSessions(()))
+pub fn begin_ephemeral_sessions() -> Result<()> {
+    STORE.begin_in(&std::env::temp_dir())
 }
 
 #[must_use]
@@ -202,7 +201,11 @@ fn claim_abandoned(path: &Path) -> Option<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-        if dir.mode() & 0o077 != 0 || dir.uid() != metadata.uid() || metadata.nlink() != 1 {
+        if dir.mode() & 0o077 != 0
+            || dir.uid() != crate::private_directory::PrivateDirectory::current_user_id()
+            || dir.uid() != metadata.uid()
+            || metadata.nlink() != 1
+        {
             return None;
         }
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);

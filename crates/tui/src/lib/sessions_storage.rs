@@ -248,12 +248,9 @@ pub(crate) fn maintain_in_background(compact: bool, stop: impl Fn() -> bool + Sy
     }
 }
 
-pub(crate) fn begin_exec_ephemeral(
-    args: &ExecArgs,
-    agent: Option<&str>,
-) -> Result<Option<codewhale_config::ephemeral_sessions::EphemeralSessions>> {
+pub(crate) fn begin_exec_ephemeral(args: &ExecArgs, agent: Option<&str>) -> Result<()> {
     if !args.ephemeral {
-        return Ok(None);
+        return Ok(());
     }
     let needs_a_record = [
         (args.resume.is_some(), "--resume"),
@@ -272,7 +269,7 @@ pub(crate) fn begin_exec_ephemeral(
             &[("flag", (*flag).to_string())],
         ));
     }
-    codewhale_config::ephemeral_sessions::begin_ephemeral_sessions().map(Some)
+    codewhale_config::ephemeral_sessions::begin_ephemeral_sessions()
 }
 
 pub(crate) async fn run_sessions_archive(

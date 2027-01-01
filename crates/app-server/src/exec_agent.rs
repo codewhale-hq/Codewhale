@@ -3545,6 +3545,7 @@ fn write_exec_stdout(text: &str) -> Result<()> {
                 codewhale_telemetry::ExitClass::Signal,
                 codewhale_telemetry::SIGNAL_FLUSH_TIMEOUT,
             );
+            codewhale_config::ephemeral_sessions::discard_ephemeral_sessions();
             // SAFETY: restores the default disposition and re-raises the
             // signal the write would have delivered without SIG_IGN.
             #[cfg(unix)]
@@ -3552,7 +3553,6 @@ fn write_exec_stdout(text: &str) -> Result<()> {
                 libc::signal(libc::SIGPIPE, libc::SIG_DFL);
                 libc::raise(libc::SIGPIPE);
             }
-            codewhale_config::ephemeral_sessions::discard_ephemeral_sessions();
             std::process::exit(141);
         }
         result => result.map_err(Into::into),

@@ -2516,16 +2516,14 @@ fn run_async_main(
     plugin_discovery: Arc<codewhale_plugins::PluginDiscoveryContext>,
     plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
 ) -> Result<()> {
+    let _cleanup = codewhale_config::ephemeral_sessions::EphemeralSessionCleanup;
     let runtime = build_runtime(command.as_ref())?;
-    let outcome = runtime.block_on(run_async_main_inner(
+    runtime.block_on(run_async_main_inner(
         cli,
         command,
         plugin_discovery,
         plugin_registry,
-    ));
-    drop(runtime);
-    codewhale_config::ephemeral_sessions::discard_ephemeral_sessions();
-    outcome
+    ))
 }
 
 /// Build the runtime that owns every async task in this binary.

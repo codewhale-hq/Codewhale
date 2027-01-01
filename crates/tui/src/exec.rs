@@ -153,7 +153,7 @@ pub(crate) async fn run_exec_command(
     plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
     receipt_written: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
-    let _ephemeral = crate::sessions_storage::begin_exec_ephemeral(
+    crate::sessions_storage::begin_exec_ephemeral(
         &args,
         args.agent.as_deref().or(cli.agent.as_deref()),
     )?;
