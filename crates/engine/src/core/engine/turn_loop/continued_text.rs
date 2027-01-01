@@ -18,12 +18,16 @@ impl ContinuedText {
             .count();
         let mut prior = String::new();
         for message in &history[history.len() - interrupted..] {
+            let start = prior.len();
             for block in &message.content {
-                if let ContentBlock::Text { text, .. } = block {
-                    prior.push_str(text);
-                } else {
-                    return Self::default();
+                match block {
+                    ContentBlock::Thinking { .. } if prior.len() == start => {}
+                    ContentBlock::Text { text, .. } => prior.push_str(text),
+                    _ => return Self::default(),
                 }
+            }
+            if prior.len() == start {
+                return Self::default();
             }
         }
         Self {
