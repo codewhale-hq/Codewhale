@@ -239,7 +239,7 @@ async fn explain(error: anyhow::Error, store: &Path) -> anyhow::Error {
     } else {
         return error;
     };
-    let locale = owner_work(|| codewhale_runtime::settings::Settings::load_read_only())
+    let locale = owner_work(codewhale_runtime::settings::Settings::load_read_only)
         .await
         .map_or_else(
             |_| resolve_locale("auto"),
