@@ -81,6 +81,8 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::PurgePreviewPairedOffload,
     MessageId::ConnectionSetupTitle,
     MessageId::ConnectionSetupQuestion,
+    MessageId::ConnectionSetupAgents,
+    MessageId::ConnectionSetupAgentsDetail,
     MessageId::ConnectionSetupAccount,
     MessageId::ConnectionSetupAccountDetail,
     MessageId::ConnectionSetupExisting,

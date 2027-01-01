@@ -2944,6 +2944,8 @@
   "AccountLogoutFailed": "Не вдалося вийти. Повторіть спробу за допомогою {command}.",
   "AccountLogoutCancelled": "Вихід скасовано.",
   "ConnectionSetupTitle": "Підключити модель",
+  "ConnectionSetupAgents": "Інші агенти",
+  "ConnectionSetupAgentsDetail": "Використовуйте агента командного рядка, установленого на цьому комп’ютері.",
   "ConnectionSetupQuestion": "Як ви хочете підключити модель?",
   "ConnectionSetupAccount": "Увійти в Codewhale",
   "ConnectionSetupAccountDetail": "Відкриє браузер, а потім покаже моделі вашого облікового запису.",

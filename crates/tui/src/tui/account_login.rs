@@ -34,11 +34,24 @@ pub enum AccountOperationOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionChoice {
+    Chatgpt,
+    Grok,
+    Providers,
+    Agents,
     Account,
     Existing,
     Local,
     Offline,
 }
+
+static FIRST_CHOICES: [ConnectionChoice; 6] = [
+    ConnectionChoice::Chatgpt,
+    ConnectionChoice::Grok,
+    ConnectionChoice::Providers,
+    ConnectionChoice::Agents,
+    ConnectionChoice::Local,
+    ConnectionChoice::Account,
+];
 
 static CONNECTION_CHOICES: [ConnectionChoice; 3] = [
     ConnectionChoice::Account,
@@ -681,7 +694,7 @@ impl ModalView for AccountLoginView {
 pub(crate) struct ConnectionSetupView {
     locale: Locale,
     selected: usize,
-    offers_offline: bool,
+    first_connection: bool,
     notice: Option<SetupNotice>,
     message_held: bool,
     buttons: RefCell<Vec<(Rect, usize)>>,
@@ -692,7 +705,7 @@ impl ConnectionSetupView {
         Self {
             locale,
             selected: 0,
-            offers_offline: false,
+            first_connection: false,
             notice: None,
             message_held: false,
             buttons: RefCell::new(Vec::new()),
@@ -706,9 +719,17 @@ impl ConnectionSetupView {
     }
 
     #[must_use]
-    pub(crate) fn with_offline(mut self, offers_offline: bool) -> Self {
-        self.offers_offline = offers_offline;
+    pub(crate) fn for_first_connection(mut self, first_connection: bool) -> Self {
+        self.first_connection = first_connection;
         self
+    }
+
+    fn choices(&self) -> &'static [ConnectionChoice] {
+        if self.first_connection {
+            &FIRST_CHOICES[..FIRST_CHOICES.len() - usize::from(!ACCOUNT_SIGN_IN_ENABLED)]
+        } else {
+            connection_choices()
+        }
     }
 
     fn choose(&self, choice: Option<ConnectionChoice>) -> ViewAction {
@@ -726,8 +747,29 @@ impl ConnectionSetupView {
             window.gap();
         }
         let mut rows = Vec::new();
-        for (index, choice) in connection_choices().iter().enumerate() {
+        for (index, choice) in self.choices().iter().enumerate() {
             let (name, detail) = match choice {
+                ConnectionChoice::Chatgpt | ConnectionChoice::Grok => {
+                    let provider = if *choice == ConnectionChoice::Chatgpt {
+                        "ChatGPT / Codex"
+                    } else {
+                        "xAI / Grok"
+                    };
+                    rows.push(SetupRow::choice(
+                        index,
+                        tr(self.locale, MessageId::AgentSignInTitle).replace("{agent}", provider),
+                        self.selected == index,
+                    ));
+                    continue;
+                }
+                ConnectionChoice::Providers => (
+                    MessageId::ProviderShowEvery,
+                    MessageId::ConnectionSetupExistingDetail,
+                ),
+                ConnectionChoice::Agents => (
+                    MessageId::ConnectionSetupAgents,
+                    MessageId::ConnectionSetupAgentsDetail,
+                ),
                 ConnectionChoice::Account => (
                     MessageId::ConnectionSetupAccount,
                     MessageId::ConnectionSetupAccountDetail,
@@ -742,7 +784,7 @@ impl ConnectionSetupView {
                 ),
                 ConnectionChoice::Offline => continue,
             };
-            if !rows.is_empty() {
+            if !self.first_connection && !rows.is_empty() {
                 rows.push(SetupRow::blank());
             }
             rows.push(
@@ -758,7 +800,7 @@ impl ConnectionSetupView {
             ),
             ActionHint::new("↑↓", tr(self.locale, MessageId::PickerActionMove)),
         ];
-        if self.offers_offline {
+        if self.first_connection {
             actions.push(ActionHint::new(
                 "Ctrl+O",
                 tr(self.locale, MessageId::OnboardProviderOffline),
@@ -773,7 +815,7 @@ impl ConnectionSetupView {
     }
 
     fn choose_row(&self, index: usize) -> ViewAction {
-        connection_choices()
+        self.choices()
             .get(index)
             .map_or(ViewAction::None, |choice| self.choose(Some(*choice)))
     }
@@ -801,7 +843,7 @@ impl ModalView for ConnectionSetupView {
         {
             return self.choose(None);
         }
-        if self.offers_offline && crate::tui::ui::is_explore_offline_shortcut(&key) {
+        if self.first_connection && crate::tui::ui::is_explore_offline_shortcut(&key) {
             return self.choose(Some(ConnectionChoice::Offline));
         }
         if key
@@ -812,12 +854,12 @@ impl ModalView for ConnectionSetupView {
         }
         match key.code {
             KeyCode::Up | KeyCode::BackTab => {
-                let rows = connection_choices().len();
+                let rows = self.choices().len();
                 self.selected = (self.selected + rows - 1) % rows;
                 ViewAction::Redraw
             }
             KeyCode::Down | KeyCode::Tab => {
-                self.selected = (self.selected + 1) % connection_choices().len();
+                self.selected = (self.selected + 1) % self.choices().len();
                 ViewAction::Redraw
             }
             KeyCode::Enter => self.choose_row(self.selected),
@@ -973,7 +1015,7 @@ mod tests {
         let area = Rect::new(0, 0, 100, 30);
         let ctrl_o = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
         for offered in [false, true] {
-            let mut view = ConnectionSetupView::new(Locale::En).with_offline(offered);
+            let mut view = ConnectionSetupView::new(Locale::En).for_first_connection(offered);
             let mut buf = Buffer::empty(area);
             view.render(area, &mut buf);
             let screen = buf
@@ -992,9 +1034,71 @@ mod tests {
     }
 
     #[test]
+    fn first_connection_leads_with_sign_in_and_keeps_agents_separate() {
+        for (width, height) in [(40, 12), (60, 16), (80, 24), (116, 48), (140, 40)] {
+            for locale in [Locale::En, Locale::De, Locale::ZhHans] {
+                let mut view = ConnectionSetupView::new(locale).for_first_connection(true);
+                let area = Rect::new(0, 0, width, height);
+                let mut buf = Buffer::empty(area);
+                view.render(area, &mut buf);
+                let rows = view.buttons.borrow().clone();
+                let screen = buf
+                    .content
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>();
+                assert!(rows.len() >= 4, "{width}x{height} {locale:?}: {screen}");
+                let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+                for (index, label) in [
+                    "ChatGPT / Codex",
+                    "xAI / Grok",
+                    tr(locale, MessageId::ProviderShowEvery).as_ref(),
+                    tr(locale, MessageId::ConnectionSetupAgents).as_ref(),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let (rect, id) = rows[index];
+                    assert_eq!(id, index);
+                    let contents = rect
+                        .positions()
+                        .map(|pos| buf[pos].symbol())
+                        .collect::<String>();
+                    let words = |text: &str| text.split_whitespace().collect::<String>();
+                    assert!(
+                        words(&contents).contains(&words(label)),
+                        "{width}x{height} {locale:?}: {screen}"
+                    );
+                    let click = MouseEvent {
+                        kind: MouseEventKind::Down(MouseButton::Left),
+                        column: rect.x,
+                        row: rect.y,
+                        modifiers: KeyModifiers::NONE,
+                    };
+                    assert_eq!(chosen(view.handle_mouse(click)), Some(FIRST_CHOICES[index]));
+                    assert_eq!(
+                        chosen(view.handle_key(key(KeyCode::Enter))),
+                        Some(FIRST_CHOICES[index])
+                    );
+                    view.handle_key(key(KeyCode::Down));
+                }
+                assert_eq!(
+                    chosen(view.handle_key(key(KeyCode::Enter))),
+                    Some(ConnectionChoice::Local)
+                );
+                view.handle_key(key(KeyCode::Down));
+                assert_eq!(
+                    chosen(view.handle_key(key(KeyCode::Enter))),
+                    Some(ConnectionChoice::Account)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn connection_setup_shows_every_choice_on_compact_and_wide_terminals() {
         for (width, height) in [(40, 12), (60, 16), (80, 24), (140, 40)] {
-            let mut view = ConnectionSetupView::new(Locale::En).with_offline(true);
+            let mut view = ConnectionSetupView::new(Locale::En);
             let area = Rect::new(0, 0, width, height);
             let mut buf = Buffer::empty(area);
             view.render(area, &mut buf);
@@ -1025,7 +1129,7 @@ mod tests {
     #[test]
     fn connection_setup_shows_each_whole_label_in_a_small_terminal() {
         for locale in [Locale::En, Locale::De] {
-            let view = ConnectionSetupView::new(locale).with_offline(true);
+            let view = ConnectionSetupView::new(locale);
             let area = Rect::new(0, 0, 40, 12);
             let mut buf = Buffer::empty(area);
             view.render(area, &mut buf);

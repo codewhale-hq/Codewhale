@@ -27,6 +27,9 @@ impl ModelPickerView {
     }
 
     pub(super) fn cycle_provider_filter(&mut self) {
+        if self.agents_only {
+            return;
+        }
         let choices = self.provider_filter_choices();
         let next = match self.provider_filter.as_deref() {
             None => choices.first().cloned(),

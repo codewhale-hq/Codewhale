@@ -1,6 +1,24 @@
 use super::*;
 
 impl ModelPickerView {
+    pub(crate) fn for_agents(app: &App, config: &Config) -> Self {
+        let mut picker = Self::new(app, config);
+        picker.agents_only = true;
+        picker.initial_identity = None;
+        picker.view = ModelListView::Catalog;
+        picker.checking_list = false;
+        picker.selected_model_idx = 0;
+        picker.model_rows.retain(|row| row.external_agent.is_some());
+        picker.invalidate_rows();
+        *picker.projection.get_mut() = None;
+        picker.select_effort_for_current_model();
+        picker
+    }
+
+    pub(crate) fn agents_only(&self) -> bool {
+        self.agents_only
+    }
+
     /// Rebuild model rows from a fresh app/config snapshot (readiness + catalog).
     pub fn re_resolve_from_app(&mut self, app: &App, config: &Config) {
         let highlighted = self
@@ -29,6 +47,10 @@ impl ModelPickerView {
         self.personal_pins.clone_from(&app.pinned_models);
         self.invalidate_rows();
         self.model_rows = picker_model_rows_for_app(app, config);
+        if self.agents_only {
+            self.model_rows.retain(|row| row.external_agent.is_some());
+            self.checking_list = false;
+        }
         self.apply_fleet_route_rows(app, config);
         let current_is_listed = self.model_rows.iter().any(|row| {
             self.is_current_route(row) && model_row_visible_in_view(row, ModelListView::Configured)

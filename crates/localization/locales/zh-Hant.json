@@ -2944,6 +2944,8 @@
   "AccountLogoutFailed": "無法登出，請使用 {command} 重試。",
   "AccountLogoutCancelled": "已取消登出。",
   "ConnectionSetupTitle": "連接模型",
+  "ConnectionSetupAgents": "其他代理程式",
+  "ConnectionSetupAgentsDetail": "使用這台電腦上已安裝的命令列代理程式。",
   "ConnectionSetupQuestion": "你想如何連接模型？",
   "ConnectionSetupAccount": "登入 Codewhale",
   "ConnectionSetupAccountDetail": "開啟瀏覽器，然後顯示你帳號中的模型。",

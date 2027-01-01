@@ -2944,6 +2944,8 @@
   "AccountLogoutFailed": "サインアウトできませんでした。{command} で再試行してください。",
   "AccountLogoutCancelled": "サインアウトをキャンセルしました。",
   "ConnectionSetupTitle": "モデルを接続",
+  "ConnectionSetupAgents": "その他のエージェント",
+  "ConnectionSetupAgentsDetail": "このコンピューターにインストールしたコマンドラインエージェントを使います。",
   "ConnectionSetupQuestion": "モデルをどのように接続しますか？",
   "ConnectionSetupAccount": "Codewhale にサインイン",
   "ConnectionSetupAccountDetail": "ブラウザーを開き、そのあとアカウントのモデルを表示します。",

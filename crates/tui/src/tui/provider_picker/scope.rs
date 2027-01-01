@@ -65,6 +65,21 @@ pub(super) fn first_view(rows: &[ProviderDashboardRow]) -> ProviderListView {
 
 impl ProviderPickerView {
     #[must_use]
+    pub(crate) fn first_connection(mut self, target: Option<ProviderKind>) -> Self {
+        self.show_all_providers = true;
+        if let Some(kind) = target
+            && let Some(identity) = self.selected_identity()
+            && identity.provider == kind
+            && identity.key.as_str() == kind.as_str()
+            && !self.route_config.provider_uses_custom_endpoint(&identity)
+            && self.selected_route_allows_setup()
+        {
+            self.begin_setup();
+        }
+        self
+    }
+
+    #[must_use]
     pub(crate) fn with_local_scope(mut self, local: bool) -> Self {
         if local {
             self.show_local_routes();
@@ -107,6 +122,43 @@ mod tests {
 
     use super::super::ProviderPickerView;
     use super::ActiveProvider;
+
+    #[test]
+    fn first_connection_opens_native_auth_only_for_the_requested_provider() {
+        use super::super::Stage;
+
+        let config = Config::default();
+        let open = |kind: Option<ProviderKind>| {
+            let active = ActiveProvider {
+                provider: ProviderKind::Deepseek,
+                nothing_chosen: true,
+            };
+            ProviderPickerView::new_for_onboarding(
+                active,
+                kind.map(|provider| provider.as_str().into()),
+                &config,
+                None,
+            )
+            .first_connection(kind)
+        };
+        let all = open(None);
+        assert!(all.show_all_providers);
+        assert_eq!(all.stage, Stage::List);
+        for (kind, stage) in [
+            (ProviderKind::OpenaiCodex, Stage::ChatgptAuthChoice),
+            (ProviderKind::Xai, Stage::SubscriptionAuthChoice),
+        ] {
+            let picker = open(Some(kind));
+            assert!(picker.onboarding_mode);
+            assert_eq!(
+                picker.selected_identity().unwrap().key.as_str(),
+                kind.as_str()
+            );
+            assert_eq!(picker.stage, stage);
+        }
+        let unrelated = open(None).first_connection(Some(ProviderKind::Xai));
+        assert_eq!(unrelated.stage, Stage::List);
+    }
 
     #[test]
     fn the_built_in_default_is_neither_active_nor_preselected_until_chosen() {

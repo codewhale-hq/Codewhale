@@ -246,6 +246,7 @@ pub struct ModelPickerView {
     /// so the picker doesn't quietly forget the user's chosen IDs.
     show_custom_model_row: bool,
     nothing_chosen: bool,
+    agents_only: bool,
     model_rows: Vec<ModelPickerRow>,
     /// Static route facts used to validate custom/current rows at apply time.
     route_config: Config,
@@ -743,6 +744,7 @@ impl ModelPickerView {
             focus: Pane::Model,
             show_custom_model_row,
             nothing_chosen: app.nothing_chosen(),
+            agents_only: false,
             model_rows,
             route_config: config.clone(),
             provider_health: app.provider_health.clone(),
@@ -1302,6 +1304,9 @@ impl ModelPickerView {
         &self,
         visible_rows: &[&ModelPickerRow],
     ) -> Option<(String, codewhale_runtime::config::ProviderIdentity)> {
+        if self.agents_only {
+            return None;
+        }
         let query = self.query.trim();
         if query.is_empty() {
             return self
@@ -4185,6 +4190,9 @@ impl ModalView for ModelPickerView {
                 };
                 ViewAction::EmitAndClose(ViewEvent::FleetAssignmentPickerDismissed { editor_id })
             }
+            KeyCode::Esc if self.agents_only => {
+                ViewAction::EmitAndClose(ViewEvent::AccountConnectionChoice { choice: None })
+            }
             KeyCode::Esc => ViewAction::EmitAndClose(ViewEvent::ModelPickerDismissed {
                 catalog_view: self.view.browses_all_providers(),
                 view: self.view.memory_name().to_string(),
@@ -4979,6 +4987,7 @@ mod tests {
             focus: Pane::Model,
             show_custom_model_row: false,
             nothing_chosen: false,
+            agents_only: false,
             model_rows: vec![model_row(ProviderKind::Openai, true)],
             route_config: Config::default(),
             provider_health: Default::default(),
@@ -7196,6 +7205,28 @@ model = "gpt-5-codex"
                 ..app.external_agents[0].clone()
             });
         }
+
+        let mut only = ModelPickerView::for_agents(&app, &config);
+        for pass in 0..2 {
+            if pass == 1 {
+                only.re_resolve_from_app(&app, &config);
+            }
+            let agents = only.visible_model_rows();
+            assert!(agents.iter().all(|row| row.external_agent.is_some()));
+            assert!(
+                agents
+                    .iter()
+                    .any(|row| row.id == "copilot" && !row.selectable)
+            );
+            assert!(
+                agents
+                    .iter()
+                    .any(|row| row.id == "opencode" && row.selectable)
+            );
+        }
+        only.update_query("openrouter/not-an-agent".into());
+        assert_eq!(only.model_row_count(), 0);
+        assert!(only.custom_model_row().is_none());
 
         let mut picker = ModelPickerView::new(&app, &config);
         let visible_ids: Vec<String> = picker
