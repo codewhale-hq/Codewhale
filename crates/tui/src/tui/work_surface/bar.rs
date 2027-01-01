@@ -93,6 +93,7 @@ impl Drawn {
             .open_rows(self.open_rows)
             .show(self.show)
             .compact(self.compact)
+            .strip_brand(false)
             .beyond(self.beyond)
             .words(&self.words);
         match self.whale {
@@ -251,6 +252,7 @@ pub(crate) fn prepare_bar(
     let preliminary = Bar::new(&[], &[])
         .state(&state)
         .compact(compact)
+        .strip_brand(false)
         .open_rows(open_rows)
         .open_fact(open)
         .layout(frame);
@@ -286,7 +288,10 @@ pub(crate) fn prepare_bar(
         words: facts::words(app.ui_locale),
         theme,
         show,
-        whale: if preliminary.place == WorkbarPlacement::Bottom {
+        whale: if matches!(
+            preliminary.place,
+            WorkbarPlacement::Bottom | WorkbarPlacement::Top
+        ) {
             None
         } else {
             crate::tui::graphics::whale(theme)
@@ -862,6 +867,43 @@ mod tests {
 
             app.work_surface.compact = false;
             assert_eq!(draw(&mut app, width, 24).0.content.y, 2);
+        }
+    }
+
+    #[test]
+    fn the_title_uses_the_top_left_in_both_bar_sizes() {
+        use codewhale_localization::Locale;
+        for (locale, title) in [
+            (Locale::En, "Repair the index"),
+            (Locale::ZhHans, "修复索引"),
+        ] {
+            for (width, height) in [(40, 24), (80, 24), (116, 48), (120, 24), (160, 24)] {
+                for compact in [true, false] {
+                    let mut app = app();
+                    conversations(&mut app);
+                    app.ui_locale = locale;
+                    app.session_title = Some(title.into());
+                    app.work_surface.compact = compact;
+                    let (layout, screen) = draw(&mut app, width, height);
+                    let bar = screen.lines().next().unwrap();
+                    assert!(layout.brand.is_empty(), "{width}: {bar}");
+                    assert!(!bar.contains("codewhale"), "{width}: {bar}");
+                    let tab = hit(&app, BarTarget::Tab(0));
+                    assert!(tab.x <= 3, "{width}: {bar}");
+                    if compact {
+                        assert!(
+                            bar.contains(title.chars().next().unwrap()),
+                            "{width}: {bar}"
+                        );
+                        assert!(bar.contains("42%"), "{width}: {bar}");
+                        let new = hit(&app, BarTarget::NewTab);
+                        let more = hit(&app, BarTarget::MoreTabs);
+                        assert!(tab.intersection(new).is_empty());
+                        assert!(tab.intersection(more).is_empty());
+                        assert!(new.intersection(more).is_empty());
+                    }
+                }
+            }
         }
     }
 
