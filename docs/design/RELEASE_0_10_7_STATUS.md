@@ -37,9 +37,17 @@ Changes made while combining them:
 ## Open work
 
 - [ ] Full CI on the exact candidate commit. Run 53182887542 covers the older
-      `516fa339f`, which fails two tests: a duplicate Inference.net pricing
-      entry and a miscounted stop check in the retention test. Both are fixed
-      in later commits, which need their own run.
+      `516fa339f`. Windows shards 2 and 3 and Ubuntu shard 3 fail there on the
+      same two tests: a duplicate Inference.net pricing entry and a miscounted
+      stop check in the retention test. Both are fixed in later commits, which
+      need their own run.
+- [x] Local macOS run of the full `codewhale-config`, `codewhale-app-server`
+      and `codewhale-engine` suites at `45a9241b9`: exit code 0. Nextest hid the
+      pass count, so none is recorded.
+- [x] Horizontal workbars no longer show a `+N` count (`0eea43d38`). Clicking
+      the active title opens the session list; the side column keeps its
+      "N more" row. 273 `codewhale-ratatui` tests and 202 focused
+      `codewhale-tui` tests pass.
 - [x] "The draft was lost" in `active_composer_pointer_pty`. Delaying the
       onboarding marker write by 600 ms reproduces it with the old test (2 of 2
       runs) and passes with the updated one (2 of 2). That supports a slow
@@ -64,6 +72,27 @@ Changes made while combining them:
 - [x] `thread_job_sandbox_policy` can stay as it is. The sandbox policy never
       reads `trust_mode`, so honoring `workspace_file_access` there would
       change nothing. `runtime_api/jobs.rs` checks the working directory.
+- [x] Full local `codewhale-tui` and `codewhale-cli` suites at `0eea43d38`:
+      7,820 passed, 1 failed. `go_doctor_probe_reads_the_account_listing` hit
+      its 60-second limit under load. Alone it passes in 52 to 54 seconds,
+      because `doctor` searches the 745 MB debug binary byte by byte for a
+      marker. The installed release build takes 2.6 seconds.
+- [x] OpenCode Go hid 22 published models, such as `hy4-flash`, and listed 9
+      retired ones, because rows from the codewhale.net list were filtered by a
+      table compiled into the app. The published list now decides. 2,161
+      focused tests pass, and the built app lists the same 32 models.
+- [x] A chat ended when the provider's stream closed while the model was
+      reasoning or writing a tool call. The unfinished step is now discarded
+      unrun and asked for again. 934 focused tests pass.
+- [ ] The offline model seed needs a new pin before 2027-01-13, when the 30-day
+      check starts to fail. Five curated models have left Models.dev: three
+      Kimi K2 and two Muse Spark contributor rows.
+- [ ] Native Rex terminal support (#8105), on `feat/rex-terminal-support`.
+- [ ] DSH 0.4 plugin support, on `feat/dsh-04-support`. The version gate stays
+      at 0.2.x until the marketplace plugins pass on the new host.
+- [ ] Harness work: the Auto-Review credential check and its labelled
+      evaluation come first, then the `execute_tools` comparison, batched
+      review and the editing and compaction gaps.
 - [ ] Remaining milestone issues, version bump and release candidate run.
 
 ## Needs a person
@@ -74,7 +103,12 @@ Changes made while combining them:
   naming they plan to unify separately. #7743 is approved. The gate workflow
   fails to start on pull request events, so dispatch `zh-hans-review.yml` with
   `pull_number`.
-- #8097 passed full CI and GitHub still reports it blocked. Auto-merge is on.
+- #8097 has every required check but stays blocked. The `protect-main` ruleset
+  asks for an extra approval when commits have no linked GitHub account, and
+  its 8 commits are by `CodeWhale Bot <bot@codewhale.net>`. Auto-merge cannot
+  skip that. #8103 contains the same commits and needs the same approval.
+- `catalog-refresh.yml` is disabled in Actions, and its website setup may be
+  unfinished.
 - #8025's commit after its approval only merges `main` and regenerates
   `web/data/features.generated.json`.
 - Live provider, terminal and Windows sign-in checks listed in #8009.
