@@ -2629,7 +2629,8 @@ Create and update requests also accept an optional `destination_thread_id`.
 When set, each run is delivered into that existing thread as a new turn
 instead of starting a new task thread; the turn item carries
 `{"input_provenance":"scheduled","task_id":...}` metadata, and the turn uses
-the thread's own model and permission posture. If the thread is busy the run
+the thread's own model and permission posture. A run that names no folder
+uses the thread's folder. If the thread is busy the run
 waits for its current turn to finish (bounded by the task wall-time budget,
 which pauses while a prompt on the run itself awaits a decision).
 A destination that no longer exists or is archived fails the run with a

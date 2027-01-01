@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -164,6 +165,11 @@ impl TaskExecutor for EngineTaskExecutor {
             self.answerable_waits,
         )
         .await
+    }
+
+    async fn destination_workspace(&self, thread_id: &str) -> Option<PathBuf> {
+        let thread = self.runtime_threads.get_thread(thread_id).await.ok()?;
+        Some(thread.workspace)
     }
 
     #[cfg(any(test, feature = "test-support"))]
