@@ -127,7 +127,7 @@ impl Sweep<'_> {
         }
         let lock =
             WorkspaceFile::open_resolved_root(self.home, Path::new("archive_idle.lock"), true)?
-                .open_write(true)?;
+                .open_update(true, false)?;
         if lock.try_lock().is_err() {
             return Ok(());
         }
