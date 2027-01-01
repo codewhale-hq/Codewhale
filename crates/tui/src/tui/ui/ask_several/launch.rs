@@ -392,6 +392,7 @@ printf '%s\n' '{"type":"done"}'
             &state,
             run,
             &codewhale_command_contract::fleet_lane::FleetReview {
+                page: None,
                 kind: codewhale_command_contract::fleet_lane::FleetReviewKind::Select,
                 run_id: Some(run.id.0.clone()),
                 task: None,
