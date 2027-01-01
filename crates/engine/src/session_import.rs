@@ -470,6 +470,8 @@ fn utf8_name(bytes: Vec<u8>) -> ImportResult<String> {
 pub(crate) fn restorable_session_id(id: &str) -> bool {
     is_valid_session_id(id)
         && id.len() <= MAX_SESSION_ID_CHARS
+        && id != "-"
+        && !id.starts_with("--")
         && !RESERVED_SESSION_IDS
             .iter()
             .any(|reserved| id.eq_ignore_ascii_case(reserved))
