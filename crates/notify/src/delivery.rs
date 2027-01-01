@@ -8,7 +8,7 @@ use super::{DeliveryOutcome, Method, NotificationGate};
 /// `$LC_TERMINAL`, and `$TERM`.
 ///
 /// Resolution table:
-/// - `iTerm.app`, `WezTerm`, `Cmux` → `Osc9`
+/// - `iTerm.app`, `WezTerm`, `Cmux`, `rex` → `Osc9`
 /// - `Ghostty` → `Ghostty` (OSC 777)
 /// - `kitty` → `Kitty` (OSC 99)
 /// - `$LC_TERMINAL` matches OSC-9 capable → `Osc9` (Cmux that sets LC_TERMINAL)
@@ -19,7 +19,7 @@ use super::{DeliveryOutcome, Method, NotificationGate};
 pub fn resolve_method() -> Method {
     let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
     match term_program.as_str() {
-        "iTerm.app" | "WezTerm" | "Cmux" => return Method::Osc9,
+        "iTerm.app" | "WezTerm" | "Cmux" | "rex" => return Method::Osc9,
         "Ghostty" => return Method::Ghostty,
         "kitty" => return Method::Kitty,
         _ => {}
@@ -201,6 +201,18 @@ pub fn notify_with_sinks(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_detect_picks_osc9_for_rex() {
+        use codewhale_runtime::test_support::{EnvVarGuard, lock_test_env};
+
+        let _lock = lock_test_env();
+        let _program = EnvVarGuard::set("TERM_PROGRAM", "rex");
+        let _lc_terminal = EnvVarGuard::remove("LC_TERMINAL");
+        let _term = EnvVarGuard::set("TERM", "xterm-256color");
+
+        assert_eq!(super::resolve_method(), super::Method::Osc9);
+    }
+
     #[test]
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     fn auto_detect_picks_osc9_for_iterm2_over_ssh() {

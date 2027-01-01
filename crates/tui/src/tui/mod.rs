@@ -91,6 +91,7 @@ pub mod output_rows_cache;
 pub mod pager;
 pub mod paste;
 pub(crate) mod pending_requests;
+pub mod rex;
 pub use codewhale_tui_persistence as persistence_actor;
 pub mod pet_watch;
 pub mod phase_strip;

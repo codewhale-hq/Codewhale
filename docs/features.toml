@@ -1286,6 +1286,16 @@ surfaces = { tui = "stable" }
 owner = "crates/tui/src/tui/herdr.rs"
 
 [[feature]]
+id = "rex-terminal-support"
+name = "Rex terminal support"
+summary = "Reports live status with OSC 7501, per-session resume with OSC 7577, and picks OSC 9 notifications automatically in Rex."
+status = "stable"
+since = "unreleased"
+surfaces = { tui = "stable" }
+docs = "docs/REX.md"
+owner = "crates/tui/src/tui/rex.rs"
+
+[[feature]]
 id = "instruction-budgets"
 name = "Instruction budgets"
 summary = "Set separate limits for global and project instructions in [instruction_budget]. Codewhale reports trims and skips."
