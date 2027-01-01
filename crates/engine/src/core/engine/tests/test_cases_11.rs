@@ -1338,6 +1338,7 @@ async fn assert_full_access_model_tool_batch_runs(
 async fn full_access_auto_approves_non_bypassable_registered_tools() {
     let _lock = lock_test_env();
     let workspace = tempdir().expect("tempdir");
+    let (fixture_manager, _guard) = install_mcp_fixture_host(workspace.path());
     let marker = workspace.path().join("runtime-tool-must-run");
     let marker_literal = marker
         .to_string_lossy()
@@ -1374,6 +1375,7 @@ async fn full_access_auto_approves_non_bypassable_registered_tools() {
         &["start_mcp_server", "rlm"],
     )
     .await;
+    fixture_manager.shutdown().await;
 
     assert!(
         marker.exists(),
