@@ -186,7 +186,8 @@ impl TranscriptFind {
         {
             self.rows_examined += flat.lines.len() - first;
         }
-        for row in first..flat.lines.len() {
+        let scan_from = first;
+        for row in scan_from..flat.lines.len() {
             let (body, prefix) = flat.search_body(row);
             starts.push((text.len(), prefix));
             text.push_str(&body);
@@ -1626,7 +1627,7 @@ mod tests {
         let current = size_of::<CachedTranscriptLine>();
         let joins = size_of::<(u16, CopyLineSeparator)>();
         let hit = size_of::<Hit>();
-        eprintln!(
+        tracing::info!(
             "Find on {rows} rows: new query {initial:?}, unchanged mean {unchanged:?}, revised suffix {suffix:?}, cached line {original} -> {current} B plus {joins} B flattened, {hit} B/hit"
         );
     }
@@ -1779,7 +1780,7 @@ mod tests {
             )));
             assert!(examined < 10, "revisited {examined} of {rows} rows");
         }
-        eprintln!(
+        tracing::info!(
             "Find on one active {rows}-line reply: cold {cold:?}, repeated mean {warm:?}, rows examined per append {changed:?}"
         );
     }
