@@ -896,7 +896,7 @@ impl Engine {
         }
 
         if steer_preempted {
-            self.add_interrupted_assistant_text(&current_text_visible)
+            self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                 .await;
             return self
                 .resume_after_model_steer(turn, progress, pending_steers, true)
@@ -925,7 +925,7 @@ impl Engine {
                             .unwrap_or_else(|| stop_reason_detail(stop_reason.as_deref()))
                     )
                 };
-                self.add_interrupted_assistant_text(&current_text_visible)
+                self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                     .await;
                 // The provider stream produced an unusable response.
                 turn.latch_terminal_error_source(TurnErrorSource::Model);
@@ -955,7 +955,7 @@ impl Engine {
             protocol,
             tool_uses.iter().map(|tool| tool.id.as_str()),
         ) {
-            self.add_interrupted_assistant_text(&current_text_visible)
+            self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                 .await;
             // The model produced tool-call ids the wire protocol cannot admit.
             turn.latch_terminal_error_source(TurnErrorSource::Model);
@@ -964,7 +964,7 @@ impl Engine {
 
         if self.cancel_token.is_cancelled() {
             let _ = self.send_event(Event::status("Request cancelled")).await;
-            self.add_interrupted_assistant_text(&current_text_visible)
+            self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                 .await;
             return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
         }
@@ -1016,7 +1016,7 @@ impl Engine {
                         })
                         .await;
                 } else {
-                    self.add_interrupted_assistant_text(&current_text_visible)
+                    self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                         .await;
                 }
                 let error = if self.child_host.is_some() {
@@ -1079,7 +1079,7 @@ impl Engine {
                 turn.stop_diagnostics.last_response_tool_calls_suppressed =
                     Some(parsed.tool_calls.len());
                 let _ = self.send_stream_event(Event::error(envelope)).await;
-                self.add_interrupted_assistant_text(&current_text_visible)
+                self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                     .await;
                 // The model emitted more calls than the admission gate allows.
                 turn.latch_terminal_error_source(TurnErrorSource::Model);
@@ -1102,7 +1102,7 @@ impl Engine {
                 protocol,
                 tool_uses.iter().map(|tool| tool.id.as_str()),
             ) {
-                self.add_interrupted_assistant_text(&current_text_visible)
+                self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                     .await;
                 turn.latch_terminal_error_source(TurnErrorSource::Model);
                 return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error.to_string())));
@@ -1124,7 +1124,7 @@ impl Engine {
                 &stream_failed_tool_result(&summarize_text(&error, 200)),
             )
             .await;
-            self.add_interrupted_assistant_text(&current_text_visible)
+            self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                 .await;
             turn.stop_diagnostics.last_response_tool_calls_suppressed = Some(tool_uses.len());
             // The error (and its paired source, when the producer classified
@@ -1191,7 +1191,7 @@ impl Engine {
         {
             turn.stop_diagnostics.reason = Some(TurnStopReason::ProviderToolCallMissing);
             turn.stop_diagnostics.last_response_tool_calls_suppressed = Some(0);
-            self.add_interrupted_assistant_text(&current_text_visible)
+            self.add_interrupted_assistant_text(continuation.suffix(&current_text_visible))
                 .await;
             let reason = stop_reason.as_deref().expect("matched tool stop");
             // The provider promised a tool call and delivered none.
@@ -1251,7 +1251,7 @@ impl Engine {
         let repeated_answer = continuation.remove_from_answer(&mut final_text)
             && tool_uses.is_empty()
             && server_blocks.is_empty();
-        if !final_text.is_empty() && !zero_tool_text_call {
+        if !repeated_answer && !final_text.is_empty() && !zero_tool_text_call {
             content_blocks.push(ContentBlock::Text {
                 text: final_text,
                 cache_control: None,
@@ -1316,6 +1316,8 @@ impl Engine {
                 && previous.role == Role::InterruptedAssistant
             {
                 previous.role = Role::Assistant;
+                content_blocks.append(&mut previous.content);
+                previous.content = content_blocks;
                 self.emit_session_updated().await;
             }
         } else if has_sendable_assistant_content {
