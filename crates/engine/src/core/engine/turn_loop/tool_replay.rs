@@ -12,10 +12,17 @@ pub(super) struct CompletedActions {
 
 impl CompletedActions {
     fn provider_id(&self, id: &str) -> Option<u64> {
+        let ordinal = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         if id.is_empty()
-            || ["call_missing_", "xml_tool_", "text_tool_"]
+            || ["xml_tool_", "text_tool_"]
                 .iter()
-                .any(|prefix| id.starts_with(prefix))
+                .any(|&p| id.strip_prefix(p).is_some_and(ordinal))
+            || id.strip_prefix("call_missing_").is_some_and(|suffix| {
+                ordinal(suffix)
+                    || suffix
+                        .split_once('_')
+                        .is_some_and(|(base, n)| ordinal(base) && ordinal(n))
+            })
         {
             return None;
         }
@@ -29,7 +36,13 @@ impl CompletedActions {
         {
             return None;
         }
-        Some(self.key.hash_one((name, &call.input)))
+        let input = match name {
+            "bash" | "Bash" | "exec_shell" => {
+                crate::tools::approval_cache::shell_execution_input(&call.input)
+            }
+            _ => std::borrow::Cow::Borrowed(&call.input),
+        };
+        Some(self.key.hash_one((name, input.as_ref())))
     }
 
     pub(super) fn record(&mut self, call: &ToolUseState, registry: &ToolRegistry) {
