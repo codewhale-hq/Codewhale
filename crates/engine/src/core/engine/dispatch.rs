@@ -342,33 +342,29 @@ pub(super) enum ToolExecutionBatch {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToolApprovalStamp {
-    ApprovedByUser,
-    ApprovedWithPolicy,
-    ApprovedByGoalPreference,
+    User,
+    AdjustedPolicy,
+    GoalPreference,
 }
 
 impl ToolApprovalStamp {
-    const ALL: [Self; 3] = [
-        Self::ApprovedByUser,
-        Self::ApprovedWithPolicy,
-        Self::ApprovedByGoalPreference,
-    ];
+    const ALL: [Self; 3] = [Self::User, Self::AdjustedPolicy, Self::GoalPreference];
 
     fn decision(self) -> &'static str {
         match self {
-            Self::ApprovedByUser => "approved_by_user",
-            Self::ApprovedWithPolicy => "approved_with_policy",
-            Self::ApprovedByGoalPreference => "approved_by_goal_preference",
+            Self::User => "approved_by_user",
+            Self::AdjustedPolicy => "approved_with_policy",
+            Self::GoalPreference => "approved_by_goal_preference",
         }
     }
 
     fn legacy_model_visible_note(self) -> Option<&'static str> {
         match self {
-            Self::ApprovedByUser => Some(
+            Self::User => Some(
                 "[approval] This tool call required approval and was approved by the user before execution.",
             ),
-            Self::ApprovedByGoalPreference => None,
-            Self::ApprovedWithPolicy => Some(
+            Self::GoalPreference => None,
+            Self::AdjustedPolicy => Some(
                 "[approval] This tool call required approval and was approved by the user with an adjusted execution policy before execution.",
             ),
         }

@@ -4564,7 +4564,7 @@ impl Engine {
                                     (
                                         None,
                                         elevated_context,
-                                        Some(ToolApprovalStamp::ApprovedWithPolicy),
+                                        Some(ToolApprovalStamp::AdjustedPolicy),
                                     )
                                 } else if by == crate::approval_log::ApprovalDecider::Posture
                                     && offer
@@ -4579,7 +4579,7 @@ impl Engine {
                                     (
                                         None,
                                         decided_context,
-                                        Some(ToolApprovalStamp::ApprovedByGoalPreference),
+                                        Some(ToolApprovalStamp::GoalPreference),
                                     )
                                 } else if by == crate::approval_log::ApprovalDecider::User
                                     && plan.approval_force_prompt
@@ -4600,13 +4600,9 @@ impl Engine {
                                                 ),
                                             )
                                         });
-                                    (
-                                        None,
-                                        decided_context,
-                                        Some(ToolApprovalStamp::ApprovedByUser),
-                                    )
+                                    (None, decided_context, Some(ToolApprovalStamp::User))
                                 } else {
-                                    (None, None, Some(ToolApprovalStamp::ApprovedByUser))
+                                    (None, None, Some(ToolApprovalStamp::User))
                                 }
                             }
                             Ok(ApprovalResult::Denied(_)) => {
@@ -4667,7 +4663,7 @@ impl Engine {
                                 (
                                     None,
                                     elevated_context,
-                                    Some(ToolApprovalStamp::ApprovedWithPolicy),
+                                    Some(ToolApprovalStamp::AdjustedPolicy),
                                 )
                             }
                             Ok(ApprovalResult::Steered) => {
@@ -4697,7 +4693,7 @@ impl Engine {
                                 context_override
                                     .or_else(|| batch_tool_context.clone())
                                     .map(|context| self.apply_search_choice(context)),
-                                approval_stamp.or(Some(ToolApprovalStamp::ApprovedByUser)),
+                                approval_stamp.or(Some(ToolApprovalStamp::User)),
                             )
                         } else {
                             (context_override, approval_stamp)
@@ -4812,7 +4808,7 @@ impl Engine {
                     {
                         let live_authority = self.applied_runtime_authority();
                         let decider = match approval_stamp {
-                            Some(ToolApprovalStamp::ApprovedByUser)
+                            Some(ToolApprovalStamp::User)
                                 if !live_authority.is_read_only_sandbox()
                                     && live_authority.approval_mode() != ApprovalMode::Never =>
                             {
