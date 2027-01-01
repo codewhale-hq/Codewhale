@@ -1571,17 +1571,98 @@ impl Engine {
                         job.authority.runtime.client.redact_model_bound_text(&note),
                     ))
                     .await;
-                tokio::select! {
-                    biased;
-                    () = self.cancel_token.cancelled() => Some(PhaseResult::Return((TurnOutcomeStatus::Interrupted, None))),
-                    () = job.authority.runtime.cancel_token.cancelled() => Some(PhaseResult::Return((TurnOutcomeStatus::Interrupted, None))),
-                    () = tokio::time::sleep(delay) => {
-                        progress.turn_error = None;
-                        progress.turn_error_source = None;
-                        Some(PhaseResult::Retry)
-                    }
+                if !child_retry_elapsed(
+                    self.turn_heartbeat.clone(),
+                    &self.cancel_token,
+                    &job.authority.runtime.cancel_token,
+                    delay,
+                )
+                .await
+                {
+                    return Some(PhaseResult::Return((TurnOutcomeStatus::Interrupted, None)));
                 }
+                progress.turn_error = None;
+                progress.turn_error_source = None;
+                Some(PhaseResult::Retry)
             }
+        }
+    }
+}
+
+async fn child_retry_elapsed(
+    heartbeat: Arc<super::turn_heartbeat::TurnHeartbeat>,
+    turn: &CancellationToken,
+    child: &CancellationToken,
+    delay: Duration,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = turn.cancelled() => false,
+        () = child.cancelled() => false,
+        () = rate_limit::observe_waits(heartbeat, rate_limit::wait(delay)) => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::turn_heartbeat::{TurnHeartbeat, TurnPhase};
+    use super::*;
+    use tokio::time::Instant;
+
+    #[tokio::test(start_paused = true)]
+    async fn child_retry_outlasts_the_first_response_bound_then_restores_it() {
+        let heartbeat = TurnHeartbeat::new();
+        let turn = CancellationToken::new();
+        let worker = CancellationToken::new();
+        let bound = Duration::from_secs(45);
+        heartbeat.enter(TurnPhase::AwaitingModel, None, Some(bound));
+        let retry = child_retry_elapsed(heartbeat.clone(), &turn, &worker, Duration::from_secs(55));
+        tokio::pin!(retry);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(50), retry.as_mut())
+                .await
+                .is_err()
+        );
+        assert!(heartbeat.detect_stall_at(Instant::now()).is_none());
+        assert!(retry.await);
+        assert_eq!(heartbeat.snapshot().bound, Some(bound));
+        assert!(
+            heartbeat
+                .detect_stall_at(Instant::now() + Duration::from_secs(46))
+                .is_some()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn child_retry_stops_immediately_on_either_cancellation() {
+        for cancel_turn in [true, false] {
+            let heartbeat = TurnHeartbeat::new();
+            let turn = CancellationToken::new();
+            let worker = CancellationToken::new();
+            heartbeat.enter(
+                TurnPhase::AwaitingModel,
+                None,
+                Some(Duration::from_secs(45)),
+            );
+            let start = Instant::now();
+            let retry =
+                child_retry_elapsed(heartbeat.clone(), &turn, &worker, Duration::from_secs(55));
+            tokio::pin!(retry);
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), retry.as_mut())
+                    .await
+                    .is_err()
+            );
+            let cancel = if cancel_turn { &turn } else { &worker };
+            cancel.cancel();
+            assert!(!retry.await);
+            assert!(!child_retry_elapsed(heartbeat.clone(), &turn, &worker, Duration::ZERO).await);
+            assert_eq!(start.elapsed(), Duration::from_secs(1));
+            assert!(
+                heartbeat
+                    .detect_stall_at(Instant::now() + Duration::from_secs(46))
+                    .is_some()
+            );
         }
     }
 }
