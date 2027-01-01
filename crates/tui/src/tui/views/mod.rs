@@ -10168,8 +10168,14 @@ max_spawn_depth = 2
 
         view.clear_filter();
         type_filter(&mut view, "goal");
-        assert_eq!(visible_section_labels(&view), vec!["Session"]);
-        assert_eq!(visible_row_keys(&view), vec!["goal_command"]);
+        assert_eq!(
+            visible_section_labels(&view),
+            vec!["Session", "Permissions"]
+        );
+        assert_eq!(
+            visible_row_keys(&view),
+            vec!["goal_command", "auto_start_goals"]
+        );
 
         // The `workflow` row keeps its key and its name; #4751 only moved it
         // out of Fleet into its own Workflow section.
