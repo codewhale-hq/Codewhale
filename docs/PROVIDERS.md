@@ -86,6 +86,10 @@ enabled, each device resolves shared preferences against its own catalog.
 
 ### Connecting from the terminal model picker
 
+On first connection, choose **ChatGPT / Codex** or **xAI / Grok** to see
+sign-in options. **Show more providers** opens the searchable catalog.
+Choose **Other agents** for an installed command-line agent.
+
 In `/provider`, type a provider name and press Enter to browse its models.
 Ctrl+U switches directly to a connected provider. When adding a key, type
 part of a model name to narrow the choices before saving.

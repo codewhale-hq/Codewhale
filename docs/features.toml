@@ -1109,7 +1109,7 @@ owner = ".github/workflows/release-artifacts.yml"
 [[feature]]
 id = "mistral-vibe-sign-in"
 name = "Sign in with Mistral Vibe"
-summary = "Choose Mistral in /connect or run /connect mistral to use the installed Vibe agent or enter a Mistral API key."
+summary = "Choose Show more providers and search for Mistral, or run /connect mistral to use Vibe or enter a Mistral API key."
 status = "stable"
 surfaces = { tui = "stable" }
 since = "0.10.6"
