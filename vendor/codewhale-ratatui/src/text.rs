@@ -104,8 +104,6 @@ fn cut(text: &str, max: usize, ascii: bool, at_word: bool) -> Cow<'_, str> {
     Cow::Owned(format!("{body}{ellipsis}"))
 }
 
-/// Han and kana have no spaces to wait for: a cut may follow any of them, and
-/// their punctuation, except an opening bracket.
 fn breaks_after(grapheme: &str) -> bool {
     grapheme.chars().next().is_some_and(|first| {
         matches!(
@@ -168,7 +166,6 @@ mod tests {
         );
         // One long word still fits by cutting inside it.
         assert_eq!(truncate_words("supercalifragilistic", 8, false), "superca…");
-        // One early space does not cost a line without spaces the rest.
         assert_eq!(
             truncate_words("在 Codewhale 询问前读取文件", 21, false),
             "在 Codewhale 询问前…"
