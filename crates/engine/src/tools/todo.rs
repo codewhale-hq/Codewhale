@@ -293,11 +293,7 @@ impl ToolSpec for TodoWriteTool {
         ApprovalRequirement::Auto
     }
 
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(TodoWriteTool, self, input, context, {
         let todos = input
             .get("todos")
             .and_then(|v| v.as_array())
@@ -365,7 +361,7 @@ impl ToolSpec for TodoWriteTool {
             result
         ))
         .with_metadata(work_progress_metadata(&snapshot)))
-    }
+    });
 }
 
 async fn publish_todo_snapshot(

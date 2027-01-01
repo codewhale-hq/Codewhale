@@ -131,7 +131,7 @@ impl ToolSpec for RetrieveToolResultTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(RetrieveToolResultTool, self, input, context, {
         let reference = required_str(&input, "ref")?;
         if reference.len() > MAX_REFERENCE_BYTES {
             return Err(ToolError::invalid_input(
@@ -356,7 +356,7 @@ impl ToolSpec for RetrieveToolResultTool {
         ToolResult::json(&payload).map_err(|err| {
             ToolError::execution_failed(format!("failed to serialize result: {err}"))
         })
-    }
+    });
 }
 
 async fn evidence_owner_work<T: Send + 'static>(

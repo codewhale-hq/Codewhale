@@ -217,7 +217,7 @@ impl ToolSpec for GitTool {
         false
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(GitTool, self, input, context, {
         let action = self.required_action(&input)?;
         let input = self.strip_action(input)?;
         let unknown_action = |action: &str| {
@@ -241,7 +241,7 @@ impl ToolSpec for GitTool {
             "review_scope" => review_scope(input, context).await,
             other => Err(unknown_action(other)),
         }
-    }
+    });
 }
 
 fn validate_action_params(action: &str, input: &Value, allowed: &[&str]) -> Result<(), ToolError> {

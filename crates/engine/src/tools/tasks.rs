@@ -329,7 +329,7 @@ impl ToolSpec for TasksTool {
         dangerous_gate_block(&analyze_command(command))
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(TasksTool, self, input, context, {
         crate::tools::execution_envelope::enforce_tool_denial(
             context,
             self.name(),
@@ -350,7 +350,7 @@ impl ToolSpec for TasksTool {
                 "tasks: invalid action `{action}`"
             ))),
         }
-    }
+    });
 }
 
 fn execute_suggest(input: &Value) -> Result<ToolResult, ToolError> {
@@ -903,7 +903,7 @@ impl ToolSpec for TaskShellWaitTool {
         self.is_read_only_for(input)
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(TaskShellWaitTool, self, input, context, {
         crate::tools::execution_envelope::enforce_tool_denial(context, self.name(), &input)?;
         if let Some(task_ids) = input.get("task_ids").filter(|v| !v.is_null()) {
             if input.get("task_id").is_some_and(|v| !v.is_null()) {
@@ -1009,7 +1009,7 @@ impl ToolSpec for TaskShellWaitTool {
             "artifacts": artifact_updates("background_gate_log", log_path, "Background shell gate output")
         });
         Ok(result.with_metadata(metadata))
-    }
+    });
 }
 
 fn reconcile_task_record(context: &ToolContext, task: &TaskRecord) -> Result<(), ToolError> {
