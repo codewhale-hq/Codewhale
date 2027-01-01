@@ -99,6 +99,7 @@ struct HeartbeatState {
     bound: Option<Duration>,
     declared: Option<Duration>,
     last_progress: Instant,
+    provider_retry: Option<(u64, Instant)>,
     turn_id: Option<String>,
     provider_request: Option<String>,
     /// Bumped on every phase change or progress touch; a stall is reported at
@@ -146,6 +147,7 @@ impl Default for TurnHeartbeat {
                 bound: None,
                 declared: None,
                 last_progress: Instant::now(),
+                provider_retry: None,
                 turn_id: None,
                 provider_request: None,
                 progress_seq: 0,
@@ -161,13 +163,19 @@ impl Default for TurnHeartbeat {
 
 impl crate::llm_client::rate_limit::WaitObserver for TurnHeartbeat {
     fn waiting_until(&self, deadline: Instant) -> u64 {
-        self.mark_progress_at(deadline)
+        self.mark_progress(Some(deadline))
     }
 
     fn wait_ended(&self, sequence: u64) {
         self.with_state(|state| {
+            let now = Instant::now();
             if state.progress_seq == sequence {
-                state.last_progress = state.last_progress.min(Instant::now());
+                state.last_progress = state.last_progress.min(now);
+            }
+            if let Some((id, deadline)) = &mut state.provider_retry
+                && *id == sequence
+            {
+                *deadline = (*deadline).min(now);
             }
         });
     }
@@ -191,6 +199,9 @@ impl TurnHeartbeat {
     pub fn begin_turn(&self, turn_id: &str) {
         let started = self.with_state(|state| {
             let started = state.turn_id.as_deref() != Some(turn_id);
+            if started {
+                state.provider_retry = None;
+            }
             state.turn_id = Some(turn_id.to_string());
             state.provider_request = None;
             state.answered &= !started;
@@ -243,13 +254,24 @@ impl TurnHeartbeat {
 
     /// Record progress inside the current phase.
     pub fn touch(&self) {
-        self.mark_progress_at(Instant::now());
+        self.mark_progress(None);
     }
 
-    fn mark_progress_at(&self, at: Instant) -> u64 {
+    pub(crate) fn recent_provider_retry(&self, timeout: Duration) -> bool {
         self.with_state(|state| {
-            state.last_progress = at;
+            state
+                .provider_retry
+                .is_some_and(|(_, last)| Instant::now().saturating_duration_since(last) < timeout)
+        })
+    }
+
+    fn mark_progress(&self, retry_deadline: Option<Instant>) -> u64 {
+        self.with_state(|state| {
+            state.last_progress = retry_deadline.unwrap_or_else(Instant::now);
             state.progress_seq = state.progress_seq.wrapping_add(1);
+            if let Some(deadline) = retry_deadline {
+                state.provider_retry = Some((state.progress_seq, deadline));
+            }
             state.stall = None;
             state.progress_seq
         })

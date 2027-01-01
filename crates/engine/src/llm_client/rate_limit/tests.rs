@@ -484,3 +484,29 @@ async fn native_json_envelope_bounds_first_byte_idle_and_size() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn transport_retry_cap_also_bounds_configured_connect_backoff() {
+    let config = RetryConfig {
+        initial_delay: 3700.0,
+        max_delay: 3700.0,
+        max_retries: 1,
+        jitter: false,
+        ..Default::default()
+    };
+    let started = tokio::time::Instant::now();
+    let result: RetryResult<()> = with_retry(
+        &config,
+        || async {
+            Err(LlmError::ConnectError {
+                message: "connection failed before dispatch".into(),
+                transient: true,
+                timed_out: false,
+            })
+        },
+        None,
+    )
+    .await;
+    assert_eq!(result.unwrap_err().attempts, 1);
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
