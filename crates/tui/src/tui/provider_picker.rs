@@ -9613,7 +9613,7 @@ api_key = "fixture-moonshot-key"
         )
         .expect("xAI has a picker row");
         assert!(matches!(
-            external.handle_key(alt(KeyCode::Char('e'))),
+            external.handle_key(key(KeyCode::Char('E'))),
             ViewAction::None
         ));
         assert_eq!(external.stage, Stage::ExternalConsentChoice);
