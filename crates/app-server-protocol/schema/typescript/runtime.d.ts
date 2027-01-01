@@ -123,6 +123,8 @@ export type RuntimeCapabilities = {
   approval_remember_workspace: boolean
   approval_grants_list: boolean
   search_consent: boolean
+  search_explicit_ask: boolean
+  thread_search_provider: boolean
   worker_wake_and_revive: boolean
   fleet_worker_model_hotswitch: boolean
   fleet_saved_whale_revision_check: boolean

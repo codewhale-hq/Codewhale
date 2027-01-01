@@ -545,6 +545,14 @@
           "type": "boolean",
           "default": false
         },
+        "search_explicit_ask": {
+          "type": "boolean",
+          "default": false
+        },
+        "thread_search_provider": {
+          "type": "boolean",
+          "default": false
+        },
         "worker_wake_and_revive": {
           "type": "boolean",
           "default": false
@@ -639,6 +647,8 @@
         "approval_remember_workspace",
         "approval_grants_list",
         "search_consent",
+        "search_explicit_ask",
+        "thread_search_provider",
         "worker_wake_and_revive",
         "fleet_worker_model_hotswitch",
         "fleet_saved_whale_revision_check",
