@@ -43,7 +43,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 
 **Contributions**
 
-- **[10n6z](https://github.com/10n6z)** — moved snapshot packing out of tool calls to the end of a turn ([#8047](https://github.com/codewhale-hq/Codewhale/pull/8047)).
+- **[10n6z](https://github.com/10n6z)** — moved snapshot packing out of tool calls to the end of a turn and read linked worktrees without starting Git ([#8035](https://github.com/codewhale-hq/Codewhale/pull/8035), [#8047](https://github.com/codewhale-hq/Codewhale/pull/8047)).
 - **[7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX)** — added session headers to Command Code requests ([#8023](https://github.com/codewhale-hq/Codewhale/pull/8023)).
 - **[aakashpadhiyar](https://github.com/aakashpadhiyar)** — prevented adding an MCP server under a name already in use ([#8027](https://github.com/codewhale-hq/Codewhale/pull/8027)).
 - **[ahad-hossin](https://github.com/ahad-hossin)** — recognised iTerm2 over SSH for desktop notifications ([#8028](https://github.com/codewhale-hq/Codewhale/pull/8028)).
