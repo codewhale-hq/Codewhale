@@ -60,7 +60,7 @@ impl Saved {
             {
                 resolve_preference(runtime, &identity, choice).ok()
             } else {
-                Some(codewhale_engine::model_preference::launch_model(&config))
+                codewhale_engine::model_preference::try_launch_model(&config).ok()
             };
             saved.startup = model.map(|id| (identity.key.to_string(), id));
             saved.startup_identity = Some(identity);
@@ -405,11 +405,26 @@ impl ModelPickerView {
         }
     }
 
+    fn migration_candidate(&self, identity: &ProviderIdentity) -> Option<String> {
+        match self
+            .saved_preferences
+            .by_provider
+            .get(identity.key.as_str())?
+        {
+            ModelPreference::Legacy(old) => Some(old.clone()),
+            ModelPreference::Recommended => {
+                codewhale_engine::model_preference::unavailable_recommendation(
+                    &self.route_config,
+                    identity,
+                )
+            }
+            ModelPreference::LatestFamily(_) | ModelPreference::Pinned(_) => None,
+        }
+    }
+
     pub(crate) fn migration_marker(&self) -> Option<std::path::PathBuf> {
         let identity = self.initial_identity.as_ref()?;
-        let ModelPreference::Legacy(old) = self.saved_preferences.get(identity) else {
-            return None;
-        };
+        let old = self.migration_candidate(identity)?;
         let config = &self.route_config;
         let account = if identity.provider == ProviderKind::Codewhale {
             config
@@ -458,7 +473,7 @@ impl ModelPickerView {
         let Some(identity) = self.initial_identity.clone() else {
             return false;
         };
-        let ModelPreference::Legacy(old) = self.saved_preferences.get(&identity) else {
+        let Some(old) = self.migration_candidate(&identity) else {
             return false;
         };
         if self
@@ -472,7 +487,9 @@ impl ModelPickerView {
             .model_rows
             .iter()
             .find(|row| row.admitted_identity.as_ref() == Some(&identity) && row.id == old);
-        let missing = if identity.provider == ProviderKind::OpenaiCodex {
+        let missing = if self.saved_preferences.get(&identity) == ModelPreference::Recommended {
+            true
+        } else if identity.provider == ProviderKind::OpenaiCodex {
             let roster = codex_model_cache::model_roster_for(&self.route_config);
             if roster.freshness != CodexModelCacheFreshness::Fresh || roster.models.is_empty() {
                 return false;

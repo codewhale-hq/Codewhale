@@ -1676,6 +1676,7 @@ pub struct PendingRouteSave {
     pub provider_identity: String,
     /// Exact model id the session is now on.
     pub model: String,
+    pub automatic: bool,
     /// The selected Fleet at change time, when one exists.
     pub fleet: Option<(String, codewhale_engine::fleet::store::FleetScope)>,
 }
@@ -1685,30 +1686,15 @@ fn persist_route_as_startup_default(
     locale: Locale,
     identity: &codewhale_runtime::config::ProviderIdentity,
     model: &str,
+    automatic: bool,
 ) -> String {
-    let saved = crate::tui::account_sync::remember_pick(try_persist_route_as_startup_default(
-        selected, locale, identity, model,
+    let saved = crate::tui::account_sync::remember_pick(crate::tui::startup_defaults::save_route(
+        selected, locale, identity, model, automatic,
     ));
     match saved {
         Ok(words) => words,
         Err(err) => tr(locale, MessageId::RouteSaveFailed).replace("{error}", &err.to_string()),
     }
-}
-
-fn try_persist_route_as_startup_default(
-    selected: Option<&std::path::Path>,
-    locale: Locale,
-    identity: &codewhale_runtime::config::ProviderIdentity,
-    model: &str,
-) -> anyhow::Result<String> {
-    let path = codewhale_engine::model_preference::preference_path(selected)?;
-    let automatic = codewhale_engine::model_preference::persist_live_route(&path, identity, model)?;
-    Ok(if automatic {
-        tr(locale, MessageId::ModelPreferenceSaved).replace("{model}", model)
-    } else {
-        tr(locale, MessageId::RouteSaveRememberedDefault)
-            .replace("{route}", &format!("{}/{model}", identity.key))
-    })
 }
 
 /// Caller scope captured by a background catalog scan; results never install
@@ -3291,6 +3277,7 @@ impl App {
                     locale,
                     identity,
                     &pending.model,
+                    pending.automatic,
                 )
             }
         }
@@ -3304,12 +3291,20 @@ impl App {
         } else {
             self.model.clone()
         };
-        let words = try_persist_route_as_startup_default(
+        let automatic = self.pending_route_save.as_ref().is_some_and(|pending| {
+            pending.automatic
+                && pending.model == model
+                && (pending.provider_identity == self.provider_identity_for_persistence()
+                    || Some(pending.provider_identity.as_str())
+                        == self.provider_id_for_persistence())
+        });
+        let words = crate::tui::startup_defaults::save_route(
             self.config_path.as_deref(),
             self.ui_locale,
             self.admitted_provider_identity()
                 .map_err(anyhow::Error::msg)?,
             &model,
+            automatic,
         )?;
         // Resolve the prompt only after the write lands. If persistence fails,
         // keep the retry available instead of discarding the operator's route.
@@ -3326,6 +3321,7 @@ impl App {
         self.pending_route_save = Some(PendingRouteSave {
             provider_identity: provider_identity.to_string(),
             model: model.to_string(),
+            automatic: false,
             fleet,
         });
     }

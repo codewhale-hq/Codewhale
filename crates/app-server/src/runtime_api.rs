@@ -4277,7 +4277,9 @@ fn runtime_request_model(config: &Config, requested: Option<&str>) -> Result<Str
     if let Some(error) = config.configured_model_error() {
         return Err(ApiError::bad_request(error));
     }
-    if codewhale_engine::model_preference::uses_policy(config, &identity) {
+    if codewhale_engine::model_preference::uses_policy(config, &identity)
+        || codewhale_engine::model_preference::unavailable_launch_recommendation(config).is_some()
+    {
         return codewhale_engine::model_preference::try_launch_model(config)
             .map_err(ApiError::bad_request);
     }

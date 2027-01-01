@@ -4365,6 +4365,7 @@ mod tests {
                     app.pending_route_save = Some(PendingRouteSave {
                         provider_identity: "ollama-cloud".to_string(),
                         model: model.to_string(),
+                        automatic: false,
                         fleet: None,
                     });
                     let receipt = app.apply_route_save_choice(RouteSaveChoice::SaveAsDefault);

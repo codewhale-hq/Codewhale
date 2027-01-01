@@ -43,6 +43,7 @@ changes just the current conversation. Resuming a session keeps its model.
 - **Recommended — model** follows the provider default. For ChatGPT this follows
   the connected account’s roster. Other providers stay on their default until
   their own listing drops it, then use the newest listed model of that family.
+  If that family has no listed model, Codewhale asks you to choose another one.
   This is the initial choice for new connections.
 - **Follow family updates** moves to newer versions within the highlighted
   family. If the family is unavailable, choose another family or model.

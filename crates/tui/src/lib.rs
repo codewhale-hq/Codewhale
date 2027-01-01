@@ -7589,7 +7589,7 @@ async fn run_review(config: &Config, args: ReviewArgs) -> Result<()> {
         })
         .transpose()?;
     let review_workspace = std::env::current_dir()?;
-    let model = resolve_review_model(config, args.model.as_deref());
+    let model = resolve_review_model(config, args.model.as_deref())?;
     anyhow::ensure!(
         args.money_cap_usd.is_none() || !model.trim().eq_ignore_ascii_case("auto"),
         "--money-cap-usd requires a fixed review model; Auto may dispatch a separately priced classifier"
@@ -8328,12 +8328,11 @@ fn non_empty_flag(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
-fn resolve_review_model(config: &Config, explicit_model: Option<&str>) -> String {
-    explicit_model
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| codewhale_engine::model_preference::launch_model(config))
+fn resolve_review_model(config: &Config, explicit_model: Option<&str>) -> Result<String> {
+    if let Some(model) = non_empty_flag(explicit_model) {
+        return Ok(model.to_string());
+    }
+    codewhale_engine::model_preference::try_launch_model(config).map_err(anyhow::Error::msg)
 }
 
 fn validate_review_receipt_args(args: &ReviewArgs) -> Result<()> {

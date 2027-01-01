@@ -438,6 +438,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_missing_recommendation_is_named_at_startup_and_offers_another_choice() {
+        use codewhale_config::catalog as cat;
+        use codewhale_engine::provider_catalog_live as live;
+        let _lock = crate::test_support::lock_test_env();
+        let _snapshot = codewhale_engine::provider_lake::lock_live_snapshot();
+        let root = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        let body = "provider = 'deepseek'\n[providers.deepseek]\nmodel_policy = 'recommended'\n";
+        std::fs::write(codewhale_runtime::config::home_config_path().unwrap(), body).unwrap();
+        live::reset_cache_for_test();
+        let config = codewhale_runtime::config::parse_config_base(body).unwrap();
+        let identity = config.active_provider_identity().unwrap();
+        let old = codewhale_engine::model_preference::launch_model(&config);
+        live::record_success(cat::ProviderCatalogDelta {
+            provider: "deepseek".into(),
+            base_url_fingerprint: cat::base_url_fingerprint(&config.base_url_for_route(&identity)),
+            fetched_at: cat::now_unix(),
+            offerings: vec![cat::CatalogOffering {
+                provider: "deepseek".into(),
+                wire_model_id: "deepseek-v9.1-pro".into(),
+                endpoint_key: "chat".into(),
+                ..Default::default()
+            }],
+        });
+        assert_eq!(
+            crate::launch_resume::interactive_launch_model(&config).unwrap(),
+            old
+        );
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(root.path()),
+            &config,
+        );
+        app.ui_locale = Locale::En;
+        let notice = app.setup_notice().map(|notice| notice.text.clone());
+        assert!(
+            notice
+                .as_deref()
+                .is_some_and(|text| text.contains(&old) && text.contains("no longer listed")),
+            "{notice:?}"
+        );
+        let mut picker = crate::tui::model_picker::ModelPickerView::new(&app, &config);
+        assert!(picker.offer_migration());
+        app.view_stack.push(picker);
+        let text = screen(&app);
+        live::reset_cache_for_test();
+        for words in [old.as_str(), "no longer listed", "Choose another model"] {
+            assert!(text.contains(words), "{text}");
+        }
+        assert!(!text.contains("Use recommended"), "{text}");
+    }
+
     #[tokio::test]
     async fn ctrl_r_checks_for_new_models_and_shows_progress_and_the_result() {
         let _lock = crate::test_support::lock_test_env();

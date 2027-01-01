@@ -894,7 +894,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn."
+summary = "All 15 locales describe model choices, show Fleet mail status and warn that restoring a turn removes edits."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"
@@ -1407,7 +1407,7 @@ owner = "web/lib/model-list.ts"
 [[feature]]
 id = "provider-model-preferences"
 name = "Model preferences for new conversations"
-summary = "Follow the recommended model, follow a family or keep one specific model for a provider."
+summary = "See which model each preference uses now. Follow a provider recommendation or family, or pin a specific model."
 status = "experimental"
 surfaces = { tui = "preview", api = "preview", web = "none" }
 since = "unreleased"

@@ -159,6 +159,10 @@ pub(crate) fn interactive_launch_model(config: &Config) -> Result<String, String
         {
             Ok(codewhale_config::descriptors::defaults::DEFAULT_OLLAMA_MODEL.to_owned())
         }
+        Err(reason) => {
+            codewhale_engine::model_preference::unavailable_launch_recommendation(config)
+                .ok_or(reason)
+        }
         result => result,
     }
 }

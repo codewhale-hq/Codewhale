@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "2c1a84b6d49d1ed8c44a5ee5325ff97e84bd3fd8ae05c678155d0fe899838970"
+    "sha256": "e48185a00a4e492c76504a8cbcd92a1f91867a6a9342019f0d4de3c6772bd4fd"
   },
   "features": [
     {
@@ -1187,7 +1187,7 @@
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "All 15 locales show Fleet mail status and warn that restoring a turn removes edits made during the current turn.",
+      "summary": "All 15 locales describe model choices, show Fleet mail status and warn that restoring a turn removes edits.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1911,7 +1911,7 @@
     {
       "id": "provider-model-preferences",
       "name": "Model preferences for new conversations",
-      "summary": "Follow the recommended model, follow a family or keep one specific model for a provider.",
+      "summary": "See which model each preference uses now. Follow a provider recommendation or family, or pin a specific model.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",

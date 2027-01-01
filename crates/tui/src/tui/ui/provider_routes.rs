@@ -1176,6 +1176,9 @@ async fn switch_provider_inner(
     // made in another folder.
     if !saved_lookup {
         app.note_session_route_change(&target_identity, &new_model);
+        if let Some(pending) = app.pending_route_save.as_mut() {
+            pending.automatic = model_override.is_none();
+        }
     }
     let persist_warning: Option<String> = None;
 

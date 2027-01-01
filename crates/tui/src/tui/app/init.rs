@@ -791,6 +791,20 @@ impl App {
             .or_else(|| {
                 xai_dangling_repair_message.map(|message| (message, StatusToastLevel::Warning))
             })
+            .or_else(|| {
+                let old = resume_session_id.is_none().then_some(config).and_then(
+                    codewhale_engine::model_preference::unavailable_launch_recommendation,
+                )?;
+                let identity = config.active_provider_identity().ok()?;
+                let provider = identity.provider.provider().display_name();
+                let words = codewhale_localization::tr(
+                    ui_locale,
+                    codewhale_localization::MessageId::ModelPreferenceMissing,
+                )
+                .replace("{old}", &old)
+                .replace("{provider}", provider);
+                Some((format!("{words} /model"), StatusToastLevel::Warning))
+            })
             .or_else(|| settings_parse_warning.map(|message| (message, StatusToastLevel::Warning)))
             .or_else(|| tui_prefs_migration_notice.map(|message| (message, StatusToastLevel::Info)))
             .or_else(|| theme_warning.map(|message| (message, StatusToastLevel::Warning)));
