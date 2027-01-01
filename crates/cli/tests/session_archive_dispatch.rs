@@ -168,8 +168,10 @@ fn resume_and_fork_without_a_terminal_name_the_command_that_was_run() {
     home.save(SESSION);
     for (args, example) in [
         (&["resume", SESSION][..], "codewhale exec --resume"),
+        (&["resume", "aaaaaaaa"][..], "codewhale exec --resume"),
         (&["resume", "--last"][..], "codewhale exec --continue"),
         (&["fork", SESSION][..], "| codewhale fork"),
+        (&["fork", "aaaaaaaa"][..], "| codewhale fork"),
         (&["fork", "--last"][..], "| codewhale fork"),
     ] {
         let output = home.run(args, "");
@@ -186,11 +188,21 @@ fn resume_and_fork_without_a_terminal_name_the_command_that_was_run() {
         assert!(!text.contains("exec prompt from stdin"), "{args:?}: {text}");
         assert_eq!(session_files(&home), 1, "{args:?} must not leave a copy");
     }
+    home.save("aaaaaaaa-0000-4000-8000-000000000002");
     for command in ["resume", "fork"] {
-        let output = home.run(&[command, "no-such-session"], "");
-        let text = stderr(&output);
-        assert!(!output.status.success());
-        assert!(text.contains("could not load session"), "{command}: {text}");
+        for selector in [
+            "no-such-session",
+            "aaaaaaaa",
+            "../missing",
+            "aaaaaaaa-0000-4000-8000-000000000003",
+        ] {
+            let output = home.run(&[command, selector], "");
+            let text = stderr(&output);
+            assert!(!output.status.success());
+            assert!(text.contains("could not load session"), "{command}: {text}");
+            assert!(!text.contains("interactive terminal"), "{text}");
+            assert_eq!(session_files(&home), 2);
+        }
     }
 }
 

@@ -269,6 +269,47 @@ fn import_restores_history_files_goal_and_lineage_then_reports_the_same_copy() {
 }
 
 #[test]
+fn import_preserves_approval_history_and_long_media_names_exactly_once() {
+    use crate::approval_log::{ApprovalOutcome, ApprovalReceipt};
+    let f = fixture();
+    let receipts = vec![
+        ApprovalReceipt::asked("call_1", "bash"),
+        ApprovalReceipt::decided("call_1", ApprovalOutcome::ApprovedOnce),
+        ApprovalReceipt::asked("pending", "read_file"),
+    ];
+    for receipt in &receipts {
+        f.source
+            .approval_receipt_store()
+            .append(&f.id, receipt)
+            .unwrap();
+    }
+    let name = format!("mcp-media/{}.png", "image-".repeat(23));
+    fs::write(f.source.sessions_dir.join(&f.id).join(&name), b"image").unwrap();
+    export(&f.source, &f.id, &f.archive);
+    for expected in [
+        SessionImportStatus::Restored,
+        SessionImportStatus::AlreadyExists,
+    ] {
+        let result = f.target.import_session_archive(&f.archive, false).unwrap();
+        assert_eq!(result.status, expected);
+        assert_eq!(
+            f.target
+                .load_session_snapshot(&f.id)
+                .unwrap()
+                .approval_receipts,
+            receipts
+        );
+        assert_eq!(
+            fs::read(f.target.sessions_dir.join(&f.id).join(&name)).unwrap(),
+            b"image"
+        );
+        let replay = f.target.replay_approvals(&f.id).unwrap();
+        assert_eq!(replay.completed.len(), 1);
+        assert_eq!(replay.unmatched_asks, receipts[2..]);
+    }
+}
+
+#[test]
 fn import_refuses_a_changed_session_and_copies_only_when_asked() {
     let f = fixture();
     f.target.import_session_archive(&f.archive, false).unwrap();

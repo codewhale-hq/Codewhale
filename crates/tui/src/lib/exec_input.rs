@@ -265,6 +265,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn threaded_stdin_preserves_io_failures_and_distinguishes_timeouts() {
+        use codewhale_app_server::exec_agent::exec_failure_category;
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        let (pending, started) = channel();
+        let (tx, result) = channel();
+        assert_eq!(
+            receive_stdin(started, result, Duration::ZERO).unwrap(),
+            None
+        );
+        drop((pending, tx));
+        for kind in [
+            None,
+            Some(io::ErrorKind::Other),
+            Some(io::ErrorKind::InvalidData),
+        ] {
+            let (ready, started) = channel();
+            let (tx, result) = channel();
+            ready.send(()).unwrap();
+            if let Some(kind) = kind {
+                tx.send(Err(io::Error::from(kind).into())).unwrap();
+            }
+            drop(tx);
+            let error = receive_stdin(started, result, Duration::ZERO).unwrap_err();
+            let category = exec_failure_category(&input_error(error));
+            assert_eq!(
+                category,
+                (kind == Some(io::ErrorKind::InvalidData)).then_some(ErrorCategory::InvalidInput)
+            );
+        }
+        let (ready, started) = channel();
+        let (_tx, result) = channel();
+        drop(ready);
+        let error = receive_stdin(started, result, Duration::ZERO).unwrap_err();
+        assert_eq!(exec_failure_category(&input_error(error)), None);
+    }
+
+    #[test]
     fn usage_receipts_follow_the_requested_exec_format() {
         let format = |line: &str| {
             let args: Vec<String> = line.split(' ').map(str::to_string).collect();
