@@ -251,6 +251,34 @@ pub(super) struct TerminalInputPumpParts {
     pub(super) handle: JoinHandle<()>,
 }
 
+#[derive(Default)]
+struct ResizeCheck {
+    pending: Option<(Instant, u16, u16)>,
+}
+
+impl ResizeCheck {
+    fn observe(&mut self, event: &Event, now: Instant) {
+        if let Event::Resize(cols, rows) = *event {
+            self.pending = Some((now + Duration::from_millis(100), cols, rows));
+        }
+    }
+
+    fn correction(
+        &mut self,
+        now: Instant,
+        read: impl FnOnce() -> Option<(u16, u16)>,
+    ) -> Option<Event> {
+        let (deadline, cols, rows) = self.pending?;
+        if now < deadline {
+            return None;
+        }
+        self.pending = None;
+        let (width, height) = read()?;
+        (width > 0 && height > 0 && (width, height) != (cols, rows))
+            .then_some(Event::Resize(width, height))
+    }
+}
+
 impl TerminalInputPump {
     pub(super) fn spawn() -> io::Result<Self> {
         let parts = Self::spawn_parts()?;
@@ -280,6 +308,7 @@ impl TerminalInputPump {
             .spawn(move || {
                 let mut last_heartbeat = Instant::now();
                 let mut last_event = last_heartbeat;
+                let mut resize = ResizeCheck::default();
                 while !thread_stop.load(Ordering::Acquire) {
                     if thread_paused.load(Ordering::Acquire) {
                         thread_paused_ack.store(true, Ordering::Release);
@@ -292,12 +321,28 @@ impl TerminalInputPump {
                     } else {
                         TERMINAL_INPUT_IDLE_POLL_INTERVAL
                     };
+                    let now = Instant::now();
+                    if cfg!(unix)
+                        && let Some(event) = resize.correction(now, || {
+                            crossterm::terminal::window_size()
+                                .ok()
+                                .map(|s| (s.columns, s.rows))
+                        })
+                    {
+                        let observed = ObservedTerminalEvent::new(event, now);
+                        if tx.send(TerminalInputMessage::Event(observed)).is_err() {
+                            break;
+                        }
+                        last_heartbeat = now;
+                        last_event = now;
+                    }
                     match event::poll(poll_interval) {
                         Ok(true) if thread_stop.load(Ordering::Acquire) => break,
                         Ok(true) => match event::read() {
                             Ok(event) => {
                                 last_heartbeat = Instant::now();
                                 last_event = last_heartbeat;
+                                resize.observe(&event, last_heartbeat);
                                 let observed = ObservedTerminalEvent::new(event, last_heartbeat);
                                 if tx.send(TerminalInputMessage::Event(observed)).is_err() {
                                     break;
@@ -580,4 +625,38 @@ pub(super) fn engine_drain_budget_exhausted(
 ) -> bool {
     events_drained >= MAX_ENGINE_EVENTS_PER_DRAIN
         || now.saturating_duration_since(started) >= ENGINE_DRAIN_TIME_BUDGET
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_final_resize_is_corrected_once_after_the_last_event() {
+        let mut check = ResizeCheck::default();
+        let start = Instant::now();
+        let tick = Duration::from_millis(60);
+        assert_eq!(check.correction(start, || panic!("idle")), None);
+        check.observe(&Event::Resize(24, 7), start);
+        check.observe(&Event::Resize(140, 40), start + tick);
+        check.observe(&Event::FocusLost, start + tick * 2);
+        assert_eq!(check.correction(start + tick * 2, || panic!("early")), None);
+        assert_eq!(
+            check.correction(start + tick * 3, || Some((100, 28))),
+            Some(Event::Resize(100, 28))
+        );
+        assert_eq!(check.correction(start + tick * 4, || panic!("again")), None);
+    }
+
+    #[test]
+    fn matching_zero_and_unavailable_dimensions_leave_the_event_in_effect() {
+        let mut check = ResizeCheck::default();
+        let start = Instant::now();
+        for live in [Some((80, 24)), Some((0, 14)), Some((90, 0)), None] {
+            check.observe(&Event::Resize(80, 24), start);
+            let later = start + Duration::from_secs(1);
+            assert_eq!(check.correction(later, || live), None);
+            assert_eq!(check.correction(later, || panic!("again")), None);
+        }
+    }
 }

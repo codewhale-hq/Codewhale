@@ -28,7 +28,7 @@ pub fn advertised(help: &str) -> Surface {
                 surface.commands.insert(name.to_string());
             }
         }
-        if !trimmed.starts_with('-') {
+        if !matches!(indent, 2 | 6) || !trimmed.starts_with('-') {
             continue;
         }
         let entry = trimmed.split("  ").next().unwrap_or_default();

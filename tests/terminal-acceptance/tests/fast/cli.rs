@@ -395,3 +395,11 @@ fn a_piped_prompt_continues_a_resumed_session() {
     );
     assert_eq!(sandbox.only_session_id(), id);
 }
+
+#[test]
+fn wrapped_help_examples_are_not_option_declarations() {
+    let help = "Options:\n      --mobile  Start mobile\n  -q, --qr\n          Requires\n          --mobile)\n      --key <KEY>\n          Prefer auth set\n          --api-key-stdin`\n";
+    let actual = completion::advertised(help);
+    let expected = ["--mobile", "--qr", "--key"].map(str::to_owned);
+    assert_eq!(actual.flags, expected.into_iter().collect());
+}
