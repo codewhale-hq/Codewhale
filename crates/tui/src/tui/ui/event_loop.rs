@@ -5879,7 +5879,7 @@ pub(crate) async fn run_event_loop(
             // Aim the poll at the next tick. Without a deadline the tick only
             // ran when the idle/active poll happened to return, which
             // quantized an 80 ms cadence to 96 ms and a 120 ms one to 144 ms.
-            frame_requester.request_at(
+            frame_requester.reschedule(
                 Instant::now(),
                 last_status_frame + animation_interval,
                 motion_policy,
