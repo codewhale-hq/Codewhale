@@ -77,7 +77,7 @@ impl ToolSpec for RequestPluginInstallTool {
         ApprovalRequirement::Auto
     }
 
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(RequestPluginInstallTool, self, input, ctx, {
         let name = required_str(&input, "name")?.trim();
         let reason = required_str(&input, "reason")?.trim();
         if name.is_empty() {
@@ -122,7 +122,7 @@ impl ToolSpec for RequestPluginInstallTool {
         ));
         result.metadata = Some(payload);
         Ok(result)
-    }
+    });
 }
 
 #[cfg(test)]

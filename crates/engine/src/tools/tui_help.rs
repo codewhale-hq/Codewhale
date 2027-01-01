@@ -101,7 +101,7 @@ impl ToolSpec for TuiHelpTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(TuiHelpTool, self, input, context, {
         let query = match input.get("query") {
             None | Some(Value::Null) => None,
             Some(Value::String(query)) => Some(query.clone()),
@@ -121,7 +121,7 @@ impl ToolSpec for TuiHelpTool {
         .await
         .map_err(|error| ToolError::execution_failed(error.to_string()))?;
         ToolResult::json(&help).map_err(|e| ToolError::execution_failed(e.to_string()))
-    }
+    });
 }
 
 // === Helpers ===

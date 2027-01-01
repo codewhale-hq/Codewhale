@@ -57,7 +57,7 @@ impl ToolSpec for RuntimeDynamicTool {
         self.spec.defer_loading
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(RuntimeDynamicTool, self, input, context, {
         let executor = context
             .runtime
             .dynamic_tool_executor
@@ -76,7 +76,7 @@ impl ToolSpec for RuntimeDynamicTool {
                 input,
             )
             .await
-    }
+    });
 }
 
 #[cfg(test)]

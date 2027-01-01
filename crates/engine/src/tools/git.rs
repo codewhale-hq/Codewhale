@@ -217,9 +217,9 @@ impl ToolSpec for GitStatusTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(GitStatusTool, self, input, context, {
         git_status(input, context.clone()).await
-    }
+    });
 }
 
 async fn git_status(input: Value, context: ToolContext) -> Result<ToolResult, ToolError> {
@@ -422,9 +422,9 @@ impl ToolSpec for GitDiffTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(GitDiffTool, self, input, context, {
         git_diff(input, context.clone()).await
-    }
+    });
 }
 
 async fn git_diff(input: Value, context: ToolContext) -> Result<ToolResult, ToolError> {
@@ -630,9 +630,9 @@ impl ToolSpec for GitCommitPlanTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(GitCommitPlanTool, self, input, context, {
         git_commit_plan(input, context.clone()).await
-    }
+    });
 }
 
 async fn git_commit_plan(input: Value, context: ToolContext) -> Result<ToolResult, ToolError> {

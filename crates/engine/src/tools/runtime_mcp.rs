@@ -261,7 +261,7 @@ impl ToolSpec for StartRuntimeMcpServer {
         ApprovalRequirement::Required
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(StartRuntimeMcpServer, self, input, context, {
         let custom_name = input.get("name").and_then(|v| v.as_str());
         if input.get("server").is_none() {
             let name = custom_name
@@ -363,7 +363,7 @@ impl ToolSpec for StartRuntimeMcpServer {
         }
 
         Ok(connected_result(&pool, &server_name, transport, context))
-    }
+    });
 }
 
 /// Shared receipt for both new servers and configured-name reconnects.

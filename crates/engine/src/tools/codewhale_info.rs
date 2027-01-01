@@ -105,7 +105,7 @@ impl ToolSpec for CodewhaleInfoTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(CodewhaleInfoTool, self, input, context, {
         let request = parse_request(&input)?;
         if request.action == "docs" {
             return to_result(&docs(&request.query));
@@ -131,7 +131,7 @@ impl ToolSpec for CodewhaleInfoTool {
         .await
         .map_err(|error| ToolError::execution_failed(error.to_string()))?;
         to_result(&answer)
-    }
+    });
 }
 
 fn to_result(answer: &Value) -> Result<ToolResult, ToolError> {

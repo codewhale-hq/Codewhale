@@ -318,7 +318,7 @@ impl ToolSpec for ImageAnalyzeTool {
         vec![ToolCapability::ReadOnly]
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(ImageAnalyzeTool, self, input, context, {
         let client = self.client.as_ref().map_err(|error| {
             ToolError::execution_failed(format!("Vision HTTP transport unavailable: {error:#}"))
         })?;
@@ -433,7 +433,7 @@ impl ToolSpec for ImageAnalyzeTool {
 
         ToolResult::json(&result)
             .map_err(|e| ToolError::execution_failed(format!("Failed to serialize result: {e}")))
-    }
+    });
 }
 
 #[cfg(test)]

@@ -77,11 +77,11 @@ impl ToolSpec for ReadTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(ReadTool, self, input, context, {
         ReadFileTool::execute_contract_read(input, context)
             .await
             .map(RichToolResult::into_result)
-    }
+    });
 
     async fn execute_rich(
         &self,
@@ -132,9 +132,9 @@ impl ToolSpec for WriteTool {
         WriteFileTool.approval_requirement()
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(WriteTool, self, input, context, {
         WriteFileTool::execute_contract_write(input, context).await
-    }
+    });
 }
 
 /// small-contract-style multi-edit surface. Every `oldText` is resolved against the same
@@ -191,9 +191,9 @@ impl ToolSpec for EditTool {
         EditFileTool.approval_requirement()
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(EditTool, self, input, context, {
         EditFileTool::execute_contract_edits(input, context).await
-    }
+    });
 }
 
 #[cfg(test)]
