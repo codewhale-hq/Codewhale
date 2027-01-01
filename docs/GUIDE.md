@@ -890,14 +890,68 @@ codewhale sessions migrate --old-path /path/to/old-project --new-path /path/to/n
 Pass `--dry-run` to preview affected records, or `--session <id>` to migrate
 one session.
 
+#### Back up, move and restore a session
+
 To archive the durable record and its artifacts, run:
 
 ```sh
 codewhale sessions export <id-or-unique-prefix> --output session.tar.xz
 ```
 
+To restore it here or on another computer, run:
+
+```sh
+codewhale sessions import session.tar.xz
+```
+
+Import checks the whole archive before it writes anything: the manifest, the
+format version, and the size and SHA-256 checksum of every file. It then adds
+the session in one step, so a failed import leaves no partial session. It never
+overwrites a saved session:
+
+| Result | What it means |
+| --- | --- |
+| `restored` | The session was added with its original ID. |
+| `already_exists` | The same session is already saved. Nothing changed. |
+| `copied` | You passed `--copy`, so it was added as a new session with a new ID. |
+| `failed` | Nothing changed. For example, the archive is damaged, or a session with this ID has different content. Pass `--copy` to keep both. |
+
+A restored session keeps its messages, thinking, tool calls and results, inline
+images, saved artifacts, MCP media, history branches, approval receipts, goal,
+title, cost record and the ID of its parent session. Export and import a parent
+and its forks separately; the links work again once both are present. You can
+also import a session that you deleted.
+
+These stay on the original computer:
+
+- Workspace files and undo snapshots. If the session's folder is not on this
+  computer, the import prints the `codewhale sessions migrate` command that
+  points the session at another folder.
+- Queued messages, unsaved recovery checkpoints, the file tools' scratch notes
+  and the fleet board.
+- App and `codewhale serve` thread records, and the check that ties a saved
+  `exec` session to its provider endpoint.
+- Original image files. The images the model saw are inside the messages.
+
+With `--copy`, tool results that mention a saved file by its full path still
+name the original session.
+
+Checksums show that an archive is intact, not who made it. Import only archives
+that you trust. Archives from 0.10.6 and earlier have no checksums, so import
+checks their sizes and the xz integrity check instead. Import refuses links,
+unsafe paths, repeated files and archives that expand to far more data than a
+session holds.
+
+For scripts, `codewhale sessions import <archive> --json` prints one object with
+`status`, `session_id`, `source_session_id`, `messages`, `files`,
+`checksums_verified`, `workspace_exists` and `parent_exists`. A failure exits
+`1` and prints `status: "failed"`, `error`, `error_category` and `error_code`:
+`invalid_archive`, `session_exists`, `session_busy` or `io_error`.
+
 The archive contains `session.json`, a portable `container.json`, a manifest,
-and regular files under `artifacts/`. Use `--skip-artifacts` for the record
+`goal.json` when the session has a goal, and regular files under `artifacts/`
+and `mcp-media/`. The export summary counts the data files; the manifest is one
+more file. Use `--skip-artifacts` for the record
 only, `--compression 0` through `9` to choose the xz preset (default `6`),
 and `--force` to replace an existing output. Store the archive outside the
 session store. Symlinks are skipped; linked artifact roots, hard links,
@@ -906,7 +960,8 @@ entries fail the export without replacing the destination.
 
 Unlike the sanitized `/export`, these archives retain unredacted
 session content, including system prompts, thinking, tool calls and results,
-journal branches, and approval receipts. If the extracted `session.json` is at most 256 MiB,
+journal branches, and approval receipts. You can still open the extracted
+record by hand: if `session.json` is at most 256 MiB,
 close any other window using that session and run `/load <path-to-session.json>`
 in the TUI. The size limit applies to the extracted file. `/resume` imports
 the conversation only. Extracted

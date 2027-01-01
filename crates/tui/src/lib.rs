@@ -49,6 +49,8 @@ use exec::{exec_receipt_mode, run_exec_command};
 mod exec_export_args;
 #[path = "lib/exec_posture.rs"]
 mod exec_posture;
+#[path = "lib/session_archives.rs"]
+mod session_archives;
 mod fleet_results;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod launch_resume;
@@ -198,7 +200,7 @@ enum Commands {
     Setup(SetupArgs),
     /// Generate a remote Codewhale agent deploy bundle (cloud + chat bridge)
     RemoteSetup(codewhale_app_server::remote_setup::RemoteSetupArgs),
-    /// List saved sessions, or export one as a full-fidelity archive
+    /// List saved sessions, or export and restore one as a full-fidelity archive
     Sessions {
         /// Maximum number of sessions to display
         #[arg(short, long, default_value = "20")]
@@ -456,6 +458,21 @@ enum SessionsCommand {
         /// Overwrite the destination file if it already exists
         #[arg(long, default_value_t = false)]
         force: bool,
+    },
+    #[command(
+        about = "Restore a session from an archive made by `sessions export` (never overwrites a saved session)"
+    )]
+    Import {
+        #[arg(value_name = "ARCHIVE", help = "Path to the .tar.xz archive")]
+        archive: PathBuf,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Import as a new session with a new id"
+        )]
+        copy: bool,
+        #[arg(long, default_value_t = false, help = "Print the result as JSON")]
+        json: bool,
     },
     #[command(
         about = "Update saved sessions and Runtime stores after a workspace directory was renamed or moved"
@@ -3147,10 +3164,25 @@ async fn run_async_main_dispatch(
                     compression,
                     force,
                 }) => tokio::task::spawn_blocking(move || {
-                    run_sessions_export(&id, output.as_deref(), skip_artifacts, compression, force)
+                    session_archives::export(
+                        &id,
+                        output.as_deref(),
+                        skip_artifacts,
+                        compression,
+                        force,
+                    )
                 })
                 .await
                 .context("Session export failed to finish")?,
+                Some(SessionsCommand::Import {
+                    archive,
+                    copy,
+                    json,
+                }) => tokio::task::spawn_blocking(move || {
+                    session_archives::import(&archive, copy, json)
+                })
+                .await
+                .context("Session import failed to finish")?,
                 Some(SessionsCommand::Migrate {
                     old_path,
                     new_path,
@@ -6063,65 +6095,6 @@ fn list_sessions(limit: usize, search: Option<String>) -> Result<()> {
         "codewhale --continue".truecolor(action_r, action_g, action_b)
     );
 
-    Ok(())
-}
-
-/// Export one saved session as a full-fidelity `tar.xz` archive
-/// (`session_export`). Prefers an exact session id; falls back to an
-/// unambiguous id prefix like the resume flow.
-fn run_sessions_export(
-    id: &str,
-    output: Option<&Path>,
-    skip_artifacts: bool,
-    compression: u32,
-    force: bool,
-) -> Result<()> {
-    use session_export::{SessionArchiveOptions, default_archive_file_name, write_session_archive};
-
-    let manager = SessionManager::default_location()?;
-    let session = match manager.load_session_snapshot(id) {
-        Ok(session) => session,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            manager.load_session_snapshot(&manager.resolve_session_id_prefix(id)?)?
-        }
-        Err(error) => return Err(error.into()),
-    };
-
-    let output_path = output.map_or_else(
-        || PathBuf::from(default_archive_file_name(&session.metadata)),
-        Path::to_path_buf,
-    );
-    let summary = write_session_archive(
-        &session,
-        Some(manager.sessions_dir()),
-        &output_path,
-        SessionArchiveOptions {
-            include_artifacts: !skip_artifacts,
-            compression_level: compression,
-            overwrite: force,
-        },
-    )?;
-
-    use codewhale_localization::{MessageId, resolve_locale, tr};
-    let settings = codewhale_runtime::settings::Settings::load_read_only().unwrap_or_default();
-    let locale = resolve_locale(&settings.locale);
-    println!(
-        "{} {} → {}",
-        tr(locale, MessageId::SessionArchiveExported),
-        truncate_id(&session.metadata.id),
-        summary.output.display()
-    );
-    println!(
-        "  {}: {} / {} / {}",
-        tr(locale, MessageId::SessionArchiveSizes),
-        summary.members.len(),
-        format_bytes(summary.total_member_bytes()),
-        format_bytes(summary.compressed_bytes())
-    );
-    if !summary.includes_artifacts && !skip_artifacts {
-        println!("  {}", tr(locale, MessageId::SessionArchiveNoArtifacts));
-    }
-    println!("  {}", tr(locale, MessageId::SessionArchiveRestoreHint));
     Ok(())
 }
 

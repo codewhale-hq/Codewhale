@@ -71,6 +71,7 @@ pub mod runtime_threads;
 pub mod saved_whales;
 pub mod session_export;
 pub mod session_image_prune;
+pub mod session_import;
 pub mod session_manager;
 pub mod session_peek;
 pub mod session_projection;

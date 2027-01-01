@@ -665,6 +665,16 @@ docs = "docs/READ_MEDIA.md#pasted-image-storage"
 owner = "crates/engine/src/session_image_prune.rs"
 
 [[feature]]
+id = "sessions-import"
+name = "Session backup and restore"
+summary = "codewhale sessions export saves a session as an archive; codewhale sessions import checks it and restores it without overwriting."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "0.10.7"
+docs = "docs/GUIDE.md#back-up-move-and-restore-a-session"
+owner = "crates/engine/src/session_import.rs"
+
+[[feature]]
 id = "sessions-migrate"
 name = "Workspace session migration"
 summary = "Move sessions, checkpoints and thread references after a workspace rename. Session search ignores case."

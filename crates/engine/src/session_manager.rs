@@ -36,6 +36,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+mod archive_import;
 mod list_headers;
 mod offline_queue;
 mod snapshot;
