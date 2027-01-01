@@ -23016,6 +23016,7 @@ mod child_outcomes;
 mod conversation_modes;
 mod external_agent;
 mod goal_adoption;
+mod hook_session_id;
 mod item_index;
 mod linked_device_approvals;
 mod literal_auto;
@@ -26186,10 +26187,9 @@ async fn runtime_tool_completion_fires_after_and_error_hooks() -> Result<()> {
         __cw_config_init_30_value.hooks = __cw_config_init_30_0;
         __cw_config_init_30_value
     };
-    let hooks = manager.hook_executor_for_workspace(&config, dir.path(), None);
+    let hooks = manager.hook_executor_for_thread(&config, dir.path(), None, "thr_1");
     fire_runtime_tool_completion_hooks(
         &hooks,
-        "thr_1",
         "turn-1",
         "call-ok",
         "exec_command",
@@ -26198,7 +26198,6 @@ async fn runtime_tool_completion_fires_after_and_error_hooks() -> Result<()> {
     );
     fire_runtime_tool_completion_hooks(
         &hooks,
-        "thr_1",
         "turn-1",
         "call-bad",
         "exec_command",
@@ -26896,7 +26895,7 @@ async fn runtime_shell_completion_delivers_exit_code_and_status_to_hooks() -> Re
         __cw_config_init_31_value.hooks = __cw_config_init_31_0;
         __cw_config_init_31_value
     };
-    let hooks = manager.hook_executor_for_workspace(&config, dir.path(), None);
+    let hooks = manager.hook_executor_for_thread(&config, dir.path(), None, "thr_1");
     let context = crate::tools::spec::ToolContext::new(dir.path());
     let cases = [
         ("call-exit-0", json!({"command": "exit 0"})),
@@ -26914,15 +26913,7 @@ async fn runtime_shell_completion_delivers_exit_code_and_status_to_hooks() -> Re
         let result = crate::tools::shell::LowercaseBashTool
             .execute(input.clone(), &context)
             .await;
-        fire_runtime_tool_completion_hooks(
-            &hooks,
-            "thr_1",
-            "turn-1",
-            id,
-            "bash",
-            Some(&input),
-            &result,
-        );
+        fire_runtime_tool_completion_hooks(&hooks, "turn-1", id, "bash", Some(&input), &result);
     }
     let read_lines = |path: &std::path::Path| {
         let mut lines = std::fs::read_to_string(path)

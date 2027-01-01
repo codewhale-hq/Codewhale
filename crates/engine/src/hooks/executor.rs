@@ -1744,28 +1744,23 @@ impl HookExecutor {
         }
     }
 
+    #[must_use]
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = session_id.into();
+        self
+    }
+
     /// Create a disabled `HookExecutor` (no hooks will run)
     #[cfg(any(test, feature = "test-support"))]
     pub fn disabled() -> Self {
-        Self {
-            config: HooksConfig {
+        Self::new(
+            HooksConfig {
                 enabled: false,
                 ..Default::default()
             },
-            default_working_dir: PathBuf::from("."),
-            session_id: String::new(),
-            observer_dispatcher: ObserverDispatcher::new(),
-            background_supervisor: BackgroundSupervisor::new(),
-            caller: None,
-            fire_context: None,
-            cancel: None,
-            host_manager: crate::extension_host::manager(),
-            engine_handle: tokio::runtime::Handle::try_current().ok(),
-            native_policy: codewhale_plugins::activation::extension_host_policy_enabled(),
-            tool_gates_only: false,
-            #[cfg(any(test, feature = "test-support"))]
-            lose_message_submit_executor: false,
-        }
+            PathBuf::from("."),
+        )
+        .with_session_id(String::new())
     }
 
     /// Check if hooks are enabled

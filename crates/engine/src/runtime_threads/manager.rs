@@ -331,7 +331,6 @@ impl RuntimeThreadManager {
 /// not fatal to the turn.
 pub(super) fn fire_runtime_tool_completion_hooks(
     hooks: &crate::hooks::HookExecutor,
-    thread_id: &str,
     turn_id: &str,
     id: &str,
     name: &str,
@@ -345,21 +344,22 @@ pub(super) fn fire_runtime_tool_completion_hooks(
     if !wants_after && !wants_error {
         return;
     }
+    let session_id = hooks.session_id();
     let context = HookContext::new()
         .with_caller(crate::hooks::HookCaller {
             workspace: hooks.default_working_dir().to_path_buf(),
             plugins: crate::extension_host::caller_view(
                 hooks.default_working_dir(),
-                Some(thread_id),
+                Some(session_id),
                 None,
             ),
-            session_id: Some(thread_id.into()),
+            session_id: Some(session_id.into()),
             agent_id: None,
             origin_turn_id: Some(turn_id.into()),
             origin_call_id: Some(id.into()),
         })
         .with_workspace(hooks.default_working_dir().to_path_buf())
-        .with_session_id(thread_id)
+        .with_session_id(session_id)
         .with_tool_name(name)
         .with_tool_call_id(id)
         .with_tool_outcome(result);
@@ -374,12 +374,12 @@ pub(super) fn fire_runtime_tool_completion_hooks(
         context.clone().with_error(&message)
     });
     if wants_after && let Err(error) = hooks.submit_observer(HookEvent::ToolCallAfter, context) {
-        tracing::warn!(target: "hooks", %error, thread_id, "tool_call_after hook was not submitted");
+        tracing::warn!(target: "hooks", %error, thread_id = session_id, "tool_call_after hook was not submitted");
     }
     if let Some(error_context) = error_context
         && let Err(error) = hooks.submit_observer(HookEvent::OnError, error_context)
     {
-        tracing::warn!(target: "hooks", %error, thread_id, "on_error hook was not submitted");
+        tracing::warn!(target: "hooks", %error, thread_id = session_id, "on_error hook was not submitted");
     }
 }
 
@@ -4254,7 +4254,6 @@ pub(super) struct DynamicToolSettlementAck {
 }
 
 impl RuntimeThreadManager {
-    /// Helper to read the current config under RwLock.
     /// The hook executor for one workspace: global hooks from `config`,
     /// reviewed plugin hooks, then trusted and approved project hooks — the
     /// set the TUI and `exec --hooks` build. It shares this process's observer
@@ -4278,6 +4277,17 @@ impl RuntimeThreadManager {
                 )
             })
             .rebind(hooks, workspace.to_path_buf())
+    }
+
+    pub fn hook_executor_for_thread(
+        &self,
+        config: &Config,
+        workspace: &Path,
+        plugins: Option<&codewhale_plugins::PluginRegistry>,
+        thread_id: &str,
+    ) -> crate::hooks::HookExecutor {
+        self.hook_executor_for_workspace(config, workspace, plugins)
+            .with_session_id(thread_id)
     }
 
     pub fn read_config(&self) -> parking_lot::RwLockReadGuard<'_, Config> {
@@ -16340,10 +16350,11 @@ source_usage_records: Default::default(),
             // Hooks fire on Runtime API threads as they do in the TUI and
             // `exec --hooks` (B4): the same global, reviewed-plugin and
             // trusted-project set, for this thread's workspace.
-            let thread_hooks = Arc::new(self.hook_executor_for_workspace(
+            let thread_hooks = Arc::new(self.hook_executor_for_thread(
                 &cfg,
                 &thread.workspace,
                 thread_plugin_registry.as_deref(),
+                &thread.id,
             ));
             // Rehydrate the persisted thread goal into the engine so the
             // goal loop, prompt surface, and `update_goal` tool operate on
@@ -18633,7 +18644,6 @@ source_usage_records: Default::default(),
                             });
                         fire_runtime_tool_completion_hooks(
                             hooks,
-                            &thread_id,
                             &turn_id,
                             &id,
                             &name,
