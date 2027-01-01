@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "d687625e06be8f62d1b2b205f33d5d19c5229700fcb58bd0aeb75a7d336e2cc4"
+    "sha256": "fc4c31ebca52f7d487e9e27f45db8d6c9e3f0c4ce3ecf224e2686c61cae66230"
   },
   "features": [
     {
@@ -1814,7 +1814,7 @@
     {
       "id": "rate-limit-recovery",
       "name": "Bounded HTTP rate-limit retries",
-      "summary": "For HTTP 429, Codewhale respects the provider's minimum wait and limits both retry time and attempts.",
+      "summary": "Codewhale limits HTTP 429 retries on custom OpenAI endpoints and stops on explicit billing errors.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",

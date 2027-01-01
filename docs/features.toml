@@ -1337,7 +1337,7 @@ owner = "crates/net/src/proxy.rs"
 [[feature]]
 id = "rate-limit-recovery"
 name = "Bounded HTTP rate-limit retries"
-summary = "For HTTP 429, Codewhale respects the provider's minimum wait and limits both retry time and attempts."
+summary = "Codewhale limits HTTP 429 retries on custom OpenAI endpoints and stops on explicit billing errors."
 status = "experimental"
 surfaces = { tui = "preview", web = "partial", api = "partial" }
 owner = "crates/engine/src/llm_client/rate_limit.rs"
