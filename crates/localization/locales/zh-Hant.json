@@ -955,7 +955,7 @@
   "WorkspacePickerUntrusted": "此資料夾未受信任，它自己的設定、技能和掛鉤保持關閉。使用 `/trust on --save` 可開啟。",
   "WorkspaceSwitchElsewhere": "此對話在 Codewhale 自身引擎之外執行，無法在這裡切換資料夾。請先新增工作階段。",
   "WorkspaceSwitchBadSettings": "未切換資料夾：無法讀取其中的 Codewhale 設定。{error}",
-  "WorkspaceSwitchRestartSettings": "此資料夾有自己的 Codewhale 設定。其中的核准、沙箱和 Shell 限制立即生效，其餘設定在下次於此啟動 Codewhale 時生效。",
+  "WorkspaceSwitchRestartSettings": "切換資料夾後，本次工作階段仍採用較嚴格的核准、沙箱和 Shell 限制。請在這裡重新啟動 Codewhale，以重新載入此資料夾的設定。",
   "SubagentsFetching": "正在尋找本工作階段的代理...",
   "SubagentsNoCurrentSessionFleetWorkers": "本工作階段沒有代理。",
   "SubagentsCurrentSessionFleetWorkersTitle": "本工作階段的代理",

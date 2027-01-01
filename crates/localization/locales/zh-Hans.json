@@ -957,7 +957,7 @@
   "WorkspacePickerUntrusted": "此文件夹未受信任，它自己的设置、技能和钩子保持关闭。使用 `/trust on --save` 可开启。",
   "WorkspaceSwitchElsewhere": "此对话在 Codewhale 自身引擎之外运行，无法在这里切换文件夹。请先新建会话。",
   "WorkspaceSwitchBadSettings": "未切换文件夹：无法读取其中的 Codewhale 设置。{error}",
-  "WorkspaceSwitchRestartSettings": "此文件夹有自己的 Codewhale 设置。其中的审批、沙箱和 Shell 限制立即生效，其余设置在下次于此启动 Codewhale 时生效。",
+  "WorkspaceSwitchRestartSettings": "切换文件夹后，本次会话仍采用更严格的审批、沙箱和 Shell 限制。在此重新启动 Codewhale 即可重新加载此文件夹的设置。",
   "SubagentsFetching": "正在查找本会话的智能体...",
   "SubagentsNoCurrentSessionFleetWorkers": "本会话没有智能体。",
   "SubagentsCurrentSessionFleetWorkersTitle": "本会话的智能体",

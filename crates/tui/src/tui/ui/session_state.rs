@@ -765,7 +765,7 @@ pub(crate) fn persist_full_reset_snapshot(app: &mut App) {
         }
     };
     if SessionManager::default_location().is_ok_and(|manager| {
-        super::session_shutdown::is_unsaved_empty_session(app, &manager, &session)
+        super::session_shutdown::is_empty_reset_snapshot(app, &manager, &session)
     }) {
         app.set_current_session_id(Some(session.metadata.id));
         app.retire_work_projection_pending();

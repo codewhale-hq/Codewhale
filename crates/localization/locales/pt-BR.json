@@ -957,7 +957,7 @@
   "WorkspacePickerUntrusted": "Esta pasta não é confiável: as configurações, habilidades e hooks dela continuam desativados. `/trust on --save` os ativa.",
   "WorkspaceSwitchElsewhere": "Esta conversa roda fora do mecanismo do Codewhale, então a pasta dela não pode ser trocada aqui. Inicie uma nova sessão primeiro.",
   "WorkspaceSwitchBadSettings": "Pasta não trocada: não foi possível ler as configurações do Codewhale dela. {error}",
-  "WorkspaceSwitchRestartSettings": "Esta pasta tem suas próprias configurações do Codewhale. Os limites de aprovação, sandbox e shell valem agora; o restante, na próxima vez que você iniciar o Codewhale aqui.",
+  "WorkspaceSwitchRestartSettings": "Ao mudar de pasta, esta sessão mantém os limites mais restritos de aprovação, sandbox e shell. Reinicie o Codewhale aqui para recarregar as configurações desta pasta.",
   "SubagentsFetching": "Buscando subagentes da sessão atual...",
   "SubagentsNoCurrentSessionFleetWorkers": "Não há trabalhadores da frota na sessão atual.",
   "SubagentsCurrentSessionFleetWorkersTitle": "Trabalhadores da frota da sessão atual",

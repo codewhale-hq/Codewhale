@@ -1,7 +1,10 @@
     fn backlog(manager: &SessionManager, count: usize) {
+        let seed = SessionManager::new(manager.sessions_dir().to_path_buf())
+            .unwrap()
+            .for_resume();
         for index in 0..count {
             write_session_with_updated_at(
-                manager,
+                &seed,
                 &Uuid::new_v4().to_string(),
                 Utc::now() - chrono::Duration::minutes((count - index) as i64),
             );
@@ -23,6 +26,7 @@
         let manager = SessionManager::new(tmp.path().join("sessions")).unwrap();
         backlog(&manager, MAX_SESSIONS + RETENTION_PER_LAUNCH + 20);
 
+        assert_eq!(archived(&manager), 0);
         let stopped = SessionManager::new(tmp.path().join("sessions"))
             .unwrap()
             .with_housekeeping(Housekeeping::stopping_after(MAX_SESSIONS + RETENTION_PER_LAUNCH + 27));

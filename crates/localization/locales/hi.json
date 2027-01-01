@@ -942,7 +942,7 @@
   "WorkspacePickerUntrusted": "इस फ़ोल्डर पर भरोसा नहीं है, इसलिए इसकी सेटिंग्स, कौशल और हुक बंद रहेंगे। `/trust on --save` उन्हें चालू करता है।",
   "WorkspaceSwitchElsewhere": "यह बातचीत Codewhale के अपने इंजन के बाहर चल रही है, इसलिए इसका फ़ोल्डर यहाँ नहीं बदला जा सकता। पहले नया सत्र शुरू करें।",
   "WorkspaceSwitchBadSettings": "फ़ोल्डर नहीं बदला: इसकी Codewhale सेटिंग्स पढ़ी नहीं जा सकीं। {error}",
-  "WorkspaceSwitchRestartSettings": "इस फ़ोल्डर की अपनी Codewhale सेटिंग्स हैं। अनुमोदन, सैंडबॉक्स और शेल की सीमाएँ अभी लागू हैं; बाकी अगली बार यहाँ Codewhale शुरू करने पर लागू होंगी।",
+  "WorkspaceSwitchRestartSettings": "फ़ोल्डर बदलने पर भी इस सत्र में अनुमोदन, सैंडबॉक्स और शेल की ज़्यादा सख़्त सीमाएँ लागू रहती हैं। इस फ़ोल्डर की सेटिंग फिर से लोड करने के लिए यहाँ Codewhale दोबारा शुरू करें।",
   "SubagentsFetching": "वर्तमान सत्र के उप-एजेंट प्राप्त हो रहे हैं...",
   "SubagentsNoCurrentSessionFleetWorkers": "वर्तमान सत्र में कोई बेड़ा वर्कर नहीं है।",
   "SubagentsCurrentSessionFleetWorkersTitle": "वर्तमान सत्र के बेड़ा वर्कर",

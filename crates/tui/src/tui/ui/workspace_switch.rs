@@ -189,7 +189,11 @@ pub(crate) async fn switch_workspace(
     if !trusted {
         lines.push(app.tr(MessageId::WorkspacePickerUntrusted).into_owned());
     }
-    if limits.other_settings {
+    if limits != ProjectLimits::default()
+        || config.allow_shell == Some(false)
+        || config.approval_policy.is_some()
+        || config.sandbox_mode.is_some()
+    {
         lines.push(
             app.tr(MessageId::WorkspaceSwitchRestartSettings)
                 .into_owned(),

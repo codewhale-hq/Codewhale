@@ -25830,7 +25830,7 @@ async fn runtime_thread_title_comes_from_the_first_prompt_only() -> Result<()> {
     let title = manager.store.load_thread(&thread.id)?.title;
     assert_eq!(
         title.as_deref(),
-        Some("The case-insensitivity test in tests/test_core.py fails. ...")
+        Some("The case-insensitivity test in test_core.py")
     );
     Ok(())
 }

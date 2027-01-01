@@ -957,7 +957,7 @@
   "WorkspacePickerUntrusted": "Thư mục này chưa được tin cậy nên cài đặt, kỹ năng và hook riêng của nó vẫn tắt. `/trust on --save` sẽ bật chúng.",
   "WorkspaceSwitchElsewhere": "Cuộc trò chuyện này chạy ngoài bộ máy của Codewhale nên không thể đổi thư mục ở đây. Hãy bắt đầu phiên mới trước.",
   "WorkspaceSwitchBadSettings": "Chưa đổi thư mục: không đọc được cài đặt Codewhale của thư mục đó. {error}",
-  "WorkspaceSwitchRestartSettings": "Thư mục này có cài đặt Codewhale riêng. Giới hạn phê duyệt, sandbox và shell áp dụng ngay; phần còn lại áp dụng vào lần tới bạn khởi động Codewhale tại đây.",
+  "WorkspaceSwitchRestartSettings": "Khi bạn đổi thư mục, phiên này vẫn giữ các giới hạn chặt hơn về phê duyệt, sandbox và shell. Khởi động lại Codewhale tại đây để tải lại cài đặt của thư mục này.",
   "SubagentsFetching": "Đang lấy tác nhân phụ của phiên hiện tại...",
   "SubagentsNoCurrentSessionFleetWorkers": "Không có tác nhân thực thi hạm đội trong phiên hiện tại.",
   "SubagentsCurrentSessionFleetWorkersTitle": "Tác nhân thực thi hạm đội của phiên hiện tại",

@@ -957,7 +957,7 @@
   "WorkspacePickerUntrusted": "This folder is not trusted, so its own settings, skills and hooks stay off. `/trust on --save` turns them on.",
   "WorkspaceSwitchElsewhere": "This conversation runs outside Codewhale's own engine, so its folder can't change here. Start a new session first.",
   "WorkspaceSwitchBadSettings": "Folder not changed: its Codewhale settings could not be read. {error}",
-  "WorkspaceSwitchRestartSettings": "This folder has its own Codewhale settings. Its approval, sandbox and shell limits apply now; the rest apply the next time you start Codewhale here.",
+  "WorkspaceSwitchRestartSettings": "This session keeps stricter approval, sandbox and shell limits when you change folders. Restart Codewhale here to reload this folder’s settings.",
   "SubagentsFetching": "Finding this session's agents...",
   "SubagentsNoCurrentSessionFleetWorkers": "No agents in this session.",
   "SubagentsCurrentSessionFleetWorkersTitle": "Agents in this session",

@@ -942,7 +942,7 @@
   "WorkspacePickerUntrusted": "Ce dossier n'est pas approuvé : ses réglages, compétences et hooks restent désactivés. `/trust on --save` les active.",
   "WorkspaceSwitchElsewhere": "Cette conversation s'exécute en dehors du moteur de Codewhale : son dossier ne peut pas être changé ici. Commencez d'abord une nouvelle session.",
   "WorkspaceSwitchBadSettings": "Dossier non changé : ses réglages Codewhale n'ont pas pu être lus. {error}",
-  "WorkspaceSwitchRestartSettings": "Ce dossier a ses propres réglages Codewhale. Ses limites d'approbation, de sandbox et de shell s'appliquent maintenant ; le reste au prochain démarrage de Codewhale ici.",
+  "WorkspaceSwitchRestartSettings": "Quand vous changez de dossier, cette session conserve les limites les plus strictes pour les approbations, la sandbox et le shell. Relancez Codewhale ici pour recharger les réglages de ce dossier.",
   "SubagentsFetching": "Récupération des sous-agents de la session actuelle...",
   "SubagentsNoCurrentSessionFleetWorkers": "Aucun agent d’exécution de la flotte dans la session actuelle.",
   "SubagentsCurrentSessionFleetWorkersTitle": "Agents d’exécution de la flotte de la session actuelle",
