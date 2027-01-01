@@ -8329,10 +8329,7 @@ fn reconnecting_reads_only_the_end_of_a_long_event_log() -> Result<()> {
 
     assert!(store.events_since(thread_id, None).is_err());
     let newer = store.events_since(thread_id, Some(4_990))?;
-    assert_eq!(
-        newer.iter().map(|event| event.seq).collect::<Vec<_>>(),
-        (4_991..=5_000).collect::<Vec<_>>()
-    );
+    assert!(newer.iter().map(|event| event.seq).eq(4_991..=5_000));
     Ok(())
 }
 
@@ -8349,18 +8346,21 @@ fn turn_completion_search_reads_back_to_the_turn_creation() -> Result<()> {
             encoded[0] = b'!';
             std::fs::write(store.events_path(thread_id)?, &encoded)?;
         }
-        store.contains_turn_completed(thread_id, "turn_new", created_at)
+        store.contains_turn_completed(thread_id, "turn_new", Some(created_at))
     };
     let started = [("turn.started", "turn_new", 10, 0)];
     let finished = [("turn.completed", "turn_new", 10, 0)];
     let other_finished = [("turn.completed", "turn_old", 100, 0)];
 
     // History from before the turn is not read.
-    assert!(!completed(
-        &[&old, &other_finished, &started, &recent],
-        true
-    )?);
+    let unfinished = [&old[..], &other_finished[..], &started[..], &recent[..]];
+    assert!(!completed(&unfinished, true)?);
     assert!(completed(&[&old, &started, &recent, &finished], true)?);
+    assert!(
+        store
+            .contains_turn_completed(thread_id, "turn_new", None)
+            .is_err()
+    );
     assert!(completed(&[&old, &started, &finished, &recent], true)?);
     // A completion is found even if it was recorded before the start.
     assert!(completed(

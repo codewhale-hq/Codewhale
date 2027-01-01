@@ -1447,13 +1447,30 @@ mod tests {
         assert!(server_to_entry(server).is_none());
     }
 
+    static LIVE_REGISTRY_TEST: AsyncMutex<()> = AsyncMutex::const_new(());
+
+    async fn wait_for_live_registry(path: &Path) -> McpRegistryIndex {
+        let page_time = std::time::Duration::from_millis(PAGE_PACING_MS + 1_000);
+        let budget = page_time * MAX_REGISTRY_PAGES as u32;
+        tokio::time::timeout(budget, async {
+            while try_acquire_sync_permit().is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        })
+        .await
+        .expect("live registry sync exceeded the page budget");
+        read_cache_or_rebuild(path)
+            .await
+            .expect("registry sync exited without a snapshot; see the background sync warning")
+    }
+
     /// End-to-end smoke test: cold-start `McpSyncRegistry::execute()`
     /// against the live Registry, wait for the background download to
     /// land, then verify the cache file and the next payload.
     ///
     /// Ignored: needs network + minutes of wall clock (page pacing, flaky
     /// upstream). Run manually with:
-    ///   cargo test -p codewhale-tui --bin codewhale-tui --locked \
+    ///   cargo test -p codewhale-engine --lib --locked \
     ///     execute_writes_cache_file_and_returns_summary -- --ignored --nocapture
     ///
     /// The cache path is injected into a tempdir so the real cache is
@@ -1464,6 +1481,13 @@ mod tests {
     async fn execute_writes_cache_file_and_returns_summary() {
         use crate::tools::spec::ToolContext;
 
+        let _guard = LIVE_REGISTRY_TEST.lock().await;
+        let _warnings = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_test_writer()
+                .with_max_level(tracing::Level::WARN)
+                .finish(),
+        );
         let tmp = tempfile::tempdir().expect("tempdir");
         // Persist the tempdir so we can inspect the cache file after the
         // test returns. `TempDir::keep` (newer API) disables Drop's
@@ -1492,22 +1516,7 @@ mod tests {
             serde_json::from_str(&result.content).expect("result content must parse");
         assert_eq!(first_payload["total"], 0, "no cache ⇒ empty catalog");
 
-        // Poll for the background download to land, then assert on the
-        // final snapshot (page pacing + upstream stalls take minutes).
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
-        let cache = loop {
-            if let Ok(raw) = std::fs::read_to_string(&cache_path)
-                && let Ok(cache) = serde_json::from_str::<McpRegistryIndex>(&raw)
-            {
-                break cache;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "cache file did not appear at {:?} within 600s",
-                cache_path
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        };
+        let cache = wait_for_live_registry(&cache_path).await;
 
         // The Registry has hundreds of stdio servers as of 2026; expect at
         // least 1 from a single page. If this fails the upstream either
@@ -2028,7 +2037,7 @@ mod tests {
     /// Manual smoke run: cold-start against the live Registry, wait for
     /// the background download, then print the final payload to stdout.
     /// Run with:
-    ///   cargo test -p codewhale-tui --bin codewhale-tui --locked \
+    ///   cargo test -p codewhale-engine --lib --locked \
     ///     execute_and_print_catalog_for_manual_inspection -- --ignored --nocapture
     #[tokio::test]
     #[ignore = "manual smoke run; prints the tool result to stdout \
@@ -2041,6 +2050,13 @@ mod tests {
     async fn execute_and_print_catalog_for_manual_inspection() {
         use crate::tools::spec::ToolContext;
 
+        let _guard = LIVE_REGISTRY_TEST.lock().await;
+        let _warnings = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_test_writer()
+                .with_max_level(tracing::Level::WARN)
+                .finish(),
+        );
         let tmp = tempfile::tempdir().expect("tempdir");
         // Persist the tempdir past the test so the cache file survives and
         // can be inspected from the shell after the test returns.
@@ -2059,21 +2075,13 @@ mod tests {
         // The cold-start call returns immediately (empty catalog +
         // background download). Wait for the download to land, then call
         // again and print the final payload the model would receive.
-        eprintln!("cold-start payload (background download flagged):");
+        eprintln!("cold-start payload:");
         eprintln!("{}", result.content);
         eprintln!("waiting for the background download to land...");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
-        while !cache_path.exists() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "cache file did not appear at {:?} within 600s",
-                cache_path
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        }
+        wait_for_live_registry(&cache_path).await;
 
         let result = McpSyncRegistry::with_cache_path(cache_path.clone())
-            .execute(json!({}), &ctx)
+            .execute(json!({ "query": "filesystem file access" }), &ctx)
             .await
             .expect("execute() should succeed once the cache is fresh");
 

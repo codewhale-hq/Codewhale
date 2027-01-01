@@ -7749,7 +7749,7 @@ impl RuntimeThreadManager {
         let store = self.store.clone();
         let thread_id = turn.thread_id.clone();
         let turn_id = turn.id.clone();
-        let turn_created_at = turn.created_at;
+        let turn_created_at = (!recovered).then_some(turn.created_at);
         let already_emitted = tokio::task::spawn_blocking(move || {
             store.contains_turn_completed(&thread_id, &turn_id, turn_created_at)
         })
