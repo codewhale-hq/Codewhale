@@ -34,6 +34,8 @@ use codewhale_config::hooks::HooksConfig;
 // visibility; `has_api_key_for` is a thin wrapper over it (#pi-auth-port).
 mod credential_resolve;
 pub use credential_resolve::resolve_credential_source;
+mod http_headers;
+use http_headers::parse_http_headers;
 mod managed_ownership;
 use managed_ownership::engine_can_replace;
 mod managed_posture;
@@ -10098,29 +10100,6 @@ pub fn normalize_base_url(base: &str) -> String {
         return trimmed.trim_end_matches("/v1").to_string();
     }
     trimmed.to_string()
-}
-
-fn parse_http_headers(raw: &str) -> Result<HashMap<String, String>> {
-    let mut headers = HashMap::new();
-    for pair in raw.trim().split(',') {
-        let pair = pair.trim();
-        if pair.is_empty() {
-            continue;
-        }
-        let Some((name, value)) = pair.split_once('=') else {
-            anyhow::bail!("invalid header pair '{pair}', expected name=value");
-        };
-        let name = name.trim();
-        let value = value.trim();
-        if name.is_empty() {
-            anyhow::bail!("header name cannot be empty");
-        }
-        if value.is_empty() {
-            continue;
-        }
-        headers.insert(name.to_string(), value.to_string());
-    }
-    Ok(headers)
 }
 
 // A higher file layer's legacy root model must not be masked by an inherited
