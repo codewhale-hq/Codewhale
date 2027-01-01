@@ -66,12 +66,19 @@ fn estimate_range(meta: &str) -> Option<std::ops::Range<usize>> {
     if date.len() != 10 || date.contains('\n') {
         return None;
     }
-    let (_, posture) = workspace.rsplit_once("\nCurrent permission posture: ")?;
+    let permission_header = "\nCurrent permission posture: ";
+    let (_, posture) = workspace.split_once(permission_header)?;
     let (permission, sandbox) = posture.split_once("\nCurrent sandbox posture: ")?;
-    if permission.contains('\n') {
+    let (sandbox, mut slot) = sandbox.split_once('\n')?;
+    if !matches!(
+        permission,
+        "Ask" | "Accept Edits" | "Auto-Review" | "Full Access" | "Never"
+    ) || !sandbox.contains(" (")
+        || !sandbox.contains(')')
+        || posture.contains(permission_header)
+    {
         return None;
     }
-    let (_, mut slot) = sandbox.split_once('\n')?;
     for prefix in [
         "Approval prompts are disabled;",
         "Input provenance: ",
