@@ -51,7 +51,7 @@ Editing the message you're about to send.
 | `Shift-Enter` / `Alt-Enter` / `Ctrl-J` | Insert a newline without sending (idle or busy) |
 | `Ctrl-Enter` / `Cmd-Enter`  | Steer: send into the current turn, closing the in-flight model request at once (reasoning, text or tool call) and continuing the same turn with your message; send normally when idle (when the terminal reports it distinctly). Text already shown is kept; unfinished reasoning and partial tool calls are discarded, never run. An empty `Enter` with a queued follow-up while busy steers it too |
 | `Ctrl-U`                    | Clear the whole draft (recoverable — see `Ctrl-Z`)      |
-| `Ctrl-Z`                    | Restore the cleared draft (only while the composer is empty) |
+| `Ctrl-Z`                    | Undo a deletion or selection replacement, or restore a cleared draft |
 | `Ctrl-C`                    | Clear the whole draft when no turn is running (recoverable — see `Ctrl-Z`) |
 | `Ctrl-W` / `Ctrl-Backspace` / `Alt-Backspace` | Delete previous word        |
 | `Home` / `End`              | Move to the start / end of the line                     |
@@ -77,6 +77,10 @@ Editing the message you're about to send.
 | `Tab`                       | Complete a slash command or `@` mention, else accept the grey suggestion into the draft. It never sends. `Esc` dismisses the suggestion |
 | `Ctrl-Shift-O` / `F4`       | Open the composer draft in `$VISUAL` / `$EDITOR`; F4 works when the terminal cannot distinguish Ctrl-Shift-O from Ctrl-O |
 | `! command`                 | Run a shell command through normal approval, sandbox, and output surfaces |
+
+For drafts up to 64 KiB, press `Ctrl-Z` repeatedly to undo up to 32 recent
+deletions or selection replacements. Typing new text after a deletion
+ends that sequence. Undo stays in memory and belongs to the current draft.
 
 Direct composer paste preserves headings, lists, links, tables and code from
 HTML clipboard content. Plain text stays literal, and configuration fields

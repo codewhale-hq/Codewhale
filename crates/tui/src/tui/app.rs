@@ -1064,6 +1064,7 @@ pub struct ComposerState {
     pub input_history: Vec<String>,
     pub draft_history: VecDeque<String>,
     pub clear_undo_buffer: Option<String>,
+    pub(crate) edit_undo: composer::EditUndo,
     pub history_index: Option<usize>,
     pub(crate) history_navigation_draft: Option<InputHistoryDraft>,
     pub(crate) preferred_column: Option<crate::tui::composer_ui::PreferredColumn>,
@@ -1122,6 +1123,7 @@ impl Default for ComposerState {
             input_history: Vec::new(),
             draft_history: VecDeque::new(),
             clear_undo_buffer: None,
+            edit_undo: Default::default(),
             history_index: None,
             history_navigation_draft: None,
             preferred_column: None,
@@ -5896,6 +5898,7 @@ impl App {
 
     pub(crate) fn set_current_session_id(&mut self, session_id: Option<String>) {
         if self.current_session_id != session_id {
+            self.edit_undo.forget();
             if self.current_session_id.is_some() && self.launch.workspace == self.workspace {
                 self.launch.refresh_recent();
             }
