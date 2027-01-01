@@ -1248,9 +1248,9 @@ impl Engine {
             && tool_uses.is_empty()
             && final_text.trim().is_empty()
             && contains_fake_tool_wrapper(&current_text_raw);
-        let repeated_answer = continuation.remove_from_answer(&mut final_text)
-            && tool_uses.is_empty()
-            && server_blocks.is_empty();
+        let repeated_answer = server_blocks.is_empty()
+            && continuation.remove_from_answer(&mut final_text)
+            && tool_uses.is_empty();
         if !repeated_answer && !final_text.is_empty() && !zero_tool_text_call {
             content_blocks.push(ContentBlock::Text {
                 text: final_text,
