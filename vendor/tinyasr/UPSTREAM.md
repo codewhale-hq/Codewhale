@@ -19,6 +19,9 @@ to upstream.
   the no-std runtime, the web demo, benchmarks, training code and models.
 - `src/lib.rs`: the module list and documentation no longer mention the parts
   left out.
+- `src/model.rs` omits the NUL-terminated language code used by the C API.
+  `src/kernels.rs` omits the unused LayerNorm kernels and builds GELU only
+  for the numerical tests.
 - `src/model.rs`: the decoder context starts with a zero row before the blank, as
   in training. Short phrases otherwise often return no text. Diagnosis and diff by
   @ilyakabakov in <https://github.com/dkaraush/tinyasr/issues/165>.

@@ -971,6 +971,7 @@ pub fn softmax_inplace(x: &mut [f32]) {
 }
 
 /// Exact GELU in place, vectorized on aarch64 (4 vectors in lockstep): 0.5 x (1 + erf(x / sqrt 2)).
+#[cfg(test)]
 pub fn gelu_inplace(x: &mut [f32]) {
     #[cfg(target_arch = "aarch64")]
     #[allow(unsafe_code, clippy::approx_constant)]
@@ -1192,101 +1193,6 @@ pub fn sum_diff_sq(x: &[f32], b: &[f32]) -> f32 {
             }
         }
         s.iter().sum()
-    }
-}
-
-/// LayerNorm (eps 1e-5) over each row of length `d` in `x`, vectorized on aarch64.
-pub fn layer_norm_inplace(x: &mut [f32], d: usize, w: &[f32], b: &[f32]) {
-    assert!(w.len() == d && b.len() == d);
-    let inv_d = 1.0 / d as f32;
-    #[cfg(target_arch = "aarch64")]
-    #[allow(unsafe_code)]
-    // SAFETY: NEON is mandatory on aarch64; every row has length d == w.len() == b.len().
-    unsafe {
-        use core::arch::aarch64::*;
-        let d16 = d / 16 * 16;
-        let wp = w.as_ptr();
-        let bp = b.as_ptr();
-        for r in x.chunks_exact_mut(d) {
-            let rp = r.as_mut_ptr();
-            let mut s0 = vdupq_n_f32(0.0);
-            let mut s1 = s0;
-            let mut s2 = s0;
-            let mut s3 = s0;
-            let mut p = rp as *const f32;
-            let end16 = p.add(d16);
-            while p < end16 {
-                s0 = vaddq_f32(s0, vld1q_f32(p));
-                s1 = vaddq_f32(s1, vld1q_f32(p.add(4)));
-                s2 = vaddq_f32(s2, vld1q_f32(p.add(8)));
-                s3 = vaddq_f32(s3, vld1q_f32(p.add(12)));
-                p = p.add(16);
-            }
-            let mut sum = vaddvq_f32(vaddq_f32(vaddq_f32(s0, s1), vaddq_f32(s2, s3)));
-            for &v in &r[d16..] {
-                sum += v;
-            }
-            let mean = sum * inv_d;
-            let v_mean = vdupq_n_f32(mean);
-            let mut q0 = vdupq_n_f32(0.0);
-            let mut q1 = q0;
-            let mut q2 = q0;
-            let mut q3 = q0;
-            p = rp as *const f32;
-            while p < end16 {
-                let a0 = vsubq_f32(vld1q_f32(p), v_mean);
-                let a1 = vsubq_f32(vld1q_f32(p.add(4)), v_mean);
-                let a2 = vsubq_f32(vld1q_f32(p.add(8)), v_mean);
-                let a3 = vsubq_f32(vld1q_f32(p.add(12)), v_mean);
-                q0 = vfmaq_f32(q0, a0, a0);
-                q1 = vfmaq_f32(q1, a1, a1);
-                q2 = vfmaq_f32(q2, a2, a2);
-                q3 = vfmaq_f32(q3, a3, a3);
-                p = p.add(16);
-            }
-            let mut var = vaddvq_f32(vaddq_f32(vaddq_f32(q0, q1), vaddq_f32(q2, q3)));
-            for &v in &r[d16..] {
-                let t = v - mean;
-                var += t * t;
-            }
-            let inv = 1.0 / (var * inv_d + 1e-5).sqrt();
-            let v_inv = vdupq_n_f32(inv);
-            let mut mp = rp;
-            let mut wq = wp;
-            let mut bq = bp;
-            let end_m = rp.add(d16);
-            while mp < end_m {
-                let a0 = vmulq_f32(vsubq_f32(vld1q_f32(mp), v_mean), v_inv);
-                let a1 = vmulq_f32(vsubq_f32(vld1q_f32(mp.add(4)), v_mean), v_inv);
-                let a2 = vmulq_f32(vsubq_f32(vld1q_f32(mp.add(8)), v_mean), v_inv);
-                let a3 = vmulq_f32(vsubq_f32(vld1q_f32(mp.add(12)), v_mean), v_inv);
-                vst1q_f32(mp, vfmaq_f32(vld1q_f32(bq), a0, vld1q_f32(wq)));
-                vst1q_f32(mp.add(4), vfmaq_f32(vld1q_f32(bq.add(4)), a1, vld1q_f32(wq.add(4))));
-                vst1q_f32(mp.add(8), vfmaq_f32(vld1q_f32(bq.add(8)), a2, vld1q_f32(wq.add(8))));
-                vst1q_f32(mp.add(12), vfmaq_f32(vld1q_f32(bq.add(12)), a3, vld1q_f32(wq.add(12))));
-                mp = mp.add(16);
-                wq = wq.add(16);
-                bq = bq.add(16);
-            }
-            for ((v, &wv), &bv) in r[d16..].iter_mut().zip(&w[d16..]).zip(&b[d16..]) {
-                *v = (*v - mean) * inv * wv + bv;
-            }
-        }
-        return;
-    }
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    {
-        wasm::layer_norm_inplace(x, d, inv_d, w, b);
-        return;
-    }
-    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128"))))]
-    for r in x.chunks_exact_mut(d) {
-        let mean = r.iter().sum::<f32>() * inv_d;
-        let var = r.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() * inv_d;
-        let inv = 1.0 / (var + 1e-5).sqrt();
-        for ((v, w), b) in r.iter_mut().zip(w).zip(b) {
-            *v = (*v - mean) * inv * w + b;
-        }
     }
 }
 
@@ -3591,6 +3497,7 @@ mod wasm {
     }
 
     #[allow(clippy::approx_constant)]
+    #[cfg(test)]
     pub(super) fn gelu_inplace(x: &mut [f32]) {
         // SAFETY: simd128 is enabled; all accesses stay within x's bounds.
         unsafe {
@@ -3693,66 +3600,6 @@ mod wasm {
                 sum += d * d;
             }
             sum
-        }
-    }
-
-    pub(super) fn layer_norm_inplace(x: &mut [f32], d: usize, inv_d: f32, w: &[f32], b: &[f32]) {
-        // SAFETY: simd128 is enabled; w.len() == d && b.len() == d asserted by caller.
-        unsafe {
-            let d8 = d / 8 * 8;
-            let wp0 = w.as_ptr();
-            let bp0 = b.as_ptr();
-            for r in x.chunks_exact_mut(d) {
-                let rp = r.as_mut_ptr();
-                let mut s0 = f32x4_splat(0.0);
-                let mut s1 = s0;
-                let mut p = rp as *const f32;
-                let end8 = p.add(d8);
-                while p < end8 {
-                    s0 = f32x4_add(s0, v128_load(p as *const v128));
-                    s1 = f32x4_add(s1, v128_load(p.add(4) as *const v128));
-                    p = p.add(8);
-                }
-                let mut sum = hsum(f32x4_add(s0, s1));
-                for &v in &r[d8..] {
-                    sum += v;
-                }
-                let mean = sum * inv_d;
-                let v_mean = f32x4_splat(mean);
-                let mut q0 = f32x4_splat(0.0);
-                let mut q1 = q0;
-                p = rp as *const f32;
-                while p < end8 {
-                    let a0 = f32x4_sub(v128_load(p as *const v128), v_mean);
-                    let a1 = f32x4_sub(v128_load(p.add(4) as *const v128), v_mean);
-                    q0 = fmadd(a0, a0, q0);
-                    q1 = fmadd(a1, a1, q1);
-                    p = p.add(8);
-                }
-                let mut var = hsum(f32x4_add(q0, q1));
-                for &v in &r[d8..] {
-                    let a = v - mean;
-                    var += a * a;
-                }
-                let inv = 1.0 / (var * inv_d + 1e-5).sqrt();
-                let v_inv = f32x4_splat(inv);
-                let mut mp = rp;
-                let mut wp = wp0;
-                let mut bp = bp0;
-                let end8m = rp.add(d8);
-                while mp < end8m {
-                    let n0 = f32x4_mul(f32x4_sub(v128_load(mp as *const v128), v_mean), v_inv);
-                    let n1 = f32x4_mul(f32x4_sub(v128_load(mp.add(4) as *const v128), v_mean), v_inv);
-                    v128_store(mp as *mut v128, fmadd(n0, v128_load(wp as *const v128), v128_load(bp as *const v128)));
-                    v128_store(mp.add(4) as *mut v128, fmadd(n1, v128_load(wp.add(4) as *const v128), v128_load(bp.add(4) as *const v128)));
-                    mp = mp.add(8);
-                    wp = wp.add(8);
-                    bp = bp.add(8);
-                }
-                for j in d8..d {
-                    r[j] = (r[j] - mean) * inv * w[j] + b[j];
-                }
-            }
         }
     }
 
