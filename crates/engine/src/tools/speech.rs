@@ -185,7 +185,7 @@ impl ToolSpec for SpeechTool {
         ApprovalRequirement::Auto
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(SpeechTool, self, input, context, {
         let text = required_str(&input, "text")?.trim().to_string();
         if text.is_empty() {
             return Err(ToolError::invalid_input("speech text cannot be empty"));
@@ -401,7 +401,7 @@ impl ToolSpec for SpeechTool {
         ToolResult::json(&result).map_err(|err| {
             ToolError::execution_failed(format!("failed to serialize result: {err}"))
         })
-    }
+    });
 }
 
 /// Both CLI and ToolSpec use this one preparation seam. Provider aliases,

@@ -835,11 +835,11 @@ impl ToolSpec for HostToolSpec {
         Ok(RichToolResult::with_content_blocks(result, content_blocks))
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(HostToolSpec, self, input, context, {
         self.execute_rich(input, context)
             .await
             .map(RichToolResult::into_result)
-    }
+    });
 }
 
 #[cfg(test)]

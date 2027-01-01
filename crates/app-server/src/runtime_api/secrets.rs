@@ -227,8 +227,9 @@ pub(super) struct ClearAccountModelAccessRequest {
 pub(super) async fn get_account_model_access(
     State(state): State<RuntimeApiState>,
 ) -> Result<Json<Value>, ApiError> {
+    let shared_config = Arc::clone(&state.config);
     tokio::task::spawn_blocking(move || {
-        Ok(Json(account_model_access_receipt(&state.config.read())))
+        Ok(Json(account_model_access_receipt(&shared_config.read())))
     })
     .await
     .map_err(|_| ApiError::internal("account access read failed"))?
@@ -238,11 +239,14 @@ pub(super) async fn set_account_model_access(
     State(state): State<RuntimeApiState>,
     Json(request): Json<SetAccountModelAccessRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    let shared_config = Arc::clone(&state.config);
+    let provider_switches = Arc::clone(&state.provider_switches);
+    let config_profile = state.config_profile.clone();
     tokio::task::spawn_blocking(move || {
-        let _credential_change = state.provider_switches.blocking_lock();
-        let config = state.config.write();
+        let _credential_change = provider_switches.blocking_lock();
+        let config = shared_config.write();
         let refresh_needed =
-            install_account_model_access(&config, state.config_profile.as_deref(), request)?;
+            install_account_model_access(&config, config_profile.as_deref(), request)?;
         let mut receipt = account_model_access_receipt(&config);
         receipt["catalogRefreshNeeded"] = json!(refresh_needed);
         Ok(Json(receipt))
@@ -373,9 +377,11 @@ pub(super) async fn clear_account_model_access(
     State(state): State<RuntimeApiState>,
     Json(request): Json<ClearAccountModelAccessRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    let shared_config = Arc::clone(&state.config);
+    let provider_switches = Arc::clone(&state.provider_switches);
     tokio::task::spawn_blocking(move || {
-        let _credential_change = state.provider_switches.blocking_lock();
-        let config = state.config.write();
+        let _credential_change = provider_switches.blocking_lock();
+        let config = shared_config.write();
         remove_account_model_access(&config, &request.session_id)?;
         Ok(Json(account_model_access_receipt(&config)))
     })

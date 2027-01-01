@@ -4,6 +4,28 @@ use serde_json::json;
 use std::os::unix::fs::symlink;
 use tempfile::tempdir;
 
+#[tokio::test]
+async fn builtin_write_through_tool_spec_is_sendable_and_lazy() {
+    let workspace = tempdir().unwrap();
+    let context = ToolContext::new(workspace.path());
+    let writer = crate::tools::file::WriteFileTool;
+    let tool: &dyn ToolSpec = &writer;
+    let path = workspace.path().join("note.txt");
+    let abandoned = tool.execute(
+        json!({"path": "note.txt", "content": "discarded"}),
+        &context,
+    );
+    std::thread::scope(|scope| {
+        scope.spawn(move || drop(abandoned));
+    });
+    assert!(!tokio::fs::try_exists(&path).await.unwrap());
+
+    let pending = tool.execute(json!({"path": "note.txt", "content": "saved"}), &context);
+    assert!(!tokio::fs::try_exists(&path).await.unwrap());
+    assert!(pending.await.unwrap().success);
+    assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), "saved");
+}
+
 #[test]
 fn test_tool_result_success() {
     let result = ToolResult::success("hello");

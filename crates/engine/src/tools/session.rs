@@ -239,7 +239,7 @@ impl ToolSpec for SessionSearchTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(SessionSearchTool, self, input, context, {
         let query = input
             .get("query")
             .and_then(Value::as_str)
@@ -311,7 +311,7 @@ impl ToolSpec for SessionSearchTool {
             "workspace_scoped": true,
             "untrusted": true,
         })))
-    }
+    });
 }
 
 async fn session_tail(session_id: String, context: &ToolContext) -> Result<ToolResult, ToolError> {

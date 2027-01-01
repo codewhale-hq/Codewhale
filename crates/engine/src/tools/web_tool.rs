@@ -199,7 +199,7 @@ impl ToolSpec for WebTool {
             .map(ToolResult::success)
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(WebTool, self, input, context, {
         let action = self.required_action(&input)?;
         if super::approval_cache::deepseek_fetch(self.name, &input) {
             return FetchUrlTool.execute(input, context).await;
@@ -220,7 +220,7 @@ impl ToolSpec for WebTool {
                 Self::ACTIONS.join(", ")
             ))),
         }
-    }
+    });
 }
 
 #[cfg(test)]

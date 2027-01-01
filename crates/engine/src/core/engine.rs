@@ -7,9 +7,7 @@
 //! - Proper cancellation support
 //! - Tool execution orchestration
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -11802,30 +11800,6 @@ fn configure_plugin_tools(
     (&names_after - &builtin_names, refused)
 }
 
-fn system_prompt_hash(prompt: Option<&SystemPrompt>) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    match prompt {
-        Some(SystemPrompt::Text(text)) => {
-            0u8.hash(&mut hasher);
-            text.hash(&mut hasher);
-        }
-        Some(SystemPrompt::Blocks(blocks)) => {
-            1u8.hash(&mut hasher);
-            for block in blocks {
-                block.block_type.hash(&mut hasher);
-                block.text.hash(&mut hasher);
-                if let Some(cache_control) = &block.cache_control {
-                    cache_control.cache_type.hash(&mut hasher);
-                }
-            }
-        }
-        None => {
-            2u8.hash(&mut hasher);
-        }
-    }
-    hasher.finish()
-}
-
 fn normalized_goal_objective(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -13148,11 +13122,13 @@ mod approval;
 mod approval_publication;
 mod compaction;
 mod context;
+mod prompt_hash;
 mod purge;
 mod recorded_guidance;
 mod restore_point_batch;
 mod search_consent;
 pub(crate) use context::offers_retrieval;
+use prompt_hash::system_prompt_hash;
 pub mod handle;
 pub use handle::AutoReviewRetryApprovalError;
 mod run_completion;
@@ -13276,75 +13252,4 @@ use codewhale_tools::names::{REQUEST_USER_INPUT_NAME, is_tool_search_tool};
 pub mod tests;
 
 #[cfg(test)]
-mod interrupted_restore_point_tests {
-    use super::*;
-    use crate::llm_client::mock::{MockLlmClient, canned};
-    use crate::test_support::{EnvVarGuard, lock_test_env};
-
-    #[test]
-    fn interrupted_closing_restore_points_stay_reserved_and_land_in_order() {
-        let _env = lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let _home = EnvVarGuard::set("CODEWHALE_HOME", root.path());
-        let _user_home = EnvVarGuard::set("HOME", root.path());
-        let _user_profile = EnvVarGuard::set("USERPROFILE", root.path());
-        let workspace = root.path().join("workspace");
-        std::fs::create_dir(&workspace).unwrap();
-        std::fs::write(workspace.join("out.md"), "out\n").unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let config = Config::default();
-            let client = Arc::new(MockLlmClient::new(vec![canned::simple_text_turn("unused")]));
-            let (mut engine, _handle) = Engine::new_with_model_client(
-                EngineConfig {
-                    workspace: workspace.clone(),
-                    session_id: Some("session-interrupted".into()),
-                    snapshots_enabled: true,
-                    snapshots_max_workspace_bytes: 0,
-                    record_restore_points: true,
-                    subagents_enabled: false,
-                    ..EngineConfig::default()
-                },
-                &config,
-                client,
-            );
-            engine.cancel_token.cancel();
-            let closed_tool = engine
-                .take_restore_point(
-                    WorkspaceSnapshotKind::PostTool,
-                    "post-tool:call-write".to_string(),
-                    Some("call-write"),
-                    None,
-                )
-                .await;
-            let closed_turn = engine
-                .take_restore_point(
-                    WorkspaceSnapshotKind::PostTurn,
-                    format_snapshot_label("post-turn", 1, Some("write out.md")),
-                    None,
-                    None,
-                )
-                .await;
-            assert!(!closed_tool && !closed_turn);
-        });
-        assert!(codewhale_snapshot::wait_for_pending_post_turn_snapshots(
-            Duration::from_secs(60)
-        ));
-        let repo = codewhale_snapshot::SnapshotRepo::open_existing(&workspace)
-            .unwrap()
-            .expect("snapshot repo");
-        let labels: Vec<String> = repo
-            .list(usize::MAX)
-            .unwrap()
-            .into_iter()
-            .map(|snapshot| snapshot.label)
-            .collect();
-        assert_eq!(labels.len(), 2, "{labels:?}");
-        assert!(labels[0].starts_with("post-turn:"), "{labels:?}");
-        assert_eq!(labels[1], "post-tool:call-write");
-        drop(runtime);
-    }
-}
+mod interrupted_restore_point_tests;

@@ -106,7 +106,7 @@ impl ToolSpec for AgentsListTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(AgentsListTool, self, input, context, {
         let include_archived = input
             .get("include_archived")
             .and_then(Value::as_bool)
@@ -147,7 +147,7 @@ impl ToolSpec for AgentsListTool {
             "count": summaries.len(),
         }));
         Ok(tool_result)
-    }
+    });
 }
 
 // ── agents/message ───────────────────────────────────────────────────────
@@ -210,7 +210,7 @@ impl ToolSpec for AgentsMessageTool {
         ApprovalRequirement::Required
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(AgentsMessageTool, self, input, context, {
         let agent_ref =
             parse_agent_ref(&input)?.ok_or_else(|| ToolError::missing_field("agent_id"))?;
         let message = input
@@ -271,7 +271,7 @@ impl ToolSpec for AgentsMessageTool {
             "queue_depth": receipt.queue_depth,
         }));
         Ok(tool_result)
-    }
+    });
 }
 
 // ── agents/followup ──────────────────────────────────────────────────────
@@ -426,7 +426,7 @@ impl ToolSpec for AgentsFollowupTool {
         ApprovalRequirement::Required
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(AgentsFollowupTool, self, input, context, {
         let message = input
             .get("message")
             .or_else(|| input.get("text"))
@@ -526,7 +526,7 @@ impl ToolSpec for AgentsFollowupTool {
             .map_err(|error| ToolError::execution_failed(error.to_string()))?;
         result.metadata = Some(payload.clone());
         Ok(result)
-    }
+    });
 }
 
 // ── agents/interrupt ─────────────────────────────────────────────────────
@@ -594,7 +594,7 @@ impl ToolSpec for AgentsInterruptTool {
         ApprovalRequirement::Required
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(AgentsInterruptTool, self, input, context, {
         let agent_ref =
             parse_agent_ref(&input)?.ok_or_else(|| ToolError::missing_field("agent_id"))?;
         let reason = input
@@ -647,7 +647,7 @@ impl ToolSpec for AgentsInterruptTool {
             "child_route": payload["child_route"],
         }));
         Ok(tool_result)
-    }
+    });
 }
 
 // ── agents/wait ──────────────────────────────────────────────────────────
@@ -709,9 +709,9 @@ impl ToolSpec for AgentsWaitTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(AgentsWaitTool, self, input, context, {
         dispatch_wait(&input, Arc::clone(&self.manager), context).await
-    }
+    });
 }
 
 /// Single entry point for every blocking wait, shared by `agents/wait` and
@@ -1370,7 +1370,7 @@ impl ToolSpec for AgentsCoordinateTool {
         input.get("action").and_then(Value::as_str) == Some("inspect")
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(AgentsCoordinateTool, self, input, context, {
         let action = input
             .get("action")
             .and_then(Value::as_str)
@@ -1419,7 +1419,7 @@ impl ToolSpec for AgentsCoordinateTool {
             Ok(error) => error,
             Err(error) => ToolError::execution_failed(error.to_string()),
         })
-    }
+    });
 }
 
 #[cfg(test)]

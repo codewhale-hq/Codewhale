@@ -1183,6 +1183,26 @@ fn live_counts(
     (counts, panels)
 }
 
+fn interrupt_hint(app: &App, action: MessageId, foot: Option<u16>) -> String {
+    let full = app.tr(action);
+    let Some(width) = foot else {
+        return full.into_owned();
+    };
+    let room = usize::from(width.saturating_sub(3));
+    if full.width() <= room {
+        return full.into_owned();
+    }
+    if action == MessageId::FooterHintSwitchModel && "Esc, /model".width() <= room {
+        return "Esc, /model".to_owned();
+    }
+    let short = format!("Esc {}", app.tr(MessageId::SidebarStopControl));
+    if short.width() <= room {
+        short
+    } else {
+        "Esc".to_owned()
+    }
+}
+
 /// Build the posture bar's facts from live `App` state. `width` is the
 /// row's width — notices clause-shed against it, never dangle.
 pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFooterFacts {
@@ -1231,11 +1251,12 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
     // never more chrome. A long wait for the model names the way out instead,
     // however well the interrupt key is known.
     let learned = |key| crate::tui::footer_hints::retired(&app.footer_hint_uses, key);
+    let foot = (permission_elsewhere && app.shore.says_work()).then_some(width);
     let hint = if model_wait.is_some_and(|waited| waited >= crate::tui::model_wait::OFFER_AFTER)
         && crate::tui::composer_ui::esc_interrupts(app)
     {
         Some((
-            tr(app.ui_locale, MessageId::FooterHintSwitchModel).into_owned(),
+            interrupt_hint(app, MessageId::FooterHintSwitchModel, foot),
             ChromeInk::MetadataHint,
         ))
     } else if matches!(phase, ShellPhase::Working | ShellPhase::Verifying)
@@ -1243,7 +1264,7 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
         && crate::tui::composer_ui::esc_interrupts(app)
     {
         Some((
-            tr(app.ui_locale, MessageId::FooterHintEscInterrupt).into_owned(),
+            interrupt_hint(app, MessageId::FooterHintEscInterrupt, foot),
             ChromeInk::MetadataHint,
         ))
     } else if !learned(crate::tui::footer_hints::AGENT_ARROWS)

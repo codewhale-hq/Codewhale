@@ -157,7 +157,9 @@ mod roles;
 mod search_discovery;
 mod secrets;
 mod snapshot_restore;
+mod state;
 pub use self::secrets::{SetAccountModelAccessRequest, install_account_model_access};
+pub use self::state::{RuntimeApiContext, RuntimeApiState};
 pub(crate) mod sessions;
 mod targets;
 mod terminal;
@@ -285,64 +287,6 @@ fn runtime_token_alias_warning(
 ) -> Option<&'static str> {
     let cli_token_is_used = cli_token.is_some_and(|token| !token.trim().is_empty());
     (!cli_token_is_used && environment.legacy_alias_used).then_some(LEGACY_RUNTIME_TOKEN_WARNING)
-}
-
-#[derive(Clone)]
-pub struct RuntimeApiState {
-    config: Arc<parking_lot::RwLock<Config>>,
-    workspace: PathBuf,
-    plugin_discovery: Arc<codewhale_plugins::PluginDiscoveryContext>,
-    plugin_ui_grants: Arc<plugins::PluginUiGrants>,
-    task_manager: SharedTaskManager,
-    runtime_threads: SharedRuntimeThreadManager,
-    cors_origins: Vec<String>,
-    sessions_dir: PathBuf,
-    /// Original `--config` path (if any) used to load the initial config.
-    /// Passed to `Config::load` on reload and to persistence helpers so
-    /// GUI-driven config changes target the same file the server was
-    /// started with, instead of falling back to the default discovery.
-    config_path: Option<PathBuf>,
-    /// Effective initial profile (`--profile` or `DEEPSEEK_PROFILE`).
-    /// Reload must retain this overlay so profile-scoped routes do not vanish.
-    config_profile: Option<String>,
-    automations: SharedAutomationManager,
-    sub_agent_manager: SharedSubAgentManager,
-    runtime_token: Option<String>,
-    desktop_browser_owner: Option<String>,
-    skill_state: Arc<Mutex<SkillStateStore>>,
-    auth_required: bool,
-    bind_host: String,
-    bind_port: u16,
-    mobile_enabled: bool,
-    mobile: Option<mobile::RuntimeMobileState>,
-    web: Option<web::RuntimeWebState>,
-    /// Executable used by Runtime API-owned Fleet manager loops. Stored on
-    /// state so tests and embedded callers can provide a hermetic worker.
-    fleet_codewhale_binary: String,
-    /// Held by the actual owner, shared by all matching listener scopes.
-    workspace_scopes: Arc<RuntimeWorkspaceScopes>,
-    workspace_scope: Arc<RuntimeWorkspaceScope>,
-    /// The computer this Engine runs on: display socket, human control
-    /// lease, device client tokens and `computer.*` events (§3.3).
-    computer: computer_display::ComputerState,
-    /// Fires when the server stops on purpose, so open thread event streams
-    /// end with a typed `stream.end` rather than a bare EOF.
-    shutdown: RuntimeServerShutdown,
-    /// Serializes this runtime's git writes (stage/unstage/discard/commit/
-    /// branch) so a precondition check and its write are atomic with respect
-    /// to other windows on the same server (#6647).
-    git_writes: Arc<tokio::sync::Mutex<()>>,
-    /// Serializes provider switches: each one saves, applies and, when the
-    /// apply is refused, takes back its own save before the next one starts.
-    provider_switches: Arc<tokio::sync::Mutex<()>>,
-    provider_connect: secrets::ProviderConnect,
-    mcp_auth: Arc<mcp_auth::McpAuthRegistry>,
-    remote_control: Arc<crate::remote_control::threads::ThreadRemoteControls>,
-    remote_computer: Arc<crate::remote_control::computer::ComputerRemote>,
-    #[cfg(test)]
-    compat_stream_test_hook: Option<tokio::sync::mpsc::UnboundedSender<CompatStreamTestPoint>>,
-    #[cfg(test)]
-    automation_admission_test_hook: Arc<parking_lot::Mutex<Option<AutomationAdmissionTestHook>>>,
 }
 
 // This is a cache bound inside the existing owner, matching the daemon's
@@ -669,151 +613,7 @@ where
 }
 
 #[cfg(test)]
-mod supervise_frontends_tests {
-    use super::{RuntimeServerShutdown, supervise_frontends};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
-
-    fn shutdown_handle() -> RuntimeServerShutdown {
-        RuntimeServerShutdown {
-            requested: tokio_util::sync::CancellationToken::new(),
-            stopped: tokio_util::sync::CancellationToken::new(),
-        }
-    }
-
-    /// A stand-in for `serve_runtime_api` that drains when asked, the way the
-    /// real one does. A fake that ignored the token would hang for reasons that
-    /// have nothing to do with the supervision being tested.
-    fn draining_server(
-        shutdown: &RuntimeServerShutdown,
-    ) -> impl std::future::Future<Output = std::io::Result<()>> {
-        let requested = shutdown.requested.clone();
-        async move {
-            requested.cancelled().await;
-            Ok(())
-        }
-    }
-
-    /// The degraded start: HTTP only. Stopping the server must end the whole
-    /// supervision instead of waiting for an endpoint task that does not exist.
-    #[tokio::test]
-    async fn a_server_without_an_endpoint_stops_instead_of_waiting_forever() {
-        let shutdown = shutdown_handle();
-        let stdio = std::future::pending::<anyhow::Result<()>>();
-        let (served, owner) = tokio::time::timeout(
-            Duration::from_secs(5),
-            supervise_frontends(
-                async { Ok(()) },
-                stdio,
-                None::<(
-                    tokio::task::JoinHandle<Result<(), crate::daemon_socket::DaemonSocketError>>,
-                    fn(),
-                )>,
-                &shutdown,
-            ),
-        )
-        .await
-        .expect("a missing endpoint must not hold shutdown open");
-        served.expect("the server result is passed through");
-        owner.expect("a stop with no endpoint to wait for is a completed stop");
-    }
-
-    /// An endpoint that stops on its own is an error: nothing is serving the
-    /// Runtime host any more, so pretending the shutdown was clean would hide it.
-    #[tokio::test]
-    async fn an_endpoint_that_stops_first_is_reported() {
-        let shutdown = shutdown_handle();
-        let endpoint = Some((tokio::spawn(async { Ok(()) }), || {}));
-        let stdio = std::future::pending::<anyhow::Result<()>>();
-        let (_served, owner) = tokio::time::timeout(
-            Duration::from_secs(5),
-            supervise_frontends(draining_server(&shutdown), stdio, endpoint, &shutdown),
-        )
-        .await
-        .expect("an endpoint that ends must end the supervision");
-        let error = owner.expect_err("a stopped endpoint is not a clean shutdown");
-        assert!(
-            error
-                .to_string()
-                .contains("stopped before its Runtime host"),
-            "{error}"
-        );
-    }
-
-    /// The normal start: stopping the server asks the endpoint to stop and then
-    /// waits for it, so a second client is not left with a dead socket.
-    #[tokio::test]
-    async fn stopping_the_server_stops_and_joins_the_endpoint() {
-        let shutdown = shutdown_handle();
-        let asked = Arc::new(AtomicBool::new(false));
-        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-        let endpoint = Some((
-            tokio::spawn(async move {
-                let _ = stop_rx.await;
-                Ok(())
-            }),
-            {
-                let asked = asked.clone();
-                move || {
-                    asked.store(true, Ordering::SeqCst);
-                    let _ = stop_tx.send(());
-                }
-            },
-        ));
-        let stdio = std::future::pending::<anyhow::Result<()>>();
-        let (served, owner) = tokio::time::timeout(
-            Duration::from_secs(5),
-            supervise_frontends(async { Ok(()) }, stdio, endpoint, &shutdown),
-        )
-        .await
-        .expect("the endpoint must be asked to stop and then joined");
-        served.expect("the server result is passed through");
-        owner.expect("the endpoint stopped when asked");
-        assert!(
-            asked.load(Ordering::SeqCst),
-            "the endpoint was never asked to stop"
-        );
-    }
-
-    /// A stdio frontend ending stops both the server and the endpoint.
-    #[tokio::test]
-    async fn a_finished_stdio_frontend_stops_the_other_components() {
-        let shutdown = shutdown_handle();
-        let asked = Arc::new(AtomicBool::new(false));
-        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-        let endpoint = Some((
-            tokio::spawn(async move {
-                let _ = stop_rx.await;
-                Ok(())
-            }),
-            {
-                let asked = asked.clone();
-                move || {
-                    asked.store(true, Ordering::SeqCst);
-                    let _ = stop_tx.send(());
-                }
-            },
-        ));
-        let (served, owner) = tokio::time::timeout(
-            Duration::from_secs(5),
-            supervise_frontends(
-                draining_server(&shutdown),
-                async { Ok(()) },
-                endpoint,
-                &shutdown,
-            ),
-        )
-        .await
-        .expect("stdio ending must end the supervision");
-        served.expect("the drained server has no error");
-        owner.expect("the endpoint stopped when asked");
-        assert!(
-            asked.load(Ordering::SeqCst),
-            "the endpoint was never asked to stop"
-        );
-    }
-}
+mod supervise_frontends_tests;
 
 /// Serve `app` until `shutdown` is requested, then drain gracefully so the
 /// final frames of open streams reach their clients before connections close.
@@ -2559,7 +2359,7 @@ pub async fn run_http_server(
         }
     });
 
-    let state = RuntimeApiState {
+    let state = RuntimeApiState(Arc::new(crate::runtime_api::RuntimeApiContext {
         config: Arc::new(parking_lot::RwLock::new(config.clone())),
         workspace,
         plugin_discovery,
@@ -2596,7 +2396,7 @@ pub async fn run_http_server(
         compat_stream_test_hook: None,
         #[cfg(test)]
         automation_admission_test_hook: Default::default(),
-    };
+    }));
     tokio::spawn(catalog_refresh::keep_current(Arc::downgrade(&state.config)));
     #[cfg(any(unix, windows))]
     let (owner_endpoint, control_state) = bind_captured_runtime_frontends(
@@ -13176,15 +12976,17 @@ async fn list_providers(
     let claude_org_available = state.provider_connect.claude_org_available();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let shared_config = Arc::clone(&state.config);
+    let runtime_threads = Arc::clone(&state.runtime_threads);
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let config = state.config.read().clone();
+        let config = shared_config.read().clone();
         let (live_generation, cloud_generation) = codewhale_engine::provider_lake::catalog_revision();
         secrets::invalidate_stale_account_catalog(&config);
         let active_identity = config.active_provider_identity().ok();
         let current = active_identity.as_ref().map_or_else(|| config.provider.clone().unwrap_or_else(|| "unavailable".into()), |identity| identity.persisted_kind().to_string());
-        let mut providers = config.provider_identities().iter().filter(|identity| identity.provider != ProviderKind::Antigravity).map(|identity| provider_entry_for_api(&config, identity, state.runtime_threads.provider_last_check(identity), claude_org_available)).collect::<Vec<_>>();
+        let mut providers = config.provider_identities().iter().filter(|identity| identity.provider != ProviderKind::Antigravity).map(|identity| provider_entry_for_api(&config, identity, runtime_threads.provider_last_check(identity), claude_org_available)).collect::<Vec<_>>();
         providers.extend(config.unadmitted_provider_keys().into_iter().map(|key| ProviderEntry {
             model_preference: None, resolved_model:None, legacy_model:None, recommended_model:None,
             id: key.to_string(), model_provider_id: Some(key.to_string()), display_name: format!("{key} (unavailable)"),
@@ -13258,16 +13060,18 @@ async fn list_provider_models(
 ) -> Result<Json<ProviderModelsResponse>, ApiError> {
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let shared_config = Arc::clone(&state.config);
+    let runtime_threads = Arc::clone(&state.runtime_threads);
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let config = state.config.read().clone();
+        let config = shared_config.read().clone();
         secrets::invalidate_stale_account_catalog(&config);
         let identity = provider_models_identity(&config, &id, params.model_provider_id.as_deref())?;
         let inventory = codewhale_engine::model_inventory::exact_route_inventory(
             &config,
             &identity,
-            &state.runtime_threads.provider_readiness_snapshot(),
+            &runtime_threads.provider_readiness_snapshot(),
             &[],
         )
         .map_err(ApiError::bad_request)?;
@@ -13324,10 +13128,11 @@ async fn refresh_provider_models(
     let runtime = tokio::runtime::Handle::current();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let shared_config = Arc::clone(&state.config);
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let config = state.config.read().clone();
+        let config = shared_config.read().clone();
         let identity = provider_models_identity(&config, &id, params.model_provider_id.as_deref())?;
         Ok(Json(runtime.block_on(async {
             let before = public_catalog_status();
@@ -15198,7 +15003,8 @@ async fn list_memory(
     Query(query): Query<ListMemoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let store = native_store_for_state(&state);
-    tokio::task::spawn_blocking(move || list_memory_sync(store, state.workspace, query))
+    let workspace = state.workspace.clone();
+    tokio::task::spawn_blocking(move || list_memory_sync(store, workspace, query))
         .await
         .map_err(|error| ApiError::internal(format!("memory list worker stopped: {error}")))?
 }
@@ -15835,7 +15641,7 @@ base_url = "http://127.0.0.1:9/v1"
         let workspace_scopes =
             RuntimeWorkspaceScopes::new(runtime_threads.clone(), sub_agent_manager.clone());
         let workspace_scope = workspace_scopes.admit(workspace.clone()).await?;
-        let state = RuntimeApiState {
+        let state = RuntimeApiState(Arc::new(crate::runtime_api::RuntimeApiContext {
             config: Arc::new(parking_lot::RwLock::new(config)),
             workspace: workspace.clone(),
             plugin_discovery: codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv(),
@@ -15875,7 +15681,7 @@ base_url = "http://127.0.0.1:9/v1"
             compat_stream_test_hook: None,
             #[cfg(test)]
             automation_admission_test_hook: Default::default(),
-        };
+        }));
         let router = build_router(state.clone());
         let server = tokio::spawn(async move {
             axum::serve(
