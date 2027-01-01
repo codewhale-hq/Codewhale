@@ -51,7 +51,10 @@ impl FleetManager {
             document.workers.is_empty() && document.tasks.len() >= 2,
             "One-off comparisons require at least two local tasks"
         );
-        let canonical = workspace.canonicalize()?.join(".cw-worktrees");
+        let (pinned, _workspace) =
+            codewhale_util::workspace_dir::open_pinned_workspace_directory(workspace)?;
+        let canonical = pinned.join(".cw-worktrees");
+        codewhale_util::files::reject_linked_path(&pinned, &canonical)?;
         let mut roots = BTreeSet::new();
         for task in &mut document.tasks {
             let Some(worker) = task.worker.as_mut() else {

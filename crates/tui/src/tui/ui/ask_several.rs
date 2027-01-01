@@ -192,7 +192,7 @@ impl ComparisonView {
         let offset = self.scroll.get().min(last);
         self.scroll.set(offset);
         details.scroll((offset, 0)).render(body, buf);
-        self.confirm_visible.set(offset == last);
+        self.confirm_visible.set(!self.confirmed && offset == last);
         let back_area = Rect::new(
             inner.right() - back_width,
             inner.bottom() - 1,
@@ -234,7 +234,7 @@ impl ModalView for ComparisonView {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
-        if key.kind != KeyEventKind::Press {
+        if self.confirmed || key.kind != KeyEventKind::Press {
             return ViewAction::None;
         }
         self.actions.get_mut().clear();
@@ -607,6 +607,8 @@ mod tests {
                 view.handle_key(send()),
                 ViewAction::Emit(ViewEvent::ConfirmComparison)
             ));
+            assert!(matches!(view.handle_key(send()), ViewAction::None));
+            view.render(area, &mut buf);
             assert!(matches!(view.handle_key(send()), ViewAction::None));
         }
     }
