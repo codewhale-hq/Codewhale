@@ -62,6 +62,7 @@ mod composer;
 pub(crate) mod fleet_board;
 pub(crate) mod fleet_journal;
 mod init;
+mod input_prefix;
 mod launch_recent;
 mod native_transcript;
 mod output_retention;
@@ -78,6 +79,7 @@ pub(crate) use composer::{
     MAX_SUBMITTED_INPUT_CHARS, next_grapheme_boundary, prev_grapheme_boundary,
 };
 pub use fleet_board::LiveFleetBoardState;
+pub(crate) use input_prefix::{looks_like_slash_command_input, shell_command_from_bang_input};
 pub(crate) use native_transcript::NativeTranscript;
 pub(crate) use status::StatusToastKind;
 pub use status::{StatusToast, StatusToastLevel, WorkProjectionPublish};
@@ -266,38 +268,6 @@ pub(crate) fn resolve_skills_dir(
     }
 
     global_skills_dir.to_path_buf()
-}
-
-pub(crate) fn looks_like_slash_command_input(input: &str) -> bool {
-    let trimmed = input.trim_start();
-    // `$skillname` at the start of input is treated like a slash command so the
-    // skill-completion menu appears.
-    let Some(rest) = trimmed
-        .strip_prefix('/')
-        .or_else(|| trimmed.strip_prefix('$'))
-    else {
-        return false;
-    };
-    if rest.chars().next().is_some_and(|ch| ch.is_whitespace()) {
-        return false;
-    }
-    let Some(command) = rest.split_whitespace().next() else {
-        return rest.is_empty();
-    };
-
-    !command.contains('/')
-}
-
-pub(crate) fn shell_command_from_bang_input(input: &str) -> Result<Option<&str>, &'static str> {
-    let Some(rest) = input.trim_start().strip_prefix('!') else {
-        return Ok(None);
-    };
-    let command = rest.trim();
-    if command.is_empty() {
-        return Err("Usage: ! <shell command>");
-    }
-
-    Ok(Some(command))
 }
 
 pub(crate) fn is_stop_word(input: &str, stop_words: &[String]) -> Option<String> {
