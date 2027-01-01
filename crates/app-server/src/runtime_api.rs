@@ -152,7 +152,9 @@ mod remote_pairings;
 pub(crate) mod review;
 mod secrets;
 mod snapshot_restore;
+mod state;
 pub use self::secrets::{SetAccountModelAccessRequest, install_account_model_access};
+pub use self::state::{RuntimeApiContext, RuntimeApiState};
 pub(crate) mod sessions;
 mod targets;
 mod terminal;
@@ -280,81 +282,6 @@ fn runtime_token_alias_warning(
 ) -> Option<&'static str> {
     let cli_token_is_used = cli_token.is_some_and(|token| !token.trim().is_empty());
     (!cli_token_is_used && environment.legacy_alias_used).then_some(LEGACY_RUNTIME_TOKEN_WARNING)
-}
-
-#[derive(Clone)]
-pub struct RuntimeApiState(Arc<RuntimeApiContext>);
-
-impl std::ops::Deref for RuntimeApiState {
-    type Target = RuntimeApiContext;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for RuntimeApiState {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        Arc::make_mut(&mut self.0)
-    }
-}
-
-#[derive(Clone)]
-pub struct RuntimeApiContext {
-    config: Arc<parking_lot::RwLock<Config>>,
-    workspace: PathBuf,
-    plugin_discovery: Arc<codewhale_plugins::PluginDiscoveryContext>,
-    plugin_ui_grants: Arc<plugins::PluginUiGrants>,
-    task_manager: SharedTaskManager,
-    runtime_threads: SharedRuntimeThreadManager,
-    cors_origins: Vec<String>,
-    sessions_dir: PathBuf,
-    /// Original `--config` path (if any) used to load the initial config.
-    /// Passed to `Config::load` on reload and to persistence helpers so
-    /// GUI-driven config changes target the same file the server was
-    /// started with, instead of falling back to the default discovery.
-    config_path: Option<PathBuf>,
-    /// Effective initial profile (`--profile` or `DEEPSEEK_PROFILE`).
-    /// Reload must retain this overlay so profile-scoped routes do not vanish.
-    config_profile: Option<String>,
-    automations: SharedAutomationManager,
-    sub_agent_manager: SharedSubAgentManager,
-    runtime_token: Option<String>,
-    desktop_browser_owner: Option<String>,
-    skill_state: Arc<Mutex<SkillStateStore>>,
-    auth_required: bool,
-    bind_host: String,
-    bind_port: u16,
-    mobile_enabled: bool,
-    mobile: Option<mobile::RuntimeMobileState>,
-    web: Option<web::RuntimeWebState>,
-    /// Executable used by Runtime API-owned Fleet manager loops. Stored on
-    /// state so tests and embedded callers can provide a hermetic worker.
-    fleet_codewhale_binary: String,
-    /// Held by the actual owner, shared by all matching listener scopes.
-    workspace_scopes: Arc<RuntimeWorkspaceScopes>,
-    workspace_scope: Arc<RuntimeWorkspaceScope>,
-    /// The computer this Engine runs on: display socket, human control
-    /// lease, device client tokens and `computer.*` events (§3.3).
-    computer: computer_display::ComputerState,
-    /// Fires when the server stops on purpose, so open thread event streams
-    /// end with a typed `stream.end` rather than a bare EOF.
-    shutdown: RuntimeServerShutdown,
-    /// Serializes this runtime's git writes (stage/unstage/discard/commit/
-    /// branch) so a precondition check and its write are atomic with respect
-    /// to other windows on the same server (#6647).
-    git_writes: Arc<tokio::sync::Mutex<()>>,
-    /// Serializes provider switches: each one saves, applies and, when the
-    /// apply is refused, takes back its own save before the next one starts.
-    provider_switches: Arc<tokio::sync::Mutex<()>>,
-    provider_connect: secrets::ProviderConnect,
-    mcp_auth: Arc<mcp_auth::McpAuthRegistry>,
-    remote_control: Arc<crate::remote_control::threads::ThreadRemoteControls>,
-    remote_computer: Arc<crate::remote_control::computer::ComputerRemote>,
-    #[cfg(test)]
-    compat_stream_test_hook: Option<tokio::sync::mpsc::UnboundedSender<CompatStreamTestPoint>>,
-    #[cfg(test)]
-    automation_admission_test_hook: Arc<parking_lot::Mutex<Option<AutomationAdmissionTestHook>>>,
 }
 
 // This is a cache bound inside the existing owner, matching the daemon's
