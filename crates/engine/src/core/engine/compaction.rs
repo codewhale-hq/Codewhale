@@ -175,7 +175,7 @@ pub(super) struct CompactionPass {
 pub(super) enum AutoCompactionStep {
     /// No pass was due, or a pass reached an outcome (compacted, skipped or
     /// failed with the conversation unchanged): build this step's request.
-    Proceed,
+    Proceed(crate::core::turn::InputPressure),
     /// The pass was stopped on its own while the turn stays live: start the
     /// next loop iteration without sending a request.
     Restart,
@@ -411,7 +411,7 @@ impl Engine {
         current_text: &str,
         prompt_context: &NextTurnPromptContext,
         system_prompt: Option<&SystemPrompt>,
-        messages: &[Message],
+        messages: &[impl AsRef<Message>],
         planned_compaction: Option<&CompactionConfig>,
     ) -> Option<String> {
         let input_tokens = crate::compaction::estimate_request_input_tokens(
@@ -480,7 +480,7 @@ impl Engine {
     ) -> Option<usize> {
         let rejection =
             crate::llm_client::image_count_rejection(&format!("{err:#}").to_lowercase())?;
-        let mut messages = self.session.messages.to_vec();
+        let mut messages = self.session.messages.to_messages();
         crate::image_attach::strip_images_when_unsupported(
             &mut messages,
             prepared.config.image_input,
@@ -571,7 +571,7 @@ impl Engine {
             reasoning_effort: self.session.reasoning_effort.clone(),
             reasoning_effort_auto: self.session.reasoning_effort_auto,
         };
-        let build = self
+        let mut build = self
             .build_turn_tool_registry_and_catalog(
                 &input_policy,
                 &[],
@@ -583,14 +583,10 @@ impl Engine {
                 "",
             )
             .await;
-        let mut active_names = build.surface.active_names;
-        active_names.extend(
-            self.session
-                .tool_activation_cache
-                .names()
-                .filter(|name| build.surface.catalog.iter().any(|tool| tool.name == *name))
-                .map(str::to_owned),
-        );
+        let mut active_names = std::mem::take(&mut build.surface.active_names);
+        build
+            .surface
+            .restore_cached_names(&mut active_names, &self.session.tool_activation_cache);
         active_tools_for_request(
             &super::tool_catalog::mode_visible_catalog(&build.surface.catalog, build.surface.mode),
             &active_names,
@@ -1245,11 +1241,12 @@ impl Engine {
         // Billing usage accumulates every parent step and child-model
         // call. Only the most recent parent-route request describes the
         // live message list whose pressure we are checking here.
-        let billed_input_tokens = turn.live_input_tokens_for_compaction(
+        let mut pressure = turn.input_pressure(
             &self.session.messages,
             self.session.system_prompt.as_ref(),
             self.session.latest_parent_input_tokens,
         );
+        let billed_input_tokens = pressure.live;
         let reported_input_tokens =
             turn.billed_input_tokens_for_compaction(self.session.latest_parent_input_tokens);
         let effective_fold_window = auto_compaction_config
@@ -1470,6 +1467,11 @@ impl Engine {
                     let count = self.install_compaction_replacement(result, child.take());
                     turn.clear_parent_input_tokens();
                     turn.last_compaction_step = Some(turn.step);
+                    pressure = turn.input_pressure(
+                        &self.session.messages,
+                        self.session.system_prompt.as_ref(),
+                        self.session.latest_parent_input_tokens,
+                    );
                     Some(count)
                 }
                 _ => None,
@@ -1588,7 +1590,7 @@ impl Engine {
                 return AutoCompactionStep::EndTurn(TurnOutcomeStatus::Failed, Some(error));
             }
         }
-        AutoCompactionStep::Proceed
+        AutoCompactionStep::Proceed(pressure)
     }
 
     pub(super) async fn report_context_recovery_failure(
@@ -2110,7 +2112,7 @@ mod tests {
             child: None,
             origin: None,
         }));
-        let history = [serde_json::from_value(serde_json::json!({
+        let history = [serde_json::from_value::<Message>(serde_json::json!({
             "role": "user", "content": [{"type": "text", "text": "Repair the parser."}]
         }))
         .unwrap()];

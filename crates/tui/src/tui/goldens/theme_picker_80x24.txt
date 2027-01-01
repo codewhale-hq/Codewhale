@@ -1,5 +1,5 @@
 
- ╭ theme · live preview ──────────────────────────────────────────────── 5/17 ╮
+ ╭ theme · live preview ──────────────────────────────────────────────── 5/19 ╮
  │       1. System                          Follow terminal background…       │
  │       2. Terminal                        Inherit terminal colors fully…    │
  │       3. Shoreline                       Warm charcoal, one restrained…    │
@@ -17,7 +17,7 @@
  │      15. Matrix                          The Matrix films inspired theme   │
  │      16. Solarized Light                 Solarized light — Light,…         │
  │      17. Uwu                             Soft kawaii night — sakura,…      │
- │                                                                            │
- │                                                                            │
+ │      18. Deep                            Midnight blue with sky and…       │
+ │      19. Shallows                        Pale blue with cobalt and teal…   │
  │ ↑/↓ preview · Enter save · Esc revert                                      │
  ╰────────────────────────────────────────────────────────────────────────────╯

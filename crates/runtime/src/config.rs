@@ -506,9 +506,7 @@ where
     }))
 }
 
-/// Canonical model-stream and transport settings. The existing `Config`
-/// accessors own resolution; `[tui]` spellings remain read-only compatibility.
-/// Transport changes apply to newly constructed clients, not active requests.
+/// Canonical model-stream and transport settings; `Config` accessors resolve them.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StreamConfig {
@@ -516,6 +514,7 @@ pub struct StreamConfig {
     pub open_retries: Option<u32>,
     pub unknown_outcome_retries: Option<u32>,
     pub server_error_retries: Option<u32>,
+    pub partial_output_retries: Option<u32>,
     pub chunk_timeout_secs: Option<u64>,
     pub force_http1: Option<bool>,
     pub max_resumes: Option<u32>,
@@ -524,11 +523,9 @@ pub struct StreamConfig {
     pub max_duration_secs: Option<u64>,
     pub max_content_mb: Option<u64>,
     pub connect_timeout_secs: Option<u64>,
-    /// Omitted keeps 30 seconds; zero disables TCP keepalive.
+    /// Omitted keeps 30s; zero disables TCP keepalive.
     pub tcp_keepalive_secs: Option<u64>,
-    /// Omitted keeps 15 seconds; zero disables HTTP/2 PINGs.
     pub http2_keep_alive_interval_secs: Option<u64>,
-    /// Omitted or zero keeps the 20-second PING acknowledgement deadline.
     pub http2_keep_alive_timeout_secs: Option<u64>,
 }
 
@@ -600,16 +597,17 @@ pub struct TuiConfig {
     /// in `~/.codewhale/config.toml`.
     #[serde(default, deserialize_with = "deser_status_items")]
     pub status_items: Option<Vec<StatusItem>>,
-    /// How much of the posture bar — the first row under the composer — to
-    /// paint: `full` (default), `compact`, or `hidden`. `hidden` gives the
-    /// row back to the transcript; `compact` keeps the row and starts its
-    /// shed ladder past the clocks, counts and hints (#5950).
+    /// How much of the posture bar — the bottom line of the message box — to
+    /// paint: `full` (default), `compact`, or `hidden`. `hidden` leaves the
+    /// permission and the keys; `compact` starts its shed ladder past the
+    /// clocks, counts and hints (#5950).
     ///
     /// `status_items` still composes what is *in* the row; this only decides
     /// the row's size. Absent from an older `config.toml` means `full`.
     #[serde(default)]
     pub posture_bar: Option<ChromeRowPreset>,
-    /// The same three settings for the metrics line under the posture bar.
+    /// The same three settings for the metrics line under the message box,
+    /// where `hidden` gives the row back to the transcript.
     /// `compact` is the default: it keeps the route, the context reading, the cost and the
     /// balance, the cache rate, and drops the other telemetry and the help hint (#5950, #6565).
     #[serde(default)]
@@ -647,10 +645,10 @@ pub struct TuiConfig {
     pub composer_arrows_scroll: Option<bool>,
 }
 
-/// How much of one bottom-chrome row to paint (#5950). One value for each
-/// of the two rows under the composer — [`TuiConfig::posture_bar`] and
-/// [`TuiConfig::metrics_line`] — so a small tmux pane can give one or both
-/// rows back to the transcript without touching `status_items`.
+/// How much of one bottom-chrome row to paint (#5950). One value each for the
+/// message box's bottom line ([`TuiConfig::posture_bar`]) and the row under it
+/// ([`TuiConfig::metrics_line`]), so a small tmux pane can quiet the first and
+/// give the second back to the transcript without touching `status_items`.
 ///
 /// `compact` is not a second renderer: it starts the row's existing shed
 /// ladder at a fixed rung and lets width shed the rest, so what it keeps is
@@ -663,7 +661,7 @@ pub enum ChromeRowPreset {
     Full,
     /// The row's shed ladder started past its most expendable rungs.
     Compact,
-    /// No row: the transcript takes the line.
+    /// None of the row's own facts.
     Hidden,
 }
 
@@ -2671,6 +2669,10 @@ pub struct ProviderConfig {
     #[serde(alias = "baseUrl")]
     pub base_url: Option<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_policy: Option<codewhale_config::ModelPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_family: Option<String>,
     #[serde(
         default,
         alias = "contextWindow",
@@ -2756,6 +2758,23 @@ pub struct ProviderConfig {
 }
 
 impl ProviderConfig {
+    fn validate_model_policy(&self, name: &str) -> Result<()> {
+        use codewhale_config::ModelPolicy;
+        let present = |v: &String| !v.trim().is_empty() && !v.chars().any(char::is_control);
+        match self.model_policy {
+            Some(ModelPolicy::Pinned) => anyhow::ensure!(
+                self.model.as_ref().is_some_and(present),
+                "{name}.model is required for pinned selection"
+            ),
+            Some(ModelPolicy::LatestFamily) => anyhow::ensure!(
+                self.model_family.as_ref().is_some_and(present),
+                "{name}.model_family is required for latest_family selection"
+            ),
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// True when this entry selects the OpenAI-compatible custom wire protocol.
     ///
     /// `kind` is matched case-insensitively against `openai-compatible` (and the
@@ -3038,11 +3057,13 @@ impl ProvidersConfig {
             ("providers.xai", &self.xai),
         ];
         for (name, config) in builtins {
+            config.validate_model_policy(name)?;
             validate_provider_context_window(name, config.context_window)?;
             validate_model_context_windows(name, config.model_context_windows.as_ref())?;
         }
         for (name, config) in &self.custom {
             let name = format!("providers.{name}");
+            config.validate_model_policy(&name)?;
             validate_provider_context_window(&name, config.context_window)?;
             validate_model_context_windows(&name, config.model_context_windows.as_ref())?;
         }
@@ -3707,23 +3728,13 @@ impl Config {
 
     #[must_use]
     pub fn search_provider_options(&self) -> Vec<SearchProviderOption> {
-        search_provider_options(self.search_provider(), self.active_search_key())
+        self.ready_search_providers()
     }
 
     /// Store a session/config provider choice and return the effective runtime
     /// provider after applying the documented environment precedence.
     pub fn set_search_provider(&mut self, provider: SearchProvider) -> SearchProvider {
-        let previous = self.search_key_owner();
-        self.search
-            .get_or_insert_with(SearchConfig::default)
-            .provider = Some(provider);
-        let selected = self.search_provider();
-        if self.search_key_owner() != previous
-            && let Some(search) = self.search.as_mut()
-        {
-            search.api_key = None;
-        }
-        selected
+        self.select_search_provider(Some(provider))
     }
 
     /// Return `true` if the `[auto] cost_saving = true` opt-in is set
@@ -4084,6 +4095,12 @@ impl Config {
             let Ok(identity) = self.legacy_selection_identity(&key) else {
                 continue;
             };
+            if self
+                .provider_config_for(&identity)
+                .is_some_and(|e| e.model_policy.is_some())
+            {
+                continue;
+            }
             let provider = identity.provider;
             let mut scoped = self.clone();
             if scoped.scope_to_provider_identity(&identity).is_err() {
@@ -7560,6 +7577,7 @@ impl Config {
             stream.and_then(|cfg| cfg.open_retries),
             stream.and_then(|cfg| cfg.unknown_outcome_retries),
             stream.and_then(|cfg| cfg.server_error_retries),
+            stream.and_then(|cfg| cfg.partial_output_retries),
         )
     }
 
@@ -7647,6 +7665,7 @@ impl Config {
             open_retries: Some(limits.open_retries),
             unknown_outcome_retries: Some(limits.unknown_outcome_retries),
             server_error_retries: Some(limits.server_error_retries),
+            partial_output_retries: Some(limits.partial_output_retries),
             chunk_timeout_secs: Some(self.stream_chunk_timeout_secs()),
             force_http1: Some(self.force_http1()),
             max_resumes: Some(limits.max_resumes),
@@ -9881,121 +9900,7 @@ pub fn validate_kimi_code_api_model_id(
 }
 
 #[cfg(test)]
-mod kimi_code_pairing_tests {
-    use super::*;
-
-    #[test]
-    fn membership_roster_passes_on_kimi_code_endpoint() {
-        for model in [
-            KIMI_CODE_K3_MODEL,
-            KIMI_CODE_K3_256K_MODEL,
-            DEFAULT_KIMI_CODE_MODEL,
-            KIMI_CODE_HIGHSPEED_MODEL,
-        ] {
-            assert!(
-                validate_kimi_code_api_model_id(
-                    ProviderKind::Moonshot,
-                    DEFAULT_KIMI_CODE_BASE_URL,
-                    model,
-                )
-                .is_ok(),
-                "{model} must be accepted on the exact Kimi Code membership endpoint"
-            );
-        }
-    }
-
-    #[test]
-    fn direct_platform_ids_fail_on_kimi_code_endpoint() {
-        for model in [
-            MOONSHOT_KIMI_K3_MODEL,
-            DEFAULT_MOONSHOT_MODEL,
-            MOONSHOT_KIMI_K2_6_MODEL,
-        ] {
-            let err = validate_kimi_code_api_model_id(
-                ProviderKind::Moonshot,
-                DEFAULT_KIMI_CODE_BASE_URL,
-                model,
-            )
-            .expect_err("direct-platform ids are not Kimi Code membership roster models");
-            assert!(err.contains(model), "{err}");
-            assert!(err.contains("api.moonshot.ai/v1"), "{err}");
-        }
-    }
-
-    #[test]
-    fn membership_ids_fail_on_direct_moonshot_endpoint() {
-        for model in [
-            KIMI_CODE_K3_MODEL,
-            KIMI_CODE_K3_256K_MODEL,
-            DEFAULT_KIMI_CODE_MODEL,
-            KIMI_CODE_HIGHSPEED_MODEL,
-        ] {
-            let err = validate_kimi_code_api_model_id(
-                ProviderKind::Moonshot,
-                DEFAULT_MOONSHOT_BASE_URL,
-                model,
-            )
-            .expect_err("membership ids are not direct-platform catalog models");
-            assert!(err.contains(model), "{err}");
-            assert!(err.contains("api.kimi.com/coding/v1"), "{err}");
-        }
-    }
-
-    #[test]
-    fn canonical_pairs_pass_and_custom_gateways_are_untouched() {
-        // Canonical pairs pass on both endpoints.
-        for (base_url, model) in [
-            (DEFAULT_KIMI_CODE_BASE_URL, KIMI_CODE_K3_MODEL),
-            (DEFAULT_KIMI_CODE_BASE_URL, KIMI_CODE_K3_256K_MODEL),
-            (DEFAULT_KIMI_CODE_BASE_URL, DEFAULT_KIMI_CODE_MODEL),
-            (DEFAULT_KIMI_CODE_BASE_URL, KIMI_CODE_HIGHSPEED_MODEL),
-            (DEFAULT_MOONSHOT_BASE_URL, MOONSHOT_KIMI_K3_MODEL),
-            (DEFAULT_MOONSHOT_BASE_URL, DEFAULT_MOONSHOT_MODEL),
-            (DEFAULT_MOONSHOT_BASE_URL, MOONSHOT_KIMI_K2_6_MODEL),
-        ] {
-            assert!(
-                validate_kimi_code_api_model_id(ProviderKind::Moonshot, base_url, model).is_ok(),
-                "{base_url} / {model}"
-            );
-        }
-        // The pre-existing cross-pairings still fail closed.
-        assert!(
-            validate_kimi_code_api_model_id(
-                ProviderKind::Moonshot,
-                DEFAULT_KIMI_CODE_BASE_URL,
-                MOONSHOT_KIMI_K3_MODEL,
-            )
-            .is_err()
-        );
-        assert!(
-            validate_kimi_code_api_model_id(
-                ProviderKind::Moonshot,
-                DEFAULT_MOONSHOT_BASE_URL,
-                KIMI_CODE_K3_MODEL,
-            )
-            .is_err()
-        );
-        // Custom gateways keep their own wire contract, membership ids
-        // included: only the two canonical endpoints enforce pairings.
-        for model in [
-            KIMI_CODE_K3_MODEL,
-            KIMI_CODE_K3_256K_MODEL,
-            DEFAULT_KIMI_CODE_MODEL,
-            KIMI_CODE_HIGHSPEED_MODEL,
-            MOONSHOT_KIMI_K3_MODEL,
-        ] {
-            assert!(
-                validate_kimi_code_api_model_id(
-                    ProviderKind::Moonshot,
-                    "https://proxy.example/v1",
-                    model,
-                )
-                .is_ok(),
-                "{model} on a custom gateway"
-            );
-        }
-    }
-}
+mod kimi_code_pairing_tests;
 
 /// Short route label for header/diagnostics without credentials (#4687).
 pub fn moonshot_k3_route_display_name(base_url: &str, model: &str) -> Option<&'static str> {
@@ -10342,6 +10247,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
                 unknown_outcome_retries: over
                     .unknown_outcome_retries
                     .or(base.unknown_outcome_retries),
+                partial_output_retries: over.partial_output_retries.or(base.partial_output_retries),
                 chunk_timeout_secs: over.chunk_timeout_secs.or(base.chunk_timeout_secs),
                 force_http1: over.force_http1.or(base.force_http1),
                 max_resumes: over.max_resumes.or(base.max_resumes),
@@ -10526,7 +10432,23 @@ fn merge_provider_config(base: ProviderConfig, override_cfg: ProviderConfig) -> 
         vendor: override_cfg.vendor.or(base.vendor),
         api_key: override_cfg.api_key.or(base.api_key),
         base_url: override_cfg.base_url.or(base.base_url),
-        model: override_cfg.model.or(base.model),
+        model_policy: override_cfg.model_policy.or_else(|| {
+            override_cfg
+                .model
+                .is_none()
+                .then_some(base.model_policy)
+                .flatten()
+        }),
+        model_family: if override_cfg.model_policy.is_some() || override_cfg.model.is_some() {
+            override_cfg.model_family
+        } else {
+            base.model_family
+        },
+        model: if override_cfg.model_policy.is_some() {
+            override_cfg.model
+        } else {
+            override_cfg.model.or(base.model)
+        },
         context_window: override_cfg.context_window.or(base.context_window),
         model_context_windows: override_cfg
             .model_context_windows

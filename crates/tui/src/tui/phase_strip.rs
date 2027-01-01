@@ -1,21 +1,8 @@
 //! The posture bar and the route-identity shedding it shares with the
 //! metrics line.
 //!
-//! Two one-row bands sit under the composer and never trade places with
-//! it: the **posture bar** (this module's widget — permission, mode, live
-//! counts, the one hint that applies now, with the remote-control state or
-//! a live notice pinned right) and the **metrics line**
-//! (`crate::tui::infoline` — model, context, cost, ttft, tok/s, output
-//! tokens). Both rows are reserved in every frame, so a turn moving between
-//! idle, thinking, tool use, approval, completion, failure, and cancellation
-//! changes text inside fixed rows and never displaces the composer.
-//!
-//! One owner per fact: the context reading and the price are the metrics
-//! line's; mode, permission and the working clock are this bar's. The module
-//! name is the historical one — the phase word it painted also lives in the
-//! transcript's active row, but the bar keeps its own copy beside the clock
-//! (#5914): a bare duration cannot say whether the session is producing
-//! tokens or parked waiting on a tool, a sub-agent, or you.
+//! Phase changes preserve the composer position. When space is tight,
+//! keep the current permission and a way to tell what the session is doing.
 
 use codewhale_ratatui::{PostureBar, PostureFact};
 use ratatui::{buffer::Buffer, layout::Rect};
@@ -31,7 +18,7 @@ use codewhale_engine::reasoning_preference::ReasoningEffort;
 use codewhale_localization::{MessageId, tr};
 use codewhale_palette::ChromeInk;
 
-/// Fixed one-row reservation for the identity band below the composer.
+/// One row for the posture facts when no message box is there to hold them.
 #[must_use]
 pub fn height() -> u16 {
     1
@@ -685,37 +672,10 @@ mod tests {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tideline merged footer (spec §3 slots 6+8 merged, §5a "Footer"): one
-// band — phase·cost on the left, the notice/keys slot on the right.
-// Wired into `ui/frame.rs` as the shell's single footer row: the classic
-// activity band (slot 6) and identity band (slot 8) collapsed into it, with
-// the permission dial chip carried in the left half.
-// ---------------------------------------------------------------------------
-// The posture bar (SHELL-DESIGN-20260901 §2.0 item 3, §2.3b; founder
-// direction 2026-09-02): the first row under the composer, in Claude Code's
-// grammar —
+// Mark the permission dial with a visible glyph so the current setting
+// remains identifiable without color (#5796).
 //
-//    ● full access  Shift+Tab to change   2 agents, 1 task   Esc to interrupt      rc connected
-//
-// the permission dial chip first (never sheds, #5796), marked `●` so the
-// current stop reads without color (experience mark 8) and followed by what
-// its key does, then the turn clock, the
-// live counts, the session clock, then the one hint that applies right now;
-// the remote-control state or a live notice pinned right. No cost: the
-// roster owns per-agent elapsed and the metrics line owns the price. The
-// context reading is the metrics line's; this row only says what to do about
-// it at the cap.
-//
-// The clock came back in #5914. It was the `worked Nm Ss` chip on the
-// classic footer until `146ab7f756` deleted that path, and the phase band's
-// `working_detail` until `329960fcbf` (the 0.9.12 mega shell) merged the
-// bands and left the elapsed reading to the transcript's active row. A
-// multi-hour session scrolls that row out of sight, so the founder
-// looking straight at the screen had no way to tell how long the session had
-// been working or whether the current turn was stuck. The fixed row is where
-// a glancing user looks; the clock lives here.
-// ---------------------------------------------------------------------------
+// Keep elapsed time visible when the active turn scrolls out of sight (#5914).
 
 pub struct TidelineFooter<'a> {
     pub theme: &'a codewhale_palette::UiTheme,
@@ -741,9 +701,7 @@ pub struct TidelineFooter<'a> {
     pub session_clock: Option<(&'a str, codewhale_palette::ChromeInk)>,
     /// The one hint that applies right now (`Esc to interrupt`).
     pub hint: Option<(&'a str, codewhale_palette::ChromeInk)>,
-    /// Context window percentage 0–100. The metrics line paints the reading;
-    /// this bar only uses it to decide whether the ≥80% cap warning outranks
-    /// `hint`.
+    /// The context percentage determines when the cap warning outranks `hint`.
     pub context_percent: u8,
     /// Pinned right: a live notice (status toast / boot activity chip) or
     /// the remote-control state.
@@ -869,19 +827,21 @@ impl<'a> TidelineFooter<'a> {
             .permission_role(ink_role(self.permission_chip.1))
             .context_percent(self.context_percent)
             .cap_warning(tr(self.locale, MessageId::PostureDepthWarn))
-            .compact(self.compact);
+            .compact(self.compact && !self.permission_chip.0.is_empty());
         bar.permission_key = self.permission_key.map(Into::into);
         bar.turn_clock = self.turn_clock.map(posture_fact);
         bar.awaiting_decision = self
             .turn_clock
             .is_some_and(|(_, ink)| ink == ChromeInk::Waiting);
-        bar.counts = self
-            .counts
-            .iter()
-            .map(|(text, ink)| PostureFact::new(text.as_str(), ink_role(*ink)))
-            .collect();
-        bar.session_clock = self.session_clock.map(posture_fact);
-        bar.hint = self.hint.map(posture_fact);
+        if !self.compact {
+            bar.counts = self
+                .counts
+                .iter()
+                .map(|(text, ink)| PostureFact::new(text.as_str(), ink_role(*ink)))
+                .collect();
+            bar.session_clock = self.session_clock.map(posture_fact);
+            bar.hint = self.hint.map(posture_fact);
+        }
         bar.right = self.right.map(posture_fact);
         bar
     }
@@ -945,7 +905,88 @@ pub(crate) struct TidelineFooterFacts {
     pub locale: codewhale_localization::Locale,
 }
 
+fn names_a_tool(words: &str, message: &str) -> bool {
+    let (before, after) = message.split_once("{tool}").unwrap_or((message, ""));
+    let cut = words.trim_end_matches('…');
+    let Some(rest) = cut.strip_prefix(before) else {
+        return cut != words && before.starts_with(cut);
+    };
+    if cut == words {
+        return rest.ends_with(after);
+    }
+    before.chars().count() > 3
+        || rest
+            .char_indices()
+            .any(|(at, _)| at > 0 && after.starts_with(&rest[at..]))
+}
+
 impl TidelineFooterFacts {
+    pub(crate) fn settle_in_foot(&mut self, app: &App) {
+        let work_is_shown = app.shore.says_work();
+        if work_is_shown {
+            self.turn_clock = None;
+            self.session_clock = None;
+        }
+        if work_is_shown && app.shore.counts_agents() {
+            let agents = self.count_actions.iter().position(|action| {
+                *action
+                    == crate::tui::tideline::InteractionAction::ShowDockPanel(
+                        crate::tui::work_surface::RailPanel::Agents,
+                    )
+            });
+            if let Some(index) = agents {
+                self.counts.remove(index);
+                self.count_actions.remove(index);
+            }
+        }
+        if work_is_shown && ShellPhase::from_app(app) == ShellPhase::Approval {
+            self.counts.truncate(self.count_actions.len());
+            let asks = tr(self.locale, MessageId::NotificationApprovalNeeded);
+            self.right = self
+                .right
+                .take()
+                .filter(|(words, _)| !names_a_tool(words, &asks));
+        }
+        self.right = self
+            .right
+            .take()
+            .filter(|(words, _)| {
+                !work_is_shown
+                    || codewhale_engine::core::events::status_visibility(words)
+                        == codewhale_engine::core::events::StatusVisibility::User
+            })
+            .or_else(|| {
+                let full = codewhale_runtime::config::ChromeRowPreset::Full;
+                self.hint.take().filter(|_| app.posture_bar == full)
+            });
+        self.hint = None;
+    }
+
+    pub(crate) fn make_room(&self, area: Rect, buf: &mut Buffer) -> bool {
+        let left: usize = [&self.turn_clock, &self.session_clock]
+            .into_iter()
+            .flatten()
+            .chain(&self.counts)
+            .map(|(words, _)| words.width() + ITEM_SEPARATOR_WIDTH)
+            .sum();
+        let full = self.context_percent >= 80;
+        if left == 0 && self.right.is_none() && !full {
+            return false;
+        }
+        let taken = area
+            .positions()
+            .find(|at| !buf[*at].symbol().trim().is_empty())
+            .map_or(area.right(), |at| at.x);
+        if self.right.is_some() || full || usize::from(taken - area.x) < left {
+            for at in area.positions() {
+                let ground = buf[at].bg;
+                buf[at].reset();
+                buf[at].set_bg(ground);
+            }
+        }
+        true
+    }
+
     /// Borrow the facts as the deterministic widget's input.
     pub(crate) fn widget<'a>(
         &'a self,
@@ -1049,8 +1090,7 @@ pub(crate) fn working_clock(
     (turn_clock, session_clock)
 }
 
-/// Context window percentage — the snapshot the metrics line's reading
-/// paints, and the posture bar's ≥80% cap-warning trigger.
+/// The context reading and warning use the same snapshot.
 pub(crate) fn context_percent_from_app(app: &App) -> u8 {
     crate::tui::ui::context_usage_snapshot(app)
         .map(|(_, _, percent)| percent.round().clamp(0.0, 100.0) as u8)
@@ -1073,43 +1113,46 @@ fn live_counts(
     use crate::tui::work_surface::RailPanel;
     let mut counts = Vec::new();
     let mut panels = Vec::new();
-    let agents = crate::tui::subagent_routing::running_agent_count(app);
-    match agents {
-        0 => {}
-        1 => {
+    if !crate::tui::work_surface::bar_visible(app) {
+        let agents = crate::tui::subagent_routing::running_agent_count(app);
+        match agents {
+            0 => {}
+            1 => {
+                counts.push((
+                    tr(app.ui_locale, MessageId::FooterAgentSingular).into_owned(),
+                    ChromeInk::Active,
+                ));
+                panels.push(InteractionAction::ShowDockPanel(RailPanel::Agents));
+            }
+            n => {
+                counts.push((
+                    tr(app.ui_locale, MessageId::FooterAgentsPlural)
+                        .replace("{count}", &n.to_string()),
+                    ChromeInk::Active,
+                ));
+                panels.push(InteractionAction::ShowDockPanel(RailPanel::Agents));
+            }
+        }
+        let shells = app
+            .task_panel
+            .iter()
+            .filter(|entry| crate::tui::background_indicator::is_live_shell_entry(entry))
+            .count();
+        if shells > 0 {
             counts.push((
-                tr(app.ui_locale, MessageId::FooterAgentSingular).into_owned(),
+                format!("{shells} {}", PendingItemKind::Shell.plural_noun(shells)),
                 ChromeInk::Active,
             ));
-            panels.push(InteractionAction::ShowDockPanel(RailPanel::Agents));
+            panels.push(InteractionAction::ShowDockPanel(RailPanel::Background));
         }
-        n => {
+        let tasks = pending_work_from_app(app).count(PendingItemKind::Task);
+        if tasks > 0 {
             counts.push((
-                tr(app.ui_locale, MessageId::FooterAgentsPlural).replace("{count}", &n.to_string()),
+                format!("{tasks} {}", PendingItemKind::Task.plural_noun(tasks)),
                 ChromeInk::Active,
             ));
-            panels.push(InteractionAction::ShowDockPanel(RailPanel::Agents));
+            panels.push(InteractionAction::ShowDockPanel(RailPanel::Background));
         }
-    }
-    let shells = app
-        .task_panel
-        .iter()
-        .filter(|entry| crate::tui::background_indicator::is_live_shell_entry(entry))
-        .count();
-    if shells > 0 {
-        counts.push((
-            format!("{shells} {}", PendingItemKind::Shell.plural_noun(shells)),
-            ChromeInk::Active,
-        ));
-        panels.push(InteractionAction::ShowDockPanel(RailPanel::Background));
-    }
-    let tasks = pending_work_from_app(app).count(PendingItemKind::Task);
-    if tasks > 0 {
-        counts.push((
-            format!("{tasks} {}", PendingItemKind::Task.plural_noun(tasks)),
-            ChromeInk::Active,
-        ));
-        panels.push(InteractionAction::ShowDockPanel(RailPanel::Background));
     }
     // Scheduled automation: the `AutomationPanelState` projection stays the
     // single owner; Compact keeps the abbreviated count (chrome sheds
@@ -1149,11 +1192,11 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
 
     let (dial_text, dial_ink) = crate::tui::underwater::dial_chip(app);
     let in_cloud = app.cloud_thread.is_some();
-    let permission_chip = if in_cloud {
-        (
-            tr(app.ui_locale, MessageId::CloudPlace).into_owned(),
-            ChromeInk::Metadata,
-        )
+    let permission_elsewhere = crate::tui::composer_chrome::permission_visible(app);
+    let permission_chip = if permission_elsewhere {
+        (String::new(), dial_ink)
+    } else if let Some(thread) = &app.cloud_thread {
+        (thread.header(app).1, ChromeInk::Metadata)
     } else {
         (dial_text.into_owned(), dial_ink)
     };
@@ -1211,10 +1254,21 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
     // The right slot: the live status toast if one is owed, else the compact
     // MCP or plugin boot chip, else the remote-control state when it is on.
     // Clause-shed against half the row — the posture facts own the other
-    // half — and, while a turn runs, against what the turn clock leaves.
-    let notice_budget = (usize::from(width) / 2)
-        .max(8)
-        .min(usize::from(width).saturating_sub(permission_chip.0.width() + 5));
+    // half — and, while a turn runs, against what the turn clock leaves. In
+    // the message box's foot only the counts share the row with it.
+    let (counts, count_actions) = live_counts(app, tier);
+    let beside_counts: usize = counts
+        .iter()
+        .map(|(words, _)| words.width() + ITEM_SEPARATOR_WIDTH)
+        .sum();
+    let row = usize::from(width);
+    let notice_budget = if permission_elsewhere {
+        row.saturating_sub(beside_counts + ITEM_SEPARATOR_WIDTH)
+    } else {
+        (row / 2)
+            .max(8)
+            .min(row.saturating_sub(permission_chip.0.width() + 5))
+    };
     let (turn_clock, session_clock) = working_clock(app, phase, &phase_label);
     let wait = if matches!(phase, ShellPhase::Working | ShellPhase::Verifying)
         && !matches!(
@@ -1229,9 +1283,13 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
         None
     };
     let turn_clock = turn_clock.map(|(clock, ink)| (wait.or(waiting_clock).unwrap_or(clock), ink));
-    let beside_clock = turn_clock.as_ref().map(|(clock, _)| {
-        usize::from(width).saturating_sub(permission_chip.0.width() + clock.width() + 8)
-    });
+    let clock_stays = !(permission_elsewhere && app.shore.says_work());
+    let beside_clock = turn_clock
+        .as_ref()
+        .filter(|_| clock_stays)
+        .map(|(clock, _)| {
+            usize::from(width).saturating_sub(permission_chip.0.width() + clock.width() + 8)
+        });
     let beside_hint = beside_clock.zip(hint.as_ref()).map(|(budget, (hint, _))| {
         notice_budget.min(budget.saturating_sub(hint.width() + ITEM_SEPARATOR_WIDTH))
     });
@@ -1290,11 +1348,10 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
             }
         });
 
-    let (counts, count_actions) = live_counts(app, tier);
     TidelineFooterFacts {
         permission_chip,
         permission_key: live_chord(ShellBindingId::PermissionCycle)
-            .filter(|_| !in_cloud)
+            .filter(|_| !in_cloud && !permission_elsewhere)
             .map(|chord| {
                 let learned = !matches!(
                     app.approval_mode,

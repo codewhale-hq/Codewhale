@@ -108,7 +108,10 @@ new worktree still paid a cold compile into `./target`.
 
 | Class | What changed | What it is not |
 | --- | --- | --- |
-| Use `scripts/dev-test.sh --list` to find a package or pass its source path.
+| **Compile-time** | `scripts/dev-test.sh` / `scripts/dev-cargo.sh` set `CARGO_BUILD_BUILD_DIR=$CODEWHALE_CACHE_ROOT/build/{workspace-path-hash}` so concurrent worktrees do not contend on one Cargo lock (`CODEWHALE_DEV_CACHE=local` keeps `./target`; Cargo < 1.91 falls back to a workspace-scoped `CARGO_TARGET_DIR`). | Not a smaller rustc compilation unit; workspace crates still recompile. |
+| **Compile-time (sccache)** | Sets `RUSTC_WRAPPER=sccache` and `SCCACHE_DIR=$CODEWHALE_CACHE_ROOT/sccache/<rustc-commit>` only when incremental compilation is already off (`CARGO_INCREMENTAL=0` or `CODEWHALE_SCCACHE=1`) and `sccache` is on `PATH`. | Not enabled for everyday incremental loops (sccache cannot cache incremental units); a missing binary prints a fallback notice instead of failing. |
+| **Test runtime** | Uses `cargo nextest run` when `cargo-nextest` is on `PATH` (`CODEWHALE_DEV_NEXTEST=0` forces libtest), exports `RUST_MIN_STACK=16777216` when unset, and isolates test `HOME` via `scripts/with-hermetic-test-home.sh`. | Not a compile-time optimization; nextest skips doctests (`cargo test --doc` remains a separate gate). |
+| **Ergonomics** | `scripts/dev-test.sh --list` and path prefixes map workspace crates (for example `app-server`, `engine`, `workflow-py`, `tui`), and `scripts/dev-cache.sh --status` / `--self-check` print the active topology. | Does not change product behavior. |
 
 ### A2 nextest in CI
 
@@ -329,6 +332,33 @@ directly, outside these scripts, does not take it, and on platforms without
    per-worktree build dirs, and the optional accelerators below. A shared
    `CARGO_TARGET_DIR` is documented only for serialized trunk work.
 
+## Turn future measurements (#7925)
+
+The 0.10.7 candidate at `a30ab7d88bb` binds the pinned `Engine::run_turn`
+future to `BoxFuture`. The runtime thread manager still uses its concrete
+pinned future. Both paths keep the original heap allocation for Windows
+stack headroom. The type annotation changes dispatch without adding a
+second allocation.
+
+On 2026-12-31, a 14-core Apple M4 Max with 36 GB RAM and rustc 1.100.0
+ran `cargo check --timings --locked -p codewhale-engine --lib` with four
+jobs, incremental compilation off and dev debug info disabled. After
+warming the cache, each check touched `core/engine.rs` to recheck the
+Engine. The baseline removed the Engine type annotation. The manager
+variant applied the annotation only to the turn-start future.
+
+| Variant | Round 1 (s) | Round 2 (s) | Round 3 (s) | Median (s) | Earlier cloud median (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Concrete pinned futures | 208.705 | 195.750 | 225.374 | 208.705 | 43.044 |
+| Engine only | 183.706 | 193.071 | 199.505 | 193.071 | 40.202 |
+| Manager only | 188.761 | 199.174 | 189.120 | 189.120 | 50.729 |
+
+The starting variant rotated each round. The Engine check was faster
+than baseline in all three local rounds and in the earlier cloud median.
+The manager result changed direction between machines. The candidate
+keeps the Engine annotation alone. These are warm compile checks on a
+shared machine. They do not measure runtime speed or Windows stack use.
+
 ## Measured and deliberately not adopted
 
 - `[profile.dev.package."*"] opt-level = 1` (dependencies optimized once,
@@ -372,6 +402,60 @@ table above (cold build, incremental build, incremental test build,
 `cargo test -p codewhale-tui --lib --no-run`). Expected win: the tui
 frontend time drops with lines removed; the test-binary link is unchanged
 until the tests that live with those modules move with them.
+
+## Provider-module links removed for a future provider crate (#7920)
+
+Four internal cuts reduce the links between the provider-facing modules
+(`client`, `client/chat`, `client/system_one`, `cost_status`, `compaction`,
+`runtime_handoff`, `model_routing`, `image_attach`) and the rest of the engine:
+
+- Request token estimators and their private helpers moved to
+  `codewhale_core::token_estimate`. `engine::compaction` re-exports the same
+  items, so existing callers keep their paths, and `client.rs` calls the core
+  module directly. `codewhale-core`'s unrelated `fragments::estimate_tokens`
+  is untouched.
+- `is_agent_topology_checkpoint`, `is_restored_agent_topology_checkpoint` and
+  their envelope constants moved to `codewhale_models::turn_classify`, beside
+  the existing restored-topology header and display parser. `runtime_handoff`
+  re-exports the checks for its own projection code.
+- `AutoRouterFailure`, `ValidChoice`, `validated_choice` and `probability_bp`
+  moved to `engine::client::system_one`, next to the decision transport and
+  answer types they validate.
+- `cost_status` publishes runtime usage, missing-usage and decision receipts
+  through `SessionUsagePersistence`; `session_usage_store` is the single
+  `SessionManager`-backed adapter and preserves the existing write order.
+
+Source scan of `crates/engine/src`, production edges outside `#[cfg(test)]`
+modules, at base `edd913cb9bc` versus the four commits:
+
+| Link | Before | After |
+| --- | ---: | ---: |
+| `client.rs` -> `compaction` estimators | 4 | 0 |
+| topology checks via `runtime_handoff` (production / test) | 2 / 17 | 0 / 0 |
+| routing validation via `model_routing` or `model_inventory::probability_bp` | 7 | 0 |
+| `cost_status.rs` -> `session_manager` (production / test) | 3 / 9 | 0 / 9 |
+
+The `cost_status.rs` test module still opens `SessionManager` directly to check
+persistence; that is a test-only link.
+
+Remaining production links from these modules, still to cut before a separate
+provider crate exists:
+
+- `client.rs` -> `compaction::progress::mark` (2 sites).
+- `client/system_one.rs` -> `model_routing::decision_usage_batch` (2 sites), so
+  decision receipts keep sharing the routed-usage ledger.
+- `model_routing.rs` -> `client::CodewhaleClient` and `client::system_one`.
+- `compaction.rs` -> `runtime_handoff` (topology relocation on restore, 1 site),
+  `session_manager` (2 sites) and `engine::core`.
+- `runtime_handoff.rs` -> `tools::subagent`, `tools::shell`, `compaction`, `mcp`
+  and `client` (14 production references).
+- `image_attach.rs` -> `tools::read_media` and `tools::codemode` (7 sites).
+- `client/chat.rs` tests -> `compaction`, `runtime_handoff` and `session_manager`
+  (24 test-only references).
+
+No build-time saving was measured for these cuts; the engine still rebuilds as
+one crate. Creating and naming the provider crate remains a later maintainer
+decision.
 
 ## Hosted CI: keep the rust-cache when a test fails (2026-11-16)
 

@@ -448,6 +448,10 @@
           "type": "boolean",
           "default": false
         },
+        "fleet_selected_models": {
+          "type": "boolean",
+          "default": false
+        },
         "thread_fleet_members": {
           "type": "boolean",
           "default": false
@@ -480,6 +484,11 @@
         "thread_goals": {
           "type": "boolean",
           "description": "`GET/PUT/DELETE /v1/threads/{id}/goal` and the `complete`/`block`\nlifecycle actions are available.",
+          "default": false
+        },
+        "session_roles": {
+          "type": "boolean",
+          "description": "`GET /v1/roles` lists the session roles a workspace and the personal\nfolders resolve, `GET /v1/roles/{id}` resolves one, and `PUT` /\n`DELETE /v1/roles/{id}` create, replace or remove a Markdown role file.\nThread records accept `role` / `role_text` at creation and before the\nfirst turn.",
           "default": false
         },
         "memory": {
@@ -605,6 +614,7 @@
         "fleet_worker_provider_pins",
         "fleet_mission_board",
         "fleet_worker_model_pool",
+        "fleet_selected_models",
         "thread_fleet_members",
         "thread_fleet_member_durable_operations_v1",
         "fleet_run_start",
@@ -613,6 +623,7 @@
         "fleet_local_target",
         "fleet_worker_thread_executor",
         "thread_goals",
+        "session_roles",
         "memory",
         "mcp_server_management",
         "skill_lifecycle",

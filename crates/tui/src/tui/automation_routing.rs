@@ -9,7 +9,8 @@ use crate::tui::automation_panel::{SettledOutcome, SettledRun};
 use crate::tui::history::{AutomationCell, AutomationCellKind, HistoryCell};
 use codewhale_engine::automation_manager::{
     AutomationExecutionOwnership, AutomationRecord, AutomationRecordView, AutomationRunRecord,
-    AutomationRunStatus, AutomationStatus, SharedAutomationManager, run_now_shared,
+    AutomationRunStatus, AutomationStatus, RunOwnerUnverified, SharedAutomationManager,
+    run_now_shared,
 };
 use codewhale_engine::task_manager::SharedTaskManager;
 use codewhale_localization::{Locale, MessageId, tr};
@@ -59,24 +60,22 @@ pub(super) async fn handle_action(
         AutomationAction::Pause(id) => mutate(locale, &automations, &id, Mutation::Pause).await,
         AutomationAction::Resume(id) => mutate(locale, &automations, &id, Mutation::Resume).await,
         AutomationAction::Adopt(id) => mutate(locale, &automations, &id, Mutation::Adopt).await,
+        AutomationAction::Settle {
+            id,
+            run_id,
+            confirmed,
+        } => {
+            let (cell, command) = settle(locale, &automations, &id, &run_id, confirmed).await;
+            if let Some(command) = command {
+                review(app, MessageId::AutomationActionSettle, cell, command);
+                return;
+            }
+            cell
+        }
         AutomationAction::Delete { id, confirmation } => {
             let (cell, command) = delete(locale, &automations, &id, confirmation.as_deref()).await;
             if let Some(command) = command {
-                if let HistoryCell::System { content } = cell {
-                    let width = app
-                        .viewport
-                        .last_transcript_area
-                        .map_or(80, |area| area.width);
-                    app.view_stack
-                        .push(crate::tui::pager::PagerView::command_review(
-                            tr(locale, MessageId::AutomationActionDelete),
-                            &content,
-                            width.saturating_sub(2),
-                            command,
-                            locale,
-                        ));
-                    app.needs_redraw = true;
-                }
+                review(app, MessageId::AutomationActionDelete, cell, command);
                 return;
             }
             cell
@@ -86,6 +85,24 @@ pub(super) async fn handle_action(
         }
     };
     present_receipt(app, cell);
+}
+
+fn review(app: &mut App, title: MessageId, cell: HistoryCell, command: String) {
+    if let HistoryCell::System { content } = cell {
+        let width = app
+            .viewport
+            .last_transcript_area
+            .map_or(80, |area| area.width);
+        app.view_stack
+            .push(crate::tui::pager::PagerView::command_review(
+                tr(app.ui_locale, title),
+                &content,
+                width.saturating_sub(2),
+                command,
+                app.ui_locale,
+            ));
+        app.needs_redraw = true;
+    }
 }
 
 fn present_receipt(app: &mut App, cell: HistoryCell) {
@@ -177,6 +194,53 @@ async fn mutate(
         Err(error) => HistoryCell::System {
             content: action_failed(locale, mutation.action_id(), id, &error),
         },
+    }
+}
+
+async fn settle(
+    locale: Locale,
+    automations: &SharedAutomationManager,
+    id: &str,
+    run_id: &str,
+    confirmed: bool,
+) -> (HistoryCell, Option<String>) {
+    let manager = automations.lock().await;
+    let result = if confirmed {
+        manager.settle_confirmed_lost_run(id, run_id, None)
+    } else {
+        manager.settle_owner_lost_run(id, run_id, None)
+    };
+    match result {
+        Ok(_) => {
+            let name = manager
+                .get_automation(id)
+                .map_or_else(|_| id.to_string(), |record| record.name);
+            let cell = AutomationCell::mutated(
+                display_text(&name),
+                tr(locale, MessageId::AutomationActionSettled).into_owned(),
+            )
+            .with_detail(Some(run_id.to_string()));
+            (HistoryCell::Automation(cell), None)
+        }
+        Err(error) if error.is::<RunOwnerUnverified>() => (
+            system(
+                tr(locale, MessageId::AutomationSettlePreview)
+                    .replace("{id}", id)
+                    .replace("{run_id}", run_id)
+                    .replace("{error}", &error.to_string())
+                    .replace("{command}", "y → Enter"),
+            ),
+            Some(format!("/automation settle {id} {run_id} --confirm")),
+        ),
+        Err(error) => (
+            system(action_failed(
+                locale,
+                MessageId::AutomationActionSettle,
+                id,
+                &error,
+            )),
+            None,
+        ),
     }
 }
 
@@ -302,6 +366,9 @@ fn action_failed(
 }
 
 fn next_run_display(locale: Locale, view: &AutomationRecordView) -> String {
+    if let Some(reason) = view.schedule_block_reason.as_deref() {
+        return reason.to_string();
+    }
     if view.record.status == AutomationStatus::Active && !view.scheduled_here {
         let id = match view.execution_ownership {
             AutomationExecutionOwnership::OtherRuntime => {
@@ -337,6 +404,9 @@ fn format_list(locale: Locale, records: &[AutomationRecordView]) -> String {
                 next_run_display(locale, view)
             );
             if let Some(reason) = view.paused_reason {
+                line.push_str(&format!("\n    {reason}"));
+            }
+            if let Some(reason) = view.schedule_block_reason.as_deref() {
                 line.push_str(&format!("\n    {reason}"));
             }
             line
@@ -385,6 +455,14 @@ fn format_detail(
     ];
     if let Some(reason) = view.paused_reason {
         lines.insert(1, format!("  {reason}"));
+    }
+    if let Some(reason) = view.schedule_block_reason.as_deref() {
+        lines.insert(1, format!("  {reason}"));
+        if let Some(run) = view.blocking_foreign_runs.first() {
+            let command = format!("/automation settle {} {}", record.id, run.run_id);
+            let hint = tr(locale, MessageId::AutomationSettleHint).replace("{command}", &command);
+            lines.insert(2, format!("  {hint}"));
+        }
     }
     lines.extend(
         display_text(&record.prompt)
@@ -744,6 +822,32 @@ mod tests {
         let text = format_list(Locale::En, &[view_of(record(AutomationStatus::Paused))]);
         assert!(text.contains("auto_1  [paused]  Nightly checks"));
         assert!(text.contains("next: -"));
+    }
+
+    #[test]
+    fn list_and_detail_surface_foreign_schedule_block() {
+        let mut view = view_of(record(AutomationStatus::Active));
+        view.blocking_foreign_runs =
+            vec![codewhale_engine::automation_manager::ForeignBlockingRun {
+                run_id: "run_foreign".into(),
+                status: AutomationRunStatus::Running,
+                execution_scope: Some("scope-a".into()),
+                task_id: Some("task_1".into()),
+                scheduled_for: Utc::now(),
+            }];
+        view.schedule_block_reason = Some(
+            "Scheduled runs are blocked by 1 unfinished run from another runtime store (scope-a): run_foreign (running)"
+                .into(),
+        );
+        let list = format_list(Locale::En, &[view.clone()]);
+        assert!(list.contains("run_foreign"), "{list}");
+        assert!(list.contains("another runtime store"), "{list}");
+        let detail = format_detail(Locale::En, &view, Some(&[]));
+        assert!(detail.contains("another runtime store"), "{detail}");
+        assert!(
+            detail.contains("/automation settle auto_1 run_foreign"),
+            "{detail}"
+        );
     }
 
     #[test]

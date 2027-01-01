@@ -27,11 +27,8 @@ use codewhale_tui_kit::menu_style::{StatusKind, status_mark};
 /// Persisted Ocean work-surface placement. `Off` hides the rail outright.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WorkSurfacePlacement {
-    /// Under the composer — the default (round 3, 2026-09-01: the bar's
-    /// information lives below the composer, so scrolling up reads as
-    /// intentional history).
-    #[default]
     Bottom,
+    #[default]
     Top,
     Left,
     Right,
@@ -48,13 +45,7 @@ impl WorkSurfacePlacement {
     }
 }
 
-/// Which view the bottom dock shows. Orthogonal to placement: the user picks
-/// *where* the dock sits and *what* it shows.
-///
-/// One bottom view, cycled in this order (founder redirect, 2026-09-02):
-/// agents → tasks → background → files → notepad → context → git → price.
-/// `Pinned` folded into `Tasks` (the goal heading rides the tasks view on
-/// side placements); `pinned` stays accepted as a setting word.
+/// Which workbar panel to open. Independent of its placement.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum RailPanel {
     /// The agent roster: one row per sub-agent, retained after completion.
@@ -83,20 +74,14 @@ impl RailPanel {
     pub const ORDER: [RailPanel; 9] = [
         Self::Tasks,
         Self::Agents,
-        Self::Background,
         Self::Terminal,
         Self::Files,
-        Self::Notepad,
         Self::Context,
         Self::Git,
         Self::Price,
+        Self::Background,
+        Self::Notepad,
     ];
-
-    /// Views the dock opens on its own when they have content and the user
-    /// has not picked one: the to-do list first, then live agents, then
-    /// background work (founder, 2026-09-03: "To-do and Agents as the first
-    /// two, opening on To-do"). The others open only when cycled to.
-    pub const AUTO_ORDER: [RailPanel; 3] = [Self::Tasks, Self::Agents, Self::Background];
 
     #[must_use]
     pub fn next(self) -> Self {
@@ -127,7 +112,7 @@ impl RailPanel {
     #[must_use]
     pub fn parse(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
-            "agents" | "subagents" | "sub-agents" => Self::Agents,
+            "agents" | "subagents" | "sub-agents" | "fleet" => Self::Agents,
             "tasks" | "todo" | "todos" => Self::Tasks,
             "background" | "shells" | "jobs" => Self::Background,
             "terminal" | "terminals" => Self::Terminal,
@@ -155,24 +140,23 @@ impl RailPanel {
         }
     }
 
-    /// Tab label. CAPS on purpose (founder ruling 2026-09-03): the tabs are
-    /// the dock's primary navigation and lowercase nouns read as status
-    /// text beside them. The plan-step list reads TODO, not TASKS — the
-    /// Background panel already holds running tasks, so TASKS collides
-    /// with it. `as_setting()` stays lowercase — it is the persisted
-    /// value, never a label.
     #[must_use]
     pub const fn title(self) -> &'static str {
+        self.kit_panel().label()
+    }
+
+    pub(super) const fn kit_panel(self) -> codewhale_ratatui::WorkbarPanel {
+        use codewhale_ratatui::WorkbarPanel as P;
         match self {
-            Self::Agents => "AGENTS",
-            Self::Tasks => "TODO",
-            Self::Background => "BACKGROUND",
-            Self::Terminal => "TERMINAL",
-            Self::Files => "FILES",
-            Self::Notepad => "NOTEPAD",
-            Self::Context => "CONTEXT",
-            Self::Git => "GIT",
-            Self::Price => "PRICE",
+            Self::Tasks => P::Tasks,
+            Self::Agents => P::Fleet,
+            Self::Terminal => P::Terminal,
+            Self::Files => P::Files,
+            Self::Context => P::Context,
+            Self::Git => P::Git,
+            Self::Price => P::Cost,
+            Self::Background => P::Jobs,
+            Self::Notepad => P::Notes,
         }
     }
 }
@@ -181,11 +165,11 @@ impl WorkSurfacePlacement {
     #[must_use]
     pub fn parse(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
-            "top" => Self::Top,
+            "bottom" => Self::Bottom,
             "left" => Self::Left,
             "right" => Self::Right,
             "off" => Self::Off,
-            _ => Self::Bottom,
+            _ => Self::Top,
         }
     }
 
@@ -265,19 +249,6 @@ pub(super) struct AgentRowFacts {
     /// been published; `Some(0)` means the list exists and is fully settled
     /// (the strip still hides a zero chip — see `agent_receipt`).
     pub todos_remaining: Option<u32>,
-    /// Whether this row on its own keeps the work dock open
-    /// ([`live_agent_row_count`]). Running, queued and answerable work does;
-    /// a finished agent does not.
-    ///
-    /// Typed at every construction site, never sniffed back out of `status` —
-    /// a renderer must not infer lifecycle from an English word
-    /// (`crates/tui/AGENTS.md`). The derivation deliberately differs by
-    /// source because the sources carry different facts: a card in the
-    /// 45-second live cache is *news*, so a fresh failure re-opens the dock
-    /// long enough to be seen, while the same worker's retained receipt stays
-    /// readable for an hour (`COMPLETED_AGENT_RETENTION`) and must not pin the
-    /// dock open for the rest of the session.
-    pub holds_dock_open: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -340,14 +311,10 @@ pub struct WorkSurfaceState {
     pub(super) effective_placement: WorkSurfacePlacement,
     /// Panel selection — orthogonal to placement.
     pub panel: RailPanel,
-    /// The user picked `panel` (cycle key, tab click, `/workbar <view>`), so
-    /// the auto rule leaves it alone and an empty view still paints. Esc
-    /// clears it and the dock goes back to showing whichever work view has
-    /// content.
+    /// A user action opened this panel. Esc closes it until the next request.
     pub explicit_view: bool,
-    /// The settled file activity `project()` computed this frame for the
-    /// TASKS view. The FILES view and its tab badge read it, so the history
-    /// is scanned once per frame, not once per view (#6565).
+    pub(super) bar: super::bar::SessionBar,
+    pub(super) file_counts: Option<super::facts::FileCounts>,
     pub(super) file_activity: SettledFileActivity,
     pub top_height: u16,
     pub side_width: u16,
@@ -371,11 +338,6 @@ pub struct WorkSurfaceState {
     pub(super) pressed_tab: Option<DockTabTarget>,
     pub(super) hovered_tab: Option<DockTabTarget>,
     pub dismissed: bool,
-    pub dismissed_at_rows: usize,
-    /// The auto view measured at dismissal: the dock re-opens when that
-    /// view grows or when the auto rule picks a different one (a worker
-    /// starting while the to-do list was closed is new work).
-    pub(super) dismissed_view: RailPanel,
     pub(super) hovered: Option<WorkRowId>,
     pub(super) hitboxes: Vec<WorkHitbox>,
     pub(super) cached_graph: Option<WorkGraphSnapshot>,
@@ -414,14 +376,14 @@ pub struct WorkSurfaceState {
 
 impl Default for WorkSurfaceState {
     fn default() -> Self {
-        Self::with_placement(WorkSurfacePlacement::Bottom)
+        Self::with_placement(WorkSurfacePlacement::default())
     }
 }
 
 impl WorkSurfaceState {
     #[must_use]
     pub(crate) fn is_resizing(&self) -> bool {
-        self.resizing || self.dock_drag.active
+        self.resizing || self.dock_drag.active || self.bar.dragging()
     }
 
     /// The placement actually rendered this frame (after the narrow-terminal
@@ -445,6 +407,8 @@ impl WorkSurfaceState {
             #[cfg(all(unix, not(target_env = "ohos")))]
             terminal: super::terminal::TerminalDock::default(),
             explicit_view: false,
+            bar: Default::default(),
+            file_counts: None,
             file_activity: SettledFileActivity::default(),
             top_height: top_height.clamp(TOP_HEIGHT_MIN, TOP_HEIGHT_MAX),
             side_width: side_width.clamp(SIDE_WIDTH_MIN, SIDE_WIDTH_MAX),
@@ -465,8 +429,6 @@ impl WorkSurfaceState {
             pressed_tab: None,
             hovered_tab: None,
             dismissed: false,
-            dismissed_at_rows: 0,
-            dismissed_view: RailPanel::default(),
             hovered: None,
             hitboxes: Vec::new(),
             cached_graph: None,
@@ -516,7 +478,7 @@ impl WorkSurfaceState {
         self.hovered = None;
         self.scroll_offset = 0;
         self.dismissed = false;
-        self.dismissed_at_rows = 0;
+        self.file_counts = None;
         self.recent_only_since_ms = None;
         self.recent_only_fingerprint = 0;
         self.recent_only_suppressed = false;
@@ -594,7 +556,9 @@ impl WorkSurfaceState {
             // An explicitly opened empty panel still owns its tabs and Esc.
             // Preserve that focus; ordinary typing can still release it.
             self.focused &= self.explicit_view;
-            self.scroll_offset = 0;
+            self.scroll_offset = self
+                .scroll_offset
+                .min(rows.len().saturating_sub(self.visible_rows.max(1)));
             return;
         }
         let established_selection = selectable
@@ -726,9 +690,7 @@ pub(super) fn project(app: &mut App) -> Vec<WorkRow> {
 
 /// The tasks view: plan-step to-dos. On strips the list is literal to-dos
 /// only; side rails keep the rest of the graph projection (operations,
-/// blockers, receipts) under them. Sub-agents and shells have their own
-/// views now, so nothing here competes with a running worker for rows — the
-/// dock opens on the agents view while one runs.
+/// blockers, receipts) under them. Sub-agents and shells have their own views.
 pub(super) fn project_visible(app: &mut App) -> Vec<WorkRow> {
     let rows = project(app);
     let todo_ids = plan_step_row_ids(app);
@@ -860,10 +822,6 @@ fn agents_view_rows(app: &mut App) -> Vec<WorkRow> {
                     .then(|| receipt.model.clone()),
                 tokens,
                 todos_remaining: None,
-                // History, not news: a settled receipt has nothing running,
-                // and a parked husk asked nobody anything (#5906). Only a
-                // worker still running or still answerable holds the dock.
-                holds_dock_open: !parked && !receipt.state.is_terminal(),
             }),
         });
     }
@@ -936,10 +894,12 @@ fn agents_view_rows(app: &mut App) -> Vec<WorkRow> {
         out.extend(agents);
     }
     if !app.fleet_board.posts.is_empty() {
-        out.push(agents_section_heading(&format!(
-            "Board {}",
-            app.fleet_board.posts.len()
-        )));
+        out.push(WorkRow {
+            id: WorkRowId("section:board".to_owned()),
+            primary_action: Some(SidebarRowAction::Command("/fleet board".into())),
+            detail: "/fleet board".into(),
+            ..agents_section_heading(&format!("Board {}", app.fleet_board.posts.len()))
+        });
         let total = app.fleet_board.posts.len();
         let skip = total.saturating_sub(4);
         for post in app.fleet_board.posts.iter().skip(skip) {
@@ -1041,98 +1001,66 @@ fn transcript_agent_row(
             model: None,
             tokens: None,
             todos_remaining: None,
-            holds_dock_open: matches!(lifecycle, AgentLifecycle::Pending | AgentLifecycle::Running),
         }),
     }
 }
 
-/// Pick the view for this frame when the user has not picked one.
-///
-/// The dock is one bottom view. Cycling, a tab click, or `/workbar <view>`
-/// makes the choice explicit and it sticks until Esc; otherwise the first of
-/// [`RailPanel::AUTO_ORDER`] with content wins — agents while a sub-agent
-/// runs, then the to-do list, then background work — and the persisted
-/// `rail_panel` preference is what shows when none of them has anything.
-pub(crate) fn resolve_view(app: &mut App) {
-    if app.work_surface.explicit_view {
-        return;
-    }
-    for panel in RailPanel::AUTO_ORDER {
-        if !view_has_work(app, panel) {
-            continue;
-        }
-        if app.work_surface.panel != panel {
-            app.work_surface.panel = panel;
-            app.work_surface.scroll_offset = 0;
-            app.work_surface.selected = None;
-        }
-        return;
-    }
-}
+pub(super) fn live_agent_row_count(app: &App) -> usize {
+    use AgentCurrentActivityStatus as Activity;
+    use codewhale_engine::agent_roster::RosterState;
 
-/// How much work the auto-opening views hold between them: live agents,
-/// to-dos, and running background work. The dismissed dock re-opens when
-/// this grows, whichever view the new work lands in.
-pub(crate) fn auto_work_rows(app: &mut App) -> usize {
-    let agents = live_agent_row_count(app);
-    let tasks = visible_rows_for(app, RailPanel::Tasks)
+    let mut seen = HashSet::new();
+    let mut count = 0;
+    for agent in app
+        .subagent_cache
         .iter()
-        .filter(|row| row.id.0.starts_with("graph:"))
-        .count();
-    let background = if background_has_live_work(app) {
-        visible_rows_for(app, RailPanel::Background).len()
-    } else {
-        0
-    };
-    agents + tasks + background
-}
-
-fn view_has_work(app: &mut App, panel: RailPanel) -> bool {
-    match panel {
-        RailPanel::Agents => live_agent_row_count(app) > 0 || !app.fleet_board.is_empty(),
-        // To-dos are the plan steps. A side rail also folds a summary of
-        // running work into this view; that summary is not a reason to
-        // open on TODO when the workers themselves live one tab over.
-        RailPanel::Tasks => visible_rows_for(app, panel)
-            .iter()
-            .any(|row| row.id.0.starts_with("graph:")),
-        // Scheduled automations that are not running are a fact about the
-        // account, not work in this session: they must not open the dock
-        // before the first prompt (0.9.12 defect #10). Live shells, durable
-        // tasks are work. Scheduled automation configuration belongs in /automation.
-        RailPanel::Background => background_has_live_work(app),
-        RailPanel::Files
-        | RailPanel::Terminal
-        | RailPanel::Notepad
-        | RailPanel::Context
-        | RailPanel::Git
-        | RailPanel::Price => false,
+        .filter(|agent| !agent.from_prior_session)
+    {
+        let meta = app.agent_progress_meta.get(&agent.agent_id);
+        if seen.insert(agent.agent_id.as_str())
+            && !agent_is_terminal(agent, meta)
+            && !crate::tui::subagent_routing::subagent_is_parked(agent)
+            && meta
+                .and_then(|meta| meta.current_activity.as_ref())
+                .is_none_or(|activity| activity.status != Activity::Parked)
+        {
+            count += 1;
+        }
     }
-}
-
-/// Live worker rows: the ones that make the agents view open on its own.
-///
-/// Counted over [`agents_view_rows`] — the same merged projection the register
-/// renders — not over the 45-second `subagent_cache` alone. A child that is
-/// blocked on a person survives in the retained roster after its live card
-/// expires, and across a session restore, where `subagent_cache` keeps only
-/// this instance's workers; the dock has to open for it either way.
-pub(super) fn live_agent_row_count(app: &mut App) -> usize {
-    agents_view_rows(app)
-        .iter()
-        .filter(|row| {
-            row.id.0.starts_with("worker:")
-                && row
-                    .agent
-                    .as_ref()
-                    .is_some_and(|facts| facts.holds_dock_open)
-        })
-        .count()
+    for id in app.agent_progress.keys() {
+        if seen.insert(id.as_str())
+            && !app
+                .agent_progress_meta
+                .get(id)
+                .and_then(|meta| meta.current_activity.as_ref())
+                .is_some_and(|activity| {
+                    matches!(
+                        activity.status,
+                        Activity::Done
+                            | Activity::Failed
+                            | Activity::Canceled
+                            | Activity::Interrupted
+                            | Activity::Parked
+                    )
+                })
+        {
+            count += 1;
+        }
+    }
+    for receipt in app.current_agent_roster() {
+        if seen.insert(receipt.worker_id.as_str())
+            && matches!(receipt.state, RosterState::Running | RosterState::Waiting)
+        {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Whether the background view holds anything actually running: a live
 /// shell or a queued or running durable task. Finished work stays listed but
 /// never opens the dock or counts as live (#6565).
+#[cfg(test)]
 pub(super) fn background_has_live_work(app: &mut App) -> bool {
     !shell_work_rows(app).is_empty() || !durable_task_rows(app).is_empty()
 }
@@ -1249,7 +1177,6 @@ fn finished_background_rows(app: &App) -> Vec<WorkRow> {
                         model: None,
                         tokens: None,
                         todos_remaining: None,
-                        holds_dock_open: false,
                     }),
                 }
             } else {
@@ -1344,27 +1271,6 @@ pub(super) fn plan_step_row_ids(app: &App) -> HashSet<String> {
 /// machinery regardless of panel: every work row a user can see is a door
 /// (`crates/tui/AGENTS.md`, "rows are objects"), whichever panel it appears
 /// in.
-///
-/// - `Tasks` — the full live projection ([`project_visible`]).
-/// - `Agents` — the full sub-agent register under the `▾ Subagents N` header,
-///   then live shells, then the durable to-do checklist: opening the register
-///   never hides the list.
-/// - `Pinned` — the goal, the sub-agent group, then the plan-step to-dos.
-/// - `Context` — empty: session facts are a line list, not work rows, and
-///   render outside the row machinery.
-///
-/// **No panel choice may hide a running sub-agent.** `Pinned` used to filter
-/// the projection down to plan steps, which meant the owner's own
-/// `rail_panel = "pinned"` made a live worker unreachable: with no to-dos and
-/// no goal the projection was empty, the strip collapsed to zero rows, and
-/// the top bar was header chrome only — the 2026-08-04 "I spawned a sub agent
-/// and the top bar showed nothing" report, pinned by
-/// `tests/work_bar_subagents_pty.rs`. There is no header chip or phase-strip
-/// fallback for sub-agents, so this strip is the *only* persistent surface
-/// they have; a panel preference about which durable work to foreground is
-/// not consent to lose the running fleet. Sub-agent rows are durable in the
-/// same sense the panel's name means (they survive completion — see the row
-/// lifetime rule in the module docs), so they belong here on their own terms.
 pub(super) fn visible_rows_for_panel(app: &mut App) -> Vec<WorkRow> {
     let panel = app.work_surface.panel;
     visible_rows_for(app, panel)
@@ -2136,7 +2042,6 @@ fn agent_rows(app: &App) -> Vec<RankedWorkRow> {
                             model: meta.and_then(|meta| meta.resolved_model.clone()),
                             tokens: meta.and_then(|meta| meta.received_tokens),
                             todos_remaining: meta.and_then(|meta| meta.todos_remaining),
-                            holds_dock_open: bucket.is_actionable(),
                         }),
                     },
                 },
@@ -2206,7 +2111,6 @@ fn agent_rows(app: &App) -> Vec<RankedWorkRow> {
                                 model: meta.and_then(|meta| meta.resolved_model.clone()),
                                 tokens: meta.and_then(|meta| meta.received_tokens),
                                 todos_remaining: meta.and_then(|meta| meta.todos_remaining),
-                                holds_dock_open: bucket.is_actionable(),
                             }),
                         },
                     },
@@ -2906,9 +2810,6 @@ fn shell_work_rows(app: &App) -> Vec<WorkRow> {
                     model: None,
                     tokens: None,
                     todos_remaining: None,
-                    // Only live shells reach this list; the agents counter
-                    // never sees a `shell:` row either way.
-                    holds_dock_open: true,
                 }),
             }
         })
@@ -3517,11 +3418,11 @@ mod tests {
     }
 
     /// The register merges the retained roster with the live cache; the
-    /// counter that opens the dock has to read the same merged view, or a
+    /// live count has to read both sources or a
     /// child blocked on a person goes unseen the moment its 45-second card
     /// expires (or a session restore filters it out of `subagent_cache`).
     #[test]
-    fn a_roster_only_waiting_worker_opens_the_dock() {
+    fn a_roster_only_waiting_worker_counts_without_opening_the_dock() {
         use codewhale_engine::agent_roster::RosterState;
 
         let mut app = test_app();
@@ -3534,15 +3435,15 @@ mod tests {
             RosterState::Waiting,
         )];
 
-        assert_eq!(live_agent_row_count(&mut app), 1);
-        assert!(view_has_work(&mut app, RailPanel::Agents));
+        assert_eq!(live_agent_row_count(&app), 1);
+        assert!(!app.work_surface.explicit_view);
     }
 
     /// The other half of reading the roster: it is retained for an hour, so a
-    /// settled receipt must not pin the dock open for the rest of the session.
+    /// settled receipt must not inflate the active worker count.
     /// A parked husk counts as settled too — nothing will answer it (#5906).
     #[test]
-    fn retained_settled_receipts_do_not_hold_the_dock_open() {
+    fn retained_settled_receipts_are_not_live_workers() {
         use codewhale_engine::agent_roster::RosterState;
 
         let mut app = test_app();
@@ -3571,9 +3472,9 @@ mod tests {
                 .count(),
             4
         );
-        // ...and none of them re-opens the dock.
-        assert_eq!(live_agent_row_count(&mut app), 0);
-        assert!(!view_has_work(&mut app, RailPanel::Agents));
+        // ...and none of them counts as live.
+        assert_eq!(live_agent_row_count(&app), 0);
+        assert!(!app.work_surface.explicit_view);
     }
 
     /// #36 nesting is a fact about the *live* projection: `order_agent_seeds`
@@ -4769,14 +4670,14 @@ mod tests {
             row("shell:shell_ok")
                 .agent
                 .as_ref()
-                .is_some_and(|facts| !facts.holds_dock_open && facts.role_label == "shell")
+                .is_some_and(|facts| facts.role_label == "shell")
         );
 
         // The running dev server is the only live work.
         assert!(background_has_live_work(&mut app));
         app.task_panel.remove(0);
         assert!(!background_has_live_work(&mut app));
-        assert_eq!(auto_work_rows(&mut app), 0);
+        assert!(!app.work_surface.explicit_view);
     }
 
     #[test]
@@ -4971,9 +4872,9 @@ mod tests {
             "gemini-4-hydrogen",
             Some("scout"),
         );
-        resolve_view(&mut app);
-        assert_eq!(app.work_surface.panel, RailPanel::Agents);
-        assert_eq!(live_agent_row_count(&mut app), 1);
+        assert_eq!(app.work_surface.panel, RailPanel::Tasks);
+        assert!(!app.work_surface.explicit_view);
+        assert_eq!(live_agent_row_count(&app), 1);
 
         let progress_meta = AgentProgressEventMeta {
             worker_status: AgentWorkerStatus::RunningTool,
@@ -5051,9 +4952,9 @@ mod tests {
         assert!(app.subagent_cache.is_empty());
         assert!(app.agent_progress.is_empty());
 
-        resolve_view(&mut app);
-        assert_eq!(app.work_surface.panel, RailPanel::Agents);
-        assert_eq!(live_agent_row_count(&mut app), 0);
+        assert_eq!(app.work_surface.panel, RailPanel::Tasks);
+        assert!(!app.work_surface.explicit_view);
+        assert_eq!(live_agent_row_count(&app), 0);
 
         let rows = agents_view_rows(&mut app);
         let workers: Vec<_> = rows.iter().filter(|row| row.agent.is_some()).collect();

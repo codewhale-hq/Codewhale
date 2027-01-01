@@ -197,22 +197,17 @@ impl Drop for ModalThemeScope {
 
 pub(crate) fn modal_border_set() -> border::Set<'static> {
     if crate::tui::color_compat::ascii_safe_enabled() {
-        border::Set {
-            top_left: "+",
-            top_right: "+",
-            bottom_left: "+",
-            bottom_right: "+",
-            vertical_left: "|",
-            vertical_right: "|",
-            horizontal_top: "-",
-            horizontal_bottom: "-",
-        }
+        rounded::ASCII_BORDER_SET
     } else {
         border::ROUNDED
     }
 }
 
-fn active_modal_theme() -> Option<palette::UiTheme> {
+pub(crate) fn active_modal_caps() -> Option<codewhale_ratatui::Caps> {
+    ACTIVE_MODAL_THEME.with(Cell::get).caps
+}
+
+pub(crate) fn active_modal_theme() -> Option<palette::UiTheme> {
     ACTIVE_MODAL_THEME.with(Cell::get).theme
 }
 
@@ -1084,6 +1079,7 @@ pub enum PreferenceOverride {
 pub enum ViewEvent {
     ComputerUseConfirmed(crate::tui::app::ComputerUseAction),
     AccountModelSelected {
+        pin_model: bool,
         access: codewhale_runtime::config::AccountModelAccess,
         api_base: String,
         account_id: String,
@@ -1121,6 +1117,7 @@ pub enum ViewEvent {
     AgentSignInChosen {
         id: String,
     },
+    SearchProvider(search_consent::picker::Action),
     SearchConsentEnabled {
         request: search_consent::SearchConsentRequest,
     },
@@ -1200,13 +1197,9 @@ pub enum ViewEvent {
         session_id: String,
         title: String,
     },
-    /// Emitted by the `/model` picker on Enter or Shift+D. Carries both the
+    /// Emitted by the `/model` picker on Enter. Carries both the
     /// chosen model id and reasoning effort tier so the UI handler can update
     /// App state and forward `Op::SetModel` to the running engine.
-    /// `save_as_startup_default` is true only for the explicit Shift+D action;
-    /// ordinary Enter remains a session-local route change. `previous_*`
-    /// fields let the handler skip work when nothing changed and craft a clear
-    /// status message.
     ModelPickerApplied {
         route_selection: Option<codewhale_engine::model_inventory::RouteSelection>,
         model: String,
@@ -1216,6 +1209,12 @@ pub enum ViewEvent {
         previous_effort: codewhale_engine::reasoning_preference::ReasoningEffort,
         context_window_override: Option<Option<u32>>,
         save_as_startup_default: bool,
+    },
+    ModelPreferenceSelected {
+        route_selection: Option<codewhale_engine::model_inventory::RouteSelection>,
+        identity: codewhale_runtime::config::ProviderIdentity,
+        choice: codewhale_engine::model_preference::ModelPreference,
+        resolved: String,
     },
     ExternalAgentSelected {
         agent_id: String,
@@ -1342,9 +1341,9 @@ pub enum ViewEvent {
         url: String,
     },
     /// Emitted by the `/provider` guided setup confirm stage after the user
-    /// accepted provider + model. The handler persists the key (and model)
-    /// via the comment-preserving config path, then performs the switch.
+    /// accepted the route. Only a deliberate model change creates a pin.
     ProviderPickerSetupConfirmed {
+        pin_model: bool,
         identity: codewhale_runtime::config::ProviderIdentity,
         api_key: String,
         model: String,
@@ -1947,7 +1946,7 @@ impl ViewStack {
         if view.kind() == ModalKind::Approval
             && let Some(dock) = self.approval_dock_canvas
         {
-            return dock.intersection(area);
+            return dock;
         }
         if view.kind() == ModalKind::LaunchResumeConfirm
             && let Some(top) = self.composer_top
@@ -10903,6 +10902,7 @@ base_url = "https://api.xiaomimimo.com/v1"
             "feature_intro_shown",
             "yolo_deprecation_shown",
             "work_surface_bottom_migrated",
+            "work_surface_top_migrated",
             "footer_hint_uses",
         ] {
             assert!(

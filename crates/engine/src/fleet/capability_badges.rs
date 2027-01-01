@@ -26,6 +26,8 @@ pub struct RouteCapabilityBadges {
     /// Ordered, concise badges, e.g. `["1M ctx", "384K out", "tools",
     /// "reasoning", "no vision"]`. Never empty when resolution succeeds.
     pub badges: Vec<String>,
+    pub native_tool_calls: CapabilityState,
+    pub image_input: CapabilityState,
     /// Where the facts came from: `bundled catalog`, `live catalog`,
     /// `override`, or `registry`.
     pub provenance: &'static str,
@@ -65,6 +67,8 @@ pub fn resolve_route_capability_badges(
         if !badges.is_empty() {
             return Some(RouteCapabilityBadges {
                 badges,
+                native_tool_calls: route.capabilities.native_tool_calls,
+                image_input: route.capabilities.image_input,
                 provenance: catalog_provenance(&offering.source),
             });
         }
@@ -73,6 +77,8 @@ pub fn resolve_route_capability_badges(
     let badges = badges_from_intrinsic(&meta);
     (!badges.is_empty()).then_some(RouteCapabilityBadges {
         badges,
+        native_tool_calls: CapabilityState::Unknown,
+        image_input: CapabilityState::Unknown,
         provenance: "registry",
     })
 }

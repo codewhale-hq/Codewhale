@@ -26,7 +26,7 @@ fn copied(rows: &[RenderedTranscriptLine]) -> String {
     for (index, row) in rows.iter().enumerate() {
         let mut column = 0;
         for span in &row.line.spans {
-            if column >= row.copy_prefix_width && span.content != TRANSCRIPT_RAIL {
+            if column >= row.copy_prefix_width {
                 out.push_str(&span.content);
             }
             column += span.width();
@@ -39,7 +39,7 @@ fn copied(rows: &[RenderedTranscriptLine]) -> String {
 }
 
 #[test]
-fn every_kind_starts_with_its_own_mark_and_word_in_each_language() {
+fn regular_notices_start_with_their_own_mark_and_word_in_each_language() {
     for locale in Locale::shipped_complete() {
         let mut words = std::collections::BTreeSet::new();
         for kind in KINDS {
@@ -65,13 +65,16 @@ fn older_note_and_error_cells_use_the_translated_word() {
         severity: codewhale_error_taxonomy::ErrorSeverity::Error,
         code: None,
     };
-    assert!(first_row(&note, Locale::En).starts_with("Note"));
-    assert!(first_row(&error, Locale::En).starts_with("Error"));
+    assert_eq!(first_row(&note, Locale::En), "· Note  saved");
+    assert_eq!(first_row(&error, Locale::En), "✕ Error  boom");
     for locale in Locale::shipped_complete() {
-        let word = NoticeKind::Information.word(*locale);
-        assert!(first_row(&note, *locale).starts_with(word.as_ref()));
-        let word = NoticeKind::Error.word(*locale);
-        assert!(first_row(&error, *locale).starts_with(word.as_ref()));
+        for (cell, kind, words) in [
+            (&note, NoticeKind::Information, "saved"),
+            (&error, NoticeKind::Error, "boom"),
+        ] {
+            let expected = format!("{} {}  {words}", kind.glyph(), kind.word(*locale));
+            assert_eq!(first_row(cell, *locale), expected);
+        }
     }
 }
 
@@ -132,7 +135,7 @@ fn inline_code_drops_its_backticks_and_stray_ones_stay() {
     let notice = NoticeCell::new(NoticeKind::Error, "Use `/provider` now", "a ` b");
     let rows = notice.render(80, Locale::En);
     assert_eq!(rows[0].line.to_string(), "✕ Error  Use /provider now");
-    assert_eq!(rows[1].line.to_string(), "▏ a ` b");
+    assert_eq!(rows[1].line.to_string(), "  a ` b");
 }
 
 #[test]
@@ -153,7 +156,7 @@ fn zero_width_characters_are_shown_but_hindi_and_emoji_joiners_stay_plain() {
     ] {
         let notice = NoticeCell::new(NoticeKind::Error, "Title", raw);
         let rows = notice.render(80, Locale::En);
-        assert_eq!(rows[1].line.to_string(), format!("▏ {shown}"));
+        assert_eq!(rows[1].line.to_string(), format!("  {shown}"));
     }
     for raw in [
         "क्\u{200d}ष और क्\u{200c}ष",
@@ -161,7 +164,7 @@ fn zero_width_characters_are_shown_but_hindi_and_emoji_joiners_stay_plain() {
     ] {
         let notice = NoticeCell::new(NoticeKind::Error, "Title", raw);
         let rows = notice.render(80, Locale::Hi);
-        assert_eq!(rows[1].line.to_string(), format!("▏ {raw}"));
+        assert_eq!(rows[1].line.to_string(), format!("  {raw}"));
     }
 }
 
@@ -180,7 +183,7 @@ fn a_hidden_character_is_shown_without_changing_the_rest_of_the_line() {
     ] {
         let notice = NoticeCell::new(NoticeKind::Error, "Title", raw);
         let rows = notice.render(80, Locale::Hi);
-        assert_eq!(rows[1].line.to_string(), format!("▏ {shown}"));
+        assert_eq!(rows[1].line.to_string(), format!("  {shown}"));
     }
 }
 
@@ -217,4 +220,27 @@ fn copying_a_notice_gives_its_words_without_marks_or_wrapping() {
     let expected = "No model is connected\nThis message was not sent and is back in the message box.\nConnect a model: /connect";
     assert_eq!(history_cell_to_clipboard_text(&cell, 12), expected);
     assert_eq!(history_cell_to_text(&cell, 12), expected);
+}
+
+#[test]
+fn made_room_is_one_localized_row_without_the_checkpoint_in_transcript_copies() {
+    let notice = NoticeCell::made_room("one", "receipt".into(), Some("kept summary".into()));
+    let mark = if crate::tui::color_compat::ascii_safe_enabled() {
+        ">"
+    } else {
+        "›"
+    };
+    for &locale in Locale::shipped_complete() {
+        let expected = format!("{} {mark}", tr(locale, MessageId::NoticeMadeRoom));
+        assert_eq!(copied(&notice.render(80, locale)), expected);
+        for width in [1, 3, 5, 12, 40, 80, 120] {
+            let rows = notice.render(width, locale);
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].line.width() <= usize::from(width));
+            assert!(rows[0].line.to_string().ends_with(mark));
+        }
+    }
+    let cell = HistoryCell::Notice(notice);
+    assert_eq!(history_cell_to_text(&cell, 12), "receipt");
+    assert_eq!(history_cell_to_clipboard_text(&cell, 12), "receipt");
 }

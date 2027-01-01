@@ -1,62 +1,12 @@
-//! Ocean Work Graph surface ownership.
-//!
-//! This is called the "workbar" or the "work surface". Fresh settings default
-//! to `Bottom`; `Top`, `Left`, and `Right` remain supported and `Off` hides it.
-//!
-//! Two settings are orthogonal and are routinely mixed up:
-//!
-//! - **placement** — `Bottom` (default) | `Top` | `Left` | `Right` | `Off`
-//!   (`work_surface_top_height` 5..=40, `work_surface_side_width` 26..=120).
-//! - **panel** — what it shows. [`RailPanel`]: `Tasks` (default) | `Agents` |
-//!   `Background` | `Terminal` | `Files` | `Notepad` | `Context` | `Git` | `Price`, from
-//!   the `rail_panel` setting. The legacy `sidebar_focus` key migrates into
-//!   it.
-//!
-//! So the word "Pinned" on screen is a PANEL name, not a state.
-//!
-//! ## Auto-fit by placement
-//!
-//! Placement changes *which axis is the ceiling*, not the content rule:
-//!
-//! | Placement | Ceiling | Auto-fit | Empty |
-//! |---|---|---|---|
-//! | `Top` | `top_height` (rows) | content rows + divider, clamped to ceiling | `height() == 0` |
-//! | `Left`/`Right` | `side_width` (cols) | full chat height at that width | no column reserved |
-//! | `Off` | — | — | nothing |
-//!
-//! Shared rules: content drives size; the setting is a ceiling, never padding;
-//! empty work is not a rail. Top never paints a chrome panel title (a checklist
-//! reads as a checklist); side rails are named by their content's own heading
-//! row (`Work · …`, `▾ Subagents N`, `Goal: …`) except Context, which keeps a
-//! muted panel title over its fact list. Narrow hosts that cannot fit a side
-//! column fall back to Top, where height auto-fit takes over.
-//!
-//! ## Row lifetime
-//!
-//! The strip is a standing register of this session's work, not a live-only
-//! view. A to-do or sub-agent row appears when the work exists and stays for
-//! the rest of the session after it settles — completion is quiet (glyph,
-//! tone, frozen receipt), never an eviction, and the active goal title
-//! outlives the work under it. Only transient receipts (aggregated file
-//! activity, settled operations) expire on the #4688/#4690 lifetimes.
-//! Auto-fit and the row budget decide how many rows are *visible* at once;
-//! they never decide membership.
-//!
-//! ## Rows are objects — in every panel
-//!
-//! Tasks, Agents, and Pinned all render through one row/hitbox pipeline:
-//! every visible work row is selectable, hoverable, and clickable, and its
-//! primary action opens the row's world (agent transcript / work inspector).
-//! Keyboard Enter and mouse click dispatch identically. Context is the one
-//! line-list panel; it holds facts, not rows.
-//!
-//! Height is decided once per frame by [`render::height`]; the row budget it is
-//! given comes from `crate::tui::ui::rail_row_budget`, which is its only
-//! production caller.
-//!
-//! Placement, scrolling, selection, and pager ownership remain local to this
-//! component. Every visible work row derives from the active-session graph.
+//! The movable workbar defaults to the top. Only an explicit panel choice
+//! opens the body. The saved side placement survives a narrow terminal.
 
+mod bar;
+mod facts;
+pub(crate) use bar::{
+    bar_glows, bar_shows_wordmark, bar_visible, frame_light, modal_room, paint_bar,
+    paint_bar_overlay, prepare_bar,
+};
 mod dock_drag;
 mod input;
 mod interaction;
@@ -65,12 +15,10 @@ mod render;
 mod terminal;
 mod views;
 
-pub use dock_drag::render_dock_preview;
-
 pub use input::{cycle_view, enter_agents, handle_key, handle_mouse};
 pub(crate) use interaction::{agent_details_closed, release_focus, select_dock_panel};
 pub use model::{RailPanel, WorkSurfacePlacement, WorkSurfaceState};
-pub(crate) use render::collapse_strip;
+#[cfg(test)]
 pub use render::{height, render, split_chat};
 pub(crate) use terminal::{handle_paste as handle_terminal_paste, poll as poll_terminal};
 
@@ -108,7 +56,7 @@ mod tests {
 
     const SESSION: &str = "work-surface-test";
 
-    fn app() -> App {
+    fn closed_app() -> App {
         let options = TuiOptions {
             use_mouse_capture: true,
             max_subagents: 4,
@@ -116,20 +64,25 @@ mod tests {
         };
         let mut app = App::new(options, &Config::default());
         app.ui_locale = codewhale_localization::Locale::En;
-        // Dogfood guard: App::new reads the developer's real settings.toml,
-        // and the 0.9.4 migration maps a legacy sidebar_focus onto the rail
-        // panel. These tests exercise the Tasks panel's row machinery, so
-        // pin it rather than depend on the host file.
         app.work_surface.panel = super::RailPanel::Tasks;
-        // Not an explicit pick: the auto rule opens the agents view when a
-        // fixture caches a running worker, exactly as the product does.
         app.work_surface.explicit_view = false;
-        // Most tests in this module predate the fresh left-rail default and
-        // exercise the Top strip's height, divider, overflow, and row layout.
-        // Pin both requested and effective placement; dedicated placement
-        // tests override these fields explicitly.
+        app.work_surface.dismissed = false;
         app.work_surface.placement = WorkSurfacePlacement::Top;
         app.work_surface.effective_placement = WorkSurfacePlacement::Top;
+        app
+    }
+
+    fn app() -> App {
+        let mut app = closed_app();
+        super::select_dock_panel(&mut app, super::RailPanel::Tasks);
+        super::release_focus(&mut app);
+        app
+    }
+
+    fn fleet_panel() -> App {
+        let mut app = closed_app();
+        super::select_dock_panel(&mut app, super::RailPanel::Agents);
+        super::release_focus(&mut app);
         app
     }
 
@@ -631,20 +584,14 @@ mod tests {
         let budget = working_budget(&ten_steps, 40);
         assert_eq!(super::height(&mut ten_steps, 100, 40, budget), 8);
 
-        // Short terminal: the transcript's spare rows beat both content and
-        // the configured cap. A 12-row terminal spends 1 on the header, 1 on
-        // the phase strip and 3 on the bordered composer, and owes the
-        // transcript its 3-row floor — so only 4 rows are spare. That is below
-        // the readable floor, so the whole rail yields rather than painting a
-        // divider over clipped work.
         let mut short_terminal = app();
         short_terminal.work_surface.top_height = 8;
         add_todos(&mut short_terminal, 10);
-        let budget = working_budget(&short_terminal, 12);
-        assert_eq!(super::height(&mut short_terminal, 100, 12, budget), 0);
+        assert_eq!(super::height(&mut short_terminal, 100, 12, 2), 0);
+        assert_eq!(super::height(&mut short_terminal, 100, 12, 3), 3);
 
         // Nothing to show: no strip at all.
-        let mut empty = app();
+        let mut empty = closed_app();
         empty.work_surface.top_height = 8;
         assert_eq!(super::height(&mut empty, 100, 40, AMPLE_BUDGET), 0);
     }
@@ -770,8 +717,7 @@ mod tests {
             "Pinned should auto-fit checklist content, got {h}"
         );
 
-        // Empty Pinned collapses entirely.
-        let mut empty = app();
+        let mut empty = closed_app();
         empty.work_surface.placement = WorkSurfacePlacement::Top;
         empty.work_surface.panel = super::RailPanel::Tasks;
         empty.work_surface.top_height = 12;
@@ -781,8 +727,7 @@ mod tests {
             "empty Pinned is not a panel"
         );
 
-        // Empty Agents collapses too (no "No agents" chrome strip).
-        let mut agents = app();
+        let mut agents = closed_app();
         agents.work_surface.placement = WorkSurfacePlacement::Top;
         agents.work_surface.panel = super::RailPanel::Agents;
         agents.work_surface.top_height = 12;
@@ -800,7 +745,7 @@ mod tests {
         app.goal.objective = Some("ship the release".to_string());
         super::select_dock_panel(&mut app, super::RailPanel::Agents);
         let text = render_text(&mut app, 40, 3);
-        assert!(text.contains("no agents have run this session"), "{text:?}");
+        assert!(text.contains("No agents in this session."), "{text:?}");
         assert!(app.work_surface.focused);
         assert!(
             super::handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).is_some()
@@ -875,7 +820,7 @@ mod tests {
         let area = ratatui::layout::Rect::new(0, 0, 120, 32);
 
         // Empty Pinned: no side column.
-        let mut empty = app();
+        let mut empty = closed_app();
         empty.work_surface.placement = WorkSurfacePlacement::Right;
         empty.work_surface.panel = super::RailPanel::Tasks;
         empty.work_surface.side_width = 30;
@@ -1327,7 +1272,7 @@ mod tests {
 
     /// Seed a live fleet of one, with a reported token spend.
     fn fleet_app(tokens: Option<u64>) -> App {
-        let mut app = app();
+        let mut app = fleet_panel();
         app.current_session_id = Some(SESSION.to_string());
         app.subagent_cache.push(fleet_worker(
             "agent_stream",
@@ -1494,7 +1439,7 @@ mod tests {
         // Nicknames are CodeWhale identity, so they lead. An agent that has
         // none falls back to its fleet role rather than showing a blank or a
         // fabricated name.
-        let mut app = app();
+        let mut app = fleet_panel();
         app.current_session_id = Some(SESSION.to_string());
         let mut named = fleet_worker(
             "agent_named",
@@ -1548,7 +1493,7 @@ mod tests {
     fn an_identity_too_wide_for_the_column_falls_back_without_widening_it() {
         // The identity column is shared, so one outlier must not starve every
         // other objective — and a name is shown whole or not at all.
-        let mut app = app();
+        let mut app = fleet_panel();
         app.current_session_id = Some(SESSION.to_string());
         let mut long = fleet_worker(
             "agent_long",
@@ -1730,7 +1675,7 @@ mod tests {
 
     #[test]
     fn a_capped_fleet_list_announces_how_many_rows_it_is_hiding() {
-        let mut app = app();
+        let mut app = fleet_panel();
         app.current_session_id = Some(SESSION.to_string());
         for index in 0..8 {
             app.subagent_cache.push(cached_worker(
@@ -1898,7 +1843,7 @@ mod tests {
     }
 
     fn parked_fixture() -> App {
-        let mut app = app();
+        let mut app = fleet_panel();
         app.current_session_id = Some(SESSION.to_string());
         app.subagent_cache
             .push(parked_worker("agent_parked", "Parked dead-code removal"));
@@ -1993,7 +1938,7 @@ mod tests {
         // The status word outlives the whole receipt as the strip narrows
         // (see the degradation test above); `parked` is the fact the row
         // exists to carry, so it must survive the same ladder `running` does.
-        let mut app = app();
+        let mut app = fleet_panel();
         app.current_session_id = Some(SESSION.to_string());
         app.subagent_cache
             .push(parked_worker("agent_parked", "Parked dead-code removal"));
@@ -2053,7 +1998,7 @@ mod tests {
             });
         }
 
-        let mut keyboard = app();
+        let mut keyboard = fleet_panel();
         add_worker(&mut keyboard);
         let _ = render_text(&mut keyboard, 100, 6);
         let _ = super::handle_key(
@@ -2068,7 +2013,7 @@ mod tests {
         .expect("agent transcript action");
         let keyboard_selection = keyboard.work_surface.selected.clone();
 
-        let mut mouse = app();
+        let mut mouse = fleet_panel();
         add_worker(&mut mouse);
         let _ = render_text(&mut mouse, 100, 6);
         let row_y = mouse
@@ -2111,7 +2056,7 @@ mod tests {
 
     #[test]
     fn active_session_without_work_keeps_surface_invisible() {
-        let mut app = app();
+        let mut app = closed_app();
         app.current_session_id = Some(SESSION.to_string());
 
         let rows = super::model::project(&mut app);
@@ -2122,7 +2067,7 @@ mod tests {
 
     #[test]
     fn empty_work_stays_hidden_after_cached_session_state_is_cleared() {
-        let mut app = app();
+        let mut app = closed_app();
         app.current_session_id = Some(SESSION.to_string());
         app.work_surface.cached_graph = Some(operation_graph(NodeState::Active));
 
@@ -2138,7 +2083,7 @@ mod tests {
             super::WorkSurfacePlacement::Left,
             super::WorkSurfacePlacement::Right,
         ] {
-            let mut app = app();
+            let mut app = closed_app();
             app.current_session_id = Some(SESSION.to_string());
             app.work_surface.placement = placement;
             let area = ratatui::layout::Rect::new(0, 0, 120, 32);
@@ -2281,7 +2226,7 @@ mod tests {
                             }
                             _ => {
                                 assert!(
-                                    text.contains("compact now"),
+                                    text.contains("Compact the"),
                                     "{panel:?} in {placement:?} should render the budget \
                                      rows; got: {text}"
                                 );
@@ -2340,12 +2285,12 @@ mod tests {
             .draw(|frame| super::render(frame, rail, &mut app))
             .expect("draw");
         let text = terminal_text(&terminal);
-        assert!(text.contains(" of "), "budget row; got: {text}");
+        assert!(text.contains(" tokens"), "budget row; got: {text}");
         assert!(
             text.contains("auto ~50%"),
             "effective threshold; got: {text}"
         );
-        assert!(text.contains("compact now"), "compact door; got: {text}");
+        assert!(text.contains("Compact the"), "compact door; got: {text}");
         assert!(
             app.work_surface
                 .hitboxes
@@ -2367,7 +2312,7 @@ mod tests {
             .iter()
             .find(|row| row.id.0 == "context:automatic")
             .unwrap();
-        assert_eq!(automatic.label, "auto ~80% · target 80%");
+        assert_eq!(automatic.label, "makes room at 80%");
         app.auto_compact = false;
         let rows = super::views::context_rows(&mut app);
         let automatic = rows
@@ -2931,7 +2876,6 @@ mod tests {
             SubAgentStatus::Running,
         ));
         let _ = render_text(&mut app, 80, 8);
-        // The to-do list opened first; the running worker is one tab over.
         assert_eq!(app.work_surface.panel, super::RailPanel::Tasks);
         let tab_area = app
             .work_surface
@@ -2969,7 +2913,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_active_tab_dismisses_the_dock_until_new_work_arrives() {
+    fn clicking_active_tab_keeps_the_dock_closed_when_new_work_arrives() {
         let mut app = app();
         app.work_surface.top_height = 8;
         add_todos(&mut app, 2);
@@ -3016,10 +2960,11 @@ mod tests {
             None,
             SubAgentStatus::Running,
         ));
-        assert!(
-            super::height(&mut app, 80, 24, AMPLE_BUDGET) > 0,
-            "new work re-shows dismissed dock"
-        );
+        assert_eq!(super::height(&mut app, 80, 24, AMPLE_BUDGET), 0);
+        assert!(app.work_surface.dismissed);
+        assert!(!app.work_surface.explicit_view);
+        super::select_dock_panel(&mut app, super::RailPanel::Agents);
+        assert!(super::height(&mut app, 80, 24, AMPLE_BUDGET) > 0);
         assert!(!app.work_surface.dismissed);
     }
 
@@ -3251,6 +3196,7 @@ mod tests {
             let area = ratatui::layout::Rect::new(0, 0, 100, 12);
             let (chat, rail) = super::split_chat(&mut app, area, 0);
             let rail = rail.expect("side rail");
+            let _ = render_text(&mut app, rail.width, rail.height);
             assert_eq!(chat.x, expected_chat_x);
             assert_eq!(rail.x, expected_rail_x);
             assert_eq!(rail.width, 30);
@@ -3364,7 +3310,7 @@ mod tests {
 
     #[test]
     fn top_bar_excludes_generic_operations() {
-        let mut operation_app = app();
+        let mut operation_app = closed_app();
         let graph = operation_graph(NodeState::Failed);
         restore_graph(&mut operation_app, &graph);
 
@@ -3566,12 +3512,12 @@ mod tests {
             !tasks.iter().any(|row| row.id.0.starts_with("worker:")),
             "{tasks:?}"
         );
-        assert_eq!(super::model::live_agent_row_count(&mut app), 2);
+        assert_eq!(super::model::live_agent_row_count(&app), 1);
     }
 
     #[test]
     fn subagent_header_opens_the_full_agents_register() {
-        let mut app = app();
+        let mut app = closed_app();
         app.work_surface.placement = super::WorkSurfacePlacement::Top;
         app.work_surface.effective_placement = super::WorkSurfacePlacement::Top;
         app.current_session_id = Some(SESSION.to_string());
@@ -3618,7 +3564,7 @@ mod tests {
 
     #[test]
     fn agent_entry_focuses_a_visible_row_and_esc_returns_to_composer() {
-        let mut app = app();
+        let mut app = fleet_panel();
         app.work_surface.placement = super::WorkSurfacePlacement::Top;
         app.work_surface.effective_placement = super::WorkSurfacePlacement::Top;
         app.current_session_id = Some(SESSION.to_string());
@@ -3700,8 +3646,6 @@ mod tests {
                 super::model::TOP_HEIGHT_MIN,
                 "{width}x{terminal_height} must seat the readable compact surface"
             );
-            // The to-do list opens first: goal title + the progress
-            // receipt. The named agent lives one view over.
             let rendered = render_text(&mut app, width, height);
             assert!(
                 rendered.contains("ship the release"),
@@ -3718,9 +3662,7 @@ mod tests {
                 agents.contains("Harbor"),
                 "{width}x{terminal_height}: {agents}"
             );
-            app.work_surface.explicit_view = false;
-            let height = super::height(&mut app, width, terminal_height, budget);
-            let _ = render_text(&mut app, width, height);
+            super::release_focus(&mut app);
 
             assert!(super::enter_agents(&mut app));
             assert_eq!(
@@ -3844,12 +3786,9 @@ mod tests {
         );
     }
 
-    /// Opening the sub-agent register must not hide the to-do list — both
-    /// durable surfaces stay visible together (owner report, 0.9.6). The
-    /// dock opens on TODO; AGENTS is the next tab (founder, 2026-09-03).
     #[test]
-    fn agents_and_tasks_are_separate_views_and_the_dock_opens_on_todo() {
-        let mut app = app();
+    fn tasks_and_fleet_wait_for_an_explicit_choice_and_show_separate_rows() {
+        let mut app = closed_app();
         app.current_session_id = Some(SESSION.to_string());
         app.subagent_cache.push(cached_worker(
             "agent-live",
@@ -3860,8 +3799,10 @@ mod tests {
         ));
         add_todos(&mut app, 2);
 
-        // The auto rule: the to-do list first, and only to-dos in it.
-        super::model::resolve_view(&mut app);
+        assert_eq!(super::height(&mut app, 80, 24, AMPLE_BUDGET), 0);
+        assert!(!app.work_surface.explicit_view);
+        assert_eq!(super::model::live_agent_row_count(&app), 1);
+        super::select_dock_panel(&mut app, super::RailPanel::Tasks);
         assert_eq!(app.work_surface.panel, super::RailPanel::Tasks);
         let ids: Vec<String> = super::model::visible_rows_for_panel(&mut app)
             .iter()
@@ -3884,7 +3825,6 @@ mod tests {
             "the agents view is the roster, not the to-do list: {ids:?}"
         );
 
-        // Back, and Esc hands the choice back to the auto rule.
         super::cycle_view(&mut app, false);
         assert_eq!(app.work_surface.panel, super::RailPanel::Tasks);
         let _ = render_text(&mut app, 80, 8);
@@ -3899,6 +3839,26 @@ mod tests {
     fn cycling_visits_every_view_in_order_and_an_empty_view_still_paints() {
         let mut app = app();
         add_todos(&mut app, 1);
+        assert_eq!(
+            super::RailPanel::ORDER.map(super::RailPanel::title),
+            [
+                "Tasks", "Fleet", "Terminal", "Files", "Context", "Git", "Cost", "Jobs", "Notes",
+            ]
+        );
+        assert_eq!(
+            super::RailPanel::ORDER.map(super::RailPanel::as_setting),
+            [
+                "tasks",
+                "agents",
+                "terminal",
+                "files",
+                "context",
+                "git",
+                "price",
+                "background",
+                "notepad",
+            ]
+        );
         let mut seen = vec![];
         for _ in 0..super::RailPanel::ORDER.len() {
             super::cycle_view(&mut app, true);
@@ -3916,14 +3876,14 @@ mod tests {
         // An empty explicit view names itself instead of going blank.
         super::interaction::select_dock_panel(&mut app, super::RailPanel::Files);
         let text = render_text(&mut app, 80, 5);
-        assert!(text.contains("no files touched this session"), "{text}");
+        assert!(text.contains("No files touched this session."), "{text}");
     }
 
     /// The register header is a two-way door: open the Agents panel, then the
     /// same click returns to Tasks, so the to-do list is never stranded.
     #[test]
     fn subagent_header_returns_to_tasks_from_the_agents_view() {
-        let mut app = app();
+        let mut app = closed_app();
         app.work_surface.placement = super::WorkSurfacePlacement::Top;
         app.work_surface.effective_placement = super::WorkSurfacePlacement::Top;
         app.current_session_id = Some(SESSION.to_string());
@@ -3976,7 +3936,6 @@ mod tests {
     fn details_chord_opens_the_selected_work_row() {
         let mut app = app();
         app.current_session_id = Some(SESSION.to_string());
-        app.work_surface.panel = super::RailPanel::Agents;
         add_todos(&mut app, 2);
         let _ = render_text(&mut app, 100, 6);
 
@@ -4071,9 +4030,10 @@ mod tests {
     }
 
     #[test]
-    fn bottom_rounded_frame_separates_top_border_tabs_from_resize_drag() {
+    fn bottom_bar_keeps_panel_between_composer_and_clickable_facts() {
         let mut app = app();
         app.onboarding_workspace_trust_gate = false;
+        app.redaction_gate = false;
         app.onboarding = crate::tui::app::OnboardingState::None;
         app.ui_theme = codewhale_palette::UNDERWATER_UI_THEME;
         app.viewport.ocean_caps = Some(
@@ -4101,133 +4061,52 @@ mod tests {
                 let _ = crate::tui::ui::render(frame, &mut app, &config);
             })
             .expect("draw");
-        let buf = terminal.backend().buffer();
         let composer = app.viewport.last_composer_area.expect("composer area");
-        let strip = app.work_surface.last_area.expect("workbar area");
+        let body = app.work_surface.last_area.expect("panel body");
         let transcript = app.viewport.last_transcript_area.expect("transcript area");
-
         assert_eq!(transcript.right(), 100);
-        assert_eq!(strip.x, composer.x);
-        assert_eq!(strip.right(), composer.right());
-        assert_eq!(buf[(strip.x, strip.y)].symbol(), "╭");
-        assert_eq!(buf[(strip.right() - 1, strip.y)].symbol(), "╮");
-        assert_eq!(buf[(strip.x, strip.bottom() - 1)].symbol(), "╰");
-        assert_eq!(buf[(strip.right() - 1, strip.bottom() - 1)].symbol(), "╯");
-        assert_ne!(
-            buf[(strip.x + 1, strip.y + 1)].bg,
-            codewhale_palette::UNDERWATER_UI_THEME.composer_bg
-        );
-
-        let terminal_tab = app
+        assert!(composer.bottom() <= body.y);
+        assert!(body.bottom() < 30);
+        assert!(!app.work_surface.hitboxes.is_empty());
+        for row in &app.work_surface.hitboxes {
+            assert!((body.y..body.bottom()).contains(&row.row_y));
+        }
+        let text = terminal_text(&terminal);
+        assert!(!text.contains("To-do ·"), "{text}");
+        assert!(text.contains("work item 0"), "{text}");
+        let tab = app
             .work_surface
             .dock_tabs
             .iter()
             .find(|hitbox| {
-                hitbox.target == super::model::DockTabTarget::Panel(super::RailPanel::Terminal)
+                hitbox.target == super::model::DockTabTarget::Panel(super::RailPanel::Tasks)
             })
-            .expect("Terminal tab hitbox")
+            .expect("Tasks tab")
             .area;
-        assert_eq!(terminal_tab.y, strip.y);
-
-        let close_tab = app
-            .work_surface
-            .dock_tabs
-            .iter()
-            .find(|hitbox| hitbox.target == super::model::DockTabTarget::Close)
-            .expect("close hitbox")
-            .area;
-        assert_eq!(close_tab.y, strip.y);
-        let border_col = close_tab.x.saturating_sub(2);
-        assert_eq!(buf[(border_col, strip.y)].symbol(), "─");
-
-        let hover_tab = super::handle_mouse(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Moved,
-                column: terminal_tab.x + 1,
-                row: strip.y,
-                modifiers: KeyModifiers::NONE,
-            },
-        );
-        assert!(hover_tab.consumed);
-        assert_eq!(
-            app.work_surface.hovered_tab,
-            Some(super::model::DockTabTarget::Panel(
-                super::RailPanel::Terminal
-            ))
-        );
-        assert!(!app.work_surface.divider_hovered);
-
-        let hover_border = super::handle_mouse(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Moved,
-                column: border_col,
-                row: strip.y,
-                modifiers: KeyModifiers::NONE,
-            },
-        );
-        assert!(hover_border.consumed);
-        assert!(app.work_surface.divider_hovered);
-        assert!(app.work_surface.hovered_tab.is_none());
-
-        let click_down = super::handle_mouse(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: terminal_tab.x + 1,
-                row: strip.y,
-                modifiers: KeyModifiers::NONE,
-            },
-        );
-        assert!(click_down.consumed);
-        assert!(!app.work_surface.resizing);
-        let click_up = super::handle_mouse(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Up(MouseButton::Left),
-                column: terminal_tab.x + 1,
-                row: strip.y,
-                modifiers: KeyModifiers::NONE,
-            },
-        );
-        assert!(click_up.consumed);
-        assert_eq!(app.work_surface.panel, super::RailPanel::Terminal);
-
-        let start_height = strip.height;
-        let drag_down = super::handle_mouse(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: border_col,
-                row: strip.y,
-                modifiers: KeyModifiers::NONE,
-            },
-        );
-        assert!(drag_down.consumed);
-        assert!(app.work_surface.resizing);
-        let drag_move = super::handle_mouse(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                column: border_col,
-                row: strip.y.saturating_sub(2),
-                modifiers: KeyModifiers::NONE,
-            },
-        );
-        assert!(drag_move.consumed);
-        assert_eq!(app.work_surface.top_height, start_height + 2);
-        let drag_up = super::handle_mouse(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Up(MouseButton::Left),
-                column: border_col,
-                row: strip.y.saturating_sub(2),
-                modifiers: KeyModifiers::NONE,
-            },
-        );
-        assert!(drag_up.consumed);
-        assert!(!app.work_surface.resizing);
+        assert_eq!(tab.y, 29);
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            let outcome = super::handle_mouse(
+                &mut app,
+                MouseEvent {
+                    kind,
+                    column: tab.x + 1,
+                    row: tab.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+            );
+            assert!(outcome.consumed);
+        }
+        terminal
+            .draw(|frame| {
+                let _ = crate::tui::ui::render(frame, &mut app, &config);
+            })
+            .expect("redraw");
+        assert!(!app.work_surface.explicit_view);
+        assert!(app.work_surface.last_area.is_none());
+        assert!(app.work_surface.hitboxes.is_empty());
     }
 
     #[test]
@@ -4498,12 +4377,12 @@ mod tests {
     }
 
     #[test]
-    fn fleet_tab_badges_and_never_claims_empty_after_midturn_agent_completion() {
+    fn fleet_stays_closed_during_work_and_keeps_receipts_after_completion() {
         use crate::tui::subagent_routing::{
             apply_subagent_terminal_projection, upsert_roster_spawn, upsert_roster_terminal,
         };
 
-        let mut app = app();
+        let mut app = closed_app();
         app.work_surface.placement = WorkSurfacePlacement::Bottom;
         app.work_surface.effective_placement = WorkSurfacePlacement::Bottom;
         app.set_current_session_id(Some(SESSION.to_string()));
@@ -4524,8 +4403,9 @@ mod tests {
                 "gemini-4-hydrogen",
                 Some(name),
             );
-            super::model::resolve_view(&mut app);
-            assert_eq!(app.work_surface.panel, super::RailPanel::Agents);
+            assert_eq!(super::height(&mut app, 100, 30, AMPLE_BUDGET), 0);
+            assert_eq!(app.work_surface.panel, super::RailPanel::Tasks);
+            assert_eq!(super::model::live_agent_row_count(&app), 1);
             upsert_roster_terminal(
                 &mut app,
                 SESSION,
@@ -4542,14 +4422,13 @@ mod tests {
 
         assert!(app.subagent_cache.is_empty());
         assert!(app.agent_progress.is_empty());
+        assert_eq!(super::model::live_agent_row_count(&app), 0);
+        super::select_dock_panel(&mut app, super::RailPanel::Agents);
         assert!(super::height(&mut app, 100, 30, AMPLE_BUDGET) > 0);
         let text = render_text(&mut app, 100, 8);
-        assert!(text.contains("Fleet 2"), "{text}");
+        assert!(text.contains("Subagents 2"), "{text}");
         assert!(text.contains("scout"), "{text}");
         assert!(text.contains("reviewer"), "{text}");
-        assert!(
-            !text.to_ascii_lowercase().contains("no agents have run"),
-            "{text}"
-        );
+        assert!(!text.contains("No agents in this session."), "{text}");
     }
 }

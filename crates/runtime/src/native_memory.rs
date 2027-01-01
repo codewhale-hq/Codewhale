@@ -66,6 +66,35 @@ impl NativeMemoryStore {
         Ok(Self::owner_scope().workspace(id))
     }
     pub fn workspace_id(workspace: &Path) -> Result<Option<String>> {
+        use codewhale_util::git_metadata::{self, GitReadError};
+        let canonical = || {
+            workspace
+                .canonicalize()
+                .unwrap_or_else(|_| workspace.to_owned())
+        };
+        match git_metadata::repository_info(workspace, std::time::Duration::from_secs(10)) {
+            Ok(info) => {
+                if let Some(origin) = info
+                    .origin
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Ok(Some(policy::sha256(origin.as_bytes())));
+                }
+                if !cfg!(windows) {
+                    return Ok(Some(policy::sha256(
+                        info.root.to_string_lossy().trim().as_bytes(),
+                    )));
+                }
+            }
+            Err(GitReadError::NotRepository) => {
+                let root = canonical();
+                return Ok(Some(policy::sha256(root.as_os_str().as_encoded_bytes())));
+            }
+            Err(GitReadError::Unsupported(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
         let out = Command::new("git")
             .arg("-C")
             .arg(workspace)
@@ -87,9 +116,7 @@ impl NativeMemoryStore {
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
             .filter(|path| !path.is_empty())
             .map(PathBuf::from);
-        let anchor = toplevel
-            .or_else(|| workspace.canonicalize().ok())
-            .unwrap_or_else(|| workspace.to_path_buf());
+        let anchor = toplevel.unwrap_or_else(canonical);
         Ok(Some(policy::sha256(anchor.as_os_str().as_encoded_bytes())))
     }
     pub fn open_structured(&self) -> Result<Store> {

@@ -1,4 +1,4 @@
-//! Real-PTY regression for the active composer's painted `[↵]` submit
+//! Real-PTY regression for the active composer's painted `↵` submit
 //! affordance (#5773, TUI-UX-01 active-work half).
 //!
 //! The session is driven through the real onboarding flow into deterministic
@@ -83,7 +83,7 @@ fn run_pointer_submit_case(rows: u16, cols: u16) {
         |frame| {
             let text = frame.text();
             super::launch_card_pty::home_is_painted(&text)
-                && text.contains('❯')
+                && text.contains("Describe a task")
                 && !text.contains("You're ready.")
         },
         STARTUP_WAIT,
@@ -137,9 +137,9 @@ fn run_pointer_submit_case(rows: u16, cols: u16) {
     std::thread::sleep(Duration::from_millis(200));
 
     tui.pump();
-    let (send_row, send_col) = tui.frame().find_text("[↵]").unwrap_or_else(|| {
+    let (send_row, send_col) = tui.frame().find_text("↵").unwrap_or_else(|| {
         panic!(
-            "{size}: [↵] submit affordance not painted\n{}",
+            "{size}: ↵ submit affordance not painted\n{}",
             tui.diagnostics()
         )
     });
@@ -155,14 +155,14 @@ fn run_pointer_submit_case(rows: u16, cols: u16) {
         tui.diagnostics()
     );
 
-    // Click the middle cell of the three-cell `[↵]` affordance: SGR down,
-    // settle, SGR up — the sequence a real terminal sends for one click.
-    tui.send(keys::mouse::down(send_row, send_col + 1))
-        .expect("SGR mouse down on [↵]");
+    // Click the middle cell of the three-cell affordance: SGR down, settle,
+    // SGR up — the sequence a real terminal sends for one click.
+    tui.send(keys::mouse::down(send_row, send_col))
+        .expect("SGR mouse down on ↵");
     tui.wait_for_idle(Duration::from_millis(150), Duration::from_secs(2))
         .expect("down settles");
-    tui.send(keys::mouse::up(send_row, send_col + 1))
-        .expect("SGR mouse up on [↵]");
+    tui.send(keys::mouse::up(send_row, send_col))
+        .expect("SGR mouse up on ↵");
 
     // Distinguishing assertion: a real submit — the pointer click or keyboard
     // Enter alike — consumes the draft into the deterministic offline queue
@@ -201,24 +201,23 @@ fn run_pointer_submit_case(rows: u16, cols: u16) {
         // may take a beat to process the second gesture.
         if !retried && Instant::now() >= retry_at {
             retried = true;
-            let (retry_row, retry_col) = tui.frame().find_text("[↵]").unwrap_or_else(|| {
+            let (retry_row, retry_col) = tui.frame().find_text("↵").unwrap_or_else(|| {
                 panic!(
-                    "{size}: [↵] submit affordance not painted on retry\n{}",
+                    "{size}: ↵ submit affordance not painted on retry\n{}",
                     tui.diagnostics()
                 )
             });
-            tui.send(keys::mouse::down(retry_row, retry_col + 1))
-                .expect("SGR mouse down on [↵] retry");
+            tui.send(keys::mouse::down(retry_row, retry_col))
+                .expect("SGR mouse down on ↵ retry");
             std::thread::sleep(Duration::from_millis(150));
-            tui.send(keys::mouse::up(retry_row, retry_col + 1))
-                .expect("SGR mouse up on [↵] retry");
+            tui.send(keys::mouse::up(retry_row, retry_col))
+                .expect("SGR mouse up on ↵ retry");
         }
         if Instant::now() >= deadline {
             panic!(
-                "{size}: click on [↵] at ({send_row},{}) produced no queue receipt \
+                "{size}: click on ↵ at ({send_row},{send_col}) produced no queue receipt \
                  {receipt:?} and no queue growth — pointer submit did not reach the \
                  keyboard-submit dispatch path (seen={seen:?})\n{}",
-                send_col + 1,
                 tui.diagnostics()
             );
         }
@@ -273,17 +272,13 @@ fn normalized_text(frame: &Frame) -> String {
 
 fn assert_startup_contract(frame: &Frame, rows: u16, cols: u16, size: &str) {
     let text = frame.text();
-    // The launch card's own truth: the wordmark + version, a way to start,
-    // and the focused composer. The posture bar and
-    // metrics line appear only once a session exists, so `context` is NOT
-    // asserted here any more (SHELL-DESIGN-20260901 Round 5).
-    for needle in ["codewhale", "❯"] {
-        assert!(
-            text.contains(needle),
-            "{size}: startup misses {needle:?}\n{}",
-            frame.debug_dump()
-        );
-    }
+    assert_eq!(
+        text.matches("Describe a task").count(),
+        1,
+        "{size}: {}",
+        frame.debug_dump()
+    );
+    assert!(!text.contains('❯'), "{size}: {}", frame.debug_dump());
     // Empty workspaces keep the invitation without an empty history section.
     assert!(
         super::launch_card_pty::home_is_painted(&text),
@@ -313,17 +308,12 @@ fn assert_startup_contract(frame: &Frame, rows: u16, cols: u16, size: &str) {
 
 fn assert_live_shell_contract(frame: &Frame, cols: u16, size: &str) {
     let text = frame.text();
-    // The bottom metrics row owns the model; repository state belongs to
-    // the launch header and git view. This sealed offline session carries no
-    // key, so the route chip says the model is not connected instead of
-    // naming a default route that cannot answer (experience mark 8, U3). That
-    // chip must remain visible even at 40 columns.
-    let metrics = frame.row(frame.rows().saturating_sub(1));
     assert!(
-        metrics.contains("model not connected"),
-        "{size}: live shell misses the model in the metrics line\n{}",
+        frame.row(0).contains("not connected"),
+        "{size}: the bar must say that the model is disconnected\n{}",
         frame.debug_dump()
     );
+    assert_eq!(text.matches("not connected").count(), 1);
     // Compact metrics omit the passive help hint; F1 still opens Help.
     assert!(
         !text.contains("RUNS") || cols < 100,

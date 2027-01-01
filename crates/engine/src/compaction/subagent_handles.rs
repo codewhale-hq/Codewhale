@@ -42,7 +42,9 @@ impl Handles {
     }
 }
 
-pub(super) fn section(condensed: &[Message]) -> String {
+pub(super) fn section(condensed: &[impl AsRef<Message>]) -> String {
+    let condensed = codewhale_models::message_refs(condensed);
+    let condensed = condensed.as_slice();
     let handles = collect(condensed);
     if handles.order.is_empty() {
         return String::new();
@@ -68,7 +70,9 @@ pub(super) fn section(condensed: &[Message]) -> String {
     text
 }
 
-fn collect(messages: &[Message]) -> Handles {
+fn collect(messages: &[impl AsRef<Message>]) -> Handles {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let agent_calls: HashSet<&str> = messages
         .iter()
         .flat_map(|message| &message.content)

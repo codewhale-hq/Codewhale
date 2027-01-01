@@ -179,7 +179,7 @@ use codewhale_app_server::exec_agent::summarize_tool_output;
 // import the ui-internal entry points used from this file's own body.
 pub(crate) use self::activity_detail::{
     append_transcript_context_menu_entries, completed_assistant_answer_text,
-    copy_cell_to_clipboard, open_details_pager_for_cell, open_focused_cell_pager,
+    copy_cell_to_clipboard, open_details_pager_for_cell, open_focused_cell_pager, open_folded_row,
     read_message_text, turn_handoff_markdown,
 };
 use self::activity_detail::{
@@ -516,6 +516,16 @@ async fn spawn_tui_engine(
     )
     .await;
     handle.enable_terminal_transcripts();
+    if let Some(provider) = app.search_override(api_config)
+        && let Err(error) = handle
+            .send(Op::SelectSearchProvider {
+                provider,
+                session_only: true,
+            })
+            .await
+    {
+        tracing::warn!(%error, "Could not restore temporary search selection");
+    }
     app.mcp_snapshot_generation = 0;
     app.mcp_snapshot_generation_invalidated = false;
     app.fleet_board.engine_replaced();
@@ -1264,10 +1274,7 @@ pub(crate) fn escape_cancel_request(
         mark_active_turn_cancelled_locally(app);
         current_streaming_text.clear();
         stream_display_clock.reset();
-        app.show_command_result(
-            parent_stop_status(app, "Request cancelled"),
-            StatusToastLevel::Warning,
-        );
+        app.show_turn_cancellation(StatusToastKind::CommandReceipt);
         false
     }
 }
@@ -2305,6 +2312,7 @@ mod provider_key_validation_tests {
             .expect("StepFun identity");
 
         apply_provider_picker_setup_confirmed(
+            true,
             &mut app,
             &mut engine.handle,
             &mut config,
@@ -2401,6 +2409,7 @@ auth_mode = "kimi_oauth"
         );
 
         apply_provider_picker_setup_confirmed(
+            true,
             &mut app,
             &mut engine.handle,
             &mut config,
@@ -2463,6 +2472,7 @@ api_key = "fixture-other-provider-key"
             .expect("OpenRouter identity");
 
         apply_provider_picker_setup_confirmed(
+            true,
             &mut app,
             &mut engine.handle,
             &mut config,
@@ -2635,6 +2645,7 @@ model = "model-b"
             .expect("custom B identity");
 
         apply_provider_picker_setup_confirmed(
+            true,
             &mut app,
             &mut engine.handle,
             &mut config,

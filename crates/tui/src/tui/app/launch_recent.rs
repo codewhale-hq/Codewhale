@@ -2,6 +2,7 @@
 
 use super::{LAUNCH_RECENT_INLINE_LIMIT, LaunchRecentSession};
 
+#[derive(Debug, Clone)]
 pub(super) struct LaunchRecent {
     /// Capped for the card.
     pub sessions: Vec<LaunchRecentSession>,

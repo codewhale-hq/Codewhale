@@ -50,7 +50,8 @@ pub(super) fn start_fleet_review(
                             app.fleet_coordination_mode,
                             Some(id),
                         )
-                        .with_profile(profile),
+                        .with_profile(profile)
+                        .with_saved_board(app.current_session_id.clone()),
                     );
                 }
                 Ok(Ok(Response::Text(text))) => open_text_pager(app, "Fleet".to_owned(), text),
@@ -1277,87 +1278,8 @@ pub(crate) async fn handle_mcp_ui_action(
     }
 }
 
-pub(crate) fn handle_shell_job_action(app: &mut App, action: crate::tui::app::ShellJobAction) {
-    let Some(shell_manager) = app.runtime_services.shell_manager.clone() else {
-        add_shell_job_message(app, "No shell session is active.".to_string());
-        return;
-    };
-
-    let mut manager = match shell_manager.lock() {
-        Ok(manager) => manager,
-        Err(_) => {
-            add_shell_job_message(
-                app,
-                "Shell tracking hit an internal error — restart Codewhale to recover.".to_string(),
-            );
-            return;
-        }
-    };
-    let active_session_id = app.current_session_id.clone().unwrap_or_default();
-
-    match action {
-        crate::tui::app::ShellJobAction::List => {
-            let jobs = manager.list_jobs_for_session(&active_session_id);
-            let text = format_shell_job_list(&jobs);
-            add_shell_job_message(app, text);
-        }
-        crate::tui::app::ShellJobAction::Show { id } => {
-            match manager.inspect_job_for_session(&active_session_id, &id) {
-                Ok(detail) => open_shell_job_pager(app, &detail),
-                Err(err) => add_shell_job_message(app, format!("Command lookup failed: {err}")),
-            }
-        }
-        crate::tui::app::ShellJobAction::SendStdin { id, input, close } => {
-            match manager.write_stdin_for_session(&active_session_id, &id, &input, close) {
-                Ok(()) => match manager.inspect_job_for_session(&active_session_id, &id) {
-                    Ok(detail) => add_shell_job_message(
-                        app,
-                        format_shell_job_list(std::slice::from_ref(&detail.snapshot)),
-                    ),
-                    Err(err) => {
-                        add_shell_job_message(
-                            app,
-                            format!("Command input sent; poll failed: {err}"),
-                        );
-                    }
-                },
-                Err(err) => add_shell_job_message(app, format!("Command input failed: {err}")),
-            }
-        }
-        crate::tui::app::ShellJobAction::Cancel { id } => {
-            match manager.kill_for_session(&active_session_id, &id) {
-                Ok(result) => {
-                    manager.mark_cancel_reported(&result);
-                    add_shell_job_message(app, format_shell_poll(&result));
-                }
-                Err(err) => add_shell_job_message(app, format!("Command cancel failed: {err}")),
-            }
-        }
-        crate::tui::app::ShellJobAction::CancelAll => {
-            match manager.kill_running_for_session(&active_session_id) {
-                Ok(results) => {
-                    for result in &results {
-                        manager.mark_cancel_reported(result);
-                    }
-                    let count = results.len();
-                    if count == 0 {
-                        add_shell_job_message(app, "No running commands to cancel.".to_string());
-                    } else {
-                        let tasks: Vec<String> = results
-                            .iter()
-                            .filter_map(|result| result.task_id.clone())
-                            .collect();
-                        add_shell_job_message(
-                            app,
-                            format!("Canceled {count} command(s): {}", tasks.join(", ")),
-                        );
-                    }
-                }
-                Err(err) => add_shell_job_message(app, format!("Command cancel-all failed: {err}")),
-            }
-        }
-    }
-}
+mod shell_job_action;
+pub(crate) use shell_job_action::handle_shell_job_action;
 
 pub(crate) async fn handle_skill_mutation_requested(
     app: &mut App,
@@ -1866,67 +1788,8 @@ pub(crate) async fn build_saved_plan_in_work_mode(
     .await
 }
 
-pub(crate) async fn enable_search_consent(
-    app: &mut App,
-    engine_handle: &mut EngineHandle,
-    config: &mut Config,
-    request: crate::tui::views::search_consent::SearchConsentRequest,
-) -> bool {
-    let chosen = request
-        .chosen_provider()
-        .and_then(codewhale_runtime::config::SearchProvider::parse)
-        .filter(|_| engine_handle.approval_is_pending(&request.tool_id));
-    let mut pin = None;
-    if let Some(provider) = chosen {
-        match codewhale_runtime::config_persistence::persist_table_string_key_undoable(
-            app.config_path.as_deref(),
-            "search",
-            "provider",
-            provider.as_str(),
-        ) {
-            Ok((_, undo)) => pin = Some((provider, undo)),
-            Err(error) => {
-                app.show_command_result(
-                    app.tr(MessageId::SearchConsentPinFailed)
-                        .replace("{error}", &error.to_string()),
-                    StatusToastLevel::Error,
-                );
-                app.view_stack.push(
-                    crate::tui::views::search_consent::SearchConsentView::new(
-                        request,
-                        app.ui_locale,
-                    )
-                    .with_timeout(config.approval_timeout()),
-                );
-                return false;
-            }
-        }
-    }
-    let accepted = apply_approval_decision(
-        app,
-        engine_handle,
-        config,
-        ApprovalDecisionEvent {
-            tool_id: request.tool_id,
-            tool_name: request.tool_name,
-            decision: ReviewDecision::Approved,
-            timed_out: false,
-            approval_key: request.approval_key.clone(),
-            approval_grouping_key: request.approval_key,
-            persistent_rules: Vec::new(),
-            subject: None,
-        },
-    )
-    .await;
-    if let Some((provider, undo)) = pin {
-        if accepted {
-            config.set_search_provider(provider);
-        } else if let Err(error) = undo.undo() {
-            tracing::warn!(%error, "could not take back the [search] provider pin");
-        }
-    }
-    accepted
-}
+mod search_choice;
+pub(crate) use search_choice::enable_search_consent;
 
 async fn run_selected_command(
     terminal: &mut AppTerminal,
@@ -1947,6 +1810,22 @@ async fn run_selected_command(
         app.view_stack.refresh_extensions(snapshot);
     }
     Ok(false)
+}
+
+async fn handle_launch_resume_confirmed(
+    terminal: &mut AppTerminal,
+    app: &mut App,
+    config: &mut Config,
+    engine_handle: &mut EngineHandle,
+    session_id: &str,
+) -> Result<bool> {
+    // Apply the accepted choice now, for keyboard and mouse alike.
+    // Parking it in pending_launch_action left keyboard confirmation
+    // waiting for an unrelated mouse event to drain that queue.
+    let result = resume_launch_session(app, session_id);
+    let quit = apply_command_result(terminal, app, engine_handle, config, result).await?;
+    app.needs_redraw = true;
+    Ok(quit)
 }
 
 pub(crate) async fn handle_view_events(
@@ -2048,6 +1927,7 @@ pub(crate) async fn handle_view_events(
                 open_text_pager(app, title, content);
             }
             ViewEvent::AccountModelSelected {
+                pin_model,
                 access,
                 api_base,
                 account_id,
@@ -2120,7 +2000,8 @@ pub(crate) async fn handle_view_events(
                         .await;
                         if switched {
                             if app.onboarding == OnboardingState::Provider {
-                                complete_provider_picker_onboarding(app, ProviderKind::Codewhale);
+                                complete_provider_choice(app, ProviderKind::Codewhale, pin_model)
+                                    .await;
                                 if app.onboarding_needs_api_key {
                                     continue;
                                 }
@@ -2273,6 +2154,15 @@ pub(crate) async fn handle_view_events(
                         content: app.tr(MessageId::ApprovalTimedOutDenied).into_owned(),
                     });
                 }
+            }
+            ViewEvent::SearchProvider(action) => {
+                crate::tui::views::search_consent::picker::apply(
+                    app,
+                    config,
+                    engine_handle,
+                    action,
+                )
+                .await;
             }
             ViewEvent::SearchConsentEnabled { request } => {
                 enable_search_consent(app, engine_handle, config, request).await;
@@ -3282,10 +3172,7 @@ pub(crate) async fn handle_view_events(
                         engine_handle.cancel();
                     }
                     mark_active_turn_cancelled_locally(app);
-                    app.show_event_notice(
-                        parent_stop_status(app, "Request cancelled"),
-                        StatusToastLevel::Warning,
-                    );
+                    app.show_turn_cancellation(StatusToastKind::Ordinary);
                 }
             }
             ViewEvent::SubAgentsRefresh => {
@@ -3350,6 +3237,22 @@ pub(crate) async fn handle_view_events(
                 app.insert_str(&insertion);
                 app.show_input_hint(format!("Attached @{path}"));
             }
+            ViewEvent::ModelPreferenceSelected {
+                route_selection,
+                identity,
+                choice,
+                resolved,
+            } => {
+                Box::pin(model_list::save_default(
+                    app,
+                    config,
+                    identity,
+                    choice,
+                    resolved,
+                    route_selection,
+                ))
+                .await;
+            }
             ViewEvent::ModelPickerApplied {
                 route_selection,
                 model,
@@ -3376,6 +3279,7 @@ pub(crate) async fn handle_view_events(
                 let onboarding_choice = app.onboarding == OnboardingState::Provider
                     && identity.is_some()
                     && app.onboarding_model_choice.take().is_some();
+                let pin_model = save_as_startup_default || previous_model != model;
                 let applied = Box::pin(apply_model_picker_choice(
                     app,
                     engine_handle,
@@ -3394,7 +3298,7 @@ pub(crate) async fn handle_view_events(
                 }
                 if applied && onboarding_choice {
                     let provider = app.api_provider;
-                    complete_provider_picker_onboarding(app, provider);
+                    complete_provider_choice(app, provider, pin_model).await;
                 }
                 refresh_parked_fleet_roster(app, config);
             }
@@ -3578,6 +3482,7 @@ pub(crate) async fn handle_view_events(
             }
             ViewEvent::ProviderPickerKeyPageRequested { url } => open_key_page(app, &url),
             ViewEvent::ProviderPickerSetupConfirmed {
+                pin_model,
                 identity,
                 api_key,
                 model,
@@ -3589,6 +3494,7 @@ pub(crate) async fn handle_view_events(
                     .map_err(anyhow::Error::msg)?;
                 let provider = identity.provider;
                 let completed = apply_provider_picker_setup_confirmed(
+                    pin_model,
                     app,
                     engine_handle,
                     config,
@@ -3600,7 +3506,7 @@ pub(crate) async fn handle_view_events(
                 )
                 .await;
                 if completed && app.onboarding == OnboardingState::Provider {
-                    complete_provider_picker_onboarding(app, provider);
+                    complete_provider_choice(app, provider, pin_model).await;
                 }
                 if completed && app.view_stack.top_model_picker().is_some() {
                     app.view_stack.pop();
@@ -3613,6 +3519,7 @@ pub(crate) async fn handle_view_events(
                 model,
                 api_key_env,
             } => {
+                let pin_model = model.as_deref().is_some_and(|id| !id.trim().is_empty());
                 let switched = apply_provider_picker_custom_provider(
                     app,
                     engine_handle,
@@ -3623,11 +3530,15 @@ pub(crate) async fn handle_view_events(
                     api_key_env,
                 )
                 .await;
-                complete_provider_picker_onboarding_if_switched(
-                    app,
-                    ProviderKind::Custom,
-                    switched,
-                );
+                if pin_model {
+                    complete_provider_picker_onboarding_if_switched(
+                        app,
+                        ProviderKind::Custom,
+                        switched,
+                    );
+                } else if switched && app.onboarding == OnboardingState::Provider {
+                    complete_provider_choice(app, ProviderKind::Custom, false).await;
+                }
                 refresh_config_view_if_open(app, "provider");
             }
             ViewEvent::ProviderPickerXaiOAuthRequested => {
@@ -3766,15 +3677,12 @@ pub(crate) async fn handle_view_events(
                     update_backtrack_overlay_selection(app, idx);
                 }
             }
-            // Apply the accepted choice now, for keyboard and mouse alike.
-            // Parking it in pending_launch_action left keyboard confirmation
-            // waiting for an unrelated mouse event to drain that queue.
             ViewEvent::LaunchResumeConfirmed { session_id } => {
-                let result = resume_launch_session(app, &session_id);
-                if apply_command_result(terminal, app, engine_handle, config, result).await? {
+                if handle_launch_resume_confirmed(terminal, app, config, engine_handle, &session_id)
+                    .await?
+                {
                     return Ok(true);
                 }
-                app.needs_redraw = true;
             }
             ViewEvent::AccountSyncAnswered(yes) => account_sync::answer(app, config, yes),
             ViewEvent::BacktrackConfirm => {
@@ -3900,9 +3808,9 @@ pub(super) fn apply_status_toast_event(app: &mut App, message: String, level: St
 }
 
 /// Keep the very large modal-event dispatcher out of the already-large TUI
-/// loop future. Config previews take a dedicated small path: polling the full
-/// dispatcher on top of the event loop exceeds the macOS main-thread stack in
-/// debug builds before a theme preview can reach its next frame.
+/// loop future. Config previews, selected commands and launch resume take a small path:
+/// nesting the full dispatcher and command handler on the event loop can
+/// overflow the main-thread stack in debug builds.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_view_events_boxed<'a>(
     terminal: &'a mut AppTerminal,
@@ -3914,6 +3822,26 @@ pub(crate) fn handle_view_events_boxed<'a>(
     Box::pin(async move {
         for event in events {
             match event {
+                ViewEvent::CommandPaletteSelected {
+                    action: crate::tui::views::CommandPaletteAction::ExecuteCommand { command },
+                } => {
+                    if run_selected_command(terminal, app, engine_handle, config, &command).await? {
+                        return Ok(true);
+                    }
+                }
+                ViewEvent::LaunchResumeConfirmed { session_id } => {
+                    if handle_launch_resume_confirmed(
+                        terminal,
+                        app,
+                        config,
+                        engine_handle,
+                        &session_id,
+                    )
+                    .await?
+                    {
+                        return Ok(true);
+                    }
+                }
                 ViewEvent::ConfigUpdated {
                     key,
                     value,

@@ -518,7 +518,14 @@ fn markdown_and_json_share_one_record() {
 
 #[test]
 fn empty_session_says_nothing_happened() {
-    let receipt = session_receipt(session_source_fixture(), &[], &[], &[], None).expect("receipt");
+    let receipt = session_receipt(
+        session_source_fixture(),
+        &[] as &[codewhale_models::Message],
+        &[],
+        &[],
+        None,
+    )
+    .expect("receipt");
     assert_eq!(totals_line(&receipt), "No actions recorded.");
     assert!(receipt.actions.is_empty());
 }
@@ -1191,7 +1198,14 @@ fn unpriced_cost() -> crate::session_manager::SessionCostSnapshot {
 
 #[test]
 fn session_receipt_carries_tokens_and_the_cost_line_cost_prints() {
-    let receipt = session_receipt(session_source_fixture(), &[], &[], &[], None).unwrap();
+    let receipt = session_receipt(
+        session_source_fixture(),
+        &[] as &[codewhale_models::Message],
+        &[],
+        &[],
+        None,
+    )
+    .unwrap();
     let projection = cost_projection_from_snapshot(&unpriced_cost());
     let usage = session_usage(&projection, &Default::default(), 1290);
     let receipt = with_usage(receipt, usage);

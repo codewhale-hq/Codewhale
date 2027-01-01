@@ -27,6 +27,16 @@ mod provider {
     }
 
     #[test]
+    fn search_provider_preserves_the_filter_for_the_picker() {
+        let mut app = create_test_app();
+        let result = run("search-provider", &mut app, Some("exa-mcp"));
+        assert_eq!(
+            result.action,
+            Some(AppAction::OpenSearchProviderPicker("exa-mcp".into()))
+        );
+    }
+
+    #[test]
     fn no_args_opens_picker_modal() {
         let mut app = create_test_app();
         let result = provider(&mut app, None);

@@ -550,15 +550,89 @@ impl WorkspaceFile {
     }
 
     pub fn replace_siblings(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
-        for (name, bytes) in files {
-            self.sibling(name)?.atomic_write_retained(
-                &mut io::Cursor::new(bytes),
-                true,
-                None,
-                false,
-            )?;
+        for group in files.chunks(crate::utils::ATOMIC_BATCH_GROUP) {
+            self.replace_sibling_group(group)?;
         }
         self.sync_parent()
+    }
+
+    fn replace_sibling_group(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
+        let mut staged = Vec::with_capacity(files.len());
+        let mut published = 0;
+        let mut result = (|| {
+            for (name, bytes) in files {
+                let target = self.sibling(name)?;
+                let (temporary, file) = target.create_temporary()?;
+                staged.push((target, temporary, file));
+                let (target, _, file) = staged.last_mut().expect("entry was just staged");
+                if target.shared {
+                    target.copy_permissions_to(file)?;
+                }
+                io::Write::write_all(file, bytes)?;
+            }
+            for (index, (_, _, file)) in staged.iter().enumerate() {
+                #[cfg(all(unix, feature = "test-support"))]
+                TEST_SYNC_COUNT.set(TEST_SYNC_COUNT.get() + 1);
+                crate::utils::sync_staged_file(file, index + 1 == staged.len())?;
+            }
+            for (target, temporary, _) in &staged {
+                target.rename_temporary(temporary)?;
+                published += 1;
+            }
+            Ok(())
+        })();
+        for (target, temporary, _) in &staged[published..] {
+            result = result.and(target.remove_temporary(temporary));
+        }
+        result
+    }
+
+    fn create_temporary(&self) -> io::Result<(std::ffi::CString, File)> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let temporary =
+            std::ffi::CString::new(format!(".fleet-write-{}.tmp", uuid::Uuid::new_v4()))
+                .expect("generated basename");
+        // SAFETY: parent is pinned; exclusive creation cannot follow a link.
+        let fd = unsafe {
+            libc::openat(
+                self.directory.as_raw_fd(),
+                temporary.as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                self.create_mode(),
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fd is freshly owned.
+        Ok((temporary, unsafe { File::from_raw_fd(fd) }))
+    }
+
+    fn rename_temporary(&self, temporary: &std::ffi::CStr) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: both basenames are anchored to the same open parent.
+        // Replacement changes the directory entry, never a symlink target.
+        if unsafe {
+            libc::renameat(
+                self.directory.as_raw_fd(),
+                temporary.as_ptr(),
+                self.directory.as_raw_fd(),
+                self.filename.as_ptr(),
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn remove_temporary(&self, temporary: &std::ffi::CStr) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: unlink this call's exclusive temporary basename.
+        if unsafe { libc::unlinkat(self.directory.as_raw_fd(), temporary.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     fn atomic_write(&self, bytes: &[u8], replace: bool) -> io::Result<()> {
@@ -586,24 +660,8 @@ impl WorkspaceFile {
         mode: Option<u32>,
         sync_parent: bool,
     ) -> io::Result<File> {
-        use std::os::fd::{AsRawFd, FromRawFd};
-        let temporary =
-            std::ffi::CString::new(format!(".fleet-write-{}.tmp", uuid::Uuid::new_v4()))
-                .expect("generated basename");
-        // SAFETY: parent is pinned; exclusive creation cannot follow a link.
-        let fd = unsafe {
-            libc::openat(
-                self.directory.as_raw_fd(),
-                temporary.as_ptr(),
-                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                self.create_mode(),
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: fd is freshly owned.
-        let mut file = unsafe { File::from_raw_fd(fd) };
+        use std::os::fd::AsRawFd;
+        let (temporary, mut file) = self.create_temporary()?;
         let result = (|| {
             if self.shared && replace {
                 self.copy_permissions_to(&file)?;
@@ -641,38 +699,29 @@ impl WorkspaceFile {
             {
                 return Ok(true);
             }
+            if replace {
+                self.rename_temporary(&temporary)?;
+                return Ok(true);
+            }
             // SAFETY: both basenames are anchored to the same open parent.
-            // Replacement changes the directory entry, never a symlink target.
-            let published = unsafe {
-                if replace {
-                    libc::renameat(
-                        self.directory.as_raw_fd(),
-                        temporary.as_ptr(),
-                        self.directory.as_raw_fd(),
-                        self.filename.as_ptr(),
-                    )
-                } else {
-                    libc::linkat(
-                        self.directory.as_raw_fd(),
-                        temporary.as_ptr(),
-                        self.directory.as_raw_fd(),
-                        self.filename.as_ptr(),
-                        0,
-                    )
-                }
-            };
-            if published != 0 {
+            if unsafe {
+                libc::linkat(
+                    self.directory.as_raw_fd(),
+                    temporary.as_ptr(),
+                    self.directory.as_raw_fd(),
+                    self.filename.as_ptr(),
+                    0,
+                )
+            } != 0
+            {
                 return Err(io::Error::last_os_error());
             }
-            Ok(replace)
+            Ok(false)
         })();
         // Successful rename already consumed this temporary entry. Never
         // unlink the vacant old name, which another writer could now reuse.
         if !matches!(result, Ok(true)) {
-            // SAFETY: unlink this call's exclusive temporary basename.
-            if unsafe { libc::unlinkat(self.directory.as_raw_fd(), temporary.as_ptr(), 0) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
+            self.remove_temporary(&temporary)?;
         }
         result?;
         if sync_parent {
@@ -1552,6 +1601,41 @@ mod unix_publication_tests {
             });
         }
         assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 50);
+    }
+
+    #[test]
+    fn sibling_batch_replaces_every_file_or_leaves_its_group_unchanged() {
+        let workspace = tempfile::tempdir().unwrap();
+        let anchor = WorkspaceFile::open(workspace.path(), Path::new("turn_0.json"), true).unwrap();
+        let files: Vec<_> = (0..crate::utils::ATOMIC_BATCH_GROUP + 3)
+            .map(|index| {
+                (
+                    format!("turn_{index}.json"),
+                    format!("{index}").into_bytes(),
+                )
+            })
+            .collect();
+        anchor.replace_siblings(&files).unwrap();
+        for (name, bytes) in &files {
+            let path = workspace.path().join(name);
+            assert_eq!(std::fs::read(&path).unwrap(), *bytes);
+            assert_eq!(mode(&path), 0o600);
+        }
+
+        anchor
+            .replace_siblings(&[
+                ("turn_0.json".into(), b"changed".to_vec()),
+                ("../escape.json".into(), b"changed".to_vec()),
+            ])
+            .unwrap_err();
+        assert_eq!(
+            std::fs::read(workspace.path().join("turn_0.json")).unwrap(),
+            b"0"
+        );
+        assert_eq!(
+            std::fs::read_dir(workspace.path()).unwrap().count(),
+            files.len()
+        );
     }
 
     fn mode(path: &Path) -> u32 {

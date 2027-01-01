@@ -120,6 +120,15 @@ changes `workspace`, the role is resolved in the new workspace.
 name, text, source path and SHA-256. A client can compare the hash with the
 file to see whether the file has changed since.
 
+`GET /v1/roles` lists every role the workspace and `$CODEWHALE_HOME` resolve,
+with its `scope` (`workspace` or `personal`) and `kind` (`role` or
+`agent_profile`); `GET /v1/roles/{id}` resolves one role by id. A file that
+cannot be used is reported in the listing's `warnings` instead of failing the
+whole list. `PUT /v1/roles/{id}` with
+`{ "text": "...", "scope": "workspace" | "personal" }` creates or replaces
+the Markdown role file, and `DELETE /v1/roles/{id}?scope=…` removes it;
+both apply the same id, size and link rules as a read.
+
 The request is refused, and nothing changes, when the role id is unknown, the
 text is empty or too large, the thread already has a turn, or the thread runs
 [another agent](OTHER_AGENTS.md), which uses its own instructions.

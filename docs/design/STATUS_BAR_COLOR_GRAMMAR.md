@@ -1,9 +1,8 @@
 # Status-bar color grammar
 
-Status-bar ink goes through `crates/palette/src/grammar.rs` (`SemanticFamily`
-and `ChromeInk`). Widgets use existing theme slots; they do not invent RGB.
-The 0.10.0 direction uses five visual families per theme, with shades for
-contrast rather than an unrelated hue for every mode and state.
+The active theme supplies the colors in `crates/palette/src/grammar.rs`.
+`SemanticFamily` describes the purpose of an element and `ChromeInk` maps it
+to a theme color. The current mappings are below.
 
 | Family | Role | Existing theme slots |
 | --- | --- | --- |
@@ -13,23 +12,17 @@ contrast rather than an unrelated hue for every mode and state.
 | Live | Active work and settled outcomes | `status_working` |
 | Attention | Human decisions, permissions, warnings and failure | Existing permission, warning and danger shades |
 
-Five families are not five literal RGB values. In particular, warnings and
-failures keep their existing distinct safety inks, words and symbols. Ask,
-Auto-Review and Full Access preserve their permission ramp. A mode selection
-never borrows failure red. Completed work shares the live hue but changes its
-glyph and label; the display never relies on color alone to distinguish them.
-Underwater keeps its atmospheric field while its controls follow this grammar.
+Warnings and failures use distinct words, symbols and colors. The status
+chip uses the permission colors for Ask, Auto-Review and Full Access. When
+the composer displays the mode, it spells it out in the same ink as its
+other hints. Keep the mode selection separate from failure red. `Failure` resolves to the theme's
+error color. Visual grouping cannot turn a failure into a warning or change
+permission authority.
 
-`Identity`, `Info` and `PolicyAct/Plan/Operate` resolve to the action slot.
-`Active` and `Outcome` resolve to the live slot. Metadata retains four weights:
-`MetadataValue`, `Metadata`, `MetadataHint` and `MetadataDim`. `Failure` always
-resolves to the exact theme error slot; the visual grouping with Attention does
-not turn a failure into a warning or change any permission authority.
-
-All selectable themes are covered by grammar and rendered selection checks.
-Terminal-owned colors remain host-defined: an unknown contrast pair is not
-reported as passing. ASCII symbols and reduced/still motion retain explicit
-state labels independently of these color choices.
+Check the text against its rendered background, including selected items
+and light themes. The terminal may supply colors with unknown contrast.
+Verify that labels and symbols still explain the state with ASCII,
+`NO_COLOR` and reduced motion.
 
 ## Repo / worktree honesty
 
@@ -47,13 +40,7 @@ never probes. The label is:
 widths truncate the label by `ShellTier` and drop the segment rather than
 wrap.
 
-## Adding chrome
-
-1. Use one of these families. If a fact needs a new distinction, prefer a word
-   or glyph rather than another unrelated hue.
-2. Reuse an existing `ChromeInk` and active-theme slot where possible.
-3. Check the actual foreground/background pair on the rendered surface,
-   including selection, light themes and terminal-owned backgrounds.
+## Theme examples
 
 Shoreline pairs glacial action blue (`#67B8D6`) with warm charcoal; its light
 variant uses deep ocean blue (`#006684`) on warm paper. Selection surfaces

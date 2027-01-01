@@ -81,9 +81,10 @@ activate on demand once a goal exists. `task_shell_wait` and
 `retrieve_tool_result` start eager on Standard and Full surfaces where the mode
 registers them, so a first
 backgrounded command or shortened result does not add a tool mid-session and
-move the cached tool prefix; Compact surfaces defer both, and an explicit tool
-allowlist advertises `retrieve_tool_result` only when named or listed in
-`[tools].always_load`. Route size alone must not
+move the cached tool prefix. Compact surfaces defer both by default.
+An explicit tool allowlist takes precedence over `[tools].always_load` and
+cached activations on the first request. Retrieval can still activate when
+a result offers saved evidence unless explicitly denied. Route size alone must not
 change this core vocabulary. `workflow` and `context_archive_search` remain
 reachable when policy permits (a program calls them, `tools.load` adds
 `workflow`'s schema, or `tool_search` finds them where it is offered); they are
@@ -187,7 +188,13 @@ When no downloaded model list has been saved yet, the first lookup runs the
 same public list check that Codewhale runs at startup, under the same
 [opt-outs](CATALOG_REFRESH.md), and otherwise uses the bundled list.
 
-On the TUI's default (calm) shell card the Bash description is the headline,
+By default the TUI keeps a turn's steps to one line. Opened, each step is a row
+with the Bash description and the command beside it, and opening a row shows the
+command and its output. A command that pushes, publishes or could do lasting
+damage keeps its own row in the conversation.
+
+On the TUI's calm shell card, which `tool_collapse_mode = "expanded"` keeps in
+the conversation, the Bash description is the headline,
 shown as written apart from stripped terminal escapes, collapsed whitespace and
 a length bound, and the command sits on its own `$` row directly under it in
 every state and at every width, including automatic runs. A card without a

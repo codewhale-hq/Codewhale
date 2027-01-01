@@ -568,7 +568,7 @@ mode = "auto"    # auto (默认): 后台下载，下次启动时应用
 check_interval_hours = 6
 ```
 
-检查失败时保留上一次的答案(所以提示继续显示)，并在约一小时后重试，而不是每次启动都重试。这让离线和受速率限制的机器保持安静。
+检查失败时保留上一次的答案(所以提示继续显示)，并在约一小时后重试，而不是每次启动都重试。这让离线和遇到限流的机器保持安静。
 
 #### 自动抑制
 
@@ -1586,7 +1586,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
   HTTP 429 使用独立的 `[retry.rate_limit]` 策略：`max_attempts = 20`（含首次尝试）、`recovery_budget_secs = 600`、`initial_delay_secs = 5`、`max_delay_secs = 60`。上述旧退避参数和 `jitter` / `respect_retry_after` 开关不覆盖限流策略；429 始终遵守服务器最小等待时间并使用 equal jitter。`max_retries = 0` 不关闭 429 恢复；只关闭 429 自动重试请设 `retry.rate_limit.max_attempts = 1`，关闭本 HTTP 重试循环请设 `retry.enabled = false`；流打开操作内部仍可能执行已有的安全发出前 HTTP/1.1 回退。实际提供商暂停和自动等待仍最多一小时。参数校验范围及边界见 [HTTP rate-limit retries](../rate-limit-retries.md)。
 
-  `[retry]` 安排客户端内部的 HTTP 请求重试。每次实际发出的流式请求都有独立的 `stream.open_timeout_secs` 响应头等待时间；提供商退避和 `Retry-After` 等待发生在请求之间。推理自动重试只允许普通限流，或有类型证据证明请求尚未发出时的瞬时连接故障。只有后一种故障可以切换一次 HTTP/1.1；响应头停滞不能切换 HTTP/1.1。两种推理客户端都禁止自动重定向和 reqwest 协议重试。明确的套餐周期用量耗尽会作为配额错误终止。服务器错误或在产生任何输出后中断的流会保留未知用量并停止，不会自动重新发起推理。在任何输出流式返回之前，有三个有界例外可重试：流式请求在 `stream.open_timeout_secs` 内没有收到响应头时，回合会重新发送该请求 `stream.open_retries` 次（默认一次），并在对话记录中显示一行 `Retry attempt: stream-open-timeout`；在产生输出前发生传输失败，或在 `[DONE]`/`finish_reason` 之前流关闭且结果不明时，回合会按 `stream.unknown_outcome_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送请求，并显示一行 `Retry attempt: stream-unknown-outcome`；提供商在任何输出前以 5xx 拒绝请求时，回合会按 `stream.server_error_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送该请求，并显示一行 `Retry attempt: stream-server-error`。每次重发前会等待 `[retry]` 退避时间或提供商的 `Retry-After`，以较长者为准；如果提供商返回 `x-should-retry: false`，或要求的等待时间超过限流恢复预算，则停止重发。这两种需显式开启的重试都可能重复计费：提供商在报告错误之前可能已经开始处理或计费。任何部分输出都不会重放，`QuotaExhausted`、认证 `4xx` 以及计费/订阅/额度错误仍保持终止。提供商可能已经处理并计费了先前结果不明的请求，因此它的用量仍记录为未知。只读模型目录 GET 在实际方法入口保留有界重试。下面的 `[stream]` 键限制安全的发出前恢复和流读取；旧的 `tui.stream_max_*` 键仍作为配置回退。
+  `[retry]` 安排客户端内部的 HTTP 请求重试。每次实际发出的流式请求都有独立的 `stream.open_timeout_secs` 响应头等待时间；提供商退避和 `Retry-After` 等待发生在请求之间。推理自动重试只允许普通限流，或有类型证据证明请求尚未发出时的瞬时连接故障。只有后一种故障可以切换一次 HTTP/1.1；响应头停滞不能切换 HTTP/1.1。两种推理客户端都禁止自动重定向和 reqwest 协议重试。明确的套餐周期用量耗尽会作为配额错误终止。服务器错误或在产生输出后中断的流会保留未知用量。在任何输出流式返回之前，有三个有界例外可重试：流式请求在 `stream.open_timeout_secs` 内没有收到响应头时，回合会重新发送该请求 `stream.open_retries` 次（默认一次），并在对话记录中显示一行 `Retry attempt: stream-open-timeout`；在产生输出前发生传输失败，或在 `[DONE]`/`finish_reason` 之前流关闭且结果不明时，回合会按 `stream.unknown_outcome_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送请求，并显示一行 `Retry attempt: stream-unknown-outcome`；提供商在任何输出前以 5xx 拒绝请求时，回合会按 `stream.server_error_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送该请求，并显示一行 `Retry attempt: stream-server-error`。每次重发前会等待 `[retry]` 退避时间或提供商的 `Retry-After`，以较长者为准；如果提供商返回 `x-should-retry: false`，或要求的等待时间超过限流恢复预算，则停止重发。这两种需显式开启的重试都可能重复计费：提供商在报告错误之前可能已经开始处理或计费。若连接在返回可见文本后中断且未调用工具，Codewhale 会在新请求中保留部分回答作为上下文，按 `stream.partial_output_retries` 的设置续写（默认 2 次，最多 5 次，设为 0 禁用）。每次续写都会在对话记录中显示一行 `Retry attempt: stream-partial-output`，并可能产生额外费用。取消操作后不会续写。`QuotaExhausted`、认证 `4xx` 以及计费/订阅/额度错误仍保持终止。提供商可能已经处理并计费了先前结果不明的请求，因此它的用量仍记录为未知。只读模型目录 GET 在实际方法入口保留有界重试。下面的 `[stream]` 键限制安全的发出前恢复和流读取；旧的 `tui.stream_max_*` 键仍作为配置回退。
 
 - `[notifications]`：通知的投递、注意力、类别和声音共用同一套策略。`quiet = true`、`method = "off"`、`condition = "never"` 以及被禁用的类别，会同时抑制横幅和 Codewhale 所选的声音。
 - `notifications.method`：`auto`（默认）、`osc9`、`kitty`、`ghostty`、`bel`、`off`。
@@ -1653,6 +1653,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 | `open_timeout_secs` | 180 | 正数限制到 5–600；0 或省略时回退到环境变量/默认值 | `stream_open_timeout_secs` |
 | `open_retries` | 1 | 请求在 `open_timeout_secs` 内没有收到响应头时重新发送的次数；0 禁用，最大 3 | 无 |
 | `server_error_retries` | 0 | 提供商在任何输出前以 5xx 拒绝请求时重新发送的次数（需显式开启）；每次重发前等待退避时间或 `Retry-After`，提供商可能对两次请求都计费；0 禁用，最大 3 | 无 |
+| `partial_output_retries` | 2 | 流在已经输出可见文本后中断时，在新请求中续写该回答的次数；已流出的文本作为上下文保留，请求体从不重新发送。0 禁用，最大 5 | 无 |
 | `unknown_outcome_retries` | 0 | 产生输出前发生传输失败，或在 `[DONE]`/`finish_reason` 前流关闭且结果不明时重新发送请求的次数（需显式开启）；任何部分输出后以及配额/计费/认证错误下均不重放；0 禁用，最大 3 | 无 |
 | `chunk_timeout_secs` | 900 | 0 使用默认值；正数限制到 1–3600 | `stream_chunk_timeout_secs` |
 | `max_resumes` | 3 | 仅恢复有证据的发出前瞬时连接故障；0 禁用，最大 10 | `stream_max_resumes` |
@@ -2079,6 +2080,14 @@ code_mode = false # true 会预加载 execute_tools 并移除 tool_search；fals
 
 ## 网页搜索提供商
 
+输入 `/search-provider` 查看正在使用的服务和已保存的选择。输入名称、别名或功能（如 `ddg`、`image` 或 `fetch`）筛选，用方向键和回车键或点击查看详情，按 Esc 返回。在授权卡片中选择**更改**不会发送待处理的查询。返回卡片后选择**启用**才会继续。
+
+**仅本会话使用**从本会话的下次搜索起生效。选择**保存为默认值**后，其他没有覆盖设置的会话也会从下次搜索起使用该服务。在**自动**中选择**恢复自动选择**或运行 `/config search.provider any --save` 可取消固定。省略 `--save` 仅对本会话生效。选择服务不会自动授权。配置方案、管理策略或环境变量可能会限制修改。
+
+Exa 的托管 MCP 服务（`exa`）无需密钥，额度有限，不会自动切换到付费 API（`exa-api`，使用 `EXA_API_KEY`）。请为每项服务使用专用密钥。测试连接前会请求确认，仅发送一次 **Codewhale documentation**，不会改用其他服务或更改当前选择。付费服务可能会收费。
+
+在 DuckDuckGo 或 DeepSeek 的详情中选择**用于图片搜索**可以独立设置图片搜索服务。`[search] image_provider` 默认为无需密钥的 `"duckduckgo_images"`。`"deepseek_search"` 是付费服务，需要 `DEEPSEEK_API_KEY` 或属于 DeepSeek 的搜索密钥。仅将 DeepSeek 用于文本搜索不会启用付费图片搜索。
+
 `web_search` 默认使用无 key 的 Firecrawl。运行时失败或耗尽无 key 配额会通过 DuckDuckGo 和 Bing 可见地降级。默认不会请求百度 HTML 搜索结果页；中国部署可以通过 `[search] provider = "baidu_html"` 显式启用无 key 的百度 HTML 搜索（或显式选择需要 API 密钥的百度、秘塔、火山引擎或受信任的 SearXNG 端点）。Codewhale 不从区域设置或模型提供商猜测地理位置。
 
 配置的 API 提供商先被尝试。运行时失败或空结果通过 DuckDuckGo 然后 Bing 可见地降级；结构化搜索回执记录每一步。纯汉字查询在未启用 `provider = "baidu_html"` 而从 DuckDuckGo 降级时，回执备注或错误信息会提示可以启用 `[search] provider = "baidu_html"` 或配置需要 API 密钥的搜索提供商。缺失配置和网络策略拒绝失败关闭，不把查询发送到另一个提供商。
@@ -2089,7 +2098,7 @@ code_mode = false # true 会预加载 execute_tools 并移除 tool_search；fals
 - `"on"`：第三方搜索直接执行，不再询问。
 - `"off"`：不联系任何第三方搜索服务；提供商原生搜索和自托管的 `base_url` 仍然可用。
 
-未设置该键但已经配置过搜索时——固定了 `provider`、设置了 `CODEWHALE_SEARCH_PROVIDER`、Tavily key、`[search] api_key` / `CODEWHALE_SEARCH_API_KEY` 或 `FIRECRAWL_API_KEY`——按 `"on"` 处理。无人值守的运行（`codewhale exec`、自动化以及其他无人作答的回合）从不弹出卡片，对它们来说 `"ask"` 按 `"on"` 处理。子智能体和 Fleet worker 也从不弹出卡片；交互会话的子智能体跟随用户的回答，在用户作答之前不联系第三方搜索服务。`"off"` 在任何地方都生效。用 `/config search.third_party ask|on|off` 修改；`ask` 会删除该键。运行中的会话在每次网页搜索前重新读取它。
+未设置该键但已经配置过搜索时——固定了 `provider`、设置了 `CODEWHALE_SEARCH_PROVIDER`、Tavily key、`[search] api_key` / `CODEWHALE_SEARCH_API_KEY` 或 `FIRECRAWL_API_KEY`——按 `"on"` 处理。无人值守的运行（`codewhale exec`、自动化以及其他无人作答的回合）从不弹出卡片，对它们来说 `"ask"` 按 `"on"` 处理。子智能体和 Fleet worker 也从不弹出卡片；交互会话的子智能体跟随用户的回答，在用户作答之前不联系第三方搜索服务。`"off"` 在任何地方都生效。用 `/config search.third_party ask|on|off|reset` 修改。即使已固定提供商，`ask` 也会保存询问设置。只有 `reset` 会删除该键。运行中的会话在每次网页搜索前重新读取它。
 
 **提供商原生搜索。** 当路由的提供商提供自带的网页搜索工具（OpenAI、xAI、Anthropic、DeepSeek、Kimi 等）时，该搜索可以排在已配置提供商之前。它是在当前路由上的一次独立模型调用。`[search] native` 决定顺序：
 
@@ -2112,6 +2121,7 @@ code_mode = false # true 会预加载 execute_tools 并移除 tool_search；fals
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` 语言，`gl` 国家 |
 | SpecStream | 不发送（没有时间窗口参数） | 两个字母的 `language`、`country` |
 | TinyFish | 按天、周、月或年发送 `recency_minutes` | 两个字母的 `language`，`location` 国家；两者都无法发送时忽略 |
+| SerpApi | `tbs=qdr:d/w/m/y` | `hl` 语言，`gl` 国家；中文的 `Hans` 和 `Hant` 分别对应 `zh-cn` 和 `zh-tw` |
 | DeepSeek | 不发送 | 不发送（`localization` 需要 IP 地址） |
 | 提供商原生 | 拒绝；搜索回落到已配置的提供商 | 不发送 |
 
@@ -2162,13 +2172,19 @@ Codewhale 按 `score` 从高到低排序返回行，再对排序结果应用 `ma
 
 [TinyFish 的服务条款](https://www.tinyfish.ai/terms)允许它使用你发送的内容（包括搜索查询）来训练和改进其 AI 模型。我们在 2026-12-24 查阅该条款时，没有发现退出选项。不要发送不应被这样使用的搜索内容。
 
+**SerpApi**（[Google 搜索 API](https://serpapi.com/search-api)）通过 `GET https://serpapi.com/search.json` 发送 `engine=google`。设置 `[search] provider = "serpapi"`（也接受 `serp-api` 和 `serp_api`）。Codewhale 优先使用 `[search] api_key`，其次使用 `SERPAPI_API_KEY`。仅设置此环境变量会让 SerpApi 出现在第三方搜索授权卡片上，但不会选中它。SearchApi（`searchapi`）是另一项服务，使用不同的 API 密钥。
+
+每次请求按顺序读取一页 `organic_results`，返回标题、链接和可选的摘要片段。Codewhale 在本地按域名筛选，最多返回 `max_results` 条结果（上限 10 条）。没有结果和提供商出错时都会按常规顺序回退，回执会区分原因。响应超过 1 MiB 时停止搜索，不再回退。
+
+SerpApi 会收到 HTTPS 网址查询字符串中的搜索文本、支持的筛选条件和 API 密钥。请勿记录完整的请求网址，包括在代理服务器上。Codewhale 不跟随重定向。SerpApi 可能会将查询保存在你的[搜索存档](https://serpapi.com/search-archive-api)中，请勿发送私密内容。
+
 **DeepSeek**([docs](https://api-docs.deepseek.com/guides/search))使用 `POST https://api.deepseek.com/v1/tools/search`。设置 `provider = "deepseek"`（也接受 `deep-seek` 和 `deepseek-search`），并依次从 `[search] api_key` 或 `DEEPSEEK_API_KEY` 环境变量读取 key。此搜索后端不复用已保存的 DeepSeek 模型提供商 key。查询截断为 128 个 Unicode 字符。后端把数量限制在 1–50；共享搜索工具目前每次最多请求 10 条结果。`site:`、`lang:`、`after:`、`before:` 等查询运算符原样传递；`recency` 和 `locale` 两项被忽略。结果包含标题、URL 和摘要片段；摘要片段为空时回退到 summary。
 
 **Tavily**([tavily.com](https://tavily.com))在存在 Tavily key 且没有固定提供商时自动选中：设置了 `TAVILY_API_KEY`，或 `[search] api_key` / `CODEWHALE_SEARCH_API_KEY` 属于 `tvly-` 家族。doctor 会把这种情况报告为 `source: tavily key`。自动检测只在运行时生效——Codewhale 不会为它写入 `[search] provider`，也不会把 `TAVILY_API_KEY` 合并进 `[search] api_key`。显式的 `[search] provider` 或 `CODEWHALE_SEARCH_PROVIDER` 始终优先，所以即使环境里有 Tavily key，`provider = "firecrawl"` 仍然是 Firecrawl。固定为 `tavily` 时接受任何非空的 `[search] api_key`，由该 key 或 `TAVILY_API_KEY` 提供配置；两者都为空时直接失败关闭。
 
 ```toml
 [search]
-provider = "firecrawl" # 也 duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish
+provider = "firecrawl" # 也 duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish | serpapi
 # base_url = "https://search.example/" # provider = "duckduckgo" 时可选;"searxng" 时必填
 # api_key = "YOUR_KEY" # firecrawl 可选;其他 API 提供商必填
 # native = false # provider 原生搜索:不设置 = 仅在未配置 provider 时使用

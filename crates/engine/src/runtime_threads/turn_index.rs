@@ -1,4 +1,74 @@
 use super::*;
+use parking_lot::{Mutex, ReentrantMutex, RwLock};
+use std::sync::{LazyLock, Weak, atomic::AtomicBool};
+
+#[derive(Default)]
+pub(super) struct TurnHandles {
+    pub(super) mutation: Arc<ReentrantMutex<()>>,
+    pub(super) index: Arc<RwLock<TurnIndex>>,
+    pub(super) seed: Arc<Mutex<()>>,
+    pub(super) dirty: Arc<AtomicBool>,
+}
+
+struct WeakHandles {
+    mutation: Weak<ReentrantMutex<()>>,
+    index: Weak<RwLock<TurnIndex>>,
+    seed: Weak<Mutex<()>>,
+    dirty: Weak<AtomicBool>,
+}
+
+impl WeakHandles {
+    fn upgrade(&self) -> Option<TurnHandles> {
+        Some(TurnHandles {
+            mutation: self.mutation.upgrade()?,
+            index: self.index.upgrade()?,
+            seed: self.seed.upgrade()?,
+            dirty: self.dirty.upgrade()?,
+        })
+    }
+}
+
+pub(super) fn handles_for(scope: String) -> TurnHandles {
+    static STORES: LazyLock<Mutex<HashMap<String, WeakHandles>>> = LazyLock::new(Default::default);
+    let mut stores = STORES.lock();
+    if let Some(handles) = stores.get(&scope).and_then(WeakHandles::upgrade) {
+        return handles;
+    }
+    stores.retain(|_, handles| handles.index.strong_count() > 0);
+    let handles = TurnHandles::default();
+    stores.insert(
+        scope,
+        WeakHandles {
+            mutation: Arc::downgrade(&handles.mutation),
+            index: Arc::downgrade(&handles.index),
+            seed: Arc::downgrade(&handles.seed),
+            dirty: Arc::downgrade(&handles.dirty),
+        },
+    );
+    handles
+}
+
+/// Order turns by creation time, keeping routed-usage partitions beside the
+/// parent they were split from. Shared by the whole-store scan and the
+/// indexed per-thread listing so both return the same order.
+pub(super) fn sort_turns_by_creation(out: &mut [TurnRecord]) {
+    out.sort_by(|left, right| {
+        let left_parent = runtime_usage_partition_parent(left);
+        let right_parent = runtime_usage_partition_parent(right);
+        (
+            left.created_at,
+            left_parent.unwrap_or(left.id.as_str()),
+            left_parent.is_some(),
+            left.id.as_str(),
+        )
+            .cmp(&(
+                right.created_at,
+                right_parent.unwrap_or(right.id.as_str()),
+                right_parent.is_some(),
+                right.id.as_str(),
+            ))
+    });
+}
 
 impl RuntimeThreadStore {
     /// Where the turn index is cached, beside the directories it describes.
@@ -26,9 +96,10 @@ impl RuntimeThreadStore {
         }
     }
 
-    fn write_persisted_turn_index(
+    pub(super) fn write_persisted_turn_index(
         &self,
-        by_turn: &HashMap<String, PersistedTurnIndexEntry>,
+        revision: u64,
+        by_turn: HashMap<String, PersistedTurnIndexEntry>,
     ) -> Result<()> {
         let Some(path) = self.turn_index_path() else {
             return Ok(());
@@ -36,15 +107,24 @@ impl RuntimeThreadStore {
         reject_symlinked_store_file(&path)?;
         let payload = serde_json::to_vec(&PersistedTurnIndex {
             schema_version: TURN_INDEX_SCHEMA_VERSION,
-            by_turn: by_turn.clone(),
+            by_turn,
         })?;
+        let Some(_mutation) = self.turn_mutation.try_lock() else {
+            return Ok(());
+        };
+        if self.turn_index.read().revision != revision {
+            return Ok(());
+        }
         codewhale_util::utils::write_atomic(&path, &payload)
-            .with_context(|| format!("Failed to publish {}", path.display()))
+            .with_context(|| format!("Failed to publish {}", path.display()))?;
+        self.turn_index_differs_from_cache
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     /// The fields the turn index needs, without materializing the rest of the
     /// turn record.
-    fn load_turn_index_reference(&self, turn_id: &str) -> Result<TurnIndexReference> {
+    fn load_turn_index_reference(&self, turn_id: &str) -> Result<PersistedTurnIndexEntry> {
         let path = self.turn_path(turn_id)?;
         let raw = read_store_file(&path).with_context(|| {
             RuntimeStoreRecordFailure::new(
@@ -54,7 +134,7 @@ impl RuntimeThreadStore {
                 &path,
             )
         })?;
-        let reference: TurnIndexReference = serde_json::from_str(&raw).with_context(|| {
+        let reference: PersistedTurnIndexEntry = serde_json::from_str(&raw).with_context(|| {
             RuntimeStoreRecordFailure::new(
                 RuntimeStoreOperation::Parse,
                 RuntimeStoreRecordKind::Turn,
@@ -63,6 +143,24 @@ impl RuntimeThreadStore {
             )
         })?;
         Ok(reference)
+    }
+
+    pub(super) fn invalidate_cold_turn_cache(&self, turn: &TurnRecord, path: &Path) {
+        if !self.persist_caches
+            || self.turn_index.read().by_thread.is_some()
+            || !path.exists()
+            || !self.turn_index_path().is_some_and(|cache| cache.exists())
+        {
+            return;
+        }
+        if !self
+            .load_turn_index_reference(&turn.id)
+            .is_ok_and(|previous| {
+                previous.thread_id == turn.thread_id && previous.created_at == turn.created_at
+            })
+        {
+            self.drop_persisted_turn_index();
+        }
     }
 
     fn ensure_turn_index(&self) -> Result<()> {
@@ -84,9 +182,15 @@ impl RuntimeThreadStore {
             return Ok(());
         }
         let _seed = self.turn_index_seed.lock();
-        if self.turn_index.read().by_thread.is_some() {
-            return Ok(());
-        }
+        let scan_revision = {
+            let mut index = self.turn_index.write();
+            if index.by_thread.is_some() {
+                return Ok(());
+            }
+            index.pending.clear();
+            index.removed_during_scan.clear();
+            index.revision
+        };
 
         let turns_dir = checked_existing_runtime_store_dir(&self.turns_dir)?;
         let mut turn_ids: Vec<String> = Vec::new();
@@ -119,6 +223,7 @@ impl RuntimeThreadStore {
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     match self.load_turn_index_reference(&turn_id) {
                         Ok(reference) => (reference.thread_id, reference.created_at),
+                        Err(error) if store_record_missing(&error) => continue,
                         Err(error) if save_partial => {
                             unreadable.get_or_insert(error);
                             continue;
@@ -147,32 +252,54 @@ impl RuntimeThreadStore {
         if let Some(error) = unreadable {
             if self.persist_caches
                 && differs_from_cache
-                && let Err(error) = self.write_persisted_turn_index(&by_turn)
+                && let Err(error) = self.write_persisted_turn_index(scan_revision, by_turn)
             {
                 tracing::debug!(%error, "runtime turn index could not be cached");
             }
             return Err(error);
         }
+        self.publish_turn_scan(by_thread, by_turn, differs_from_cache);
+        Ok(())
+    }
+
+    pub(super) fn publish_turn_scan(
+        &self,
+        mut by_thread: HashMap<String, Vec<TurnIndexEntry>>,
+        by_turn: HashMap<String, PersistedTurnIndexEntry>,
+        differs_from_cache: bool,
+    ) {
         let mut had_pending = false;
+        let mut pending_invalidated_cache = false;
         {
             let mut index = self.turn_index.write();
             let mut owners: HashMap<String, String> = by_turn
-                .iter()
-                .map(|(turn_id, entry)| (turn_id.clone(), entry.thread_id.clone()))
+                .into_iter()
+                .map(|(turn_id, entry)| (turn_id, entry.thread_id))
                 .collect();
+            for removed in std::mem::take(&mut index.removed_during_scan) {
+                had_pending = true;
+                if let Some(previous) = owners.remove(&removed)
+                    && let Some(entries) = by_thread.get_mut(&previous)
+                {
+                    entries.retain(|entry| entry.turn_id != removed);
+                }
+            }
             for (thread_id, entry) in std::mem::take(&mut index.pending) {
                 had_pending = true;
                 if let Some(previous) = owners.insert(entry.turn_id.clone(), thread_id.clone())
                     && previous != thread_id
-                    && let Some(entries) = by_thread.get_mut(&previous)
                 {
-                    entries.retain(|known| known.turn_id != entry.turn_id);
+                    pending_invalidated_cache = true;
+                    if let Some(entries) = by_thread.get_mut(&previous) {
+                        entries.retain(|known| known.turn_id != entry.turn_id);
+                    }
                 }
                 let entries = by_thread.entry(thread_id).or_default();
                 if let Some(existing) = entries
                     .iter_mut()
                     .find(|known| known.turn_id == entry.turn_id)
                 {
+                    pending_invalidated_cache |= existing.created_at != entry.created_at;
                     existing.created_at = entry.created_at;
                 } else {
                     entries.push(entry);
@@ -181,14 +308,15 @@ impl RuntimeThreadStore {
             index.by_thread = Some(by_thread);
             index.by_turn = Some(owners);
         }
-        drop(_seed);
+        if pending_invalidated_cache && self.persist_caches {
+            self.drop_persisted_turn_index();
+        }
         // Reading a thread must leave the store as it found it; caching is the
         // deliberate [`Self::cache_turn_index`] call.
         if differs_from_cache || had_pending {
             self.turn_index_differs_from_cache
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        Ok(())
     }
 
     /// Build the turn index and leave it on disk for the next process.
@@ -203,9 +331,9 @@ impl RuntimeThreadStore {
         {
             return Ok(());
         }
-        let by_turn = {
+        let (revision, by_turn) = {
             let index = self.turn_index.read();
-            index
+            let by_turn = index
                 .by_thread
                 .as_ref()
                 .map(|by_thread| {
@@ -224,34 +352,32 @@ impl RuntimeThreadStore {
                         })
                         .collect::<HashMap<String, PersistedTurnIndexEntry>>()
                 })
-                .unwrap_or_default()
+                .unwrap_or_default();
+            (index.revision, by_turn)
         };
-        match self.write_persisted_turn_index(&by_turn) {
-            Ok(()) => self
-                .turn_index_differs_from_cache
-                .store(false, std::sync::atomic::Ordering::Relaxed),
-            Err(error) => tracing::debug!(%error, "runtime turn index could not be cached"),
+        if let Err(error) = self.write_persisted_turn_index(revision, by_turn) {
+            tracing::debug!(%error, "runtime turn index could not be cached");
         }
         Ok(())
     }
 
     /// Keep the turn index current across a turn write.
     ///
-    /// [`Self::save_turn`] and [`Self::save_seed_turns_batch`] are the paths
+    /// [`Self::save_turn`] and [`Self::save_turns_batch`] are the paths
     /// that put a turn in this store, so this makes the index exact rather
     /// than a snapshot. A write that races the directory read is queued and
     /// drained when the read publishes.
     pub(super) fn note_turn_in_index(&self, turn: &TurnRecord) {
-        let read_in_flight = self.turn_index_seed.try_lock().is_none();
         let entry = TurnIndexEntry {
             turn_id: turn.id.clone(),
             created_at: turn.created_at,
         };
-        let mut owner_changed = false;
+        let mut invalidate_cache = false;
         {
             let mut index = self.turn_index.write();
+            index.revision = index.revision.wrapping_add(1);
             if index.by_thread.is_none() {
-                if read_in_flight {
+                if self.turn_index_seed.try_lock().is_none() {
                     index.pending.push((turn.thread_id.clone(), entry));
                 }
                 return;
@@ -264,7 +390,7 @@ impl RuntimeThreadStore {
             if let Some(previous) = previous_owner
                 && previous != turn.thread_id
             {
-                owner_changed = true;
+                invalidate_cache = true;
                 if let Some(entries) = index
                     .by_thread
                     .as_mut()
@@ -286,12 +412,15 @@ impl RuntimeThreadStore {
                 .iter_mut()
                 .find(|known| known.turn_id == entry.turn_id)
             {
+                invalidate_cache |= existing.created_at != entry.created_at;
                 existing.created_at = entry.created_at;
             } else {
                 entries.push(entry);
             }
         }
-        if owner_changed && self.persist_caches {
+        if invalidate_cache && self.persist_caches {
+            self.turn_index_differs_from_cache
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             self.drop_persisted_turn_index();
         }
     }
@@ -299,8 +428,14 @@ impl RuntimeThreadStore {
     /// Retire a removed turn from the in-memory index.
     pub(super) fn forget_turn_in_index(&self, turn_id: &str) {
         let mut index = self.turn_index.write();
+        index.revision = index.revision.wrapping_add(1);
+        self.turn_index_differs_from_cache
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         index.pending.retain(|(_, entry)| entry.turn_id != turn_id);
         let Some(by_turn) = index.by_turn.as_mut() else {
+            if self.turn_index_seed.try_lock().is_none() {
+                index.removed_during_scan.insert(turn_id.to_owned());
+            }
             return;
         };
         if let Some(thread_id) = by_turn.remove(turn_id)
@@ -336,5 +471,23 @@ impl RuntimeThreadStore {
                 .cmp(&(right.created_at, right.turn_id.as_str()))
         });
         Ok(entries.into_iter().map(|entry| entry.turn_id).collect())
+    }
+
+    /// One thread's turns, in the same order as [`Self::list_all_turns`], read
+    /// through the turn index so opening a thread touches only its own turn
+    /// files (#7900).
+    pub fn list_turns_for_thread(&self, thread_id: &str) -> Result<Vec<TurnRecord>> {
+        validated_record_id(thread_id, "thread id")?;
+        let mut out = Vec::new();
+        for turn_id in self.turn_ids_for_thread(thread_id)? {
+            match self.load_turn(&turn_id) {
+                Ok(turn) if turn.thread_id == thread_id => out.push(turn),
+                Ok(_) => {}
+                Err(error) if store_record_missing(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        sort_turns_by_creation(&mut out);
+        Ok(out)
     }
 }

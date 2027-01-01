@@ -1,5 +1,4 @@
-use super::report::{doctor_should_probe_api, doctor_should_probe_auth};
-use crate::Config;
+use crate::*;
 
 #[test]
 fn local_provider_probe_requires_explicit_opt_in() {

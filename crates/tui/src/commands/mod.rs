@@ -2091,8 +2091,8 @@ mod tests {
         assert!(!result.is_error);
         assert_eq!(
             app.work_surface.placement,
-            WorkSurfacePlacement::Bottom,
-            "on restores the default bottom workbar (round 3)"
+            WorkSurfacePlacement::Top,
+            "on restores the default top workbar"
         );
 
         let result = execute("/sidebar none", &mut app);

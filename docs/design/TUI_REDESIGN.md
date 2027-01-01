@@ -287,10 +287,8 @@ Locked model rows retain readable keyboard focus and their availability warning.
 New session uses body ink on its filled plate to meet text contrast in light and
 warm themes. Uwu now participates in the same remapping as other named presets.
 
-Themes are being checked against five color families: surface, neutral text,
-action, live/outcome, and attention/danger. Shades preserve contrast and severity;
-labels and symbols retain meaning without color. Underwater keeps its ambient
-identity within the same chrome discipline. Nonempty NO_COLOR selects monochrome
+Theme checks cover text contrast and the visibility of warnings and failures.
+Labels and symbols retain meaning without color. Nonempty NO_COLOR selects monochrome
 output: terminal-owned foreground, background, and underline colors, preserving
 text modifiers and selection symbols. ANSI16 remains a distinct colored fallback
 for terminals with a limited palette.

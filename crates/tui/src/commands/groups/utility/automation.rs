@@ -10,7 +10,7 @@ use crate::tui::app::{AppAction, AutomationAction};
 pub(in crate::commands) const COMMAND_INFO: CommandInfo = CommandInfo {
     name: "automation",
     aliases: &["automations", "scheduled"],
-    usage: "/automation [list|show <id>|print <id>|pause <id>|resume <id>|adopt <id>|delete <id> [--confirm <token>]|run <id>]",
+    usage: "/automation [list|show <id>|print <id>|pause <id>|resume <id>|adopt <id>|settle <id> <run-id> [--confirm]|delete <id> [--confirm <token>]|run <id>]",
     description_key: "cmd_automation_description",
 };
 
@@ -62,6 +62,7 @@ fn automation(
         "pause" => single_id(presentation, &mut parts, AutomationAction::Pause),
         "resume" => single_id(presentation, &mut parts, AutomationAction::Resume),
         "adopt" => single_id(presentation, &mut parts, AutomationAction::Adopt),
+        "settle" => settle(presentation, &mut parts),
         "delete" | "remove" | "rm" => delete(presentation, &mut parts),
         "run" | "trigger" => single_id(presentation, &mut parts, AutomationAction::Run),
         _ => usage_error(presentation),
@@ -80,6 +81,25 @@ fn single_id<'a>(
         return usage_error(presentation);
     }
     action(make_action(id.to_string()))
+}
+
+fn settle<'a>(
+    presentation: &mut dyn CommandPresentationContext,
+    parts: &mut impl Iterator<Item = &'a str>,
+) -> CommandResult {
+    let (Some(id), Some(run_id)) = (parts.next(), parts.next()) else {
+        return usage_error(presentation);
+    };
+    let confirmed = match (parts.next(), parts.next()) {
+        (None, None) => false,
+        (Some(flag), None) if flag.eq_ignore_ascii_case("--confirm") => true,
+        _ => return usage_error(presentation),
+    };
+    action(AutomationAction::Settle {
+        id: id.to_string(),
+        run_id: run_id.to_string(),
+        confirmed,
+    })
 }
 
 fn delete<'a>(
@@ -108,7 +128,7 @@ fn usage_error(presentation: &mut dyn CommandPresentationContext) -> CommandResu
         // The key is catalog-known; a translation failure must still fail
         // safely without exposing a raw lookup key (D3).
         Err(_) => CommandResult::error(
-            "Usage: /automation [list|show <id>|pause <id>|resume <id>|adopt <id>|delete <id> [--confirm <token>]|run <id>]",
+            "Usage: /automation [list|show <id>|pause <id>|resume <id>|adopt <id>|settle <id> <run-id> [--confirm]|delete <id> [--confirm <token>]|run <id>]",
         ),
     }
 }
@@ -217,6 +237,33 @@ mod tests {
             "delete auto_1 --confirm",
             "delete auto_1 receipt",
             "delete auto_1 --confirm receipt extra",
+        ] {
+            let result = automation(&mut FakePresentation, Some(invalid));
+            assert!(result.is_error, "{invalid} should be rejected");
+            assert!(result.action.is_none());
+        }
+    }
+
+    #[test]
+    fn settle_needs_a_run_and_an_exact_confirmation() {
+        for (args, confirmed) in [
+            ("settle auto_1 run_1", false),
+            ("settle auto_1 run_1 --confirm", true),
+        ] {
+            assert_eq!(
+                parsed(Some(args)),
+                Some(AutomationAction::Settle {
+                    id: "auto_1".to_string(),
+                    run_id: "run_1".to_string(),
+                    confirmed,
+                })
+            );
+        }
+        for invalid in [
+            "settle",
+            "settle auto_1",
+            "settle auto_1 run_1 yes",
+            "settle auto_1 run_1 --confirm extra",
         ] {
             let result = automation(&mut FakePresentation, Some(invalid));
             assert!(result.is_error, "{invalid} should be rejected");

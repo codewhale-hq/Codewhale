@@ -30,7 +30,7 @@ pub(super) fn event_owner_is_active(
     !owner_session_id.is_empty() && current_session_id == Some(owner_session_id)
 }
 
-fn is_interrupted_assistant_append(app: &App, messages: &[Message]) -> bool {
+fn is_interrupted_assistant_append(app: &App, messages: &[Arc<Message>]) -> bool {
     messages.get(app.api_messages.len()..).is_some_and(|tail| {
         !tail.is_empty()
             && tail.iter().all(|message| {
@@ -49,11 +49,11 @@ fn apply_recovery_messages(
     app: &mut App,
     session_id: &str,
     workspace: &std::path::Path,
-    messages: Arc<Vec<Message>>,
+    messages: codewhale_runtime::prompt_zones::AppendLog,
 ) -> bool {
     if !event_owner_is_active(app.current_session_id.as_deref(), session_id)
         || workspace != app.workspace
-        || !messages.starts_with(&app.api_messages)
+        || messages.shared_prefix_len(&app.api_messages) != app.api_messages.len()
     {
         return false;
     }
@@ -567,7 +567,7 @@ pub(super) fn reconcile_terminal_snapshot(
     } else if app.workspace != snapshot.workspace {
         "workspace"
     } else if snapshot.messages.len() == app.api_messages.len() {
-        if snapshot.messages.as_slice() == app.api_messages.as_slice() {
+        if snapshot.messages == app.api_messages {
             return Ok(());
         }
         "divergent transcript"
@@ -635,6 +635,10 @@ pub(crate) fn surface_goal_persistence_failure(app: &mut App, error: &str) {
 
 /// Apply Space only to the owner stored by the final render pass.
 pub(super) fn handle_transcript_space(app: &mut App) -> bool {
+    if crate::tui::shore::takes_space(app) {
+        crate::tui::shore::toggle_thinking(app);
+        return true;
+    }
     let Some((owner, fold_target)) = app.viewport.transcript_cache.take_transcript_action() else {
         return false;
     };
@@ -687,10 +691,24 @@ pub(super) fn handle_transcript_space(app: &mut App) -> bool {
     } else if app.toggle_tool_run_expansion_at(idx) {
         return true;
     } else if !app.collapsed_cells.remove(&idx) {
-        if is_thinking {
+        let undrawn = is_thinking
+            && app.show_thinking
+            && !app
+                .viewport
+                .transcript_cache
+                .line_meta()
+                .iter()
+                .filter_map(|meta| meta.cell_line())
+                .any(|(rendered, _)| app.original_cell_index_for_rendered(rendered) == idx);
+        if is_thinking && !undrawn {
             return false;
         }
-        app.cell_folds.insert(idx, TranscriptFold::Collapsed);
+        let fold = if undrawn {
+            TranscriptFold::Expanded
+        } else {
+            TranscriptFold::Collapsed
+        };
+        app.cell_folds.insert(idx, fold);
     }
     if let Some(line_index) = selected_first_line {
         // A middle-body row may disappear or become another cell after the
@@ -1081,6 +1099,7 @@ pub async fn run_tui(
     permission_mode: Option<codewhale_engine::runtime_options::PermissionMode>,
     launch_external_agent: Option<Box<crate::tui::external_agent::ExternalAgentSession>>,
     launch_cloud_session: Option<crate::tui::thread_start::CloudLaunch>,
+    startup_cleanup: crate::startup_cleanup::StartupCleanup,
 ) -> Result<()> {
     // Install notification, sound, category, and attention policy before any
     // producer (including the model-facing notify tool) can emit an event.
@@ -1214,10 +1233,19 @@ pub async fn run_tui(
     // `palette::probe_terminal_background`. The result is cached process-wide,
     // so every later `PaletteMode::detect()` sees the same answer.
     let background = palette::probe_terminal_background();
-    // Same window, same reason: the kitty graphics capability query answers
-    // on stdin, so it is asked before the input pump exists.
-    let kitty_graphics = codewhale_tui_kit::mark::probe_kitty_graphics();
-    let sixel = codewhale_tui_kit::mark::try_probe_sixel_graphics();
+    let allow_graphics = !crate::tui::color_compat::ascii_safe_enabled()
+        && matches!(
+            color_depth,
+            palette::ColorDepth::TrueColor | palette::ColorDepth::Ansi256
+        );
+    let kitty_graphics = allow_graphics && codewhale_tui_kit::mark::probe_kitty_graphics();
+    // Same window, same reason: the capability queries answer on stdin, so
+    // they are asked before the input pump exists.
+    let sixel = if allow_graphics {
+        codewhale_tui_kit::mark::try_probe_sixel_graphics()
+    } else {
+        Ok(false)
+    };
     if sixel != Err(std::io::ErrorKind::TimedOut) {
         crate::tui::composer_ui::probe_terminal_keyboard_enhancement();
     }
@@ -1301,35 +1329,13 @@ pub async fn run_tui(
     if let Some(ref session_id) = options.resume_session_id
         && let Ok(manager) = SessionManager::default_location()
     {
-        // Try to load by prefix or full ID
-        let load_result: std::io::Result<
-            Option<(
-                codewhale_engine::session_manager::SavedSession,
-                codewhale_engine::session_manager::SessionLease,
-            )>,
-        > =
-            // `attach_*` reserves the session's live lease first, and refuses
-            // a session another window has open instead of becoming its second
-            // autosaving writer. The lease is committed once the session is
-            // applied.
-            if session_id == "latest" {
-                // Special case: resume the most recent session in this workspace.
-                match manager.get_latest_session_for_workspace(&options.workspace) {
-                    Ok(Some(meta)) => manager
-                        .attach_session(&meta.id)
-                        .map(|(recovery, lease)| Some((recovery.session, lease))),
-                    Ok(None) => Ok(None),
-                    Err(e) => Err(e),
-                }
-            } else {
-                manager
-                    .attach_session_by_prefix(session_id)
-                    .map(|(recovery, lease)| Some((recovery.session, lease)))
-            };
-
+        let load_result = manager.attach_session(session_id);
+        codewhale_runtime::startup_trace::mark("resume_attached");
         match load_result {
-            Ok(Some((saved, lease))) => match manager.load_session_goal(&saved.metadata.id) {
+            Ok((recovery, lease)) => match manager.load_session_goal(&recovery.session.metadata.id)
+            {
                 Ok(goal) => {
+                    let saved = recovery.session;
                     let saved_id = saved.metadata.id.clone();
                     match apply_loaded_session_with_goal(&mut app, config, saved, goal.as_ref()) {
                         // A store cannot be adopted here: this runs before
@@ -1360,12 +1366,6 @@ pub async fn run_tui(
                     );
                 }
             },
-            Ok(None) => {
-                crate::tui::ui::session_state::surface_session_load_failure(
-                    &mut app,
-                    "No sessions found to resume".to_string(),
-                );
-            }
             Err(e) => {
                 crate::tui::ui::session_state::surface_session_load_failure(
                     &mut app,
@@ -1596,8 +1596,10 @@ pub async fn run_tui(
         translation_client,
         pending_telemetry_notice,
         dispatch_completion_rx,
+        startup_cleanup,
     ))
     .await;
+    crate::tui::app::fleet_journal::flush().await;
     automation_cancel.cancel();
     automation_scheduler.abort();
     // Settle the store this host actually owns at exit. A session switch may
@@ -1745,6 +1747,7 @@ pub async fn run_tui(
         .await;
     }
 
+    terminal.backend_mut().clear_graphics()?;
     cleanup_guard.defused = true;
     codewhale_tui_kit::cursor_accent::restore_cursor_accent();
     pop_keyboard_enhancement_flags(terminal.backend_mut());
@@ -2194,6 +2197,7 @@ pub(crate) async fn run_event_loop(
         codewhale_engine::telemetry_notice::PendingTelemetryNotice,
     >,
     mut dispatch_completion_rx: tokio::sync::mpsc::Receiver<crate::tui::app::DispatchApplyFn>,
+    mut startup_cleanup: crate::startup_cleanup::StartupCleanup,
 ) -> Result<()> {
     // Track streaming state
     let mut signal_checkpoint = persistence_actor::register_signal_checkpoint();
@@ -2385,6 +2389,7 @@ pub(crate) async fn run_event_loop(
             && telemetry_notice_may_enter_transcript(app)
             && let Some(notice) = app.launch.whats_new.take()
         {
+            let notice = notice.localized(app.ui_locale);
             let content = format!("{}\n{}", notice.headline(), notice.notes_with_command());
             app.add_message(HistoryCell::System { content });
             app.needs_redraw = true;
@@ -2432,7 +2437,7 @@ pub(crate) async fn run_event_loop(
                         app,
                         &snapshot.session_id,
                         &snapshot.workspace,
-                        Arc::new(snapshot.messages),
+                        snapshot.messages.into(),
                     )
                 {
                     persist_recovery_snapshot(app);
@@ -2836,6 +2841,7 @@ pub(crate) async fn run_event_loop(
         // mailbox events in one drain otherwise each take the manager write
         // lock and trigger a full O(N) list reconcile.
         let mut subagent_list_refresh_requested = false;
+        let mut subagent_list_received = false;
         let mut queued_to_send: Option<QueuedMessage> = None;
         let mut respawn_after_provider_rollback: Option<String> = None;
         let mut fallback_after_engine_error: Option<ProviderFallbackRollback> = None;
@@ -2934,7 +2940,7 @@ pub(crate) async fn run_event_loop(
                         && app.owns_session_projection(source.as_ref())
                         && is_interrupted_assistant_append(app, messages)
                     {
-                        apply_recovery_messages(app, session_id, workspace, Arc::clone(messages));
+                        apply_recovery_messages(app, session_id, workspace, messages.clone());
                     }
                     if suppress_engine_event_after_local_cancel(&event) {
                         continue;
@@ -3545,6 +3551,9 @@ pub(crate) async fn run_event_loop(
                         });
                     }
                     EngineEvent::ToolRequestSnapshot { snapshot } => {
+                        if let Some(receipt) = snapshot.prepared_input {
+                            app.session.latest_prepared_request = Some(receipt);
+                        }
                         app.session.last_tool_request_snapshot = Some(snapshot);
                     }
                     // Runtime-API hosts record restore-point receipts on their
@@ -4044,8 +4053,7 @@ pub(crate) async fn run_event_loop(
                         }
                         if let Some(launch) = suggestion_launch {
                             let suggestion_cell = app.prompt_suggestion_cell.clone();
-                            let messages: std::sync::Arc<Vec<codewhale_models::Message>> =
-                                app.api_messages.clone();
+                            let messages = app.api_messages.clone();
                             let gen_token = app
                                 .prompt_suggestion_gen
                                 .load(std::sync::atomic::Ordering::Relaxed);
@@ -4927,22 +4935,13 @@ pub(crate) async fn run_event_loop(
                             );
                             app.add_message(crate::tui::history::HistoryCell::System { content });
                         }
-                        let mut sorted = agents.clone();
+                        let mut sorted = agents;
                         sort_subagents_in_place(&mut sorted);
                         sorted.retain(|a| !a.from_prior_session);
-                        app.subagent_cache = sorted.clone();
+                        app.subagent_cache = sorted;
                         apply_coordination_detail_projection(app, coordination);
                         reconcile_subagent_activity_state(app);
-                        let view_agents = subagent_view_agents(app, &app.subagent_cache);
-                        if app.view_stack.update_subagents(&view_agents) {
-                            app.show_event_notice(
-                                current_session_fleet_workers_status(
-                                    app.ui_locale,
-                                    view_agents.len(),
-                                ),
-                                StatusToastLevel::Info,
-                            );
-                        }
+                        subagent_list_received = true;
                         // Individual spawn/complete events already log to history;
                         // full list available via /agents command.
                     }
@@ -4971,7 +4970,7 @@ pub(crate) async fn run_event_loop(
                                 post,
                                 ..
                             } => {
-                                app.fleet_board.apply_post(post.clone());
+                                app.receive_fleet_post(post);
                                 true
                             }
                             codewhale_engine::tools::subagent::MailboxMessage::FleetPlanUpdated {
@@ -5003,6 +5002,7 @@ pub(crate) async fn run_event_loop(
                                 missions_view.sync_live_board(
                                     app.fleet_board.clone(),
                                     app.fleet_coordination_mode,
+                                    app.current_session_id.as_deref(),
                                 );
                             }
                             received_engine_event = true;
@@ -5617,9 +5617,18 @@ pub(crate) async fn run_event_loop(
             // ListSubAgents can wait behind the parent's active turn. The
             // open register must also reflect the already-received, session-
             // scoped lifecycle events, using the same projection as opening it.
-            if app.view_stack.contains_kind(ModalKind::SubAgents) {
+            if app.view_stack.contains_kind(ModalKind::SubAgents)
+                || (subagent_list_received
+                    && (app.view_stack.contains_kind(ModalKind::AgentBoard)
+                        || app.view_stack.contains_kind(ModalKind::AgentView)))
+            {
                 let agents = subagent_view_agents(app, &app.subagent_cache);
-                app.view_stack.update_subagents(&agents);
+                if app.view_stack.update_subagents(&agents) && subagent_list_received {
+                    app.show_event_notice(
+                        current_session_fleet_workers_status(app.ui_locale, agents.len()),
+                        StatusToastLevel::Info,
+                    );
+                }
             }
             app.needs_redraw = true;
         }
@@ -5779,6 +5788,10 @@ pub(crate) async fn run_event_loop(
             underwater_surface_obscured,
             ambient_settled,
         );
+        let input_quiet_for = idle_clock.input_quiet_for(Instant::now());
+        app.shore.away = terminal_unfocused;
+        app.shore.quiet = ambient_settled
+            && input_quiet_for >= Duration::from_millis(App::AMBIENT_IDLE_SETTLE_MS);
         let status_motion = should_tick_status_animation(
             app,
             has_running_agents,
@@ -5792,7 +5805,12 @@ pub(crate) async fn run_event_loop(
         // agree on the same tier for this frame.
         let cadence_tier = transcript_cadence_tier(app, has_running_agents);
         let underwater_life_motion =
-            underwater_life_motion_requested(app, underwater_surface_obscured, ambient_settled);
+            underwater_life_motion_requested(app, underwater_surface_obscured, ambient_settled)
+                || crate::tui::underwater::launch_light_drifts(
+                    app,
+                    underwater_surface_obscured || terminal_unfocused,
+                    input_quiet_for,
+                );
         let underwater_life_only = underwater_life_motion
             && !(status_motion
                 || underwater_ambient_motion
@@ -5835,15 +5853,6 @@ pub(crate) async fn run_event_loop(
             );
         }
         let motion_policy = app.motion_policy();
-        if !animation_active
-            && !terminal_unfocused
-            && !underwater_surface_obscured
-            && last_status_frame.elapsed() >= Duration::from_millis(UI_QUIESCENT_POLL_MS)
-            && crate::tui::composer_chrome::waterline_phase(app).is_some()
-        {
-            app.needs_redraw = true;
-            last_status_frame = Instant::now();
-        }
         if animation_active && last_status_frame.elapsed() >= animation_interval {
             streaming_thinking::animate_pending_translation(app, pending_thinking_translations > 0);
             if !matches!(motion_policy.mode(), MotionMode::Still)
@@ -6036,12 +6045,13 @@ pub(crate) async fn run_event_loop(
 
         app.settle_stale_mcp_boot_prediction();
 
-        // An image preview decoded since the last frame needs a repaint of its
-        // own: the frame that handled the paste was already drawn when the
-        // worker finished, and an idle session may not draw again for a long
-        // time. Polling here, before the draw decision, makes the flag survive
-        // the `needs_redraw = false` that follows every paint.
-        if app.attachment_preview.poll() {
+        // A late launch recent-work list or an image preview decoded since the
+        // last frame needs a repaint of its own: the frame that handled the
+        // paste was already drawn when the worker finished, and an idle session
+        // may not draw again for a long time. Polling here, before the draw
+        // decision, makes the flag survive the `needs_redraw = false` that
+        // follows every paint (#7907).
+        if app.poll_background_ui() {
             app.needs_redraw = true;
         }
 
@@ -6057,7 +6067,12 @@ pub(crate) async fn run_event_loop(
             app.force_next_full_repaint = false;
         }
         if app.needs_redraw && draw_wait.is_none() && !defer_terminal_draw {
-            draw_app_frame_inner(terminal, app, config, terminal_repaint)?;
+            startup_cleanup.after_draw(draw_app_frame_inner(
+                terminal,
+                app,
+                config,
+                terminal_repaint,
+            ))?;
             terminal_repaint = FrameRepaint::Diff;
             frame_rate_limiter.mark_emitted(Instant::now());
             app.needs_redraw = false;
@@ -6276,7 +6291,12 @@ pub(crate) async fn run_event_loop(
                     app.needs_redraw = true;
                     continue;
                 }
-                draw_app_frame_inner(terminal, app, config, FrameRepaint::Clear)?;
+                startup_cleanup.after_draw(draw_app_frame_inner(
+                    terminal,
+                    app,
+                    config,
+                    FrameRepaint::Clear,
+                ))?;
                 app.needs_redraw = false;
                 continue;
             }
@@ -8290,7 +8310,7 @@ pub(crate) async fn run_cache_warmup(app: &App, config: &Config) -> Result<Cache
         .map(str::to_string);
     let request = MessageRequest {
         model: route.model.clone(),
-        messages: app.api_messages.as_ref().clone(),
+        messages: app.api_messages.to_messages(),
         max_tokens: CACHE_WARMUP_MAX_TOKENS,
         system: app.system_prompt.clone(),
         tools: app.session.last_tool_catalog.clone(),
@@ -9148,6 +9168,7 @@ mod launch_session_sync_tests {
         let control = codewhale_engine::core::ops::SessionControlId::new();
         handle
             .send(Op::SyncSession {
+                fresh_route: None,
                 expected: None,
                 control: control.clone(),
                 session_id: Some("launch-session".to_string()),
@@ -9276,17 +9297,20 @@ pub(crate) fn ctrl_c_cancel_turn(
     mark_active_turn_cancelled_locally(app);
     current_streaming_text.clear();
     stream_display_clock.reset();
-    let base = if app.restore_last_submitted_prompt_if_empty() {
-        "Request cancelled; prompt restored to composer"
+    if app.restore_last_submitted_prompt_if_empty() {
+        app.show_event_notice(
+            parent_stop_status(app, "Request cancelled; prompt restored to composer"),
+            StatusToastLevel::Warning,
+        );
     } else {
-        "Request cancelled"
-    };
-    app.show_event_notice(parent_stop_status(app, base), StatusToastLevel::Warning);
+        app.show_turn_cancellation(StatusToastKind::Ordinary);
+    }
     app.disarm_quit();
     false
 }
 
 fn push_turn_interrupted_record(app: &mut App, worked: Duration) {
+    app.retire_event_notices(App::PENDING_TURN_STOP);
     let content = if worked.as_secs() == 0 {
         app.tr(MessageId::TurnInterruptedRecord).into_owned()
     } else {
@@ -9300,53 +9324,7 @@ fn push_turn_interrupted_record(app: &mut App, worked: Duration) {
 }
 
 #[cfg(test)]
-mod turn_interrupt_record_tests {
-    use super::{bank_live_turn_time, push_turn_interrupted_record};
-    use crate::tui::history::HistoryCell;
-    use std::time::{Duration, Instant};
-
-    fn app() -> (tempfile::TempDir, crate::tui::app::App) {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let app = crate::tui::test_support::test_app_with_options(
-            crate::tui::test_support::test_tui_options(temp.path()),
-        );
-        (temp, app)
-    }
-
-    #[test]
-    fn interrupt_record_is_a_durable_system_cell_with_work_time() {
-        let _home = crate::test_support::SealedHome::new();
-        let (_temp, mut app) = app();
-        let before = app.history.len();
-        push_turn_interrupted_record(&mut app, Duration::from_secs(75));
-        push_turn_interrupted_record(&mut app, Duration::ZERO);
-        assert_eq!(app.history.len(), before + 2);
-        let HistoryCell::System { content } = &app.history[before] else {
-            panic!("expected HistoryCell::System");
-        };
-        assert!(content.contains("1m 15s"), "{content}");
-        let HistoryCell::System { content } = &app.history[before + 1] else {
-            panic!("expected HistoryCell::System");
-        };
-        assert!(!content.contains("{duration}"), "{content}");
-    }
-
-    #[test]
-    fn banking_the_live_turn_keeps_the_worked_total_from_dropping() {
-        let _home = crate::test_support::SealedHome::new();
-        let (_temp, mut app) = app();
-        app.cumulative_turn_duration = Duration::from_secs(30);
-        app.turn_started_at = Instant::now().checked_sub(Duration::from_secs(10));
-        app.active_turn_user_index = Some(0);
-        bank_live_turn_time(&mut app);
-        assert!(app.turn_started_at.is_none());
-        assert!(app.cumulative_turn_duration >= Duration::from_secs(40));
-        assert!(app.turn_work_durations.contains_key(&0));
-        let banked = app.cumulative_turn_duration;
-        bank_live_turn_time(&mut app);
-        assert_eq!(app.cumulative_turn_duration, banked);
-    }
-}
+mod turn_interrupt_record_tests;
 
 #[cfg(test)]
 mod terminal_snapshot_wait_tests {
@@ -10069,6 +10047,7 @@ pub(super) async fn handle_approval_required_event(
                         request,
                         app.ui_locale,
                     )
+                    .with_search_config(config)
                     .with_timeout(config.approval_timeout()),
                 );
             } else {

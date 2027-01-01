@@ -157,9 +157,24 @@ source counts once, as the revision the per-model rows select; a session named
 by two tasks stays with the first task visited. Tasks without a linked session,
 or whose session adds no countable usage, stay out of the sums and surface as
 inspection gaps. A currency without an authoritative price for every source
-prints `unknown`. Latest prepared-request components and compaction economics
-not captured by the audit remain unavailable. The report does not infer
-provider invoices or prove complete historical coverage.
+prints `unknown`. The report does not infer provider invoices or prove complete
+historical coverage.
+
+The latest captured request shows estimated input tokens for the system prompt,
+tool schemas, message history, tool results, readable reasoning and framing.
+The terminal saves only the latest numeric breakdown. Runtime records estimates
+with the prepared tool snapshot. Older snapshots may have only the tool JSON
+byte count. These estimates describe the prepared request before the provider
+transforms it. They do not establish delivery or billed usage.
+
+For saved transcripts, an exact retry starts after a recorded failure in the
+same user turn and repeats the tool name and serialized arguments. The next
+such attempt counts as a recovery on explicit success or a repeat on identical
+retained error text. Changed errors, missing results and conflicting outcomes
+stay out of the rate. JSON reports recoveries divided by judged retries as a
+fraction, or `null` without evidence. The most frequent exact failure count
+groups identical tool names, arguments and error text across the selected
+sessions. Neither the arguments nor the errors appear in these statistics.
 
 `--project WORKSPACE` filters current saved/thread/Fleet views. Original source
 workspace is not yet captured, so native money, model subtotals and compaction
@@ -1237,19 +1252,27 @@ instead of failing startup.
 
 #### What's new after an update
 
-The first time Codewhale starts after its version goes up, it says so once and
-links that version's release notes on codewhale.net:
+On the first start after an upgrade, Codewhale shows a short summary in
+your interface language. With automatic language selection, Codewhale uses
+your system locale when supported. If you change languages during setup,
+the pending notice follows your choice.
+
+For example, an English interface shows this summary for 0.10.6.
 
 ```text
-Updated to 0.10.2. Got 12 features, 31 fixes and 8 other changes.
-Release notes: https://codewhale.net/en/changelog/0.10.2
+Updated to 0.10.6. Search models offline and follow Fleet workers with F6. Use /connect to choose a provider or a local model.
+Release notes: https://codewhale.net/en/changelog/0.10.6
 ```
 
-The counts come from the changelog compiled into the binary. Entries under
-Added or New count as features; Fixed, Security and Latest fixes count as
-fixes; Contributors, Thanks, Community and Known limits or issues are not
-counted; every other section counts as other changes. The link uses your UI
-language where the site has it (`zh` for Chinese) and English otherwise.
+If you skipped releases, the newest summary appears first. For a release
+without a translated summary, a non-English interface shows localized
+change counts when available. The counts come from the bundled changelog.
+Added and New entries count as features. Fixed, Security and Latest fixes
+count as fixes. Credits and known issues are excluded. Other sections
+count as other changes.
+
+The full changelog in `/change` is in English. The website link uses your
+interface language where available (`zh` for Chinese) and English otherwise.
 
 The TUI shows the notice on the startup card and moves it into the transcript
 when the card leaves (at once when the session opens from `--resume`,
@@ -2367,11 +2390,12 @@ saved; `/settings text` prints the resolved values instead. `/config <key>
 
 Common settings keys:
 
-- `theme` (`system`, `terminal`, `underwater`, `underwater-retro`,
+- `theme` (`system`, `terminal`, `deep`, `shallows`, `underwater`, `underwater-retro`,
   `shoreline`, `shoreline-light`, `dark`, `light`, `grayscale`,
   `catppuccin-mocha`, `tokyo-night`, `dracula`, `gruvbox-dark`, `claude`,
   `matrix`, `solarized-light`, `uwu`; default `underwater`): `underwater` is
-  the dark navy fresh-install default, `shoreline` is its warm charcoal
+  the dark navy fresh-install default. `deep` and `shallows` are dark and light
+  underwater palettes. `shoreline` is its warm charcoal
   alternative and `shoreline-light` the light variant, `system` follows terminal
   background detection, `dark`/`light` use the Codewhale Whale pair,
   `terminal` inherits the host terminal, `grayscale` is the low-opinion
@@ -2420,31 +2444,30 @@ Common settings keys:
   terminals with known compatibility issues, such as Ptyxis. `on` overrides
   the automatic fallback for normal redraws. Use `off` if the terminal flashes
   on redraw.
-- `work_surface_placement` (`bottom`, `top`, `left`, `right`, or `off`;
-  default `bottom`): places the workbar — Tasks / To-do / Workers — under the
-  composer (the default bottom workbar), above the transcript, in a side
-  workbar, or hides it entirely (`off`). Side choices fall back to the top
-  layout on narrow terminals without changing the saved preference. Set it
-  live with `/config work_surface_placement right --save` (or `left` / `top` /
-  `bottom` / `off`).
-- `rail_panel` (`tasks`, `agents`, `background`, `files`, `notepad`,
-  `context`, `git`, `price`; default `tasks`, alias key `rail`): which panel
-  the workbar shows. Panel selection is orthogonal to placement. `tasks` is
-  the full live work list (to-dos, then sub-agents); `agents` narrows to the
-  sub-agent rows; `background` lists background shells and automations;
-  `files` lists touched files; `notepad` shows the workspace notes; `context`
-  is a read-only session-facts list; `git` shows branch status; `price`
-  shows cost. In every panel except `context`, rows are selectable and
-  clickable and open their detail surface. `Alt+!`/`Alt+@`/`Alt+#`/`Alt+$`
-  switch panels live.
-- `work_surface_top_height` (5–40) and `work_surface_side_width` (26–120):
-  ceilings for the top/bottom strip's height and the side workbar's width. Both are
-  normally persisted by dragging the divider rather than edited by hand; the
-  strip still auto-fits its content below the ceiling.
-- `composer_density` (`compact`, `comfortable`, or `spacious`; default
-  `comfortable`): vertical padding inside the composer.
-- `composer_border` (`true`/`false`; default `true`): draws the composer's
-  border.
+- `work_surface_placement` puts the workbar above the transcript by default
+  (`top`). You can move it to the `left`, `right` or `bottom`, or hide it
+  with `off`. An older saved `bottom` moves to the top once. Choose
+  `/config work_surface_placement bottom --save` to keep it below the
+  conversation. Narrow terminals temporarily show side bars at the top.
+  Drag an empty part of the bar to an edge, or press Ctrl+Alt+B, choose an
+  edge with an arrow key and press Enter. Escape cancels the move.
+- `rail_panel` chooses the panel to open. Click a reading or use Ctrl+]
+  to cycle through Tasks (`tasks`), Fleet (`agents`), Terminal (`terminal`),
+  Files (`files`), Context (`context`), Git (`git`), Cost (`price`),
+  Jobs (`background`) and Notes (`notepad`). Live activity updates the bar
+  without opening panels. Empty Jobs and Notes stay hidden until opened.
+  Click the same icon again or press Escape to close the panel.
+  Alt+!, Alt+@, Alt+# and Alt+$ open Tasks, Fleet, Context and Files.
+  Alt+1 through Alt+8 keep their hotbar actions.
+- `work_surface_top_height` (5–40) limits the height of an open panel above
+  or below the conversation. Drag the divider to open or close the panel.
+- `work_surface_side_width` (26–120) saves the preferred side width. The
+  bar uses up to 48 columns and leaves room for the conversation. Drag
+  the divider to change the saved width.
+- `composer_density` (`compact`, `comfortable`, or `spacious`) defaults to
+  `comfortable`. Choose `spacious` to reserve a second line for writing.
+- `composer_border` defaults to `true`. The bottom bar shares its edge with
+  the message box, which uses a borderless layout there.
 - `thinking_highlight` (`true`/`false`; default `true`): fills the background
   behind model reasoning while `calm_mode` is off; calm mode, on by default,
   never fills it. The dashed reasoning rule stays when it is off.
@@ -2470,10 +2493,11 @@ Common settings keys:
   `@`-mention completions are populated. `fuzzy` searches the workspace and
   applies mention frecency. `browser` lists only the immediate children of the
   currently typed directory segment in deterministic alphabetical order.
-- `show_thinking` (on/off, default on): shows model thinking in the transcript,
-  live while it streams and collapsed under a `Thought for …` header once the
-  answer starts. Off hides it; answers and tools stay visible. A value already
-  saved in `settings.toml` is kept.
+- `show_thinking` (on/off, default on): lets you open the model's thinking. While
+  it streams, press Space or click the line above the message box to read along.
+  Afterwards it is one of the steps under the turn's line, or a `Thought for …`
+  line of its own when the turn did nothing else. Off hides it; answers and
+  tools stay visible. A value already saved in `settings.toml` is kept.
 - `thinking_default_expanded` (on/off, default off): renders thinking blocks
   expanded initially when `show_thinking` is enabled. Space still toggles the
   selected block, and it decides only the blocks you have not touched: a block
@@ -2481,15 +2505,25 @@ Common settings keys:
   setting later. This is useful in SSH/tmux environments where the Space
   binding may be intercepted.
 - `thinking_preview_lines` (integer, default `2`): how many body rows a
-  **collapsed** completed thought still shows. `0` is header-only; `10` is
-  the older dump. Live streaming preview is unchanged. Expand a block with
-  Space, or set `thinking_default_expanded` to open every block.
+  **collapsed** completed thought still shows while `calm_mode` is off; calm
+  mode, on by default, shows only its header. `0` is header-only; `10` is
+  the older dump. Expand a block with Space, or set `thinking_default_expanded`
+  to open every block.
 - `help_expand_groups` (on/off, default off): start Help/shortcuts with every
   group expanded. Default folds the long tail (Grok-style); type-to-filter
   still unfolds matches.
 - `pin_last_prompt` (on/off, default on): pin the last user prompt at the top
   of the transcript viewport after it scrolls off.
 - `show_tool_details` (on/off)
+- `tool_collapse_mode` (`compact`, `calm`, or `expanded`; default `compact`):
+  how much of a turn's work the conversation shows. `compact` keeps it to one
+  line you can open: a count of steps while the turn runs, then how long it took
+  and what changed. Click the line to list its steps, and a step to see its
+  command and output. A failure that nothing put right, a command that pushes,
+  publishes or could do lasting damage, work still running after the turn, and a
+  question for you keep a line of their own. `calm` does this only while `calm_mode` is on.
+  `expanded` keeps every step and thought in the conversation. Save the choice
+  with `/config tool_collapse_mode <mode> --save`.
 - `inline_diffs` (`full`, `summary`, or `off`; default `full`): controls the
   inline presentation of successful structured File mutations. `full` shows a
   bounded red/green diff and semantic statistics, `summary` keeps only the
@@ -3354,8 +3388,7 @@ deferred follow-up.
   can switch once to HTTP/1.1; a header stall cannot. Both inference clients
   disable redirects and reqwest protocol retries. Explicit plan-window
   exhaustion is a terminal quota error. Server failures and interrupted streams
-  after any output preserve unknown coverage and stop without automatically
-  reissuing inference. Three bounded exceptions retry before any output is
+  after output preserve unknown usage coverage. Three bounded exceptions retry before any output is
   streamed: a response-header timeout is sent again `stream.open_retries` times
   (default once) with a `Retry attempt: stream-open-timeout` line; a
   pre-output transport failure or stream closed before `[DONE]`/`finish_reason`
@@ -3369,8 +3402,12 @@ deferred follow-up.
   stops if the provider sends `x-should-retry: false` or asks for a wait longer
   than the rate-limit recovery budget. Both opt-in retries can be billed twice:
   a provider may have started or charged for work before it reported the error.
-  Partial output is never
-  replayed, and `QuotaExhausted`, auth `4xx`, and billing/subscription/credit
+  After a transport drop with visible text and no tool calls, Codewhale keeps
+  the partial reply as context for a fresh request. The limit is
+  `stream.partial_output_retries` (default 2, maximum 5, 0 disables). Each
+  continuation reports `Retry attempt: stream-partial-output` and can incur
+  additional charges. Cancellation stops continuation.
+  `QuotaExhausted`, auth `4xx`, and billing/subscription/credit
   errors remain terminal. The provider may have processed and billed an earlier
   unknown-outcome request, so its usage stays recorded as unknown. Read-only catalog GETs retain bounded
   retries at their actual method owner. The `[stream]` keys below bound safe
@@ -3456,6 +3493,7 @@ commands (`codewhale`, `exec`, `doctor`) only accept runtime `--set` keys
 | `open_timeout_secs` | 180 | Positive values clamp to 5–600; 0 or omission falls through to the environment/default | `stream_open_timeout_secs` |
 | `open_retries` | 1 | Times one request is sent again after it received no response headers within `open_timeout_secs`; 0 disables, maximum 3 | none |
 | `server_error_retries` | 0 | Opt-in times one request is sent again after the provider answered a 5xx before any output; waits for backoff or `Retry-After` between attempts, and the provider may bill both requests. 0 disables, maximum 3 | none |
+| `partial_output_retries` | 2 | Times a dropped stream is continued in a fresh request that keeps the already-streamed text as context; the request body is never re-sent. 0 disables, maximum 5 | none |
 | `unknown_outcome_retries` | 0 | Opt-in times one request is sent again after a pre-output transport failure or stream closed before `[DONE]`/`finish_reason` with unknown outcome; never replays after partial output or on quota/billing/auth errors; 0 disables, maximum 3 | none |
 | `chunk_timeout_secs` | 900 | 0 selects default; positive values clamp to 1–3600 | `stream_chunk_timeout_secs` |
 | `max_resumes` | 3 | Proven transient pre-dispatch recovery only; 0 disables, maximum 10 | `stream_max_resumes` |
@@ -4203,6 +4241,31 @@ graduate behind real gated flags.
 
 ## Web Search Provider
 
+Open `/search-provider` to see the active service and saved preference.
+Type a name, alias or capability such as `ddg`, `image` or `fetch`. Use the
+arrow keys and Enter or click a row for details. Esc goes back. **Change**
+on the consent card opens the same list without sending the pending query.
+Return to the card and choose **Enable** to continue.
+
+**Use this session** affects the next search here. **Save as default** also
+updates other sessions on their next search unless overridden. Select
+**Automatic** and **Reset to automatic** to remove a pin, or run
+`/config search.provider any --save`. Omit `--save` for this session only.
+Choosing a service does not grant permission to search. A profile, managed
+setting or environment override can prevent changes.
+
+Exa offers hosted MCP with a limited keyless quota (`exa`) and a separate
+API (`exa-api`, `EXA_API_KEY`). The keyless service never switches to the
+paid API. Use a dedicated key for each service. The connection check asks
+before sending **Codewhale documentation** once, without fallback or
+changing your selection. Paid services can charge for the check.
+
+To set image search separately, open DuckDuckGo or DeepSeek and choose
+**Use for image search**. `[search] image_provider` defaults to
+`"duckduckgo_images"` (no key). `"deepseek_search"` is paid and needs
+`DEEPSEEK_API_KEY` or a search key belonging to DeepSeek. Choosing DeepSeek
+for text alone does not opt you into paid image searches.
+
 `web_search` uses keyless Firecrawl by default. Runtime failure or an exhausted
 keyless quota degrades visibly through DuckDuckGo and Bing. Baidu HTML scraping
 is never called by default; China deployments can opt in to keyless Baidu HTML
@@ -4251,7 +4314,8 @@ interactive session follows the person's answer and, until there is one, does
 not contact a third-party search service. `"off"` is honored everywhere: in a
 profile or managed `[search]` table it also holds over the person's own saved
 choice, and a person's own `"off"` holds under a managed `"on"`. Change it with
-`/config search.third_party ask|on|off`; `ask` removes the key. Running
+`/config search.third_party ask|on|off|reset`. `ask` saves an explicit prompt
+even with a pinned provider. Only `reset` removes the key. Running
 sessions read it and the saved `provider` together before each web search, so
 a provider saved in one session applies to the others from their next search.
 `CODEWHALE_SEARCH_PROVIDER`, a profile or managed `[search]` table, and a
@@ -4302,6 +4366,7 @@ ignored:
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` language, `gl` country |
 | SpecStream | not sent (no time window parameter) | two-letter `language`, `country` |
 | TinyFish | `recency_minutes` for the day, week, month or year | two-letter `language`, `location` country; ignored when neither can be sent |
+| SerpApi | `tbs=qdr:d/w/m/y` | `hl` language, `gl` country; Chinese `Hans`/`Hant` select `zh-cn`/`zh-tw` |
 | DeepSeek | not sent | not sent (`localization` takes an IP address) |
 | Provider-native | declined; the search falls through to the configured provider | not sent |
 
@@ -4441,6 +4506,25 @@ what you send, including your search queries, to train and improve its AI models
 We found no opt-out in the terms as read on 2026-12-24. Do not send searches
 that should not be used this way.
 
+**SerpApi** ([Google Search API](https://serpapi.com/search-api)) uses
+`GET https://serpapi.com/search.json` with `engine=google`. Set
+`[search] provider = "serpapi"` (also `serp-api` or `serp_api`). Codewhale
+uses `[search] api_key` first, then `SERPAPI_API_KEY`. Setting that environment
+variable alone makes SerpApi available on the consent card but does not
+select it. SearchApi (`searchapi`) is a separate service with a different key.
+
+Each request reads one page of `organic_results` in order, with title, link
+and optional snippet. Codewhale filters domains locally and caps the result
+count at `max_results` (up to 10). An empty search and a provider failure
+both use the usual fallback chain, with different reasons in the receipt.
+A response over 1 MiB stops the search without fallback.
+
+SerpApi receives the search text, any supported filters and the API key in
+the HTTPS query string. Avoid logging request URLs, including at proxies.
+Codewhale does not follow redirects. SerpApi can store searches in your
+[search archive](https://serpapi.com/search-archive-api); do not send private
+queries.
+
 **DeepSeek** ([docs](https://api-docs.deepseek.com/guides/search)) uses
 `POST https://api.deepseek.com/v1/tools/search`. Set `provider = "deepseek"`
 (`deep-seek` and `deepseek-search` are also accepted) and supply `[search] api_key`
@@ -4465,7 +4549,7 @@ any non-empty `[search] api_key` and is configured by that key or
 
 ```toml
 [search]
-provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish
+provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish | serpapi
 # base_url = "https://search.example/" # optional with provider = "duckduckgo"; required with "searxng"
 # api_key = "YOUR_KEY" # optional for firecrawl; required by the other API providers
 # native = false # provider-native search: unset = only when no provider is configured

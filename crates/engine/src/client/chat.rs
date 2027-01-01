@@ -56,7 +56,7 @@ use super::wire::{
 };
 use super::wire::{extract_sse_data_value, flush_sse_line, push_sse_event_data, take_sse_line};
 use codewhale_config::route::RouteLimits;
-use codewhale_models::Role;
+use codewhale_models::{Role, turn_classify};
 mod cache_markers;
 fn apply_provider_token_limit(
     body: &mut Value,
@@ -1536,12 +1536,6 @@ pub fn build_chat_wire_body_with_window_and_options(
     reasoning_options: Option<&[Value]>,
     literal_auto: bool,
 ) -> Result<ChatWireBody> {
-    let messages = PromptBuilder::for_request(request).build_for_provider_and_route(
-        provider,
-        base_url,
-        route_limits,
-        effective_window,
-    );
     let model = {
         let wire = codewhale_config::route::resolve_model_with_literal_auto(
             provider,
@@ -1555,6 +1549,14 @@ pub fn build_chat_wire_body_with_window_and_options(
         );
         codewhale_models::effective_muse_wire_id(&wire).to_string()
     };
+    let keep_ttl = cache_markers::openrouter_anthropic_cache_route(base_url, &model);
+    let messages = PromptBuilder::for_request(request).build_for_provider_and_route(
+        provider,
+        base_url,
+        route_limits,
+        effective_window,
+        keep_ttl,
+    );
     validate_google_thought_signature_replay(base_url, &model, &messages)?;
     let mut body = if stream {
         json!({
@@ -1633,11 +1635,10 @@ pub fn build_chat_wire_body_with_window_and_options(
                     parameters,
                     strict,
                     constraint_note,
-                } => chat_tools.push(tool_to_chat_projected(
-                    tool,
-                    parameters,
-                    strict,
-                    constraint_note,
+                } => chat_tools.push(cache_markers::with_lifetime(
+                    tool_to_chat_projected(tool, parameters, strict, constraint_note),
+                    tool.cache_control.as_ref(),
+                    keep_ttl,
                 )),
                 ToolSchemaProjection::Omitted { .. } => {
                     let name = to_api_tool_name(&tool.name);
@@ -2221,6 +2222,7 @@ pub(super) fn build_chat_messages(
         tool_result_sent_char_budget(model),
         ReasoningReplayMode::from_require(should_replay_reasoning_content(model, None)),
         false,
+        false,
     )
 }
 
@@ -2249,7 +2251,13 @@ pub(super) fn build_chat_messages_for_request_and_provider_and_route(
     provider: ProviderKind,
     base_url: &str,
 ) -> Vec<Value> {
-    PromptBuilder::for_request(request).build_for_provider_and_route(provider, base_url, None, None)
+    PromptBuilder::for_request(request).build_for_provider_and_route(
+        provider,
+        base_url,
+        None,
+        None,
+        cache_markers::openrouter_anthropic_cache_route(base_url, &request.model),
+    )
 }
 
 pub fn inspect_prompt_for_request(request: &MessageRequest) -> PromptInspection {
@@ -2290,6 +2298,7 @@ impl<'a> PromptBuilder<'a> {
                 self.reasoning_effort,
             )),
             false,
+            false,
         )
     }
 
@@ -2299,6 +2308,7 @@ impl<'a> PromptBuilder<'a> {
         base_url: &str,
         route_limits: Option<RouteLimits>,
         effective_window: Option<u32>,
+        keep_ttl: bool,
     ) -> Vec<Value> {
         let mut messages = build_chat_messages_with_reasoning(
             self.system,
@@ -2314,6 +2324,7 @@ impl<'a> PromptBuilder<'a> {
             ))),
             reasoning_replay_mode_for_route(provider, base_url, self.model, self.reasoning_effort),
             false,
+            keep_ttl,
         );
         dump_system_prompt_if_requested(&messages);
         if provider == ProviderKind::Arcee {
@@ -2365,6 +2376,7 @@ impl<'a> PromptBuilder<'a> {
                 self.reasoning_effort,
             )),
             true,
+            false,
         );
         inspect_wire_request(self.tools, &messages)
     }
@@ -3200,6 +3212,7 @@ fn build_chat_messages_with_reasoning(
     tool_result_budget: usize,
     reasoning_replay: ReasoningReplayMode,
     include_tool_budget_metadata: bool,
+    keep_ttl: bool,
 ) -> Vec<Value> {
     let mut out = Vec::new();
     let mut pending_tool_calls: HashMap<String, PendingToolCallInfo> = HashMap::new();
@@ -3210,13 +3223,8 @@ fn build_chat_messages_with_reasoning(
     let mut seen_tool_results: HashMap<String, SeenToolResult> = HashMap::new();
     let mut last_full_turn_meta: Option<LastFullTurnMeta> = None;
 
-    if let Some(instructions) = system_to_instructions(system.cloned())
-        && !instructions.trim().is_empty()
-    {
-        out.push(json!({
-            "role": "system",
-            "content": instructions,
-        }));
+    if let Some(message) = cache_markers::system_message(system, keep_ttl) {
+        out.push(message);
     }
 
     // Persisted compaction keeps its summary after the bounded last round.
@@ -3231,7 +3239,7 @@ fn build_chat_messages_with_reasoning(
         .rev()
         .find_map(|(index, message)| {
             (index > 0
-                && codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(message)
+                && turn_classify::is_wire_compaction_checkpoint_message(message)
                 && messages[index - 1]
                     .content
                     .iter()
@@ -3242,8 +3250,8 @@ fn build_chat_messages_with_reasoning(
         messages[..summary_index]
             .iter()
             .rposition(|message| {
-                codewhale_models::turn_classify::classify_user_turn_prompt(message)
-                    != codewhale_models::turn_classify::UserTurnPromptKind::NotPrompt
+                turn_classify::classify_user_turn_prompt(message)
+                    != turn_classify::UserTurnPromptKind::NotPrompt
             })
             .or_else(|| {
                 messages[..summary_index]
@@ -3471,62 +3479,43 @@ fn build_chat_messages_with_reasoning(
                     "content": content,
                 }));
             }
-        } else if placement == RolePlacement::User {
-            let content = text_parts.join("\n");
-            let has_text = !content.trim().is_empty();
-            let has_images = !image_parts.is_empty();
-            let has_files = !file_parts.is_empty();
-            if has_text || has_images || has_files {
-                let wire_content = if has_images || has_files {
-                    let mut parts = Vec::new();
-                    if has_text {
-                        parts.push(json!({
-                            "type": "text",
-                            "text": content,
-                        }));
-                    }
-                    parts.extend(image_parts);
-                    parts.extend(file_parts);
-                    json!(parts)
-                } else {
-                    json!(content)
-                };
-                let mut msg = json!({
-                    "role": "user",
-                    "content": wire_content,
-                });
-                if include_tool_budget_metadata && let Some(turn_meta) = &turn_meta_budget {
-                    msg["_turn_meta_budget"] = turn_meta_budget_json(turn_meta);
-                }
-                if summary_target.is_some()
-                    && summary_index.is_some_and(|checkpoint| message_index == checkpoint + 1)
-                    && pending_tool_calls.is_empty()
-                    && out.last().is_some_and(|entry| entry["role"] == "tool")
+        } else if placement == RolePlacement::User
+            && let Some(wire_content) =
+                cache_markers::user_content(message, &text_parts, image_parts, file_parts, keep_ttl)
+        {
+            let mut msg = json!({
+                "role": "user",
+                "content": wire_content,
+            });
+            if include_tool_budget_metadata && let Some(turn_meta) = &turn_meta_budget {
+                msg["_turn_meta_budget"] = turn_meta_budget_json(turn_meta);
+            }
+            if summary_target.is_some()
+                && summary_index.is_some_and(|checkpoint| message_index == checkpoint + 1)
+                && pending_tool_calls.is_empty()
+                && out.last().is_some_and(|entry| entry["role"] == "tool")
+            {
+                out.push(json!({"role": "assistant", "content": " "}));
+            }
+            if (Some(message_index) == summary_index
+                || Some(message_index) == summary_target
+                || turn_classify::is_wire_compaction_checkpoint_message(message)
+                || turn_classify::is_agent_topology_checkpoint(message)
+                || turn_classify::is_restored_agent_topology_checkpoint(message))
+                && let Some(previous) = out.last_mut()
+                && previous.get("role").and_then(Value::as_str) == Some("user")
+            {
+                let previous_content = previous["content"].take();
+                let current_content = msg["content"].take();
+                previous["content"] =
+                    merge_adjacent_user_content(previous_content, current_content);
+                if previous.get("_turn_meta_budget").is_none()
+                    && let Some(meta) = msg.get("_turn_meta_budget")
                 {
-                    out.push(json!({"role": "assistant", "content": " "}));
+                    previous["_turn_meta_budget"] = meta.clone();
                 }
-                if (Some(message_index) == summary_index
-                    || Some(message_index) == summary_target
-                    || codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(
-                        message,
-                    )
-                    || crate::runtime_handoff::is_agent_topology_checkpoint(message)
-                    || crate::runtime_handoff::is_restored_agent_topology_checkpoint(message))
-                    && let Some(previous) = out.last_mut()
-                    && previous.get("role").and_then(Value::as_str) == Some("user")
-                {
-                    let previous_content = previous["content"].take();
-                    let current_content = msg["content"].take();
-                    previous["content"] =
-                        merge_adjacent_user_content(previous_content, current_content);
-                    if previous.get("_turn_meta_budget").is_none()
-                        && let Some(meta) = msg.get("_turn_meta_budget")
-                    {
-                        previous["_turn_meta_budget"] = meta.clone();
-                    }
-                } else {
-                    out.push(msg);
-                }
+            } else {
+                out.push(msg);
             }
         }
 
@@ -8150,8 +8139,9 @@ mod image_block_wire_tests {
         ChatWireBody, ProviderKind, build_chat_messages, build_chat_wire_body, from_api_tool_name,
         map_tool_choice_for_chat, to_api_tool_name,
     };
-    use codewhale_models::Role;
-    use codewhale_models::{ContentBlock, ImageUrlContent, Message, MessageRequest, Tool};
+    use codewhale_models::{
+        ContentBlock, ImageUrlContent, Message, MessageRequest, Role, Tool, turn_classify,
+    };
     use serde_json::{Value, json};
 
     const DATA_URL: &str = "data:image/png;base64,QUJD";
@@ -8317,8 +8307,8 @@ mod image_block_wire_tests {
     fn quoted_compaction_marker_does_not_reorder_user_wire_messages() {
         // The current marker, and the legacy one older sessions still carry.
         for marker in [
-            codewhale_models::turn_classify::COMPACTION_SUMMARY_MARKER,
-            codewhale_models::turn_classify::LEGACY_V2_COMPACTION_SUMMARY_MARKER,
+            turn_classify::COMPACTION_SUMMARY_MARKER,
+            turn_classify::LEGACY_V2_COMPACTION_SUMMARY_MARKER,
         ] {
             let quote = format!("Please explain: {marker}");
             let messages: Vec<Message> = serde_json::from_value(serde_json::json!([

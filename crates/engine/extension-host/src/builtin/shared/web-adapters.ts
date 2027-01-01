@@ -7,7 +7,7 @@ function row(value: unknown): Row { if (!value || typeof value !== 'object' || A
 function text(value: unknown): string { if (typeof value !== 'string') throw new Error('invalid captured web text'); return value }
 function string(value: unknown): string | undefined { return typeof value === 'string' ? value : undefined }
 function array(value: unknown): unknown[] { return Array.isArray(value) ? value : [] }
-function count(value: unknown, max = 10): number { if (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > max) throw new Error('invalid captured web count'); return value as number }
+function count(value: unknown, max = 50): number { if (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > max) throw new Error('invalid captured web count'); return value as number }
 function rustTrim(value: string): string { return value.replace(/^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, '') }
 function firstPresent(value: Row, keys: string[]): unknown { for (const key of keys) if (own(value,key)) return value[key]; return undefined }
 function firstText(value: Row, keys: string[]): string | undefined { for (const key of keys) { const found = string(value[key]); if (found !== undefined) { const trimmed = rustTrim(found); if (trimmed) return trimmed } } return undefined }
@@ -82,6 +82,7 @@ function provider(input: Row): Json {
     case 'sofya': items=array(parsed.results); snippetKeys=['content','description']; trim=false; break
     case 'serply': items=array(parsed.results); urlKeys=['link']; snippetKeys=['description','snippet']; trim=false; break
     case 'searchapi': items=array(parsed.organic_results); urlKeys=['link']; snippetKeys=['snippet']; trim=false; break
+    case 'serpapi': items=array(parsed.organic_results); urlKeys=['link']; snippetKeys=['snippet']; break
     case 'specstream': {
       const data = parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data) ? row(parsed.data) : {}
       items=array(data.sources).map(value=>{
@@ -183,6 +184,19 @@ function request(input: Row): Json {
       pairs=[['query',query],...(minutes===undefined?[]:[['recency_minutes',minutes]]),...(language===undefined||language.length!==2?[]:[['language',language]]),...(region===undefined?[]:[['location',region]])];break
     }
     case 'searchapi':pairs=[['q',query],['engine','google'],['num',String(max)],...(window===undefined?[]:[['time_period',`last_${window}`]]),...(language===undefined?[]:[['hl',language]]),...(region===undefined?[]:[['gl',region.toLowerCase()]])];break
+    case 'serpapi': {
+      let hl=language, gl=region?.toLowerCase()
+      if(language==='fil') hl=gl==='ph'?'fil-ph':'tl'
+      if(language==='nb') hl=gl==='sj'?'nb-sj':'nb-no'
+      if(language==='zh'){
+        const parts=locale?.split(/[-_]/), script=parts?.[1]?.toLowerCase()
+        if(script==='hant'||script==='hans'){
+          hl=script==='hant'?'zh-tw':'zh-cn'
+          gl=parts?.[2] && /^[A-Za-z]{2}$/.test(parts[2]) ? parts[2].toLowerCase() : undefined
+        }else hl=gl && ['tw','hk','mo','sg'].includes(gl) ? `zh-${gl}` : 'zh-cn'
+      }
+      pairs=[['q',query],['engine','google'],...(window===undefined?[]:[['tbs',`qdr:${window[0]}`]]),...(hl===undefined?[]:[['hl',hl]]),...(gl===undefined?[]:[['gl',gl]])];break
+    }
     case 'searxng':pairs=[['q',query],['format','json'],...(window===undefined?[]:[['time_range',window]]),...(locale===undefined?[]:[['language',locale]])];break
     case 'bing':case 'duckduckgo':pairs=[['q',query]];break
     default:throw new Error('unadmitted web request provider')
@@ -205,7 +219,7 @@ function finalization(input: Row): Json {
   const requested=row(input.requested),capabilities=row(input.capabilities),counted=count(input.count)
   if(!Array.isArray(input.degraded))throw new Error('invalid captured web receipt')
   const degraded:Json[]=input.degraded.map(value=>row(value) as Json)
-  const ignored=(knob:string)=>degraded.some(value=>row(value).kind==='knob_ignored'&&row(value).knob===knob)
+  const ignored=(knob:string)=>degraded.some(value=>(row(value).kind==='knob_ignored'&&row(value).knob===knob)||(knob==='recency'&&row(value).kind==='approximate_recency'))
   const honored={max_results:capabilities.max_results==='supported',recency:false,domains:requested.domains===true,locale:false}
   for(const knob of ['recency','locale'] as const) {
     if(knob==='locale') {

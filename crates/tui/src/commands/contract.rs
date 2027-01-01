@@ -42,6 +42,7 @@ mod hooks;
 mod model_reference;
 mod model_setup;
 mod plugin_labels;
+mod repo_slug;
 mod workflow;
 use core_navigation::{NavigationAdapter, VoiceInputAdapter};
 use fleet_lane::{FleetAdapter, LaneAdapter};
@@ -50,6 +51,7 @@ pub(crate) use plugin_labels::{
     localized_plugin_approver, localized_plugin_description, localized_plugin_turned_on_by,
     plugin_review_pages,
 };
+use repo_slug::normalize_repo_slug;
 pub(in crate::commands) mod config_policy;
 #[cfg(test)]
 mod config_policy_baseline;
@@ -253,6 +255,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_plugin_detail_description" => MessageId::CmdPluginDetailDescription,
         "cmd_preview_request_description" => MessageId::CmdPreviewRequestDescription,
         "cmd_profile_description" => MessageId::CmdProfileDescription,
+        "cmd_search_provider_description" => MessageId::CmdSearchProviderDescription,
         "cmd_provider_description" => MessageId::CmdProviderDescription,
         "cmd_purge_description" => MessageId::CmdPurgeDescription,
         "cmd_queue_description" => MessageId::CmdQueueDescription,
@@ -449,19 +452,19 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         app.session_context_references = session.context_references.clone();
         let restore_workspace = app.workspace.clone();
         let restore_locale = app.ui_locale;
-        let restored_cells: Vec<_> = session
-            .messages
-            .iter()
-            .flat_map(|message| {
+        let mut message_ends = Vec::with_capacity(session.messages.len());
+        for message in &session.messages {
+            app.extend_history(
                 crate::tui::history::history_cells_from_message_in_workspace(
                     message,
                     &session.messages,
                     &restore_workspace,
                     restore_locale,
-                )
-            })
-            .collect();
-        app.extend_history(restored_cells);
+                ),
+            );
+            message_ends.push(app.history.len());
+        }
+        crate::tui::shore::depths::restore(&mut app, &session.context_depths, &message_ends);
         app.scroll_to_bottom();
         Ok(SessionBranchOutcome {
             leaf_display,
@@ -1121,102 +1124,6 @@ fn valid_branch_name(branch: &str) -> bool {
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
-}
-
-fn normalize_repo_slug(origin: &str) -> Option<String> {
-    let origin = origin.trim();
-    if origin.is_empty()
-        || origin.len() > MAX_GIT_VALUE_BYTES
-        || origin.chars().any(char::is_control)
-    {
-        return None;
-    }
-
-    let (host, path) = if starts_with_ascii_case(origin, "https://") {
-        split_url_origin(&origin["https://".len()..], UrlScheme::Https)?
-    } else if starts_with_ascii_case(origin, "ssh://") {
-        split_url_origin(&origin["ssh://".len()..], UrlScheme::Ssh)?
-    } else {
-        split_scp_origin(origin)?
-    };
-    if !matches!(
-        host.to_ascii_lowercase().as_str(),
-        "github.com" | "cnb.cool"
-    ) {
-        return None;
-    }
-    normalize_repo_path(path)
-}
-
-#[derive(Debug, Clone, Copy)]
-enum UrlScheme {
-    Https,
-    Ssh,
-}
-
-fn starts_with_ascii_case(value: &str, prefix: &str) -> bool {
-    value
-        .get(..prefix.len())
-        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(prefix))
-}
-
-fn split_url_origin(origin: &str, scheme: UrlScheme) -> Option<(&str, &str)> {
-    let (authority, path) = origin.split_once('/')?;
-    if authority.is_empty() || path.is_empty() {
-        return None;
-    }
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = match host_port.rsplit_once(':') {
-        Some((host, port))
-            if !host.is_empty()
-                && !port.is_empty()
-                && port.bytes().all(|byte| byte.is_ascii_digit())
-                && (matches!(scheme, UrlScheme::Ssh) || port == "443") =>
-        {
-            host
-        }
-        Some(_) => return None,
-        None => host_port,
-    };
-    (!host.is_empty()).then_some((host, path))
-}
-
-fn split_scp_origin(origin: &str) -> Option<(&str, &str)> {
-    let (authority, path) = origin.split_once(':')?;
-    let (_, host) = authority.rsplit_once('@')?;
-    if host.is_empty() || path.is_empty() {
-        return None;
-    }
-    Some((host, path))
-}
-
-fn normalize_repo_path(path: &str) -> Option<String> {
-    if path.chars().any(|ch| matches!(ch, '?' | '#' | '\\')) {
-        return None;
-    }
-    let path = path.trim_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    let mut parts = path.split('/');
-    let namespace = parts.next()?;
-    let repository = parts.next()?;
-    if parts.next().is_some()
-        || !valid_repo_component(namespace)
-        || !valid_repo_component(repository)
-    {
-        return None;
-    }
-    Some(format!("{namespace}/{repository}"))
-}
-
-fn valid_repo_component(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 255
-        && !matches!(value, "." | "..")
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 // ---------------------------------------------------------------------------
@@ -2308,7 +2215,7 @@ impl CommandSessionContext for SessionAdapter<'_> {
     }
 
     fn api_messages(&self) -> Vec<Message> {
-        self.host.app.borrow().api_messages.as_ref().clone()
+        self.host.app.borrow().api_messages.to_messages()
     }
 
     fn add_message(&mut self, message: Message) {
@@ -8491,7 +8398,10 @@ mod tests {
         let mut app = control_test_app(&tmpdir);
         app.current_session_id = Some("midturn-1".to_string());
         app.capture_session_fixture_source();
-        app.api_messages = std::sync::Arc::new(vec![user_message("first turn still streaming")]);
+        app.api_messages =
+            codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![user_message(
+                "first turn still streaming",
+            )]);
 
         let receipt = {
             let mut bundle = app.command_contexts();

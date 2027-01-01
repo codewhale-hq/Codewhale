@@ -1045,12 +1045,12 @@ impl WorkingSet {
     /// Rebuild the working set from existing messages (best effort).
     ///
     /// This is used when syncing a resumed session.
-    pub fn rebuild_from_messages(&mut self, messages: &[Message], workspace: &Path) {
+    pub fn rebuild_from_messages(&mut self, messages: &[impl AsRef<Message>], workspace: &Path) {
         self.entries.clear();
         self.turn = 0;
         let mut patch_calls = HashSet::new();
 
-        for message in messages {
+        for message in messages.iter().map(AsRef::as_ref) {
             let prompt_kind = classify_user_turn_prompt(message);
             if prompt_kind != UserTurnPromptKind::NotPrompt {
                 self.next_turn();

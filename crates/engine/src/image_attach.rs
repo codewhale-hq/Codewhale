@@ -419,9 +419,13 @@ pub fn safe_tool_result_content_blocks(
 
 #[must_use]
 pub fn safe_tool_result_message_projection(
-    messages: &[codewhale_models::Message],
+    messages: &[impl AsRef<codewhale_models::Message>],
 ) -> Vec<codewhale_models::Message> {
-    let mut projected = messages.to_vec();
+    let mut projected = messages
+        .iter()
+        .map(AsRef::as_ref)
+        .cloned()
+        .collect::<Vec<_>>();
     for message in &mut projected {
         for block in &mut message.content {
             if let ContentBlock::ToolResult { content_blocks, .. } = block {
@@ -778,9 +782,12 @@ fn sniff_image_file(path: &Path) -> Option<&'static str> {
 /// model text, so a tool result cannot widen what a read may open. Pure
 /// string work; [`resolve_user_attached_image`] does the filesystem half.
 #[must_use]
-pub fn user_attached_image_references(messages: &[codewhale_models::Message]) -> Vec<String> {
+pub fn user_attached_image_references(
+    messages: &[impl AsRef<codewhale_models::Message>],
+) -> Vec<String> {
     messages
         .iter()
+        .map(AsRef::as_ref)
         .filter(|message| message.role == codewhale_models::Role::User)
         .flat_map(|message| &message.content)
         .filter_map(|block| match block {

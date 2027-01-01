@@ -13,13 +13,16 @@ include = [
     "/codewhale-notices/**",
     "/src/**",
     "/vendor/codewhale-design/tokens.rs",
+    "/vendor/codewhale-design/icons/**",
     "/assets/whale-v2.scenes",
     "/assets/whale-motion/**",
     "/assets/avatar-pack/**",
     "/assets/whale-girl/avatar.json",
     "/assets/whale-girl/player.rs",
     "/assets/whale-girl/terminal.rgba",
+    "/assets/kit-palettes.json",
     "/assets/tui-palettes.json",
+    "/assets/wordmark.json",
     "/assets/tui-source.json",
     "/tests/fixtures/whale-motion/**",
     "/examples/**",
@@ -48,6 +51,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 # The host chooses its backend. Our interactive examples use Crossterm.
 ratatui = { version = "0.30.2", default-features = false, features = ["std", "layout-cache", "crossterm_0_29"] }
 insta = "1.48.0"

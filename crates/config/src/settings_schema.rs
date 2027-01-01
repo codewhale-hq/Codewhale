@@ -422,28 +422,23 @@ const WORK_SURFACE_PLACEMENT: &[SettingOption] = &[
 ];
 
 const RAIL_PANEL: &[SettingOption] = &[
-    // The dock's own grammar is lowercase nouns, so the panels the classic
-    // sidebar never named ride on their raw value (`RailPanel::title`).
     SettingOption::new(
         "tasks",
         "ConfigChoiceRailTasks",
         "ConfigChoiceDetailRailTasks",
     ),
-    SettingOption::new(
-        "agents",
-        "ConfigChoiceRailAgents",
-        "ConfigChoiceDetailRailAgents",
-    ),
-    SettingOption::new("background", "", ""),
-    SettingOption::new("files", "", ""),
-    SettingOption::new("notepad", "", ""),
+    SettingOption::new("agents", "StatusLabelFleet", "ConfigChoiceDetailRailAgents"),
+    SettingOption::new("terminal", "OneSeaTerminal", ""),
+    SettingOption::new("files", "OneSeaFiles", ""),
     SettingOption::new(
         "context",
         "ConfigChoiceRailContext",
         "ConfigChoiceDetailRailContext",
     ),
-    SettingOption::new("git", "", ""),
-    SettingOption::new("price", "", ""),
+    SettingOption::new("git", "OneSeaGit", ""),
+    SettingOption::new("price", "OneSeaCost", ""),
+    SettingOption::new("background", "OneSeaJobs", ""),
+    SettingOption::new("notepad", "OneSeaNotes", ""),
 ];
 
 /// Rail tab ids.
@@ -936,7 +931,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def(
         "work_surface_placement",
         SettingKind::Enum(WORK_SURFACE_PLACEMENT),
-        "bottom",
+        "top",
         ui(
             TAB_WORK,
             "workbar",
@@ -1479,6 +1474,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         None,
     ),
     def("stream.server_error_retries", SettingKind::Int, "0", None),
+    def("stream.partial_output_retries", SettingKind::Int, "2", None),
     def("stream.chunk_timeout_secs", SettingKind::Int, "900", None),
     def("stream.max_resumes", SettingKind::Int, "3", None),
     def(
@@ -1615,7 +1611,12 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         "",
         None,
     ),
-    // Round 3 work-bar placement migration ran once (`top` → `bottom`).
+    def(
+        "work_surface_top_migrated",
+        SettingKind::Bool(ON_OFF),
+        "false",
+        None,
+    ),
     def(
         "work_surface_bottom_migrated",
         SettingKind::Bool(ON_OFF),

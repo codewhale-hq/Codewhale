@@ -130,7 +130,7 @@ fn signed_in_chatgpt_connect_opens_account_actions_and_confirms_sign_out() {
                 .count(),
             1
         );
-        select_alt(&mut list, 'r');
+        select(&mut list, KeyCode::Char('R'));
         assert_eq!(list.stage, Stage::ChatgptAuthChoice);
         assert_eq!(list.chatgpt_choice, 0);
     });
@@ -281,6 +281,74 @@ async fn chatgpt_canceled_revoke_leaves_the_live_sign_in_intact() {
 
     assert!(credentials_valid(OAuthProvider::Chatgpt, &config));
     assert_eq!(std::fs::read_to_string(path).unwrap(), "");
+}
+
+#[test]
+fn account_actions_from_provider_rows_work_with_and_without_search() {
+    signed_in(|_, config, _| {
+        for query in ["", "chatgpt"] {
+            for mouse in [false, true] {
+                for choice in ['2', '3', '4'] {
+                    let mut picker = ProviderPickerView::new(ProviderKind::OpenaiCodex, config);
+                    for ch in query.chars() {
+                        select(&mut picker, KeyCode::Char(ch));
+                    }
+                    move_to_provider(&mut picker, ProviderKind::OpenaiCodex);
+                    render_text(&picker, 80, 24);
+                    let action = if mouse {
+                        let hit = picker
+                            .list_row_hitboxes
+                            .borrow()
+                            .iter()
+                            .find(|(_, idx)| *idx == picker.selected_idx)
+                            .unwrap()
+                            .0;
+                        let row = MouseEvent {
+                            kind: MouseEventKind::Down(MouseButton::Left),
+                            column: hit.x,
+                            row: hit.y,
+                            modifiers: KeyModifiers::NONE,
+                        };
+                        for _ in 0..2 {
+                            assert!(matches!(picker.handle_mouse(row), ViewAction::None));
+                        }
+                        assert_eq!(picker.stage, Stage::ChatgptAuthChoice);
+                        render_text(&picker, 80, 24);
+                        let target = click(&picker, choice);
+                        assert!(matches!(picker.handle_mouse(target), ViewAction::None));
+                        picker.handle_mouse(target)
+                    } else {
+                        select(&mut picker, KeyCode::Enter);
+                        assert_eq!(picker.stage, Stage::ChatgptAuthChoice);
+                        for _ in '1'..choice {
+                            select(&mut picker, KeyCode::Down);
+                        }
+                        picker.handle_key(key(KeyCode::Enter))
+                    };
+                    assert_eq!(picker.query, query);
+                    match choice {
+                        '2' => assert!(matches!(
+                            action,
+                            ViewAction::EmitAndClose(
+                                ViewEvent::ProviderPickerChatgptOAuthRequested
+                            )
+                        )),
+                        '3' => assert!(matches!(
+                            action,
+                            ViewAction::EmitAndClose(
+                                ViewEvent::ProviderPickerChatgptReauthRequested
+                            )
+                        )),
+                        _ => {
+                            assert!(matches!(action, ViewAction::None));
+                            assert_eq!(picker.stage, Stage::ChatgptSignOutConfirm);
+                            assert!(!picker.chatgpt_sign_out_selected);
+                        }
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[test]

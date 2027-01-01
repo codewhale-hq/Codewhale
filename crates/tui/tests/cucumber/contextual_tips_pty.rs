@@ -35,7 +35,7 @@ fn launch(workspace: &SealedWorkspace) -> Harness {
 
 fn command(tui: &mut Harness, input: &str, expected: &str) {
     tui.paste(input).unwrap();
-    tui.wait_for_text(&format!("❯ {input}"), TIMEOUT).unwrap();
+    tui.wait_for_text(input, TIMEOUT).unwrap();
     tui.send(keys::key::enter()).unwrap();
     tui.wait_for_text("Describe a task", TIMEOUT).unwrap();
     tui.wait_for_text(expected, TIMEOUT).unwrap();
@@ -84,7 +84,11 @@ fn contextual_tips_everyday_word_fills_the_command_without_running_it() {
     tui.paste("/revert").unwrap();
     tui.wait_for_text("▸ /undo", TIMEOUT).unwrap();
     tui.send(keys::key::enter()).unwrap();
-    tui.wait_for_text("❯ /undo", TIMEOUT).unwrap();
+    tui.wait_for(
+        |frame| frame.contains("/undo") && !frame.contains("▸ /undo"),
+        TIMEOUT,
+    )
+    .unwrap();
     tui.send(keys::key::enter()).unwrap();
     tui.wait_for_text("Describe a task", TIMEOUT).unwrap();
     tui.shutdown();

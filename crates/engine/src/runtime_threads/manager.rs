@@ -5363,6 +5363,36 @@ impl RuntimeThreadManager {
         self.pending_approvals.lock().remove(approval_id);
     }
 
+    pub fn search_consent_allows_selection(&self, id: &str, selection: &str) -> bool {
+        self.pending_approvals.lock().get(id).is_some_and(|entry| {
+            entry
+                .request
+                .input
+                .as_ref()
+                .and_then(|value| value.pointer("/third_party_search/providers"))
+                .and_then(Value::as_array)
+                .is_some_and(|rows| rows.len() > 1 && rows.iter().any(|row| row["id"] == selection))
+        })
+    }
+
+    pub fn bind_search_choice(
+        &self,
+        id: &str,
+        choice: Option<codewhale_runtime::config::SearchProvider>,
+    ) -> bool {
+        let pending = self.pending_approvals.lock();
+        pending.get(id).is_some_and(|entry| {
+            entry.proposed.is_none()
+                && entry.sender.is_some()
+                && entry.request.approval_kind
+                    == Some(codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch)
+                && entry
+                    .publication
+                    .as_ref()
+                    .is_none_or(|source| source.bind_search_choice(choice))
+        })
+    }
+
     pub fn check_approval_answer(
         &self,
         approval_id: &str,
@@ -8896,22 +8926,23 @@ impl RuntimeThreadManager {
     /// (never a scan per thread, #3757), joined against the thread rows in
     /// store order. Archive state is ignored: see [`RunningThread`].
     pub async fn running_threads(&self) -> Result<Vec<RunningThread>> {
-        let mut active_by_thread: std::collections::BTreeMap<String, Vec<ActiveTurn>> =
-            std::collections::BTreeMap::new();
-        for turn in self.store.list_all_turns()? {
-            if turn.status.is_active_work() {
-                active_by_thread
-                    .entry(turn.thread_id.clone())
-                    .or_default()
-                    .push(ActiveTurn {
-                        turn_id: turn.id.clone(),
-                        status: turn.status,
-                    });
-            }
-        }
+        let store = self.store.clone();
         let managers = self.shell_managers_snapshot().await;
-        let mut jobs_by_thread = tokio::task::spawn_blocking(move || {
-            let mut jobs: std::collections::BTreeMap<String, Vec<ActiveJob>> =
+        tokio::task::spawn_blocking(move || {
+            let mut active_by_thread: std::collections::BTreeMap<String, Vec<ActiveTurn>> =
+                std::collections::BTreeMap::new();
+            for turn in store.list_all_turns()? {
+                if turn.status.is_active_work() {
+                    active_by_thread
+                        .entry(turn.thread_id.clone())
+                        .or_default()
+                        .push(ActiveTurn {
+                            turn_id: turn.id.clone(),
+                            status: turn.status,
+                        });
+                }
+            }
+            let mut jobs_by_thread: std::collections::BTreeMap<String, Vec<ActiveJob>> =
                 std::collections::BTreeMap::new();
             for (thread_id, manager) in managers {
                 let mut guard = manager.lock().unwrap_or_else(|e| e.into_inner());
@@ -8926,46 +8957,46 @@ impl RuntimeThreadManager {
                     })
                     .collect();
                 if !running.is_empty() {
-                    jobs.insert(thread_id, running);
+                    jobs_by_thread.insert(thread_id, running);
                 }
             }
-            jobs
+            if active_by_thread.is_empty()
+                && !jobs_by_thread
+                    .values()
+                    .flatten()
+                    .any(|job| job.hold.is_some())
+            {
+                store.forget_thread_progress(&HashSet::new());
+                return Ok(Vec::new());
+            }
+            let mut out = Vec::with_capacity(active_by_thread.len());
+            for thread in store.list_threads()? {
+                let active_turns = active_by_thread.remove(&thread.id).unwrap_or_default();
+                let active_jobs = jobs_by_thread.remove(&thread.id).unwrap_or_default();
+                if active_turns.is_empty() && !active_jobs.iter().any(|job| job.hold.is_some()) {
+                    continue;
+                }
+                let last_progress_at = active_jobs
+                    .iter()
+                    .map(|job| job.last_progress_at)
+                    .chain(store.thread_last_progress_at(&thread.id))
+                    .max();
+                out.push(RunningThread {
+                    thread_id: thread.id.clone(),
+                    model: thread.model.clone(),
+                    title: thread.title.clone(),
+                    active_turns,
+                    active_jobs,
+                    last_progress_at,
+                });
+            }
+            store.forget_thread_progress(
+                &out.iter().map(|thread| thread.thread_id.clone()).collect(),
+            );
+            Ok(out)
         })
         .await
-        .context("running job scan failed")?;
-        if active_by_thread.is_empty()
-            && !jobs_by_thread
-                .values()
-                .flatten()
-                .any(|job| job.hold.is_some())
-        {
-            self.store.forget_thread_progress(&HashSet::new());
-            return Ok(Vec::new());
-        }
-        let mut out = Vec::with_capacity(active_by_thread.len());
-        for thread in self.store.list_threads()? {
-            let active_turns = active_by_thread.remove(&thread.id).unwrap_or_default();
-            let active_jobs = jobs_by_thread.remove(&thread.id).unwrap_or_default();
-            if active_turns.is_empty() && !active_jobs.iter().any(|job| job.hold.is_some()) {
-                continue;
-            }
-            let last_progress_at = active_jobs
-                .iter()
-                .map(|job| job.last_progress_at)
-                .chain(self.store.thread_last_progress_at(&thread.id))
-                .max();
-            out.push(RunningThread {
-                thread_id: thread.id.clone(),
-                model: thread.model.clone(),
-                title: thread.title.clone(),
-                active_turns,
-                active_jobs,
-                last_progress_at,
-            });
-        }
-        self.store
-            .forget_thread_progress(&out.iter().map(|thread| thread.thread_id.clone()).collect());
-        Ok(out)
+        .context("running job scan failed")?
     }
 
     /// Flush queued recovery receipts for every thread on a page.
@@ -10085,6 +10116,7 @@ impl RuntimeThreadManager {
         };
         engine
             .send(Op::SyncSession {
+                fresh_route: None,
                 expected: None,
                 control: crate::core::ops::SessionControlId::new(),
                 session_id: Some(thread.id.clone()),
@@ -12174,11 +12206,9 @@ impl RuntimeThreadManager {
                 records.iter().flat_map(|(_, items)| items.iter()).collect();
             saved_item_ids.extend(batch.iter().map(|item| item.id.clone()));
             store.save_items_batch(&batch)?;
-            for (turn, _) in records {
-                store.save_turn(turn)?;
-                saved_turn_ids.push(turn.id.clone());
-            }
-            Ok(())
+            let turns: Vec<&TurnRecord> = records.iter().map(|(turn, _)| turn).collect();
+            saved_turn_ids.extend(turns.iter().map(|turn| turn.id.clone()));
+            store.save_turns_batch(&turns)
         })();
         if let Err(staging_error) = staging {
             Self::cleanup_unpublished_fork_in_store(
@@ -12892,7 +12922,8 @@ impl RuntimeThreadManager {
         let staged = (|| -> Result<()> {
             self.store
                 .save_items_batch(&seed_items.iter().collect::<Vec<_>>())?;
-            self.store.save_seed_turns_batch(&seed_turns)
+            self.store
+                .save_turns_batch(&seed_turns.iter().collect::<Vec<_>>())
         })();
         if let Err(error) = staged {
             // Roll back now; a rollback that fails leaves the journal, and
@@ -14798,15 +14829,16 @@ impl RuntimeThreadManager {
         }
         let held_to_ask = self.hold_to_ask(&thread, &input_source, &mut req).await?;
         let assignment = self.native_assignment(&thread).await?;
-        if let Some(binding) = assignment.clone() {
+        let native_pin = if let Some(binding) = assignment.clone() {
             let workspace = self.workspace.clone();
             let worker = thread.clone();
-            codewhale_runtime::runtime_control::owner_work(move || {
+            let (_, pin) = codewhale_runtime::runtime_control::owner_work(move || {
                 binding.validate_with_mode(&workspace, &worker, allow_completed_lease)
             })
             .await?;
             anyhow::ensure!(req.dynamic_tools.is_empty(), "Fleet workers use the assigned tools only");
-        }
+            pin
+        } else { None };
         if let Some(environment) = thread.environment.as_ref() {
             return Err(environment.refusal().into());
         }
@@ -14875,6 +14907,9 @@ impl RuntimeThreadManager {
                 && requested_model.split_once('/').is_some_and(|(provider, model)| !provider.is_empty() && !provider.eq_ignore_ascii_case("codewhale") && !model.is_empty())
                 && !requested_model.chars().any(|c| c.is_whitespace() || c.is_control()),
                 "The agent model requires an exact account provider and model");
+        }
+        if let Some(pin) = &native_pin {
+            pin.check(&cfg_snapshot, &self.provider_identity_for_thread(&cfg_snapshot, &route_thread)?, &requested_model)?;
         }
         let literal_auto = self
             .provider_identity_for_thread(&cfg_snapshot, &route_thread)
@@ -15199,6 +15234,9 @@ impl RuntimeThreadManager {
                 None,
             )
         };
+        if let Some(pin) = &native_pin {
+            pin.check(&cfg_snapshot, &route.identity, &route.model)?;
+        }
         let mut route = if client_preflight_required || turn_provider.is_some() || req.account_model_owner.is_some() {
             route
                 .preflight_async()
@@ -16701,6 +16739,7 @@ source_usage_records: Default::default(),
             if !session_messages.is_empty() || sys_prompt.is_some() {
                 engine
                     .send(Op::SyncSession {
+                        fresh_route: None,
                         expected: None,
                         control: crate::core::ops::SessionControlId::new(),
                         // Same identity the engine was built with: a
@@ -19816,6 +19855,7 @@ source_usage_records: Default::default(),
                         // originating task's durable event stream. It describes
                         // prepared tools, never proves provider delivery, and
                         // does not add conversation input or transcript noise.
+                        let prepared_input = snapshot.prepared_input;
                         let snapshot = codewhale_config::persistence::redact_json_secrets(
                             &serde_json::to_value(snapshot)?,
                         );
@@ -19824,7 +19864,7 @@ source_usage_records: Default::default(),
                             Some(&turn_id),
                             None,
                             "model.tools.snapshot",
-                            json!({ "snapshot": snapshot, "projection_redacted": true }),
+                            json!({ "snapshot": snapshot, "projection_redacted": true, "prepared_input": prepared_input }),
                         )
                         .await?;
                     }
@@ -21463,94 +21503,4 @@ pub async fn install_mock_engine(
 }
 
 #[cfg(test)]
-mod dynamic_tool_admission_tests {
-    use super::*;
-
-    fn open_manager() -> Result<RuntimeThreadManager> {
-        let data_dir = crate::test_support::test_scratch_dir("codewhale-dynamic-tool-admission");
-        RuntimeThreadManager::open(
-            Config::default(),
-            PathBuf::from("."),
-            RuntimeThreadManagerConfig {
-                mcp_auth_context: Default::default(),
-                task_data_dir: data_dir.clone(),
-                sessions_dir: None,
-                data_dir,
-                max_active_threads: 4,
-            },
-        )
-    }
-
-    fn dynamic_tool(namespace: Option<&str>, name: &str) -> DynamicToolSpec {
-        DynamicToolSpec {
-            namespace: namespace.map(str::to_string),
-            name: name.to_string(),
-            description: "client tool".to_string(),
-            input_schema: json!({"type": "object"}),
-            defer_loading: false,
-        }
-    }
-
-    async fn start_turn_error(dynamic_tools: Vec<DynamicToolSpec>) -> Result<String> {
-        let manager = open_manager()?;
-        let thread = manager
-            .create_thread(CreateThreadRequest::default())
-            .await?;
-        let error = manager
-            .start_turn(
-                &thread.id,
-                StartTurnRequest {
-                    prompt: "use the client tool".to_string(),
-                    dynamic_tools,
-                    ..StartTurnRequest::default()
-                },
-            )
-            .await
-            .expect_err("a refused dynamic tool must fail the request")
-            .to_string();
-        assert!(manager.store.list_turns_for_thread(&thread.id)?.is_empty());
-        Ok(error)
-    }
-
-    #[tokio::test]
-    async fn start_turn_rejects_a_dynamic_tool_named_like_a_builtin() -> Result<()> {
-        let error = start_turn_error(vec![dynamic_tool(Some("client"), "read")]).await?;
-        assert!(error.contains("invalid request"), "{error}");
-        assert!(error.contains("`read`"), "{error}");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn start_turn_rejects_a_dynamic_tool_named_like_a_subagent_tool() -> Result<()> {
-        let error = start_turn_error(vec![dynamic_tool(None, "agent")]).await?;
-        assert!(error.contains("`agent`"), "{error}");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn start_turn_rejects_duplicate_dynamic_tool_names_across_namespaces() -> Result<()> {
-        let error = start_turn_error(vec![
-            dynamic_tool(Some("first"), "lookup"),
-            dynamic_tool(Some("second"), "lookup"),
-        ])
-        .await?;
-        assert!(error.contains("`lookup`"), "{error}");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn create_thread_rejects_a_reserved_dynamic_tool_name() -> Result<()> {
-        let manager = open_manager()?;
-        let error = manager
-            .create_thread(CreateThreadRequest {
-                dynamic_tools: vec![dynamic_tool(Some("client"), "bash")],
-                ..CreateThreadRequest::default()
-            })
-            .await
-            .expect_err("a refused dynamic tool must fail the request")
-            .to_string();
-        assert!(error.contains("`bash`"), "{error}");
-        assert!(manager.store.list_threads()?.is_empty());
-        Ok(())
-    }
-}
+mod dynamic_tool_admission_tests;

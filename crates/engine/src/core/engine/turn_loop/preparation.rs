@@ -267,7 +267,7 @@ impl Engine {
             turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
-        match self
+        let pressure = match self
             .run_auto_compaction(
                 client.as_ref(),
                 active_tools.as_deref(),
@@ -276,12 +276,12 @@ impl Engine {
             )
             .await
         {
-            AutoCompactionStep::Proceed => {}
+            AutoCompactionStep::Proceed(pressure) => pressure,
             AutoCompactionStep::Restart => return PhaseResult::Retry,
             AutoCompactionStep::EndTurn(status, error) => {
                 return PhaseResult::Return((status, error));
             }
-        }
+        };
 
         // Resolve `auto` reasoning_effort to a concrete tier (#663).
         let effective_reasoning_effort = resolve_auto_effort(
@@ -299,18 +299,12 @@ impl Engine {
         // the honest budget — could never satisfy it (#6374). A request
         // the estimate still undercounts is rejected by the provider and
         // takes the bounded context-length recovery below.
-        let rendered_input =
-            turn.calibrated_input_tokens(crate::compaction::estimate_request_input_tokens(
-                &self.session.messages,
-                self.session.system_prompt.as_ref(),
-                active_tools.as_deref(),
-            ));
-        let estimated_input = turn
-            .live_input_tokens_for_compaction(
-                &self.session.messages,
-                self.session.system_prompt.as_ref(),
-                self.session.latest_parent_input_tokens,
-            )
+        let rendered_input = turn.calibrated_input_tokens(crate::compaction::with_tool_tokens(
+            pressure.base,
+            active_tools.as_deref(),
+        ));
+        let estimated_input = pressure
+            .live
             .and_then(|tokens| usize::try_from(tokens).ok())
             .unwrap_or(0)
             .max(rendered_input);
@@ -614,7 +608,11 @@ impl Engine {
             .is_some_and(FleetDenialGuard::report_only);
         // `take` is what keeps this request-scoped: the nudge is spent
         // here and never reaches `self.session.messages`.
-        let request_nudge = progress.reasoning_only_nudge.take();
+        let request_nudge = progress.reasoning_only_nudge.take().or_else(|| {
+            (progress.stream_partial_output_retry_budget.spent() > 0
+                && self.session.messages.last().is_some_and(|m| m.role == Role::InterruptedAssistant))
+                .then(|| "[runtime] The connection dropped before your last response was complete. Continue from where you left off without repeating content already delivered.".to_owned())
+        });
         // Build the request. Tool selection goes through the same
         // helper that seeded this turn and that `/preview-request`
         // reports, so a deferred tool activated mid-turn is reflected
@@ -701,13 +699,13 @@ impl Engine {
                 codewhale_models::image_window::cap_request_images(&mut request.messages, cap);
             self.note_request_image_window(image_provider, window).await;
         }
-        let request_input = crate::compaction::estimate_request_input_tokens(
+        let components = codewhale_core::token_estimate::estimate_request_components(
             &request.messages,
             request.system.as_ref(),
             request.tools.as_deref(),
         );
         let request_input = turn
-            .calibrated_input_tokens(request_input)
+            .calibrated_input_tokens(components.total())
             .max(estimated_input);
         let input_ceiling = crate::route_budget::route_context_budget_for_effort_with_window(
             self.api_provider,
@@ -773,7 +771,8 @@ impl Engine {
                 turn.step,
                 request.tools.as_deref(),
                 inspection_surface,
-            );
+            )
+            .with_input_estimate(components);
         turn.last_request_snapshot = Some(tool_request_snapshot.clone());
         turn.stop_diagnostics.route_context_window_tokens = self
             .active_route_limits
@@ -891,7 +890,7 @@ impl Engine {
             "The request still exceeds this model's context budget and automatic recovery did not complete. The conversation is saved; retry or choose a larger context route.".to_string()
         } else {
             let prefix_tokens = crate::compaction::estimate_request_input_tokens(
-                &[],
+                &[] as &[codewhale_models::Message],
                 self.session.system_prompt.as_ref(),
                 tools,
             );
@@ -985,14 +984,13 @@ impl Engine {
             turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
-        let rendered_round = u64::try_from(turn.calibrated_input_tokens(
-            crate::compaction::estimate_request_input_tokens(
-                &self.session.messages,
-                self.session.system_prompt.as_ref(),
-                None,
-            ),
-        ))
-        .unwrap_or(u64::MAX);
+        let components = codewhale_core::token_estimate::estimate_request_components(
+            &self.session.messages,
+            self.session.system_prompt.as_ref(),
+            None,
+        );
+        let rendered_round =
+            u64::try_from(turn.calibrated_input_tokens(components.total())).unwrap_or(u64::MAX);
         let estimated = turn
             .live_input_tokens_for_compaction(
                 &self.session.messages,
@@ -1059,7 +1057,8 @@ impl Engine {
                 turn.step,
                 None,
                 inspection_surface,
-            );
+            )
+            .with_input_estimate(components);
         turn.last_request_snapshot = Some(snapshot.clone());
         turn.stop_diagnostics.last_prepared_output_limit_tokens = Some(request.max_tokens);
         self.session.last_request_tools.clone_from(&request.tools);

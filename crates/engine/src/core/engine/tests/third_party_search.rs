@@ -35,6 +35,7 @@ struct Scenario<'a> {
     interactive: bool,
     approval_mode: ApprovalMode,
     pin_before_answer: Option<SearchProvider>,
+    unrelated_edit: bool,
     config_command: Option<ConfigCommand>,
     answer: Answer,
     ordinary: Answer,
@@ -42,6 +43,7 @@ struct Scenario<'a> {
     unwritable_config: bool,
     specstream: Option<(&'a str, &'a str)>,
     tinyfish: Option<(&'a str, &'a str)>,
+    serpapi: Option<(&'a str, &'a str)>,
     allowed_host: Option<&'a str>,
 }
 
@@ -52,6 +54,7 @@ impl Default for Scenario<'_> {
             interactive: true,
             approval_mode: ApprovalMode::Suggest,
             pin_before_answer: None,
+            unrelated_edit: false,
             config_command: None,
             answer: Answer::Allow,
             ordinary: Answer::Allow,
@@ -59,6 +62,7 @@ impl Default for Scenario<'_> {
             unwritable_config: false,
             specstream: None,
             tinyfish: None,
+            serpapi: None,
             allowed_host: None,
         }
     }
@@ -157,6 +161,13 @@ async fn run_search(scenario: Scenario<'_>) -> Run {
     let _tinyfish_endpoint = scenario.tinyfish.map(|(_, endpoint)| {
         crate::tools::web_search::tinyfish::test_endpoint::Override::set(endpoint.to_string())
     });
+    let _serpapi_key = match scenario.serpapi {
+        Some((key, _)) => EnvVarGuard::set("SERPAPI_API_KEY", key),
+        None => EnvVarGuard::remove("SERPAPI_API_KEY"),
+    };
+    let _serpapi_endpoint = scenario.serpapi.map(|(_, endpoint)| {
+        crate::tools::web_search::serpapi::test_endpoint::Override::set(endpoint.to_string())
+    });
     let workspace = dir.path().join("workspace");
     fs::create_dir_all(&workspace).expect("workspace");
     let config_path = dir.path().join("config.toml");
@@ -245,6 +256,9 @@ async fn run_search(scenario: Scenario<'_>) -> Run {
                 };
                 cards.push(card);
                 if let Some(provider) = scenario.pin_before_answer {
+                    if !scenario.unrelated_edit && consent::is_consent_approval_key(&id) {
+                        assert!(handle.bind_search_choice(&id, Some(provider)));
+                    }
                     codewhale_runtime::config_persistence::persist_table_string_key(
                         Some(&config_path),
                         "search",
@@ -1000,6 +1014,26 @@ async fn a_managed_off_reaches_every_agent_whatever_the_person_saved() {
 }
 
 #[tokio::test]
+async fn image_consent_names_the_paid_route_separately_from_web_search() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let session = SearchSession::with_config(
+        dir.path(),
+        "[search]\nprovider = 'bing'\nimage_provider = 'deepseek_search'\nthird_party = 'ask'\n",
+    );
+    let card = session
+        .engine
+        .search_consent_card("call", &json!({"image_query":[{"q":"blue"}]}));
+    let marker = &card.input["third_party_search"];
+    assert_eq!(marker["image_provider"], "deepseek_search");
+    assert_eq!(marker["providers"].as_array().unwrap().len(), 1);
+    assert_eq!(marker["providers"][0]["id"], "any");
+    assert!(card.description.contains("DeepSeek Search (paid images)"));
+    assert!(!card.description.contains("Bing"));
+}
+
+#[tokio::test]
 async fn the_card_names_the_provider_the_search_would_use() {
     let dir = tempdir().expect("tempdir");
     let _home = crate::test_support::SealedHome::at(dir.path());
@@ -1196,4 +1230,122 @@ async fn tinyfish_is_offered_on_the_card_and_contacted_only_after_allow() {
     );
     assert_eq!(allowed.persisted.provider, Some(SearchProvider::TinyFish));
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn serpapi_requires_consent_before_sending_the_query() {
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/search.json"))
+        .and(query_param("engine", "google"))
+        .and(query_param("api_key", "synthetic-serpapi-key"))
+        .and(query_param("q", "rust let chains"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "search_metadata":{"status":"Success"},
+            "organic_results":[{"title":"Let chains","link":"https://example.com/let"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let endpoint = format!("{}/search.json", server.uri());
+    let scenario = |answer| Scenario {
+        answer,
+        pin_before_answer: Some(SearchProvider::SerpApi),
+        serpapi: Some(("synthetic-serpapi-key", &endpoint)),
+        allowed_host: Some("serpapi.com"),
+        ..Scenario::default()
+    };
+
+    let denied = run_search(scenario(Answer::Deny)).await;
+    let card = &denied.cards[0].input["third_party_search"];
+    assert_eq!(
+        card["providers"].as_array().unwrap().last().unwrap(),
+        &json!({"id": "serpapi", "label": "SerpApi", "keyless": false})
+    );
+    assert!(!card.to_string().contains("synthetic-serpapi-key"));
+    declined(&denied.result);
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    let allowed = run_search(scenario(Answer::Allow)).await;
+    assert_eq!(allowed.consent_cards(), 1);
+    assert_eq!(allowed.persisted.provider, Some(SearchProvider::SerpApi));
+    let content = allowed.result.unwrap().content;
+    assert!(content.contains("https://example.com/let"));
+    assert!(!content.contains("synthetic-serpapi-key"));
+}
+
+#[tokio::test]
+async fn unrelated_config_edits_do_not_redirect_an_approved_query() {
+    let run = run_search(Scenario {
+        pin_before_answer: Some(SearchProvider::Bing),
+        unrelated_edit: true,
+        ..Scenario::default()
+    })
+    .await;
+    let error = run.result.expect_err("must re-ask for the new destination");
+    assert!(error.to_string().contains("provider changed"), "{error}");
+    assert_ne!(run.persisted.third_party, Some(SearchThirdParty::On));
+}
+
+#[tokio::test]
+async fn existing_text_consent_does_not_approve_paid_image_queries() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let session = SearchSession::with_config(
+        dir.path(),
+        "[search]\nthird_party = 'on'\nimage_provider = 'deepseek_search'\n",
+    );
+    let input = json!({"image_query":[{"q":"blue"}]});
+    assert!(session.engine.consent_due_for(&input));
+    session
+        .engine
+        .third_party_search
+        .update_session(|s| s.approved_images = Some(SearchProvider::DeepSeek));
+    assert!(!session.engine.consent_due_for(&input));
+    session.save("image_provider", "duckduckgo_images");
+    assert!(session.engine.consent_due_for(&input));
+}
+
+#[tokio::test]
+async fn declining_while_a_card_is_open_preserves_the_newer_choice() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let mut session = SearchSession::with_config(dir.path(), "[search]\nthird_party = 'ask'\n");
+    session.save("third_party", "off");
+    session
+        .engine
+        .record_search_consent(SearchThirdParty::On)
+        .await;
+    assert_eq!(
+        read_persisted_search_choice(&session.config_path)
+            .unwrap()
+            .third_party,
+        Some(SearchThirdParty::Off)
+    );
+    assert_eq!(
+        session.engine.third_party_search.get(),
+        ThirdPartySearch::Declined
+    );
+}
+
+#[tokio::test]
+async fn an_image_grant_leaves_text_undecided_and_ends_with_the_conversation() {
+    let dir = tempdir().expect("tempdir");
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let _cleared = SEARCH_ENV.map(EnvVarGuard::remove);
+    let mut session = SearchSession::with_config(dir.path(), "[search]\nthird_party = 'ask'\n");
+    let input = json!({"image_query":[{"q":"blue"}]});
+    session
+        .engine
+        .third_party_search
+        .update_session(|s| s.approved_images = Some(SearchProvider::DuckDuckGo));
+    assert!(!session.engine.consent_due_for(&input));
+    assert!(session.engine.search_consent_pending());
+    session.engine.reset_conversation_search();
+    assert!(session.engine.consent_due_for(&input));
 }

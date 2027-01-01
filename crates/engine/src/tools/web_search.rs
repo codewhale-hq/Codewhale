@@ -1,6 +1,6 @@
 //! Bounded provider-native/configured web search with explicit fallback receipts.
 //! Adapters include Firecrawl, Tavily, Bocha, Metaso, SearXNG, Baidu,
-//! Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream, and TinyFish; browsing remains a separate `web.run` workflow.
+//! Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream, TinyFish, and SerpApi; browsing remains a separate `web.run` workflow.
 //! `[search]` example:
 //!   provider = "firecrawl"  # keyless on Firecrawl Cloud; optional api_key
 //!   base_url = `"https://search.example/"`  # DDG-compatible URL or SearXNG instance
@@ -33,8 +33,17 @@ use super::web::scrape::{
     parse_duckduckgo_results as scrape_duckduckgo_results,
 };
 
+mod exa;
 mod filters;
 mod probe;
+mod query;
+mod setup;
+use query::search_query_from_input;
+#[cfg(test)]
+use query::{extract_search_query, optional_search_max_results};
+pub(super) use setup::safe_failure;
+pub use setup::test_provider;
+pub(crate) mod serpapi;
 pub(crate) mod specstream;
 pub(crate) mod tinyfish;
 
@@ -124,6 +133,9 @@ async fn host_request(
             }
             "tinyfish" => {
                 proposal.payload.is_null() && tinyfish::valid_plan(&proposal.pairs, query, filters)
+            }
+            "serpapi" => {
+                proposal.payload.is_null() && proposal.pairs == serpapi::query_pairs(query, filters)
             }
             "volcengine" => {
                 proposal.pairs.is_empty()
@@ -441,7 +453,7 @@ impl ToolSpec for WebSearchTool {
     }
 
     fn description(&self) -> &'static str {
-        "Search the web and return ranked results with URLs, snippets, session-scoped ref_ids, and an execution receipt. `web.run` opens a result ref_id when the short summary is not enough. When the exact active route reports a documented first-party server-side search tool, it is tried first; otherwise keyless Firecrawl is the default. Configured API backends visibly degrade through DuckDuckGo then Bing when unavailable, and every hop is recorded. Configuration and network-policy errors fail closed. Explicit Bing, Baidu HTML, and private DuckDuckGo-compatible routes do not cross providers. Keyless Baidu HTML for Chinese queries is opt-in only via `[search] provider = \"baidu_html\"`. Set `[search] provider = \"firecrawl\" | \"bing\" | \"duckduckgo\" | \"tavily\" | \"bocha\" | \"metaso\" | \"searxng\" | \"baidu\" | \"baidu_html\" | \"volcengine\" | \"sofya\" | \"serply\" | \"deepseek\" | \"searchapi\" | \"specstream\" | \"tinyfish\"` in config.toml. Firecrawl Cloud works keyless with a bounded quota. `fetch_url` retrieves a known canonical URL directly."
+        "Search the web and return ranked results with URLs, snippets, session-scoped ref_ids, and an execution receipt. `web.run` opens a result ref_id when the short summary is not enough. When the exact active route reports a documented first-party server-side search tool, it is tried first; otherwise keyless Firecrawl is the default. Configured API backends visibly degrade through DuckDuckGo then Bing when unavailable, and every hop is recorded. Configuration and network-policy errors fail closed. Explicit Exa, Bing, Baidu HTML, and private DuckDuckGo-compatible routes do not cross providers. Keyless Baidu HTML for Chinese queries is opt-in only via `[search] provider = \"baidu_html\"`. Set `[search] provider = \"firecrawl\" | \"bing\" | \"duckduckgo\" | \"tavily\" | \"bocha\" | \"metaso\" | \"searxng\" | \"baidu\" | \"baidu_html\" | \"volcengine\" | \"sofya\" | \"serply\" | \"deepseek\" | \"searchapi\" | \"specstream\" | \"tinyfish\" | \"serpapi\" | \"exa\" | \"exa-api\"` in config.toml. Firecrawl Cloud works keyless with a bounded quota. `fetch_url` retrieves a known canonical URL directly."
     }
 
     fn input_schema(&self) -> Value {
@@ -478,7 +490,7 @@ impl ToolSpec for WebSearchTool {
                 },
                 "max_results": {
                     "type": "integer",
-                    "description": "Maximum number of results to return (default: 5, max: 10)"
+                    "description": "Results to retrieve (default 5, maximum 50 for DeepSeek and Exa API, 10 otherwise). At most 10 are displayed."
                 },
                 "timeout_ms": {
                     "type": "integer",
@@ -1869,6 +1881,12 @@ fn preflight_search_provider(context: &ToolContext) -> Result<(), ToolError> {
         SearchProvider::TinyFish if tinyfish::search_key(context).is_none() => {
             not_configured(tinyfish::NOT_CONFIGURED)
         }
+        SearchProvider::ExaApi if exa::key().is_none() => {
+            not_configured("Set EXA_API_KEY for Exa API or choose keyless Exa in /search-provider")
+        }
+        SearchProvider::SerpApi if serpapi::search_key(context).is_none() => {
+            not_configured(serpapi::NOT_CONFIGURED)
+        }
         SearchProvider::DeepSeek if deepseek_search_key(context).is_none() => not_configured(
             "DeepSeek search is not configured: it requires an API key. Set `[search] api_key` in config.toml or the DEEPSEEK_API_KEY env var.",
         ),
@@ -1900,33 +1918,11 @@ fn validate_cached_search_policy(
         .receipt
         .backend_detail
         .as_deref()
-        .or_else(|| default_backend_host(response.receipt.backend))
+        .or_else(|| probe::default_backend_host(response.receipt.backend))
         .ok_or_else(|| {
             ToolError::execution_failed("cached search receipt did not identify its backend host")
         })?;
     check_policy(context.network_policy.as_ref(), host)
-}
-
-const fn default_backend_host(backend: BackendId) -> Option<&'static str> {
-    match backend {
-        BackendId::ProviderNative => None,
-        BackendId::Bing => Some(BING_HOST),
-        BackendId::DuckDuckGo => Some("html.duckduckgo.com"),
-        BackendId::Firecrawl => Some("api.firecrawl.dev"),
-        BackendId::Tavily => Some("api.tavily.com"),
-        BackendId::Bocha => Some("api.bochaai.com"),
-        BackendId::Metaso => Some("metaso.cn"),
-        BackendId::Searxng => None,
-        BackendId::Baidu => Some("qianfan.baidubce.com"),
-        BackendId::BaiduHtml => Some(BAIDU_HTML_HOST),
-        BackendId::Volcengine => Some("ark.cn-beijing.volces.com"),
-        BackendId::Sofya => Some("sofya.co"),
-        BackendId::Serply => Some("api.serply.io"),
-        BackendId::DeepSeek => Some("api.deepseek.com"),
-        BackendId::SearchApi => Some("www.searchapi.io"),
-        BackendId::SpecStream => Some("api.specstream.ai"),
-        BackendId::TinyFish => Some("api.search.tinyfish.ai"),
-    }
 }
 
 async fn finalize_search_response_for_context(
@@ -1949,6 +1945,7 @@ async fn finalize_search_response_for_context(
         prefix: String,
         suffix: String,
     }
+    let approximate = filters::report_approximation(&query, capabilities, &mut raw);
     let initial = raw.degraded.clone();
     apply_domain_constraints(&query, capabilities, &mut raw);
     let domain_extra = raw
@@ -1958,7 +1955,8 @@ async fn finalize_search_response_for_context(
         .cloned()
         .collect::<Vec<_>>();
     let requested_max = usize::from(query.max_results);
-    raw.results.truncate(requested_max);
+    let retrieved = raw.results.len();
+    raw.results.truncate(requested_max.min(10));
     rerank(&mut raw.results);
     let synthesis = take_provider_native_synthesis(&mut raw);
     let (unverified, initial): (Vec<_>, Vec<_>) = initial.into_iter().partition(|reason| {
@@ -2015,7 +2013,8 @@ async fn finalize_search_response_for_context(
     // capability. Core owns the fulfillment half: a backend that returned
     // fewer results than asked did not honor the knob, whatever it claimed.
     let honored = HonoredQueryCapabilities {
-        max_results: proposal.honored.max_results && count >= requested_max,
+        recency: !approximate && proposal.honored.recency,
+        max_results: proposal.honored.max_results && retrieved >= requested_max,
         ..proposal.honored
     };
     let mut message = format!(
@@ -2042,6 +2041,8 @@ async fn finalize_search_response_for_context(
         receipt: SearchReceipt {
             backend: raw.backend,
             backend_detail: raw.backend_detail,
+            retrieved,
+            shown: count,
             requested: query,
             capabilities,
             honored,
@@ -2074,7 +2075,7 @@ fn finalize_search_response(
             capabilities.recency,
             super::web::contract::CapabilityState::Supported
         ) {
-            honored.recency = true;
+            honored.recency = !filters::report_approximation(&query, capabilities, &mut raw);
         } else {
             raw.degraded.push(DegradedReason::KnobIgnored {
                 knob: QueryKnob::Recency,
@@ -2101,15 +2102,17 @@ fn finalize_search_response(
         }
     }
 
-    raw.results.truncate(usize::from(query.max_results));
+    let retrieved = raw.results.len();
+    raw.results.truncate(usize::from(query.max_results.min(10)));
     rerank(&mut raw.results);
-    honored.max_results =
-        honored.max_results && raw.results.len() >= usize::from(query.max_results);
+    honored.max_results = honored.max_results && retrieved >= usize::from(query.max_results);
     let synthesis = take_provider_native_synthesis(&mut raw);
     let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
     let receipt = SearchReceipt {
         backend: raw.backend,
         backend_detail: raw.backend_detail,
+        retrieved,
+        shown: raw.results.len(),
         requested: query.clone(),
         capabilities,
         honored,
@@ -2249,7 +2252,14 @@ pub async fn run_backend_search(
     )
     .unwrap_or(u64::MAX);
     let max_results = usize::from(query.max_results);
-    let prepared = if provider != SearchProvider::TinyFish && adapter::search_selected(context) {
+    let prepared = if !matches!(
+        provider,
+        SearchProvider::TinyFish
+            | SearchProvider::SerpApi
+            | SearchProvider::Exa
+            | SearchProvider::ExaApi
+    ) && adapter::search_selected(context)
+    {
         let value: PreparedFilters = adapter::transform(
             crate::extension_host::StockOperation::WebFilters,
             json!({"recency_days":query.recency.map(Recency::days),"locale":query.locale}),
@@ -2408,6 +2418,19 @@ pub async fn run_backend_search(
                 degraded,
                 note,
                 ..simple(BackendId::TinyFish, entries)
+            })
+        }
+        SearchProvider::Exa | SearchProvider::ExaApi => {
+            exa::search(provider, query, Duration::from_millis(timeout_ms), context).await
+        }
+        SearchProvider::SerpApi => {
+            check_policy(context.network_policy.as_ref(), serpapi::HOST)?;
+            let entries = serpapi::search(query, filters, timeout_ms, context).await?;
+            let (degraded, note) = serpapi::locale_report(filters);
+            Ok(BackendSearch {
+                degraded,
+                note,
+                ..simple(BackendId::SerpApi, entries)
             })
         }
         SearchProvider::DeepSeek => Ok(BackendSearch {
@@ -2881,7 +2904,8 @@ fn parse_metaso_results(parsed: &Value, max_results: usize) -> Vec<WebSearchEntr
             Some(WebSearchEntry {
                 title: title.to_string(),
                 url: url.to_string(),
-                snippet: first_non_empty_string(item, &["snippet", "summary"]),
+                snippet: first_non_empty_string(item, &["summary", "snippet"])
+                    .map(|s| s.chars().take(4096).collect()),
             })
         })
         .take(max_results)
@@ -3205,7 +3229,8 @@ fn parse_deepseek_results(parsed: &Value, max_results: usize) -> Vec<SearchResul
             Some((
                 title,
                 url,
-                first_non_empty_string(item, &["snippet", "summary"]),
+                first_non_empty_string(item, &["summary", "snippet"])
+                    .map(|s| s.chars().take(4096).collect()),
                 first_non_empty_string(item, &["date"]),
             ))
         })
@@ -3353,127 +3378,6 @@ fn extract_json_block(text: &str) -> Option<&str> {
         return Some(&text[start..=end]);
     }
     None
-}
-
-fn extract_search_query(input: &Value) -> Result<String, ToolError> {
-    for key in ["query", "q"] {
-        if let Some(value) = input.get(key) {
-            let Some(query) = value.as_str() else {
-                return Err(ToolError::invalid_input(format!(
-                    "Field '{key}' must be a string"
-                )));
-            };
-            let query = query.trim();
-            if !query.is_empty() {
-                return Ok(query.to_string());
-            }
-        }
-    }
-
-    for item in search_query_items(input) {
-        for key in ["q", "query"] {
-            if let Some(value) = item.get(key) {
-                let Some(query) = value.as_str() else {
-                    return Err(ToolError::invalid_input(format!(
-                        "Field 'search_query[].{key}' must be a string"
-                    )));
-                };
-                let query = query.trim();
-                if !query.is_empty() {
-                    return Ok(query.to_string());
-                }
-            }
-        }
-    }
-
-    Err(ToolError::missing_field("query"))
-}
-
-fn optional_search_max_results(input: &Value) -> u64 {
-    if let Some(value) = input.get("max_results").and_then(Value::as_u64) {
-        return value;
-    }
-    search_query_items(input)
-        .filter_map(|item| item.get("max_results").and_then(Value::as_u64))
-        .next()
-        .unwrap_or(DEFAULT_SEARCH_RESULTS as u64)
-}
-
-fn search_query_from_input(input: &Value) -> Result<SearchQuery, ToolError> {
-    let query = extract_search_query(input)?;
-    if query.is_empty() {
-        return Err(ToolError::invalid_input("Query cannot be empty"));
-    }
-    let max_results = usize::try_from(optional_search_max_results(input))
-        .unwrap_or(DEFAULT_SEARCH_RESULTS)
-        .clamp(1, usize::from(MAX_SEARCH_RESULTS));
-    let recency = search_option(input, "recency")
-        .map(parse_recency)
-        .transpose()?;
-    let domains = match search_option(input, "domains") {
-        Some(value) => value
-            .as_array()
-            .ok_or_else(|| ToolError::invalid_input("Field 'domains' must be an array"))?
-            .iter()
-            .map(|value| {
-                value.as_str().map(str::to_string).ok_or_else(|| {
-                    ToolError::invalid_input("Every 'domains' entry must be a string")
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        None => Vec::new(),
-    };
-    let locale = search_option(input, "locale")
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_string)
-                .ok_or_else(|| ToolError::invalid_input("Field 'locale' must be a string"))
-        })
-        .transpose()?;
-
-    Ok(SearchQuery::new(
-        query,
-        max_results,
-        recency,
-        domains,
-        locale,
-    ))
-}
-
-fn search_option<'a>(input: &'a Value, key: &str) -> Option<&'a Value> {
-    input
-        .get(key)
-        .or_else(|| search_query_items(input).find_map(|item| item.get(key)))
-}
-
-fn parse_recency(value: &Value) -> Result<Recency, ToolError> {
-    if let Some(days) = value.as_u64() {
-        let days = u16::try_from(days)
-            .ok()
-            .filter(|days| (1..=3650).contains(days))
-            .ok_or_else(|| {
-                ToolError::invalid_input("Field 'recency' must be between 1 and 3650 days")
-            })?;
-        return Ok(Recency::Days(days));
-    }
-    match value.as_str() {
-        Some("day") => Ok(Recency::Day),
-        Some("week") => Ok(Recency::Week),
-        Some("month") => Ok(Recency::Month),
-        Some("year") => Ok(Recency::Year),
-        _ => Err(ToolError::invalid_input(
-            "Field 'recency' must be day, week, month, year, or an integer day count",
-        )),
-    }
-}
-
-fn search_query_items(input: &Value) -> impl Iterator<Item = &Value> {
-    input
-        .get("search_query")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flat_map(|items| items.iter())
 }
 
 /// Whether `query` contains Han ideographs (unified ideographs plus
@@ -3696,7 +3600,7 @@ fn ddg_locale_was_ignored(locale: Option<&str>, market: Option<&str>) -> bool {
 /// sends no `kl` at all — exactly the no-region request the scrape made
 /// before this knob existed. Custom DuckDuckGo-compatible services typically
 /// ignore `kl` entirely.
-fn ddg_region_param(market: &str) -> Option<String> {
+pub(super) fn ddg_region_param(market: &str) -> Option<String> {
     let normalized = market.to_ascii_lowercase().replace('_', "-");
     // Script+region Chinese tags reduce to their region pair: the schema
     // teaches BCP 47, where the script subtag is best practice for Chinese,
@@ -4033,6 +3937,7 @@ mod tests {
                 "https://api.specstream.ai/v1/web-search",
             ),
             (SearchProvider::TinyFish, "https://api.search.tinyfish.ai/"),
+            (SearchProvider::SerpApi, "https://serpapi.com/search.json"),
         ];
 
         for (provider, expected) in cases {
@@ -4399,14 +4304,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_deepseek_results_reads_title_url_snippet_and_summary_fallback() {
+    fn parse_deepseek_results_prefers_summary_over_ui_snippet() {
         let body = json!({
             "results": [
                 {
                     "title": "Ratatui",
                     "url": "https://ratatui.rs/",
                     "snippet": "Cook up delicious terminal user interfaces in Rust.",
-                    "summary": "ignored when a snippet is present",
+                    "summary": "Full model context",
                     "date": "2026-10-21"
                 },
                 {
@@ -4438,10 +4343,7 @@ mod tests {
         assert_eq!(results[0].rank, 1);
         assert_eq!(results[0].title, "Ratatui");
         assert_eq!(results[0].url, "https://ratatui.rs/");
-        assert_eq!(
-            results[0].snippet.as_deref(),
-            Some("Cook up delicious terminal user interfaces in Rust.")
-        );
+        assert_eq!(results[0].snippet.as_deref(), Some("Full model context"));
         assert_eq!(results[0].published.as_deref(), Some("2026-10-21"));
         assert_eq!(results[1].rank, 2);
         assert_eq!(results[1].url, "https://example.com/summary");
@@ -7254,6 +7156,8 @@ mod tests {
         let receipt = crate::tools::web::contract::SearchReceipt {
             backend: BackendId::Bing,
             backend_detail: None,
+            retrieved: 0,
+            shown: 0,
             requested: SearchQuery::new("fallback chain".to_string(), 5, None, Vec::new(), None),
             capabilities: QueryCapabilities::count_only(),
             honored: crate::tools::web::contract::HonoredQueryCapabilities {

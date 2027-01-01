@@ -1,10 +1,4 @@
-use std::path::{Path, PathBuf};
-
-use super::legacy_state::*;
-use crate::{
-    doctor_stored_secrets_summary, run_sessions_scrub_secrets, session_manager,
-    session_secret_scrub,
-};
+use crate::*;
 use std::env;
 use std::ffi::OsString;
 use std::fs;

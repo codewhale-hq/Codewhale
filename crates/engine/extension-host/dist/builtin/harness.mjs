@@ -199,7 +199,7 @@ function string(value) {
 function array(value) {
   return Array.isArray(value) ? value : [];
 }
-function count(value, max = 10) {
+function count(value, max = 50) {
   if (!Number.isSafeInteger(value) || value < 0 || value > max) throw new Error("invalid captured web count");
   return value;
 }
@@ -334,6 +334,11 @@ function provider(input) {
       urlKeys = ["link"];
       snippetKeys = ["snippet"];
       trim2 = false;
+      break;
+    case "serpapi":
+      items = array(parsed.organic_results);
+      urlKeys = ["link"];
+      snippetKeys = ["snippet"];
       break;
     case "specstream": {
       const data2 = parsed.data && typeof parsed.data === "object" && !Array.isArray(parsed.data) ? row(parsed.data) : {};
@@ -482,6 +487,20 @@ Schema: {"results":[{"title":"...","url":"https://...","snippet":"..."}]}
     case "searchapi":
       pairs = [["q", query], ["engine", "google"], ["num", String(max)], ...window === void 0 ? [] : [["time_period", `last_${window}`]], ...language === void 0 ? [] : [["hl", language]], ...region === void 0 ? [] : [["gl", region.toLowerCase()]]];
       break;
+    case "serpapi": {
+      let hl = language, gl = region?.toLowerCase();
+      if (language === "fil") hl = gl === "ph" ? "fil-ph" : "tl";
+      if (language === "nb") hl = gl === "sj" ? "nb-sj" : "nb-no";
+      if (language === "zh") {
+        const parts = locale?.split(/[-_]/), script = parts?.[1]?.toLowerCase();
+        if (script === "hant" || script === "hans") {
+          hl = script === "hant" ? "zh-tw" : "zh-cn";
+          gl = parts?.[2] && /^[A-Za-z]{2}$/.test(parts[2]) ? parts[2].toLowerCase() : void 0;
+        } else hl = gl && ["tw", "hk", "mo", "sg"].includes(gl) ? `zh-${gl}` : "zh-cn";
+      }
+      pairs = [["q", query], ["engine", "google"], ...window === void 0 ? [] : [["tbs", `qdr:${window[0]}`]], ...hl === void 0 ? [] : [["hl", hl]], ...gl === void 0 ? [] : [["gl", gl]]];
+      break;
+    }
     case "searxng":
       pairs = [["q", query], ["format", "json"], ...window === void 0 ? [] : [["time_range", window]], ...locale === void 0 ? [] : [["language", locale]]];
       break;
@@ -506,7 +525,7 @@ function finalization(input) {
   const requested = row(input.requested), capabilities = row(input.capabilities), counted = count(input.count);
   if (!Array.isArray(input.degraded)) throw new Error("invalid captured web receipt");
   const degraded = input.degraded.map((value) => row(value));
-  const ignored = (knob) => degraded.some((value) => row(value).kind === "knob_ignored" && row(value).knob === knob);
+  const ignored = (knob) => degraded.some((value) => row(value).kind === "knob_ignored" && row(value).knob === knob || knob === "recency" && row(value).kind === "approximate_recency");
   const honored = { max_results: capabilities.max_results === "supported", recency: false, domains: requested.domains === true, locale: false };
   for (const knob of ["recency", "locale"]) {
     if (knob === "locale") {

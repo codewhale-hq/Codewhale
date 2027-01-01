@@ -1318,6 +1318,7 @@ pub struct ChildJob {
     pub fork_context: bool,
     parking: Option<Arc<std::sync::atomic::AtomicBool>>,
     artifact: Arc<tokio::sync::Mutex<Option<SubAgentTranscriptArtifactWriter>>>,
+    running_transcript: tokio::sync::Mutex<RunningTranscriptSlot>,
     pub requests: std::sync::atomic::AtomicU32,
     logical_steps: std::sync::atomic::AtomicU32,
     initial_submission_assigned: std::sync::atomic::AtomicBool,
@@ -1331,6 +1332,32 @@ pub struct ChildJob {
 }
 
 const CHILD_TRANSCRIPT_WAIT: Duration = Duration::from_secs(120);
+
+/// Minimum spacing between running transcript-handle snapshots. The running
+/// handle is for inspection; rebuilding its bounded tail on every child message
+/// cost each step a serialization of up to the full transcript budget (#7902).
+const CHILD_RUNNING_TRANSCRIPT_PUBLISH_INTERVAL: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct RunningTranscriptSlot {
+    published_at: Option<Instant>,
+    pending: Option<RunningTranscript>,
+}
+
+impl RunningTranscriptSlot {
+    fn wait(&self) -> Option<Duration> {
+        let next = self.published_at? + CHILD_RUNNING_TRANSCRIPT_PUBLISH_INTERVAL;
+        next.checked_duration_since(Instant::now())
+            .filter(|wait| !wait.is_zero())
+    }
+}
+
+struct RunningTranscript {
+    messages: AppendLog,
+    steps: u32,
+    checkpoint: SubAgentCheckpoint,
+    artifact: Option<Value>,
+}
 
 pub(crate) struct PreparedChildHistory {
     artifact: tokio::sync::OwnedMutexGuard<Option<SubAgentTranscriptArtifactWriter>>,
@@ -1373,6 +1400,7 @@ impl ChildJob {
             fork_context,
             parking,
             artifact: Arc::new(tokio::sync::Mutex::new(Some(artifact))),
+            running_transcript: Default::default(),
             requests: std::sync::atomic::AtomicU32::new(0),
             logical_steps: std::sync::atomic::AtomicU32::new(0),
             initial_submission_assigned: std::sync::atomic::AtomicBool::new(false),
@@ -1395,10 +1423,10 @@ impl ChildJob {
     }
 
     pub async fn record_initial_admission(
-        &self,
+        self: &Arc<Self>,
         submission_id: Option<&str>,
         turn_id: &str,
-        messages: &[Message],
+        messages: &AppendLog,
     ) -> Result<()> {
         let Some(activation) = self.authority.runtime.activation.as_ref() else {
             return Ok(());
@@ -1524,7 +1552,7 @@ impl ChildJob {
         }
     }
 
-    pub async fn project(&self, messages: &[Message], steps: u32) -> Result<()> {
+    pub async fn project(self: &Arc<Self>, messages: &AppendLog, steps: u32) -> Result<()> {
         let artifact_metadata = tokio::time::timeout(CHILD_TRANSCRIPT_WAIT, async {
             let mut artifact = self.artifact.clone().lock_owned().await;
             if let Some(writer) = artifact.as_mut() {
@@ -1548,15 +1576,78 @@ impl ChildJob {
         })
         .await
         .map_err(|_| anyhow!("child transcript writer is still busy; checkpoint not advanced"))??;
-        let checkpoint = checkpoint_subagent_progress(
-            &self.authority.runtime,
+        let checkpoint = build_subagent_checkpoint(
             &self.authority.owner_agent_id,
             "Core child Session checkpoint",
             messages,
             steps,
             true,
-        )
+        );
+        let metadata = checkpoint.without_messages(checkpoint.message_count);
+        self.authority
+            .runtime
+            .manager
+            .write()
+            .await
+            .update_checkpoint(&self.authority.owner_agent_id, checkpoint);
+        self.publish_running_transcript(RunningTranscript {
+            messages: messages.snapshot(),
+            steps,
+            checkpoint: metadata,
+            artifact: artifact_metadata,
+        })
         .await;
+        Ok(())
+    }
+
+    /// Publish the running transcript handle now, or once the interval since
+    /// the previous publish has passed. The latest update always lands, even if
+    /// the child then goes quiet in a long tool call; finish and cancel replace
+    /// it with the end state.
+    async fn publish_running_transcript(self: &Arc<Self>, update: RunningTranscript) {
+        let mut slot = self.running_transcript.lock().await;
+        let Some(wait) = slot.wait() else {
+            slot.pending = None;
+            slot.published_at = Some(Instant::now());
+            self.insert_running_transcript(update).await;
+            return;
+        };
+        if slot.pending.replace(update).is_none() {
+            let job = Arc::downgrade(self);
+            tokio::spawn(async move {
+                let mut next = Some(wait);
+                while let Some(wait) = next {
+                    tokio::time::sleep(wait).await;
+                    let Some(job) = job.upgrade() else { return };
+                    next = job.publish_trailing_transcript().await;
+                }
+            });
+        }
+    }
+
+    async fn publish_trailing_transcript(&self) -> Option<Duration> {
+        let mut slot = self.running_transcript.lock().await;
+        if let Some(wait) = slot.wait() {
+            return slot.pending.is_some().then_some(wait);
+        }
+        let update = slot.pending.take()?;
+        let running = !self.authority.runtime.cancel_token.is_cancelled()
+            && self
+                .authority
+                .runtime
+                .manager
+                .read()
+                .await
+                .get_result(&self.authority.owner_agent_id)
+                .is_ok_and(|agent| agent.status == SubAgentStatus::Running);
+        if running {
+            slot.published_at = Some(Instant::now());
+            self.insert_running_transcript(update).await;
+        }
+        None
+    }
+
+    async fn insert_running_transcript(&self, update: RunningTranscript) {
         let duration_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         insert_subagent_full_transcript_handle_with_metadata(
             &self.authority.runtime,
@@ -1565,20 +1656,19 @@ impl ChildJob {
             &self.assignment,
             &SubAgentStatus::Running,
             None,
-            Some(&checkpoint),
-            artifact_metadata,
-            messages,
-            steps,
+            Some(&update.checkpoint),
+            update.artifact,
+            &update.messages,
+            update.steps,
             duration_ms,
             self.fork_context,
         )
         .await;
-        Ok(())
     }
 
     pub(crate) async fn prepare_history_replacement(
         &self,
-        old: Arc<Vec<Message>>,
+        old: AppendLog,
         new: &[Message],
     ) -> Result<PreparedChildHistory> {
         let mut artifact = self.artifact.clone().lock_owned().await;
@@ -1603,15 +1693,32 @@ impl ChildJob {
         .await
     }
 
-    pub async fn before_replace(&self, old: &[Message], new: &[Message]) -> Result<()> {
-        let mut artifact = self.artifact.lock().await;
-        if let Some(writer) = artifact.as_mut() {
-            writer.sync_messages(old, true)?;
-            writer.record_compaction(old, new)?;
-            writer.append_messages(&[], true)?;
-        }
-        Ok(())
+    pub(crate) async fn before_retract(&self, old: AppendLog, keep: usize) -> Result<()> {
+        self.persist_replacement(move |writer| {
+            let retained = old
+                .get(..keep)
+                .ok_or_else(|| anyhow!("invalid child retraction index"))?;
+            writer.sync_messages(&old, true)?;
+            writer.record_compaction(&old, retained)
+        })
+        .await
     }
+
+    async fn persist_replacement(
+        &self,
+        persist: impl FnOnce(&mut SubAgentTranscriptArtifactWriter) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let mut artifact = self.artifact.clone().lock_owned().await;
+        codewhale_runtime::runtime_control::owner_work(move || {
+            if let Some(writer) = artifact.as_mut() {
+                persist(writer)?;
+                writer.append_messages(&[] as &[codewhale_models::Message], true)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     pub(crate) fn stop_for_limit(&self, kind: AgentLimitKind) {
         let reason = match kind {
             AgentLimitKind::Step => "child model-step work budget exhausted",
@@ -1727,7 +1834,7 @@ impl ChildJob {
             let writer = artifact
                 .as_mut()
                 .ok_or_else(|| anyhow!("child transcript writer is unavailable"))?;
-            writer.append_messages(&[], true)?;
+            writer.append_messages(&[] as &[codewhale_models::Message], true)?;
             let messages =
                 super::load_subagent_transcript_artifact(&writer.state_root, &owner_agent_id)?;
             let selected =
@@ -1807,12 +1914,12 @@ impl ChildJob {
 
     async fn sync_transcript_artifact_metadata(
         &self,
-        messages: &[Message],
+        messages: &AppendLog,
         durable: bool,
     ) -> Option<Value> {
         let artifact = self.artifact.clone();
         let agent_id = self.authority.owner_agent_id.clone();
-        let messages = messages.to_vec();
+        let messages = messages.snapshot();
         tokio::task::spawn_blocking(move || {
             let mut artifact = artifact.blocking_lock();
             sync_transcript_artifact_metadata(artifact.as_mut(), &agent_id, &messages, durable)
@@ -1845,8 +1952,8 @@ impl ChildJob {
         }
     }
     pub async fn finish(
-        &self,
-        messages: &[Message],
+        self: &Arc<Self>,
+        messages: &AppendLog,
         steps: u32,
         status: SubAgentStatus,
         text: Option<String>,
@@ -1859,12 +1966,13 @@ impl ChildJob {
 
     async fn finish_projected(
         &self,
-        messages: &[Message],
+        messages: &AppendLog,
         steps: u32,
         status: SubAgentStatus,
         text: Option<String>,
         reason: Option<&str>,
     ) -> Result<SubAgentResult> {
+        self.running_transcript.lock().await.pending = None;
         if self.authority.runtime.cancel_token.is_cancelled() {
             // `project` has durably synced this exact Core Session and updated
             // the captured worker. Return that checkpoint rather than discarding
@@ -1906,13 +2014,13 @@ impl ChildJob {
         });
         let repaired_messages;
         let messages = if status == SubAgentStatus::BudgetExhausted {
-            let mut cloned = messages.to_vec();
+            let mut cloned = messages.to_messages();
             budget_handback::repair_stopped_tool_calls(
                 &mut cloned,
                 reason.unwrap_or("child work budget exhausted"),
             );
-            repaired_messages = cloned;
-            repaired_messages.as_slice()
+            repaired_messages = AppendLog::from(cloned);
+            &repaired_messages
         } else {
             messages
         };
@@ -2234,7 +2342,6 @@ pub(super) async fn run_child_agent(
     parking: Option<Arc<std::sync::atomic::AtomicBool>>,
     input_rx: mpsc::UnboundedReceiver<SubAgentInput>,
 ) -> Result<SubAgentResult> {
-    let allow_mcp = !matches!(agent_type, FleetRole::Scout | FleetRole::Reviewer);
     let (runtime, attachment) = if runtime.cancel_token.is_cancelled() {
         (runtime.clone(), None)
     } else {
@@ -2242,7 +2349,7 @@ pub(super) async fn run_child_agent(
             runtime,
             &assignment,
             &agent_id,
-            allow_mcp,
+            &agent_type,
             allowed_tools.as_deref(),
         )
         .await?
@@ -2851,7 +2958,7 @@ async fn prepare_child_membership(
     runtime: &SubAgentRuntime,
     assignment: &SubAgentAssignment,
     agent_id: &str,
-    allow_mcp: bool,
+    role: &FleetRole,
     allowed_tools: Option<&[String]>,
 ) -> Result<(
     SubAgentRuntime,
@@ -2893,17 +3000,30 @@ async fn prepare_child_membership(
                 .context
                 .clone()
                 .with_plugin_registry(attachment.plugin_view());
-            if allow_mcp && let Some(parent_pool) = runtime.mcp_pool.as_ref() {
+            if !matches!(role, FleetRole::Scout | FleetRole::Reviewer)
+                && let Some(parent_pool) = runtime.mcp_pool.as_ref()
+            {
+                let profile = &runtime.worker_profile;
+                let scope = intersect_explicit_tool_scope(
+                    &profile.tools,
+                    allowed_tools.map(<[String]>::to_vec),
+                );
+                let grant = codewhale_agent_contract::worker_profile::ChildGrant::resolve(
+                    role,
+                    profile,
+                    scope,
+                    !runtime.would_exceed_depth(),
+                );
                 let mut pool = parent_pool
                     .lock()
                     .await
                     .fork_for_plugins(attachment.plugin_view())?
-                    .with_disallowed_tools(runtime.worker_profile.denied_tools.clone());
-                // Discover only this caller's allowed catalog through the
-                // existing Core connection factory before the child registry
-                // snapshots it. Optional connection failures retain Core's
-                // lazy retry behavior.
-                let only = pool.permitted_server_names_for_allowed_tools(allowed_tools);
+                    .with_disallowed_tools(profile.denied_tools.clone());
+                let only = if grant.network {
+                    pool.permitted_server_names_for_allowed_tools(grant.scope.as_deref())
+                } else {
+                    Some(Default::default())
+                };
                 for (name, error) in pool.connect_only(only.as_ref()).await {
                     tracing::warn!("child MCP server {name} unavailable: {error}");
                 }
@@ -3286,7 +3406,7 @@ mod owner_origin_tests {
         runtime.mcp_pool = Some(Arc::new(tokio::sync::Mutex::new(parent)));
         let assignment = SubAgentAssignment::new("fixture".into(), None);
         let (child, _attachment) =
-            prepare_child_membership(&runtime, &assignment, "fixture", true, None)
+            prepare_child_membership(&runtime, &assignment, "fixture", &FleetRole::Worker, None)
                 .await
                 .unwrap();
         let child = child.mcp_pool.unwrap();
@@ -3590,7 +3710,7 @@ mod owner_origin_tests {
         )
         .await
         .unwrap();
-        let old = Arc::new(vec![Message {
+        let old = AppendLog::from_messages(vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
                 text: "original request".into(),
@@ -3610,17 +3730,21 @@ mod owner_origin_tests {
             .await
             .unwrap();
         drop(abandoned);
-        assert_eq!(load(), old.as_slice());
+        assert_eq!(load(), old.to_messages().as_slice());
         job.project(&old, 1).await.unwrap();
-        assert_eq!(load(), old.as_slice());
+        assert_eq!(load(), old.to_messages().as_slice());
 
         job.prepare_history_replacement(old.clone(), &replacement)
             .await
             .unwrap()
             .commit();
-        job.project(&replacement, 1).await.unwrap();
-        job.project(&replacement, 1).await.unwrap();
-        assert_eq!(load(), [old.as_slice(), replacement.as_slice()].concat());
+        let next = AppendLog::from_messages(replacement.clone());
+        job.project(&next, 1).await.unwrap();
+        job.project(&next, 1).await.unwrap();
+        assert_eq!(
+            load(),
+            [old.to_messages().as_slice(), replacement.as_slice()].concat()
+        );
     }
 
     #[tokio::test]
@@ -3661,6 +3785,7 @@ mod owner_origin_tests {
                 cache_control: None,
             }],
         }];
+        let messages = AppendLog::from_messages(messages);
         job.project(&messages, 1).await.unwrap();
 
         let manager_hold = manager.write().await;
@@ -3721,5 +3846,139 @@ mod owner_origin_tests {
             .unwrap();
         assert_eq!(result.status, SubAgentStatus::Completed);
         assert_eq!(result.result.as_deref(), Some("done"));
+    }
+
+    #[tokio::test]
+    async fn running_transcript_handle_is_throttled_but_finish_publishes_the_end_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 2);
+        let agent_id = {
+            manager
+                .write()
+                .await
+                .insert_test_running_agent("throttle-worker", tmp.path())
+        };
+        let mut runtime = super::super::tests::stub_runtime();
+        runtime.manager = manager.clone();
+        runtime.context = ToolContext::new(tmp.path().to_path_buf());
+        let handle_store = runtime.context.runtime.handle_store.clone();
+        let authority = ChildAuthority::capture(
+            runtime,
+            FleetRole::Worker,
+            agent_id.clone(),
+            "throttle-worker".into(),
+            None,
+        );
+        let job = ChildJob::admitted(
+            authority,
+            SubAgentAssignment::new("throttle".into(), None),
+            Instant::now(),
+            4,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+        let lookup = VarHandle {
+            kind: "var_handle".to_string(),
+            session_id: format!("agent:{agent_id}"),
+            name: "full_transcript".to_string(),
+            type_name: String::new(),
+            length: 0,
+            repr_preview: String::new(),
+            sha256: String::new(),
+        };
+        let message = |role, text: &str| Message {
+            role,
+            content: vec![ContentBlock::Text {
+                text: text.to_string(),
+                cache_control: None,
+            }],
+        };
+        let first = AppendLog::from(vec![message(Role::User, "first")]);
+        job.project(&first, 1).await.unwrap();
+        let payload = {
+            let store = handle_store.lock().await;
+            match &store.get(&lookup).expect("running handle").value {
+                crate::tools::handle::HandleValue::Json(payload) => payload.clone(),
+                _ => panic!("full transcript handle is JSON"),
+            }
+        };
+        assert_eq!(payload["status"], json!("running"));
+        assert_eq!(payload["message_count"], json!(1));
+
+        let mut second = first.clone();
+        second.push(message(Role::Assistant, "second"));
+        job.project(&second, 2).await.unwrap();
+        let payload = {
+            let store = handle_store.lock().await;
+            match &store.get(&lookup).expect("running handle").value {
+                crate::tools::handle::HandleValue::Json(payload) => payload.clone(),
+                _ => panic!("full transcript handle is JSON"),
+            }
+        };
+        assert_eq!(
+            payload["message_count"],
+            json!(1),
+            "the running handle is not rebuilt on every child message"
+        );
+
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let count = match &handle_store.lock().await.get(&lookup).unwrap().value {
+                    crate::tools::handle::HandleValue::Json(payload) => {
+                        assert_eq!(payload["status"], json!("running"));
+                        payload["message_count"].clone()
+                    }
+                    _ => panic!("full transcript handle is JSON"),
+                };
+                if count == json!(2) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the last throttled message is published without another message");
+        job.project(&second, 3).await.unwrap();
+        assert!(job.running_transcript.lock().await.pending.is_some());
+
+        let result = job
+            .finish_projected(
+                &second,
+                2,
+                SubAgentStatus::Completed,
+                Some("done".into()),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status, SubAgentStatus::Completed);
+        let payload = {
+            let store = handle_store.lock().await;
+            match &store.get(&lookup).expect("terminal handle").value {
+                crate::tools::handle::HandleValue::Json(payload) => payload.clone(),
+                _ => panic!("full transcript handle is JSON"),
+            }
+        };
+        assert_eq!(payload["status"], json!("completed"));
+        assert_eq!(
+            payload["message_count"],
+            json!(2),
+            "finish always publishes the end state"
+        );
+        tokio::time::sleep(CHILD_RUNNING_TRANSCRIPT_PUBLISH_INTERVAL + Duration::from_millis(200))
+            .await;
+        let store = handle_store.lock().await;
+        let crate::tools::handle::HandleValue::Json(payload) =
+            &store.get(&lookup).expect("terminal handle").value
+        else {
+            panic!("full transcript handle is JSON");
+        };
+        assert_eq!(
+            payload["status"],
+            json!("completed"),
+            "a trailing publish never replaces the end state"
+        );
     }
 }

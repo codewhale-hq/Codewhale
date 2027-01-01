@@ -490,7 +490,7 @@ fn billed_pressure_above_threshold_answers_from_billing_alone() {
         ..Default::default()
     };
     let pressure = crate::compaction::compaction_pressure_reached_with_billed(
-        &[], // empty history: only billing can prove pressure
+        &[] as &[codewhale_models::Message], // empty history: only billing can prove pressure
         None,
         &config,
         Some(2_000),

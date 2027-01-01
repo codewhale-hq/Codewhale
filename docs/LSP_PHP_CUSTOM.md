@@ -9,6 +9,10 @@ This feature adds **PHP** to the built-in LSP language registry and introduces a
 file extension — covering languages absent from the built-in `Language` enum
 (Ruby, C#, Swift, Lua, etc.).
 
+When a language server sends diagnostics out of order, Codewhale keeps the
+newer report for that file. A report without a document version cannot
+replace one verified against the current edit.
+
 ## Changes
 
 ### 1. PHP built-in support

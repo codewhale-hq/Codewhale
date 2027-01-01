@@ -81,9 +81,7 @@ fn combined_block_carrier_preserves_block_metadata_and_base_text() {
         text: format!(
             "stable block\n\n{COMPACTION_SUMMARY_BEGIN}\n{COMPACTION_SUMMARY_MARKER}\nblock summary\n{COMPACTION_SUMMARY_END}"
         ),
-        cache_control: Some(CacheControl {
-            cache_type: "ephemeral".to_string(),
-        }),
+        cache_control: Some(CacheControl::ephemeral()),
     };
 
     let extracted = extract_compaction_summary(Some(&SystemPrompt::Blocks(vec![carrier.clone()])))
@@ -698,7 +696,14 @@ async fn decoded_summary_usage_survives_a_stalled_settlement() {
     let mut usage = Usage::default();
     let mut retries = 0;
     {
-        let pass = create_summary(&client, &[], None, &prepared, &mut retries, &mut usage);
+        let pass = create_summary(
+            &client,
+            &[] as &[codewhale_models::Message],
+            None,
+            &prepared,
+            &mut retries,
+            &mut usage,
+        );
         tokio::pin!(pass);
         tokio::select! {
             biased;

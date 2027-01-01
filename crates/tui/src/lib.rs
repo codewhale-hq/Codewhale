@@ -35,6 +35,13 @@ mod context_report;
 pub mod docs_manifest;
 /// Guarded installation I/O reusing Engine's confined file primitives.
 mod doctor;
+use doctor::endpoint::*;
+use doctor::legacy_state::*;
+use doctor::mcp::*;
+use doctor::report::*;
+use doctor::report_json::*;
+use doctor::secrets::*;
+use doctor::setup_state::*;
 mod doctor_fix;
 mod exec;
 use exec::{exec_receipt_mode, run_exec_command};
@@ -60,6 +67,7 @@ mod session_choice;
 mod doctor_loader_tests;
 #[cfg(test)]
 mod session_control_acceptance;
+mod startup_cleanup;
 mod terminating_signals;
 #[cfg(test)]
 mod test_support;
@@ -72,16 +80,10 @@ pub use tui::external_editor::editor_command;
 pub mod whats_new;
 
 #[cfg(test)]
+use crate::doctor::DOCTOR_PROBE_TIMEOUT;
 use crate::doctor::{
-    doctor_api_key_providers, doctor_api_key_source_label, doctor_api_target, doctor_auth_scheme,
-    doctor_has_credentials_or_local_runtime, doctor_operate_fleet_report_json,
-    doctor_provider_model_report_json, doctor_route_report, doctor_setup_report_json,
-    doctor_should_probe_api, provider_capability_report,
-};
-use crate::doctor::{
-    doctor_config_error_text, doctor_runtime_default_mode, doctor_runtime_telemetry, run_doctor,
-    run_doctor_context_json, run_doctor_json, run_doctor_json_config_error,
-    run_doctor_repair_sessions,
+    DoctorAccountListingError, doctor_live_probe_failure, doctor_probe_timed_out,
+    test_api_connectivity,
 };
 use codewhale_app_server::eval::EvalHarness;
 use codewhale_app_server::eval::EvalHarnessConfig;
@@ -1420,7 +1422,7 @@ fn resolve_exec_model(config: &Config, explicit_model: Option<&str>) -> String {
         .filter(|model| !model.is_empty())
         .map(ToOwned::to_owned)
         .or_else(exec_model_env_override)
-        .unwrap_or_else(|| config.default_model())
+        .unwrap_or_else(|| codewhale_engine::model_preference::launch_model(config))
 }
 
 fn apply_exec_provider_override(config: &mut Config, provider_arg: &str) -> Result<()> {
@@ -1753,8 +1755,21 @@ struct EvalArgs {
     record: Option<PathBuf>,
 }
 
+mod model_preferences_cli;
+
 #[derive(Args, Debug, Clone, Default)]
 struct ModelsArgs {
+    #[arg(long, help="Show or save the startup preference for this provider", value_name="show|recommended|latest_family|pinned", conflicts_with_all=["search","update"])]
+    preference: Option<String>,
+    #[arg(
+        long,
+        requires = "preference",
+        value_name = "FAMILY",
+        conflicts_with = "pin"
+    )]
+    family: Option<String>,
+    #[arg(long, requires = "preference", value_name = "MODEL")]
+    pin: Option<String>,
     /// Print models as pretty JSON
     #[arg(long, default_value_t = false)]
     json: bool,
@@ -5524,6 +5539,11 @@ fn run_features_command(config: &Config, command: FeaturesCli) -> Result<()> {
 }
 
 async fn run_models(config: &Config, args: ModelsArgs) -> Result<()> {
+    if args.preference.is_some() {
+        let config = config.clone();
+        return tokio::task::spawn_blocking(move || model_preferences_cli::run(&config, args))
+            .await?;
+    }
     codewhale_engine::provider_lake::run_models(
         config,
         args.update,
@@ -5547,7 +5567,10 @@ pub(crate) async fn active_route_client(
     let model_aware = identity.provider.provider().wire_policy() == WirePolicy::ModelAware;
     let unresolved_local_model = identity.provider == ProviderKind::Ollama
         && matches!(default_model.trim(), "" | "auto" | "unknown");
-    let selector = if model_aware || unresolved_local_model {
+    let selector = if model_aware
+        || unresolved_local_model
+        || codewhale_engine::model_preference::uses_policy(config, &identity)
+    {
         None
     } else {
         Some(default_model.as_str())
@@ -5802,136 +5825,6 @@ fn rustc_version() -> String {
 /// List saved sessions
 fn sessions_resume_command() -> &'static str {
     "codewhale resume"
-}
-
-/// Newest files per category (sessions/checkpoints and Runtime receipts) inspected;
-/// `codewhale sessions scrub-secrets` covers every file.
-const DOCTOR_SECRET_SCAN_FILES: usize = 50;
-
-/// B1 finding: sessions written before tool output was redacted at the
-/// transcript boundary can still hold live credentials. Report, never
-/// rewrite — scrubbing is the explicit `scrub-secrets` command. Doctor is a
-/// read-only diagnostic, so this resolves the sessions directory with the
-/// read-path resolver: it never creates the home or migrates a legacy tree.
-async fn print_doctor_stored_secrets_report(config_path: Option<PathBuf>, profile: Option<String>) {
-    use colored::Colorize;
-
-    let scan = tokio::task::spawn_blocking(move || -> Result<_> {
-        let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
-        let runtime = runtime_threads::manager::RuntimeThreadManagerConfig::from_task_data_dir(
-            task_manager::default_tasks_dir(),
-        );
-        let mut unreadable = Vec::new();
-        let files =
-            session_secret_scrub::session_files(&sessions_dir, &runtime.data_dir, &mut unreadable);
-        let total = files.len();
-        let checked = session_secret_scrub::doctor_files(files, DOCTOR_SECRET_SCAN_FILES);
-        let secrets = session_secret_scrub::configured_secrets(config_path, profile.as_deref())?;
-        let mut report = session_secret_scrub::scrub_files(&checked, None, &secrets)?;
-        report.unreadable.extend(unreadable);
-        let archives = SessionManager::inspect_journal_archives_read_only(&sessions_dir);
-        Ok((report, total, archives))
-    })
-    .await;
-    println!();
-    println!("{}", "Stored Sessions:".bold());
-    match scan {
-        Ok(Ok((report, total, archives))) => {
-            println!("{}", doctor_stored_secrets_summary(&report, total));
-            if let Some(archive_summary) = doctor_journal_archives_summary(&archives) {
-                println!("{archive_summary}");
-            }
-        }
-        _ => println!("  ! stored credential scan could not be completed"),
-    }
-}
-
-fn doctor_journal_archives_summary(
-    inventory: &std::io::Result<session_manager::JournalArchiveInventory>,
-) -> Option<String> {
-    let inv = match inventory {
-        Ok(inv) => inv,
-        Err(error) => {
-            return Some(format!(
-                "  ! journal archives could not be inspected: {error}"
-            ));
-        }
-    };
-    if !inv.present || (inv.sessions.is_empty() && inv.unreadable.is_empty()) {
-        return None;
-    }
-    let warn = inv.total_bytes >= session_manager::JOURNAL_ARCHIVE_DOCTOR_WARN_BYTES
-        || inv.orphaned_sessions > 0
-        || !inv.unreadable.is_empty();
-    let mark = if warn { "!" } else { "✓" };
-    let mut lines = Vec::new();
-    if !inv.sessions.is_empty() {
-        let mut details = vec![format!("{} compressed segment(s)", inv.compressed_segments)];
-        if inv.orphaned_sessions > 0 {
-            details.push(format!("{} orphaned", inv.orphaned_sessions));
-        }
-        lines.push(format!(
-            "  {mark} journal archives: {} session(s), {} ({})",
-            inv.sessions.len(),
-            format_bytes(inv.total_bytes),
-            details.join(", "),
-        ));
-    }
-    if inv.total_bytes >= session_manager::JOURNAL_ARCHIVE_DOCTOR_WARN_BYTES
-        || inv.orphaned_sessions > 0
-    {
-        lines.push(
-            "    inspect: `codewhale sessions archive`; compress losslessly: `codewhale sessions archive compact --apply`; remove orphans: `codewhale sessions archive prune --orphans-only --apply`"
-                .to_string(),
-        );
-    }
-    if !inv.unreadable.is_empty() {
-        lines.push(format!(
-            "  ! journal archive inspection skipped {} unreadable or linked path(s)",
-            inv.unreadable.len()
-        ));
-    }
-    Some(lines.join("\n"))
-}
-
-fn doctor_stored_secrets_summary(
-    report: &session_secret_scrub::ScrubReport,
-    total: usize,
-) -> String {
-    let scope = if total > report.files_scanned {
-        format!(
-            "{} of {total}; newest up to {DOCTOR_SECRET_SCAN_FILES} per category: sessions/checkpoints and Runtime receipts",
-            report.files_scanned
-        )
-    } else {
-        format!("{total}")
-    };
-    let mut lines = Vec::new();
-    if report.flagged_files.is_empty() && report.unreadable.is_empty() {
-        lines.push(format!(
-            "  ✓ no credentials found in stored tool output ({scope} files)"
-        ));
-    }
-    if !report.flagged_files.is_empty() {
-        lines.push(format!(
-            "  ✗ {} files hold credentials in stored tool output ({scope} checked)",
-            report.flagged_files.len()
-        ));
-        lines.push(format!(
-            "    fix: `{}` to review, then `--apply` to mask them; rotate any exposed credential",
-            session_secret_scrub::SCRUB_COMMAND
-        ));
-    }
-    if !report.unreadable.is_empty() {
-        lines.push(format!(
-            "  ! scan incomplete: {} files or directories could not be read or parsed ({scope} checked)",
-            report.unreadable.len()
-        ));
-        for path in &report.unreadable {
-            lines.push(format!("    {}", path.display()));
-        }
-    }
-    lines.join("\n")
 }
 
 async fn run_sessions_scrub_secrets(
@@ -6818,28 +6711,6 @@ fn load_config_from_cli(cli: &Cli) -> Result<Config> {
     load_config_from_cli_with_effective_profile(cli).map(|(config, _)| config)
 }
 
-/// Doctor is a structural report unless the user explicitly asks it to probe
-/// a provider endpoint. Keep credential-bearing environment values out of the
-/// regular diagnostic configuration so an unrelated renderer or error path
-/// cannot disclose them.
-/// Kept out of line so the config it loads never widens the debug poll frame
-/// of the top-level dispatch future, which runs at near-zero stack margin.
-#[inline(never)]
-fn run_doctor_installs_report(cli: &Cli, args: &DoctorArgs) -> Result<()> {
-    let update = (args.brief && !args.json)
-        .then(|| load_doctor_config_from_cli(cli, args).ok())
-        .flatten()
-        .map(|config| config.update_config());
-    crate::doctor::run_installs_report(args.json, args.brief, update.as_ref())
-}
-
-fn load_doctor_config_from_cli(cli: &Cli, args: &DoctorArgs) -> Result<Config> {
-    if args.probe_api || args.probe_local {
-        return load_config_from_cli(cli);
-    }
-    load_structural_config_from_cli(cli)
-}
-
 fn load_structural_config_from_cli(cli: &Cli) -> Result<Config> {
     let profile = effective_config_profile(cli);
     let mut config = codewhale_plugins::providers::load_config_structural(
@@ -7239,6 +7110,7 @@ async fn prepare_mounted_session(
     let sessions_dir = codewhale_engine::session_manager::default_sessions_dir()?;
     let read_dir = sessions_dir.clone();
     let selection_workspace = prepared.workspace.clone();
+    startup_trace::mark("resume_lookup_start");
     let (saved, source_digest, source_goal_digest) = history_owner_work(move || {
         let manager = SessionManager::new(read_dir)?;
         let id = if selector == "latest" {
@@ -7253,6 +7125,7 @@ async fn prepare_mounted_session(
         // checkpoint first: the mount below stamps a newer document, and the
         // later attach would then discard the checkpoint as stale. Then
         // capture the complete document and separate local goal.
+        startup_trace::mark("resume_resolved");
         let _source_lease = manager.reserve_session_for_external_write(&id)?;
         if let Err(err) = manager.promote_interrupted_checkpoint(&id, Some(&selection_workspace)) {
             if err.kind() == std::io::ErrorKind::PermissionDenied
@@ -7285,6 +7158,7 @@ async fn prepare_mounted_session(
             }
             return Err(err.into());
         }
+        startup_trace::mark("resume_checkpoint");
         let saved = manager.load_session_snapshot_bounded(&id, MAX_CANONICAL_HISTORY_BYTES)?;
         // Project grants were captured for this launch before awaiting. The
         // existing restore changes App workspace, so it cannot silently apply
@@ -7298,7 +7172,9 @@ async fn prepare_mounted_session(
             id,
             session_manager::shell_quote_path(&saved.metadata.workspace),
         );
+        startup_trace::mark("resume_snapshot");
         let digest = saved_document_digest(&saved)?;
+        startup_trace::mark("resume_digest");
         if let Some(binding) = saved.metadata.runtime_store.as_ref() {
             // Never let open_for_session recover a missing saved store here:
             // an empty replacement cannot prove the original durable history.
@@ -7426,10 +7302,12 @@ async fn prepare_mounted_session(
             || "inactive canonical owner could not admit its worker authority; no history mutation attempted".to_string(),
             |key| format!("retained operation {key}; worker authority could not be admitted; no mutation attempted"),
         ))?;
+    startup_trace::mark("resume_admitted");
     index_saved_history(&runtime).await;
     if !recovery && matches!(intent, MountedHistoryIntent::Resume) {
         carry_saved_mode(&runtime, &saved, &mut route_overrides).await?;
     }
+    startup_trace::mark("resume_indexed");
     let binding = runtime.session_store_binding();
     let operation_key = cli
         .operation_key
@@ -7519,6 +7397,7 @@ async fn prepare_mounted_session(
             ).await
         }
     }).await;
+    startup_trace::mark("resume_mutated");
     let expired = outcome.is_err();
     let outcome = outcome
         .context("canonical history deadline expired; outcome uncertain")
@@ -7555,6 +7434,7 @@ async fn prepare_mounted_session(
             && receipt.execution_scope == binding.execution_scope,
         "canonical history operation {operation_key}: receipt does not match the acquired owner; mounted handoff refused"
     );
+    startup_trace::mark("resume_owner_closed");
     let result_id = receipt.session_id.clone();
     let verify_id = result_id.clone();
     let committed = history_owner_work(move || {
@@ -7574,6 +7454,7 @@ async fn prepare_mounted_session(
     })
     .await
     .with_context(|| format!("canonical history operation {operation_key}; committed target handoff failed; retain this exact key"))?;
+    startup_trace::mark("resume_verified");
     let identity = prepared
         .config
         .resolve_persisted_provider_identity(
@@ -8452,7 +8333,7 @@ fn resolve_review_model(config: &Config, explicit_model: Option<&str>) -> String
         .map(str::trim)
         .filter(|model| !model.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| config.default_model())
+        .unwrap_or_else(|| codewhale_engine::model_preference::launch_model(config))
 }
 
 fn validate_review_receipt_args(args: &ReviewArgs) -> Result<()> {
@@ -9795,13 +9676,9 @@ async fn run_mcp_command(
             args.push("--mcp".to_string());
 
             codewhale_engine::mcp::mutate_config(&config_path, None, |cfg| {
-                if cfg.servers.contains_key(&name) {
-                    bail!(
-                        "MCP server '{name}' already exists in {}. Use `codewhale mcp remove {name}` first, or choose a different --name.",
-                        config_path.display()
-                    );
-                }
-                cfg.servers.insert(
+                codewhale_engine::mcp::insert_new_server(
+                    cfg,
+                    &config_path,
                     name.clone(),
                     McpServerConfig {
                         command: Some(exe_str.clone()),
@@ -9831,8 +9708,7 @@ async fn run_mcp_command(
                         desktop_browser_verified: false,
                         allow_private_network: false,
                     },
-                );
-                Ok(())
+                )
             })?;
             println!(
                 "Registered Codewhale as MCP server '{name}' in {}",
@@ -9849,140 +9725,6 @@ async fn run_mcp_command(
             Ok(())
         }
     }
-}
-
-/// Diagnostic status for an MCP server entry.
-#[derive(Debug)]
-enum McpServerDoctorStatus {
-    Ok(String),
-    Warning(String),
-    Error(String),
-}
-
-impl McpServerDoctorStatus {
-    fn legacy_status(&self) -> &'static str {
-        match self {
-            Self::Ok(_) => "ok",
-            Self::Warning(_) => "warning",
-            Self::Error(_) => "error",
-        }
-    }
-
-    fn configuration_status(&self) -> &'static str {
-        match self {
-            Self::Ok(_) => "valid",
-            Self::Warning(_) => "warning",
-            Self::Error(_) => "invalid",
-        }
-    }
-
-    fn detail(&self) -> &str {
-        match self {
-            Self::Ok(detail) | Self::Warning(detail) | Self::Error(detail) => detail,
-        }
-    }
-}
-
-/// Inspect command availability without starting the configured MCP server.
-fn doctor_mcp_command_status(server: &McpServerConfig) -> McpCommandAvailability {
-    if server.url.is_some() {
-        return McpCommandAvailability::NotApplicable;
-    }
-    match server.command.as_deref() {
-        Some("") => McpCommandAvailability::Missing,
-        Some(_) | None => McpCommandAvailability::NotChecked,
-    }
-}
-
-fn doctor_mcp_server_json(name: &str, server: &McpServerConfig) -> serde_json::Value {
-    use serde_json::json;
-
-    let status = doctor_check_mcp_server(server);
-    json!({
-        "name": name,
-        "enabled": server.enabled && !server.disabled,
-        // Compatibility field retained for existing doctor JSON consumers.
-        // Its scope is now explicit in `checks.configuration` below.
-        "status": status.legacy_status(),
-        "detail": status.detail(),
-        "transport": if server.url.is_some() { "http" } else { "stdio" },
-        "endpoint": server.url.as_deref().map(codewhale_config::structural_url_authority),
-        "command_configured": server.command.is_some(),
-        "args_count": server.args.len(),
-        "env_count": server.env.len(),
-        "headers_count": server.headers.len(),
-        "env_headers_count": server.env_headers.len(),
-        "check_scope": "configuration",
-        "checks": {
-            "configuration": {
-                "status": status.configuration_status(),
-                "detail": status.detail(),
-            },
-            "command": {
-                "status": doctor_mcp_command_status(server).as_str(),
-            },
-            "process_reachable": {
-                "status": "not_checked",
-            },
-            "protocol_initialized": {
-                "status": "not_checked",
-            },
-            "backend_tool_health": {
-                "status": "not_checked",
-            },
-        },
-    })
-}
-
-/// Check an MCP server config entry for common issues.
-fn doctor_check_mcp_server(server: &McpServerConfig) -> McpServerDoctorStatus {
-    // No command or URL — incomplete entry.
-    if server.command.is_none() && server.url.is_none() {
-        return McpServerDoctorStatus::Error("no command or url configured".to_string());
-    }
-
-    // URL-based server: omit userinfo, query, and fragment entirely.
-    if let Some(ref url) = server.url {
-        let authority = codewhale_config::structural_url_authority(url);
-        return if authority.starts_with("unparseable") {
-            McpServerDoctorStatus::Warning(
-                "HTTP/SSE server URL is invalid; configured value omitted".to_string(),
-            )
-        } else {
-            McpServerDoctorStatus::Ok(format!("HTTP/SSE server at {authority}"))
-        };
-    }
-
-    // Command-based: validate command path exists.
-    let cmd = server.command.as_deref().unwrap_or("");
-    if cmd.is_empty() {
-        return McpServerDoctorStatus::Error("empty command".to_string());
-    }
-
-    if server.cwd.is_none() {
-        if is_relative_stdio_path_arg(cmd) {
-            return McpServerDoctorStatus::Warning(
-                "stdio server uses a relative command without cwd; command value omitted"
-                    .to_string(),
-            );
-        }
-        if server
-            .args
-            .iter()
-            .any(|arg| is_relative_stdio_path_arg(arg) && !is_scoped_npm_package_arg(cmd, arg))
-        {
-            return McpServerDoctorStatus::Warning(
-                "stdio server uses a relative path argument without cwd; argument values omitted"
-                    .to_string(),
-            );
-        }
-    }
-
-    McpServerDoctorStatus::Ok(format!(
-        "stdio server configured (command omitted; {} argument(s), {} environment binding(s))",
-        server.args.len(),
-        server.env.len()
-    ))
 }
 
 /// `@scope/package@version` is an npm package spec, not a relative filesystem
@@ -10469,8 +10211,6 @@ fn preserve_interrupted_checkpoint_for_explicit_resume(
     tracing::info!(
         target: "sessions",
         sessions_dir = %manager.sessions_dir().display(),
-        saved_sessions = ?manager.saved_session_count().map_err(|error| error.to_string()),
-        checkpoint_files = ?manager.list_checkpoints().map(|refs| refs.len()).map_err(|error| error.to_string()),
         interrupted = recent.len(),
         newest_interrupted_in_this_workspace = ?recent.first().map(|checkpoint| {
             session_manager::workspace_scope_matches(&checkpoint.metadata.workspace, launch_workspace)
@@ -11090,7 +10830,6 @@ async fn run_interactive_prepared(
         }
     }
 
-    let model = config.default_model();
     let identity = config.active_provider_identity().ok();
     let max_subagents = cli.max_subagents.map_or_else(
         || {
@@ -11113,12 +10852,17 @@ async fn run_interactive_prepared(
     startup_trace::mark("interactive_config");
 
     launch_resume::refresh_model_catalogs(cli, config).await;
+    let model = if resume_session_id.is_some() || cli.continue_session {
+        codewhale_engine::model_preference::launch_model(config)
+    } else {
+        launch_resume::interactive_launch_model(config).map_err(anyhow::Error::msg)?
+    };
 
     // Boot janitors — snapshot prune (7-day default), spillover prune
     // (#422), and managed-session cleanup (v0.8.44) — are best-effort disk
     // hygiene. On a large ~/.codewhale they were the dominant startup cost
     // (a git object walk plus thousands of stat/read calls), so they run on
-    // a blocking worker while the TUI brings up its first frame (#3757).
+    // a blocking worker after the first frame reaches the terminal (#3757).
     // All three were already documented as non-fatal.
     let snapshots = config.snapshots_config();
     let janitor_snapshots_enabled = snapshots.enabled;
@@ -11130,7 +10874,7 @@ async fn run_interactive_prepared(
     // clean launch. When we do run it, exclude the explicit resume id too.
     let janitor_resume_id = resume_session_id.clone();
     let janitor_skip_session_cleanup = resume_session_id.is_some() || cli.continue_session;
-    tokio::task::spawn_blocking(move || {
+    let startup_cleanup = startup_cleanup::StartupCleanup::new(move || {
         if janitor_snapshots_enabled {
             session_manager::prune_workspace_snapshots(&janitor_workspace, janitor_max_age);
         }
@@ -11257,6 +11001,7 @@ async fn run_interactive_prepared(
         cli.permission_mode,
         launch_external_agent,
         cloud,
+        startup_cleanup,
     ))
     .await
 }
@@ -11727,6 +11472,7 @@ async fn build_direct_workflow_tool(
         context.memory_path = Some(config.memory_path());
     }
     context.search_provider = config.search_provider();
+    context.configure_image_search(config);
     context.search_api_key = config.active_search_key().map(str::to_owned);
     context.search_base_url = config
         .search
@@ -12020,7 +11766,7 @@ mod interactive_startup_tests {
 #[cfg(test)]
 mod mounted_history_tests {
     use super::*;
-    use crate::test_support::{EnvVarGuard, lock_test_env};
+    use crate::test_support::{EnvVarGuard, lock_offline_runtime_env};
     use codewhale_engine::runtime_threads::{
         manager::RuntimeThreadManager, manager::RuntimeThreadManagerConfig,
         manager::ThreadListFilter,
@@ -12131,7 +11877,7 @@ mod mounted_history_tests {
     #[tokio::test]
     async fn mounted_resume_preserves_saved_identity_graph_goal_cost_and_releases_both_leases()
     -> Result<()> {
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -12225,7 +11971,7 @@ mod mounted_history_tests {
 
     #[tokio::test]
     async fn mounted_resume_accepts_saved_raw_subagent_handoff_envelopes() -> Result<()> {
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -12307,7 +12053,7 @@ mod mounted_history_tests {
     #[tokio::test]
     async fn mounted_forks_keep_every_branch_and_source_bytes_with_distinct_durable_ids()
     -> Result<()> {
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -12402,7 +12148,7 @@ mod mounted_history_tests {
 
     #[tokio::test]
     async fn mounted_handoff_refuses_live_saved_session_without_copying_history() -> Result<()> {
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -12434,7 +12180,7 @@ mod mounted_history_tests {
 
     #[tokio::test]
     async fn mounted_handoff_refuses_held_runtime_owner_before_history_mutation() -> Result<()> {
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -12482,7 +12228,7 @@ mod mounted_history_tests {
     #[tokio::test]
     async fn mounted_missing_bound_store_refuses_without_recovered_empty_replacement() -> Result<()>
     {
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -12532,7 +12278,7 @@ mod mounted_history_tests {
 
     #[tokio::test]
     async fn mounted_handoff_reuses_captured_project_config_after_source_changes() -> Result<()> {
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -12601,7 +12347,7 @@ mod mounted_history_tests {
     #[tokio::test]
     async fn mounted_retained_fork_lookup_survives_changed_source_without_replay_or_wrong_intent_attach()
     -> Result<()> {
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -12715,7 +12461,7 @@ mod mounted_history_tests {
     async fn mounted_retained_pending_resume_finishes_published_source_once_without_reconstructing_intent()
     -> Result<()> {
         use codewhale_engine::runtime_threads::manager::history::saved_document_digest;
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -12820,7 +12566,7 @@ mod mounted_history_tests {
     #[tokio::test]
     async fn mounted_resume_recovers_after_workspace_rename_via_migrate_and_symlinks() -> Result<()>
     {
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -12928,7 +12674,7 @@ mod mounted_history_tests {
             CanonicalThreadOperationKind, CanonicalThreadOperationLookup,
             CanonicalThreadOperationRecovery, CanonicalThreadOperationStatus,
         };
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -13054,7 +12800,7 @@ mod mounted_history_tests {
         use codewhale_protocol::{
             CanonicalThreadOperationAssociation, CanonicalThreadOperationKind,
         };
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -13139,7 +12885,7 @@ mod mounted_history_tests {
     #[tokio::test]
     async fn mounted_retained_unbound_lookup_refuses_missing_store_without_minting_an_owner()
     -> Result<()> {
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -13193,7 +12939,7 @@ mod mounted_history_tests {
     #[tokio::test]
     async fn mounted_foreign_workspace_refuses_before_owner_or_mutation_with_explicit_remedy()
     -> Result<()> {
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -13235,7 +12981,7 @@ mod mounted_history_tests {
     #[tokio::test]
     async fn mounted_retained_key_foreign_workspace_refuses_before_lookup_and_keeps_exact_key()
     -> Result<()> {
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
         let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
         let temp = tempfile::tempdir()?;
@@ -14173,225 +13919,6 @@ instructions = ["./AGENTS.md", "", "  ", "./extra.md"]
             None,
             "project overlay must not introduce instruction paths"
         );
-    }
-}
-
-#[cfg(test)]
-mod doctor_mcp_tests {
-    use super::*;
-
-    fn make_server(command: Option<&str>, args: &[&str], url: Option<&str>) -> McpServerConfig {
-        McpServerConfig {
-            command: command.map(String::from),
-            args: args.iter().map(|s| s.to_string()).collect(),
-            env: std::collections::HashMap::new(),
-            cwd: None,
-            url: url.map(String::from),
-            transport: None,
-            connect_timeout: None,
-            execute_timeout: None,
-            read_timeout: None,
-            disabled: false,
-            enabled: true,
-            required: false,
-            lazy: false,
-            enabled_tools: Vec::new(),
-            disabled_tools: Vec::new(),
-            always_allow_tools: Vec::new(),
-            headers: std::collections::HashMap::new(),
-            env_headers: std::collections::HashMap::new(),
-            bearer_token_env_var: None,
-            scopes: Vec::new(),
-            oauth: None,
-            oauth_resource: None,
-            reviewed_plugin: None,
-            runtime_added: false,
-            desktop_browser_verified: false,
-            allow_private_network: false,
-        }
-    }
-
-    #[test]
-    fn test_no_command_or_url_is_error() {
-        let server = make_server(None, &[], None);
-        assert!(matches!(
-            doctor_check_mcp_server(&server),
-            McpServerDoctorStatus::Error(_)
-        ));
-    }
-
-    #[test]
-    fn test_url_server_is_ok() {
-        let server = make_server(None, &[], Some("http://localhost:3000/mcp"));
-        match doctor_check_mcp_server(&server) {
-            McpServerDoctorStatus::Ok(detail) => assert!(detail.contains("HTTP/SSE")),
-            other => panic!("Expected Ok, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_command_server_is_ok() {
-        let executable = std::env::current_exe().expect("current test executable");
-        let executable = executable.to_string_lossy();
-        let server = make_server(Some(&executable), &["server.js"], None);
-        match doctor_check_mcp_server(&server) {
-            McpServerDoctorStatus::Ok(detail) => assert!(detail.contains("stdio")),
-            other => panic!("Expected Ok, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_relative_stdio_path_arg_without_cwd_warns() {
-        let executable = std::env::current_exe().expect("current test executable");
-        let executable = executable.to_string_lossy();
-        let server = make_server(Some(&executable), &["server/mcp_server.py"], None);
-        match doctor_check_mcp_server(&server) {
-            McpServerDoctorStatus::Warning(detail) => {
-                assert!(detail.contains("relative path argument"));
-                assert!(detail.contains("cwd"));
-            }
-            other => panic!("Expected Warning for relative path argument, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_scoped_npm_package_spec_without_cwd_is_not_a_path_warning() {
-        let absolute_npx = if cfg!(windows) {
-            r"C:\Program Files\nodejs\npx.cmd"
-        } else {
-            "/opt/homebrew/bin/npx"
-        };
-        for command in ["npx", "npx.cmd", absolute_npx] {
-            let server = make_server(
-                Some(command),
-                &["-y", "@playwright/mcp@0.0.79", "--isolated"],
-                None,
-            );
-            match doctor_check_mcp_server(&server) {
-                McpServerDoctorStatus::Ok(detail) => assert!(detail.contains("stdio")),
-                other => panic!("Expected Ok for scoped npm package via {command}, got {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn test_scoped_npm_exception_does_not_hide_relative_paths() {
-        for (command, argument) in [
-            ("npx", "scripts/server.js"),
-            ("npx", "@scope/package/extra"),
-            ("npx", "@scope/package@"),
-            ("npx", "@scope/package@@1.0.0"),
-            ("npx", "@.scope/package"),
-            ("npx.cmd", "@scope/_package"),
-            ("node", "@scope/package@1.0.0"),
-        ] {
-            let server = make_server(Some(command), &[argument], None);
-            assert!(
-                matches!(
-                    doctor_check_mcp_server(&server),
-                    McpServerDoctorStatus::Warning(_)
-                ),
-                "Expected a relative-path warning for {command} {argument}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_relative_stdio_path_arg_with_cwd_is_ok() {
-        let executable = std::env::current_exe().expect("current test executable");
-        let executable = executable.to_string_lossy();
-        let mut server = make_server(Some(&executable), &["server/mcp_server.py"], None);
-        server.cwd = Some(PathBuf::from("/tmp/codewhale-project"));
-        match doctor_check_mcp_server(&server) {
-            McpServerDoctorStatus::Ok(detail) => assert!(detail.contains("stdio")),
-            other => panic!("Expected Ok when cwd anchors relative path, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_self_hosted_absolute_is_ok() {
-        let executable = std::env::current_exe().expect("current test executable");
-        let executable = executable.to_string_lossy();
-        let server = make_server(Some(&executable), &["serve", "--mcp"], None);
-        match doctor_check_mcp_server(&server) {
-            McpServerDoctorStatus::Ok(detail) => assert!(detail.contains("stdio server")),
-            McpServerDoctorStatus::Warning(detail) => {
-                panic!("Absolute path should not warn: {detail}")
-            }
-            McpServerDoctorStatus::Error(detail) => panic!("unexpected error: {detail}"),
-        }
-    }
-
-    #[cfg(test)]
-    mod mcp_auth_guidance_tests {
-        #[test]
-        fn mcp_auth_hint_is_actionable_for_connect_failures() {
-            let hint = codewhale_engine::mcp::oauth::auth_required_login_hint("nordic-mcp");
-            assert_eq!(
-                hint,
-                "MCP server 'nordic-mcp' requires OAuth authentication. Run `codewhale mcp login nordic-mcp` to authenticate."
-            );
-        }
-    }
-
-    #[test]
-    fn test_empty_command_is_error() {
-        let server = make_server(Some(""), &[], None);
-        assert!(matches!(
-            doctor_check_mcp_server(&server),
-            McpServerDoctorStatus::Error(_)
-        ));
-    }
-
-    #[test]
-    fn doctor_json_separates_configuration_from_live_health() {
-        let server = make_server(None, &[], Some("http://127.0.0.1:3000/mcp"));
-        let report = doctor_mcp_server_json("tools-only", &server);
-
-        assert_eq!(report["check_scope"], "configuration");
-        assert_eq!(report["checks"]["configuration"]["status"], "valid");
-        assert_eq!(report["checks"]["command"]["status"], "not_applicable");
-        assert_eq!(
-            report["checks"]["process_reachable"]["status"],
-            "not_checked"
-        );
-        assert_eq!(
-            report["checks"]["protocol_initialized"]["status"],
-            "not_checked"
-        );
-        assert_eq!(
-            report["checks"]["backend_tool_health"]["status"],
-            "not_checked"
-        );
-        assert!(!report.to_string().contains("healthy"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn static_mcp_check_never_starts_the_configured_command() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let temp = tempfile::tempdir().expect("tempdir");
-        let marker = temp.path().join("started");
-        let script = temp.path().join("mcp-server");
-        std::fs::write(
-            &script,
-            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
-        )
-        .expect("write test server");
-        let mut permissions = std::fs::metadata(&script)
-            .expect("script metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&script, permissions).expect("make script executable");
-
-        let script = script.to_string_lossy();
-        let server = make_server(Some(&script), &[], None);
-        assert!(matches!(
-            doctor_check_mcp_server(&server),
-            McpServerDoctorStatus::Ok(_)
-        ));
-        assert!(!marker.exists(), "static doctor check started MCP server");
     }
 }
 
@@ -15716,147 +15243,5 @@ mod plugins_cli_tests {
             }) if name == "demo"
         ));
         assert!(telemetry_command_is_read_only(show.command.as_ref()));
-    }
-}
-
-#[cfg(test)]
-mod doctor_secret_scan_tests {
-    use std::path::PathBuf;
-
-    use codewhale_engine::session_secret_scrub::{doctor_files, scrub_files};
-    use serde_json::{Value, json};
-
-    const TOKEN: &str = "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefghij";
-
-    fn session_with_tool_output(output: &str) -> Value {
-        json!({
-            "schema_version": 1,
-            "metadata": {"id": "s1"},
-            "messages": [
-                {"role": "user", "content": [{"type": "text", "text": "show auth"}]},
-                {"role": "user", "content": [{
-                    "type": "tool_result",
-                    "tool_use_id": "call-1",
-                    "content": output,
-                    "content_blocks": [{"type": "text", "text": output}]
-                }]}
-            ],
-            "journal": {"entries": [{"message": {"role": "user", "content": [{
-                "type": "tool_result", "tool_use_id": "call-1", "content": output
-            }]}}]}
-        })
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unreadable_directory_keeps_partial_scan() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
-        let blocked = root.join("blocked-session");
-        std::fs::create_dir(&blocked).unwrap();
-        let transcript = root.join("s1.json");
-        std::fs::write(&transcript, session_with_tool_output(TOKEN).to_string()).unwrap();
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let mut unreadable = Vec::new();
-        let files = codewhale_engine::session_secret_scrub::session_files(
-            &root,
-            &root.join("absent-runtime"),
-            &mut unreadable,
-        );
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(unreadable, vec![blocked]);
-        assert_eq!(files, vec![transcript]);
-        let mut report = scrub_files(&files, None, &[]).unwrap();
-        report.unreadable = unreadable;
-        assert_eq!(report.flagged_files.len(), 1);
-        let summary = super::doctor_stored_secrets_summary(&report, files.len());
-        assert!(summary.contains("scan incomplete") && summary.contains("blocked-session"));
-        assert!(!summary.contains('✓'));
-    }
-
-    #[test]
-    fn doctor_reserves_transcript_scan_budget() {
-        // Already ordered newest-first: an active store has over 50 receipts,
-        // all newer than the credential-bearing transcript and checkpoint.
-        let mut files: Vec<PathBuf> = (0..60)
-            .map(|i| PathBuf::from(format!("s1/runtime/items/{i}.json")))
-            .collect();
-        let tmp = tempfile::tempdir().unwrap();
-        let transcript = tmp.path().join("s1.json");
-        let checkpoint = tmp.path().join("checkpoints/s1.json");
-        std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
-        for path in [&transcript, &checkpoint] {
-            std::fs::write(path, session_with_tool_output(TOKEN).to_string()).unwrap();
-            files.push(path.clone());
-        }
-        let checked = doctor_files(files, super::DOCTOR_SECRET_SCAN_FILES);
-        assert_eq!(checked.len(), 52);
-        assert!(checked.contains(&transcript) && checked.contains(&checkpoint));
-        let report = scrub_files(&checked, None, &[]).unwrap();
-        assert_eq!(report.flagged_files, vec![transcript, checkpoint]);
-        let summary = super::doctor_stored_secrets_summary(&report, 62);
-        assert!(summary.contains("per category") && summary.contains("sessions/checkpoints"));
-    }
-
-    #[test]
-    fn doctor_journal_archives_summary_reports_counts_orphans_and_advisory() {
-        let empty = codewhale_engine::session_manager::JournalArchiveInventory::default();
-        assert!(super::doctor_journal_archives_summary(&Ok(empty)).is_none());
-
-        let healthy = codewhale_engine::session_manager::JournalArchiveInventory {
-            archive_dir: PathBuf::from("/tmp/sessions/.journal-archive"),
-            present: true,
-            sessions: vec![codewhale_engine::session_manager::JournalArchiveRecord {
-                session_id: "s1".to_string(),
-                status: codewhale_engine::session_manager::JournalArchiveSessionStatus::Active,
-                segment_count: 1,
-                compressed_segments: 1,
-                has_hot_tail: false,
-                raw_bytes: 0,
-                compressed_bytes: 2048,
-                total_bytes: 2048,
-                modified_at: None,
-            }],
-            total_bytes: 2048,
-            raw_bytes: 0,
-            compressed_bytes: 2048,
-            compressed_segments: 1,
-            orphaned_sessions: 0,
-            orphaned_bytes: 0,
-            unreadable: Vec::new(),
-        };
-        let healthy_text = super::doctor_journal_archives_summary(&Ok(healthy)).unwrap();
-        assert!(healthy_text.contains("✓ journal archives: 1 session(s)"));
-        assert!(!healthy_text.contains("prune --orphans-only"));
-
-        let orphaned = codewhale_engine::session_manager::JournalArchiveInventory {
-            archive_dir: PathBuf::from("/tmp/sessions/.journal-archive"),
-            present: true,
-            sessions: vec![codewhale_engine::session_manager::JournalArchiveRecord {
-                session_id: "orphan-1".to_string(),
-                status: codewhale_engine::session_manager::JournalArchiveSessionStatus::Orphaned,
-                segment_count: 1,
-                compressed_segments: 0,
-                has_hot_tail: true,
-                raw_bytes: 4096,
-                compressed_bytes: 0,
-                total_bytes: 4096,
-                modified_at: None,
-            }],
-            total_bytes: 4096,
-            raw_bytes: 4096,
-            compressed_bytes: 0,
-            compressed_segments: 0,
-            orphaned_sessions: 1,
-            orphaned_bytes: 4096,
-            unreadable: Vec::new(),
-        };
-        let orphaned_text = super::doctor_journal_archives_summary(&Ok(orphaned)).unwrap();
-        assert!(orphaned_text.contains("! journal archives: 1 session(s)"));
-        assert!(orphaned_text.contains("1 orphaned"));
-        assert!(orphaned_text.contains("codewhale sessions archive"));
-        assert!(orphaned_text.contains("codewhale sessions archive compact --apply"));
-        assert!(orphaned_text.contains("codewhale sessions archive prune --orphans-only --apply"));
     }
 }

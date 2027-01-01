@@ -66,6 +66,7 @@ struct TurnLoopProgress {
     stream_open_timeout_retry_budget: StreamRetryBudget,
     stream_unknown_outcome_retry_budget: StreamRetryBudget,
     stream_server_error_retry_budget: StreamRetryBudget,
+    stream_partial_output_retry_budget: StreamRetryBudget,
     image_omission_notified: bool,
     child_request_retries: crate::tools::subagent::engine::ChildRequestRetries,
 }
@@ -121,6 +122,7 @@ struct AcceptedModelStep {
 }
 
 mod continuation;
+mod image_recovery;
 mod inline_repl;
 mod mcp_catalog;
 mod model_step;
@@ -203,6 +205,7 @@ struct StreamOutcome {
     first_visible_at: Option<Instant>,
     request_dispatched_at: Instant,
     stream_error: Option<String>,
+    deferred_partial_error: Option<ErrorEnvelope>,
     deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)>,
 }
 
@@ -1809,12 +1812,8 @@ impl Engine {
             &mut active_tool_names,
             evicted,
         );
-        active_tool_names.extend(
-            self.session
-                .tool_activation_cache
-                .names()
-                .map(str::to_string),
-        );
+        tool_policy
+            .restore_cached_names(&mut active_tool_names, &self.session.tool_activation_cache);
         if self
             .config
             .goal_state
@@ -1905,45 +1904,8 @@ impl Engine {
         // catalog; the policy only carries the declared limit, and `None`
         // (no declared budget) leaves the gate below inert.
         let tool_call_budget = ToolCallBudget::new(tool_policy.max_tool_calls);
-        let goal_continuations_this_turn = 0u32;
-        // Turn-scoped empty REPL guard (NOTE-turn-loop-wrongness §2): persists
-        // across model steps so 3 consecutive empty blocks end the turn, not
-        // just 3 blocks inside one message.
-        let consecutive_empty_repl_rounds: u32 = 0;
-        // Turn-scoped budget for reasoning-only recovery. Some reasoning models
-        // (and OpenAI-shim routes) close a turn after emitting only hidden
-        // reasoning — a protocol-complete but answerless response that reaches
-        // the failure tail with `stream_errors == 0`. A clean stop there
-        // permits a bounded answer-recovery request before surfacing
-        // a hard failure. Each retry may incur provider usage and cost.
-        let reasoning_only_reprompts: u32 = 0;
-        // Turn-scoped budget for a clean terminal stop that carried nothing at
-        // all — no text, no reasoning, no tool call (#6310). Same shape as the
-        // reasoning-only recovery: see `plan_empty_stop_retry`.
-        let empty_stop_retries: u32 = 0;
-        // Nudge for the *next* request only. A reasoning-only reply persists
-        // nothing (a bare Thinking block is not sendable), so the first retry
-        // is an exact cached-prefix re-request. If that comes back answerless
-        // too, an identical third attempt would only reproduce it, so the
-        // retry after that carries a nudge — attached to one outbound request
-        // and dropped, never added to the session. Writing it to the session
-        // would put a message the user never sent into the transcript, the
-        // exports, and every later turn's context. It is still model-visible,
-        // so the request that carries it also emits a durable internal
-        // status receipt with its exact text (C02-04, "model-visible means
-        // logged"): the runtime event log can reconstruct the request.
-        let reasoning_only_nudge: Option<String> = None;
-        let stream_retry_budget =
-            StreamRetryBudget::with_limit(self.config.stream_retry_limits.max_resumes);
-        let stream_open_timeout_retry_budget =
-            StreamRetryBudget::with_limit(self.config.stream_retry_limits.open_retries);
-        let stream_unknown_outcome_retry_budget =
-            StreamRetryBudget::with_limit(self.config.stream_retry_limits.unknown_outcome_retries);
-        let stream_server_error_retry_budget =
-            StreamRetryBudget::with_limit(self.config.stream_retry_limits.server_error_retries);
-        // The user hears about images the route cannot see once per turn,
-        // not once per step and not for images replayed from history.
-        let image_omission_notified = false;
+        let limits = &self.config.stream_retry_limits;
+        let budget = StreamRetryBudget::with_limit;
         let mut progress = TurnLoopProgress {
             prune_anchor: turn.unanswered_user_message.clone(),
             turn_error,
@@ -1960,16 +1922,17 @@ impl Engine {
             fleet_denial_guard,
             tool_call_budget,
             todo_reminder: Default::default(),
-            goal_continuations_this_turn,
-            consecutive_empty_repl_rounds,
-            reasoning_only_reprompts,
-            empty_stop_retries,
-            reasoning_only_nudge,
-            stream_retry_budget,
-            stream_open_timeout_retry_budget,
-            stream_unknown_outcome_retry_budget,
-            stream_server_error_retry_budget,
-            image_omission_notified,
+            goal_continuations_this_turn: 0,
+            consecutive_empty_repl_rounds: 0,
+            reasoning_only_reprompts: 0,
+            empty_stop_retries: 0,
+            reasoning_only_nudge: None,
+            stream_retry_budget: budget(limits.max_resumes),
+            stream_open_timeout_retry_budget: budget(limits.open_retries),
+            stream_unknown_outcome_retry_budget: budget(limits.unknown_outcome_retries),
+            stream_server_error_retry_budget: budget(limits.server_error_retries),
+            stream_partial_output_retry_budget: budget(limits.partial_output_retries),
+            image_omission_notified: false,
             child_request_retries: Default::default(),
         };
         loop {
@@ -3786,6 +3749,7 @@ impl Engine {
                 let (purged, resent) = tokio::task::spawn_blocking(move || {
                     #[cfg(any(test, feature = "test-support"))]
                     let _membership = crate::test_support::join_env_scope(env_ticket);
+                    let messages = messages.into_inner();
                     crate::purge::execute_purge_operations(&messages, &ops, &session_id).map(
                         |purged| {
                             let resent = crate::purge::tokens_after_first_change(
@@ -4482,7 +4446,7 @@ impl Engine {
                         requested_sandbox_escalation(&tool_name, &tool_input, batch_sandbox_policy)
                             .expect("sandbox escalation was validated while planning")
                             .map(|(policy, _)| policy);
-                    let consent_due = plan.search_consent && self.search_consent_pending();
+                    let consent_due = plan.search_consent && self.consent_due_for(&tool_input);
                     let refusal_before_approval = if plan.approval_required && !consent_due {
                         tool_registry
                             .and_then(|registry| registry.get(&tool_name))
@@ -5013,6 +4977,29 @@ impl Engine {
                             }
                         }
                     };
+                    if tool_name == "web.run"
+                        && !cancelled_before_completion
+                        && !steer_stopped
+                        && let Ok(rich) = &mut result
+                        && rich
+                            .result
+                            .metadata
+                            .as_ref()
+                            .is_some_and(|m| m.get("image_search_failure").is_some())
+                    {
+                        Box::pin(self.offer_image_recovery(
+                            &tool_id,
+                            &tool_input,
+                            &mut rich.result,
+                            nested_gate_env,
+                            tool_catalog,
+                            active_tool_names,
+                            tool_registry,
+                            *mode,
+                            tool_exec_lock.clone(),
+                        ))
+                        .await;
+                    }
                     // A posture change a program's nested gate applied is
                     // reported exactly like one applied between calls.
                     if std::mem::take(&mut nested_gate_env.authority_changed) {
@@ -5343,6 +5330,7 @@ impl Engine {
                             request.withdraw.as_ref(),
                             request.child_activation,
                             named_batch,
+                            None,
                         )
                         .await
                     };
@@ -5466,6 +5454,7 @@ impl Engine {
         withdraw: Option<&tokio_util::sync::CancellationToken>,
         child_activation: bool,
         named_batch: bool,
+        recovery: Option<(&serde_json::Value, &str)>,
     ) -> crate::tools::codemode::NestedCallVerdict {
         use crate::tools::codemode::{NestedCallVerdict, NestedDecision};
         let typed_child = |name: &str, input: &serde_json::Value| {
@@ -5495,7 +5484,11 @@ impl Engine {
         };
         // Who the card and the audit record name. Composed here from the
         // extension tool's registration; nothing the host sent is in it.
-        let caller_label = extension.map_or("code_mode", |_| "extension");
+        let caller_label = if recovery.is_some() {
+            "image_recovery"
+        } else {
+            extension.map_or("code_mode", |_| "extension")
+        };
         // The refusals that need no planning, on the name the caller sent.
         // (An extension's own list also ran in its invoker; this is the turn
         // loop's own check, and is run again below on what planning resolved.)
@@ -5581,6 +5574,15 @@ impl Engine {
                 decision: NestedDecision::Refused,
             };
         }
+        if let Some((expected, _)) = recovery
+            && (plan.name != "web.run" || &plan.input != expected)
+        {
+            nested_gate_env.tool_call_budget.refund();
+            return NestedCallVerdict::Refused {
+                error: ToolError::permission_denied("Recovery input changed. Start a new search."),
+                decision: NestedDecision::Refused,
+            };
+        }
         if plan.creator_gate.is_some() {
             nested_gate_env.tool_call_budget.refund();
             return NestedCallVerdict::Refused {
@@ -5620,7 +5622,7 @@ impl Engine {
             };
         }
 
-        let consent_due = plan.search_consent && self.search_consent_pending();
+        let consent_due = plan.search_consent && self.consent_due_for(&plan.input);
         if plan.approval_required
             && !consent_due
             && let Some(result) = tool_registry
@@ -5649,7 +5651,11 @@ impl Engine {
                     &nested_id,
                     &plan.name,
                     &plan.input,
-                    "execute_tools program call: ",
+                    if recovery.is_some() {
+                        "Image recovery. "
+                    } else {
+                        "execute_tools program call: "
+                    },
                     withdraw,
                 )
                 .await
@@ -5683,7 +5689,7 @@ impl Engine {
             false
         };
 
-        let decision = if plan.approval_required {
+        let decision = if plan.approval_required || recovery.is_some() {
             emit_tool_audit(json!({
                 "event": "tool.approval_required",
                 "tool_id": nested_id.clone(),
@@ -5714,6 +5720,11 @@ impl Engine {
                     "Requested by {} from inside its tool `{}` (core/call): {}",
                     caller.origin, caller.tool, plan.approval_description
                 ),
+                None if recovery.is_some() => format!(
+                    "Image recovery. {}. {}",
+                    recovery.map_or("", |(_, label)| label),
+                    plan.approval_description
+                ),
                 None => format!("execute_tools program call: {}", plan.approval_description),
             };
             let approval_event = Event::ApprovalRequired {
@@ -5722,15 +5733,33 @@ impl Engine {
                 tool_name: plan.name.clone(),
                 input: plan.input.clone(),
                 description,
-                approval_key: approval_key.0,
-                approval_grouping_key: approval_grouping_key.0,
+                approval_key: if recovery.is_some() {
+                    format!("image-once:{nested_id}")
+                } else {
+                    approval_key.0
+                },
+                approval_grouping_key: if recovery.is_some() {
+                    format!("image-once:{nested_id}")
+                } else {
+                    approval_grouping_key.0
+                },
                 intent_summary: None,
-                approval_force_prompt: plan.approval_force_prompt,
+                approval_force_prompt: recovery.is_some() || plan.approval_force_prompt,
             };
             let answer = self
                 .request_tool_approval_until(&nested_id, &plan.name, approval_event, withdraw)
                 .await;
             let (decision, refusal) = match answer {
+                Ok(ApprovalResult::Approved(by))
+                    if recovery.is_some() && by != crate::approval_log::ApprovalDecider::User =>
+                {
+                    (
+                        NestedDecision::Refused,
+                        Some(ToolError::permission_denied(
+                            "A one-time recovery requires the person’s approval.",
+                        )),
+                    )
+                }
                 Ok(ApprovalResult::Approved(_)) => (NestedDecision::Approved, None),
                 Ok(ApprovalResult::Denied(_)) => (
                     NestedDecision::Denied,
@@ -6607,6 +6636,7 @@ impl Engine {
     ) -> StreamOutcome {
         let mut stream = stream;
         let mut stream_error: Option<String> = None;
+        let mut deferred_partial_error = None;
         let mut deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)> = None;
         let mut stream_cause: Option<crate::llm_error_envelope::ProviderFailureCause> = None;
         let mut steer_preempted = false;
@@ -6800,9 +6830,7 @@ impl Engine {
                 Err(e) => {
                     stream_errors = stream_errors.saturating_add(1);
                     let message = self.decorate_auth_error_message(e.to_string());
-                    let unknown_outcome_reason = (!any_content_received
-                        && stop_reason.is_none()
-                        && !provider_response_complete)
+                    let transport_drop = (stop_reason.is_none() && !provider_response_complete)
                         .then(|| {
                             super::streaming::unknown_outcome_stream_retry_reason(&e, &message)
                         })
@@ -6820,8 +6848,20 @@ impl Engine {
                     stream_error.get_or_insert(user_message);
                     let mut envelope = envelope;
                     envelope.recoverable = false;
-                    if let Some(reason) = unknown_outcome_reason {
+                    if let Some(reason) = transport_drop.filter(|_| !any_content_received) {
                         deferred_unknown_outcome_error = Some((envelope, reason));
+                    } else if transport_drop.is_some()
+                        && stream_errors == 1
+                        && !current_text_visible.trim().is_empty()
+                        && tool_uses.is_empty()
+                        && server_blocks.is_empty()
+                        && refusal_text.is_empty()
+                        && self.rlm_host.is_none()
+                        && self.child_host.is_none()
+                        && !tool_parser::has_tool_call_markers(&current_text_raw)
+                        && !contains_fake_tool_wrapper(&current_text_raw)
+                    {
+                        deferred_partial_error = Some(envelope);
                     } else {
                         let _ = self.send_stream_event(Event::error(envelope)).await;
                     }
@@ -6850,6 +6890,7 @@ impl Engine {
                     )
                 });
                 let _ = self.send_stream_event(Event::error(envelope)).await;
+                stream_errors = stream_errors.saturating_add(1);
                 break;
             }
 
@@ -6871,6 +6912,7 @@ impl Engine {
                     )
                 });
                 let _ = self.send_stream_event(Event::error(envelope)).await;
+                stream_errors = stream_errors.saturating_add(1);
                 break;
             }
 
@@ -7473,6 +7515,7 @@ impl Engine {
             first_visible_at,
             request_dispatched_at,
             stream_error,
+            deferred_partial_error,
             deferred_unknown_outcome_error,
         }
     }
@@ -8251,80 +8294,7 @@ mod pre_tool_snapshot_gate_tests {
 }
 
 #[cfg(test)]
-mod stream_timeout_tests {
-    use super::*;
-
-    #[test]
-    fn stall_interactive_chunk_timeout_is_well_under_default_budget() {
-        let default_budget =
-            Duration::from_secs(codewhale_runtime::config::DEFAULT_STREAM_CHUNK_TIMEOUT_SECS);
-        let interactive = EngineConfig {
-            stream_chunk_timeout: default_budget,
-            terminal_chrome_enabled: true,
-            ..EngineConfig::default()
-        };
-        let (_, bound) = stream_chunk_timeout_budget(&interactive);
-        assert_eq!(bound, INTERACTIVE_STREAM_CHUNK_TIMEOUT);
-        assert!(bound * 3 <= default_budget);
-        // Headless hosts and explicit configuration keep their budget.
-        let headless = EngineConfig {
-            stream_chunk_timeout: default_budget,
-            terminal_chrome_enabled: false,
-            ..EngineConfig::default()
-        };
-        assert_eq!(stream_chunk_timeout_budget(&headless).1, default_budget);
-        let explicit = EngineConfig {
-            stream_chunk_timeout: Duration::from_secs(1800),
-            terminal_chrome_enabled: true,
-            ..EngineConfig::default()
-        };
-        assert_eq!(
-            stream_chunk_timeout_budget(&explicit).1,
-            Duration::from_secs(1800)
-        );
-        // The awaiting-model heartbeat bound stays under the default budget too.
-        assert!(awaiting_model_bound(&interactive) < default_budget);
-    }
-
-    /// #6711: one stream open may spend its header wait on the dual client,
-    /// then a second header wait on the HTTP/1.1 fallback, then the first-byte
-    /// wait. The awaiting-model heartbeat must not call that recovery a stall.
-    #[test]
-    fn awaiting_model_bound_covers_the_http1_fallback() {
-        for (open, idle) in [
-            (
-                codewhale_config::resolve_stream_open_timeout(None),
-                Duration::from_secs(codewhale_runtime::config::DEFAULT_STREAM_CHUNK_TIMEOUT_SECS),
-            ),
-            (Duration::from_secs(300), Duration::from_secs(60)),
-        ] {
-            let config = EngineConfig {
-                stream_open_timeout: open,
-                stream_chunk_timeout: idle,
-                ..EngineConfig::default()
-            };
-            let worst_open = open + open + crate::client::stream_first_byte_timeout(idle);
-            assert!(
-                awaiting_model_bound(&config) > worst_open,
-                "bound {:?} must exceed dual open + HTTP/1.1 fallback + first byte {worst_open:?}",
-                awaiting_model_bound(&config)
-            );
-        }
-    }
-
-    #[test]
-    fn stream_chunk_timeout_budget_uses_engine_config() {
-        let config = EngineConfig {
-            stream_chunk_timeout: Duration::from_secs(42),
-            ..EngineConfig::default()
-        };
-
-        assert_eq!(
-            stream_chunk_timeout_budget(&config),
-            (42, Duration::from_secs(42))
-        );
-    }
-}
+mod stream_timeout_tests;
 
 #[cfg(test)]
 fn command_allows_tool(allowed_tools: Option<&[String]>, tool_name: &str) -> bool {
@@ -8950,15 +8920,18 @@ pub(super) fn approval_timed_out_error(tool_name: &str) -> ToolError {
     ))
 }
 fn active_turn_protected_start(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     anchor: Option<&UnansweredUserMessage>,
 ) -> usize {
     anchor
         .filter(|mark| {
-            messages.get(mark.index).is_some_and(|message| {
-                message.role == Role::User
-                    && Engine::message_content_sha256(message) == mark.content_sha256
-            })
+            messages
+                .get(mark.index)
+                .map(AsRef::as_ref)
+                .is_some_and(|message| {
+                    message.role == Role::User
+                        && Engine::message_content_sha256(message) == mark.content_sha256
+                })
         })
         .map_or(0, |mark| mark.index)
 }

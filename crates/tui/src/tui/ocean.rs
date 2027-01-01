@@ -2,10 +2,8 @@
 //!
 //! The field is atmosphere, never content: ordinary shell cells share its
 //! water column while semantic surfaces such as selections, errors, and code
-//! keep their own backgrounds. It belongs to the `underwater` theme alone
-//! (`ThemeId::Underwater`); every other theme leaves the terminal's ground
-//! untouched. Motion inside the field remains governed separately by
-//! `low_motion`/`fancy_animations`.
+//! keep their own backgrounds. Painted truecolor themes share the kit's
+//! light field. The underwater theme also supports ambient life.
 
 mod launch;
 
@@ -18,6 +16,181 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
 use crate::tui::underwater::ShellPhase;
 use codewhale_palette::UiTheme;
+
+pub(crate) fn frame_theme(app: &crate::tui::app::App) -> codewhale_ratatui::Theme {
+    kit_theme(
+        app.ui_theme,
+        app.viewport.ocean_caps,
+        app.background_color_override.is_some(),
+    )
+}
+
+pub(crate) fn modal_theme() -> codewhale_ratatui::Theme {
+    kit_theme(
+        crate::tui::views::active_modal_theme().unwrap_or(codewhale_palette::UI_THEME),
+        crate::tui::views::active_modal_caps(),
+        false,
+    )
+}
+
+fn kit_theme(
+    ui: UiTheme,
+    caps: Option<codewhale_ratatui::Caps>,
+    custom_ground: bool,
+) -> codewhale_ratatui::Theme {
+    use codewhale_ratatui::{Caps, Theme, TuiPalette};
+    let mut caps = caps.unwrap_or_else(Caps::detect);
+    caps.ascii |= crate::tui::color_compat::ascii_safe_enabled();
+    if let Some(appearance) = codewhale_ratatui::detect::appearance_for_background(ui.surface_bg) {
+        caps.appearance = appearance;
+    }
+    let palette = TuiPalette::ALL.into_iter().find(|p| p.name() == ui.name);
+    let theme = Theme::new(caps);
+    let theme = palette.map_or(theme, |p| theme.tui_palette(p));
+    if !matches!(ui.surface_bg, Color::Rgb(..))
+        || custom_ground
+        || palette.is_none_or(|p| p == TuiPalette::Terminal)
+    {
+        theme.without_base_ground()
+    } else {
+        theme
+    }
+}
+
+pub(crate) fn frame_look(
+    theme: codewhale_ratatui::Theme,
+) -> std::sync::Arc<codewhale_ratatui::Look> {
+    use codewhale_ratatui::Look;
+    use std::sync::Arc;
+    thread_local! {
+        static LOOK: std::cell::RefCell<Option<Arc<Look>>> = const {std::cell::RefCell::new(None)};
+    }
+    LOOK.with_borrow_mut(|cached| {
+        if let Some(look) = cached
+            && look.theme == theme
+        {
+            return Arc::clone(look);
+        }
+        let look = Arc::new(Look::new(theme));
+        *cached = Some(Arc::clone(&look));
+        look
+    })
+}
+
+pub(crate) fn settle_grounds(
+    app: &mut crate::tui::app::App,
+    look: &codewhale_ratatui::Look,
+    buf: &mut Buffer,
+) {
+    use codewhale_ratatui::Plane;
+    let ui = app.ui_theme;
+    let grounds = [
+        (
+            Plane::Yours,
+            codewhale_palette::SURFACE_ELEVATED,
+            ui.elevated_bg,
+        ),
+        (Plane::Quiet, codewhale_palette::SURFACE_PANEL, ui.panel_bg),
+        (
+            Plane::Picked,
+            codewhale_palette::SELECTION_BG,
+            ui.selection_bg,
+        ),
+    ];
+    let plane = |ground: Color| {
+        grounds
+            .iter()
+            .find(|(_, constant, own)| ground == *constant || ground == *own)
+            .map(|(plane, ..)| *plane)
+    };
+    app.viewport.ocean_semantic_surfaces.retain(|area| {
+        buf.cell((area.x, area.y))
+            .is_some_and(|cell| plane(cell.bg).is_none() && cell.bg != ui.surface_bg)
+    });
+    // The transcript uses the host palette. The kit recognizes open water by
+    // the actual page color, which differs even on the two named sea themes.
+    let page = app.background_color_override.is_none().then(|| {
+        look.theme
+            .bg(codewhale_ratatui::Role::Background)
+            .bg
+            .unwrap_or(Color::Reset)
+    });
+    for cell in &mut buf.content {
+        if cell.bg == ui.surface_bg {
+            if let Some(page) = page {
+                cell.bg = page;
+            }
+        } else if let Some(color) = plane(cell.bg).and_then(|plane| look.theme.plane_color(plane)) {
+            cell.bg = color;
+        }
+    }
+}
+
+pub(crate) fn finish(
+    app: &crate::tui::app::App,
+    look: &codewhale_ratatui::Look,
+    light: codewhale_ratatui::LightField,
+    buf: &mut Buffer,
+) {
+    let conversation = app.view_stack.is_empty()
+        && app.agent_focus.is_none()
+        && app.onboarding == crate::tui::app::OnboardingState::None;
+    in_true_inks(app, buf, |buf| {
+        if let Some(view) = app.shore.view.filter(|_| conversation) {
+            // A space inside a line is part of its text. In a short window
+            // a post or plank can otherwise split a Home action in two.
+            let mut spaces = Vec::new();
+            let width = usize::from(buf.area.width).max(1);
+            for (y, row) in buf.content.chunks(width).enumerate() {
+                let has_ink = |c: &ratatui::buffer::Cell| !c.symbol().trim().is_empty();
+                if let (Some(first), Some(last)) =
+                    (row.iter().position(has_ink), row.iter().rposition(has_ink))
+                {
+                    spaces.extend(
+                        (first..last)
+                            .filter(|&x| row[x].symbol() == " ")
+                            .map(|x| y * width + x),
+                    );
+                }
+            }
+            codewhale_ratatui::Pier::new(look, &app.shore.water, view).finish(light, buf);
+            for index in spaces {
+                buf.content[index].set_symbol(" ");
+            }
+        } else {
+            look.finish(&light, buf);
+        }
+    });
+}
+
+pub(crate) fn in_true_inks(
+    app: &crate::tui::app::App,
+    buf: &mut Buffer,
+    finish: impl FnOnce(&mut Buffer),
+) {
+    let (id, ui) = (app.theme_id, &app.ui_theme);
+    let mut last = None;
+    let mut inks = Vec::with_capacity(buf.content.len());
+    for cell in &mut buf.content {
+        let (source, ground) = (cell.fg, cell.bg);
+        let ink = match last {
+            Some((fg, bg, ink)) if fg == source && bg == ground => ink,
+            _ => {
+                let ink = codewhale_palette::adapt_fg_for_theme(source, id, ui);
+                codewhale_palette::adapt_fg_for_palette_mode(ink, ground, ui.mode)
+            }
+        };
+        last = Some((source, ground, ink));
+        inks.push((source, ink));
+        cell.fg = ink;
+    }
+    finish(buf);
+    for (cell, (source, ink)) in buf.content.iter_mut().zip(inks) {
+        if cell.fg == ink {
+            cell.fg = source;
+        }
+    }
+}
 
 /// Minimum empty-water size that earns decorative ambient life when the
 /// underwater theme is selected. Below this, content and controls own
@@ -618,3 +791,61 @@ mod tests;
 #[cfg(test)]
 #[path = "ocean/guarded_tests.rs"]
 mod guarded_tests;
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+    use crate::tui::test_support::{test_app_with_options, test_tui_options};
+    use codewhale_ratatui::{
+        Bar, Caps, LightField, Picture, TuiPalette, color::ColorDepth, detect::Appearance,
+    };
+
+    #[test]
+    fn frame_look_keeps_graphics_identity_and_honors_ground_ownership() {
+        let mut app = test_app_with_options(test_tui_options("."));
+        let frame = Rect::new(0, 0, 80, 24);
+        app.ui_theme = codewhale_palette::ThemeId::Underwater.ui_theme();
+        app.background_color_override = None;
+        for depth in [
+            ColorDepth::TrueColor,
+            ColorDepth::Ansi256,
+            ColorDepth::Ansi16,
+            ColorDepth::Monochrome,
+        ] {
+            app.viewport.ocean_caps = Some(Caps {
+                depth,
+                ascii: false,
+                appearance: Appearance::Dark,
+            });
+            let theme = frame_theme(&app);
+            let look = frame_look(theme);
+            assert_eq!(look.sea.is_some(), depth == ColorDepth::TrueColor);
+            assert!(std::sync::Arc::ptr_eq(&look, &frame_look(theme)));
+            let mut buf = Buffer::empty(frame);
+            look.begin(frame, &mut buf);
+            assert!(Picture::Kitty(1234567).place(Rect::new(3, 0, 2, 1), &mut buf));
+            let old = buf.clone();
+            let layout = Bar::new(&[], &[]).layout(frame);
+            let field = LightField::new(frame, layout.surface())
+                .context_percent(70)
+                .behind(Rect::new(0, 15, 80, 9), frame, 0.4);
+            look.finish(&field, &mut buf);
+            for x in 3..5 {
+                assert_eq!(buf[(x, 0)].symbol(), old[(x, 0)].symbol());
+                assert_eq!(buf[(x, 0)].fg, old[(x, 0)].fg);
+                assert_eq!(buf[(x, 0)].diff_option, old[(x, 0)].diff_option);
+            }
+            if depth != ColorDepth::TrueColor {
+                assert_eq!(buf, old);
+            } else {
+                assert_ne!(buf, old);
+            }
+            assert!(frame_look(theme.without_base_ground()).sea.is_none());
+            assert!(
+                frame_look(theme.tui_palette(TuiPalette::Terminal))
+                    .sea
+                    .is_none()
+            );
+        }
+    }
+}

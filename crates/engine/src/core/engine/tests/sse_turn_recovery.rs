@@ -18,6 +18,7 @@ const FIXTURE_OUTPUT_TOKENS: u32 = 5;
 #[derive(Clone, Copy)]
 enum Failure {
     TruncatedBody,
+    RetryAfterDrop,
     StalledBody,
 }
 
@@ -111,6 +112,11 @@ async fn serve_response(
         requests.push(request.clone());
         requests.len()
     };
+    if matches!(failure, Failure::RetryAfterDrop) && call == 2 {
+        reader.into_inner().write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        return;
+    }
+    let is_second_turn = is_second_turn || (matches!(failure, Failure::RetryAfterDrop) && call > 2);
     let text = if is_second_turn {
         NEXT_ANSWER.to_string()
     } else {
@@ -150,7 +156,27 @@ async fn serve_response(
         // Do not close or expire the response: cancellation must release the
         // client connection before any production stream timeout elapses.
         let mut byte = [0];
-        assert_eq!(socket.read(&mut byte).await.unwrap(), 0);
+        let closure = loop {
+            tokio::select! {
+                result = socket.read(&mut byte) => break result,
+                () = tokio::time::sleep(Duration::from_millis(250)) => {
+                    if let Err(error) = socket.write_all(b": keepalive\n\n").await {
+                        break Err(error);
+                    }
+                }
+            }
+        };
+        match closure {
+            Ok(0) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::ConnectionAborted
+                        | std::io::ErrorKind::BrokenPipe
+                ) => {}
+            other => panic!("expected client connection closure, got {other:?}"),
+        }
         closed.notify_one();
     } else {
         socket.shutdown().await.unwrap();
@@ -213,11 +239,11 @@ fn terminal_diagnostics(events: &[Event]) -> &crate::tool_inspection::TurnStopDi
 fn retry_status_count(events: &[Event]) -> usize {
     events
         .iter()
-        .filter(|event| matches!(event, Event::Status { message } if message.starts_with("Retry attempt: stream-resume ")))
+        .filter(|event| matches!(event, Event::Status { message } if message.starts_with("Retry attempt: stream-partial-output ")))
         .count()
 }
 
-async fn verify_next_user_turn_after_loss(failure: Failure) {
+async fn verify_next_user_turn_after_loss(failure: Failure, retries: Option<u32>) {
     let _environment = lock_test_env();
     let workspace = tempdir().expect("owned stream recovery workspace");
     let fixture_state = workspace.path().join(".codewhale");
@@ -242,9 +268,23 @@ async fn verify_next_user_turn_after_loss(failure: Failure) {
         Some("synthetic-loopback-key".to_string()),
         Some(server.base_url.clone()),
     );
+    let mut stream_retry_limits = codewhale_runtime::turn_budget::StreamRetryLimits::default();
+    if let Some(limit) = retries {
+        stream_retry_limits.partial_output_retries = limit;
+    }
+    if matches!(failure, Failure::RetryAfterDrop) {
+        stream_retry_limits.server_error_retries = 1;
+    }
+    let expected_resumes = match failure {
+        Failure::StalledBody => 0,
+        Failure::TruncatedBody | Failure::RetryAfterDrop => {
+            stream_retry_limits.partial_output_retries
+        }
+    };
     let (mut engine, handle) = Engine::new(
         EngineConfig {
             max_steps: 1,
+            stream_retry_limits,
             terminal_chrome_enabled: true,
             session_id: Some(SESSION_ID.to_string()),
             ..deterministic_engine_config(workspace.path())
@@ -261,6 +301,27 @@ async fn verify_next_user_turn_after_loss(failure: Failure) {
     }));
     send_user(&handle, &config, FIRST_USER).await;
     let mut first = Vec::new();
+    if matches!(failure, Failure::RetryAfterDrop) {
+        finish_turn(&handle, &mut first).await;
+        assert_eq!(terminal_status(&first), TurnOutcomeStatus::Completed);
+        let seen = server.requests.lock().unwrap().clone();
+        assert_eq!(seen.len(), 3);
+        for request in &seen[1..] {
+            let tail = request["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(tail["role"], "user");
+            assert!(
+                tail["content"]
+                    .to_string()
+                    .contains("Continue from where you left off")
+            );
+        }
+        handle.send(Op::Shutdown).await.unwrap();
+        tokio::time::timeout(CONTROL_TIMEOUT, task)
+            .await
+            .unwrap()
+            .unwrap();
+        return;
+    }
     if matches!(failure, Failure::StalledBody) {
         tokio::time::timeout(model_turn_event_timeout(), async {
             loop {
@@ -294,19 +355,41 @@ async fn verify_next_user_turn_after_loss(failure: Failure) {
                 && envelope.message.contains("error decoding response body")))
         );
     }
-    let partial_count = 1;
+    let partial_count = 1 + expected_resumes as usize;
+    for request in &server.requests.lock().unwrap()[1..] {
+        let tail = request["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(tail["role"], "user", "a resume never prefills: {tail}");
+        assert!(
+            tail["content"]
+                .to_string()
+                .contains("Continue from where you left off"),
+            "{tail}"
+        );
+    }
     assert_eq!(
         server.requests.lock().unwrap().len(),
         partial_count,
-        "the failed/cancelled turn must settle before the new user turn; no healthy same-turn retry"
+        "only the admitted partial continuations may precede the next turn"
     );
+    for index in 1..=partial_count {
+        let fragment = format!("partial-{index}");
+        assert_eq!(
+            first
+                .iter()
+                .filter(|event| matches!(event,
+                    Event::MessageDelta { content, .. } if content == &fragment
+                ))
+                .count(),
+            1,
+            "the original stream must deliver {fragment} exactly once"
+        );
+    }
     let first_terminal = terminal_diagnostics(&first);
     assert_eq!(
         usize::try_from(first_terminal.model_requests_started).unwrap(),
         partial_count,
         "terminal parent-request count must match POSTs observed by the loopback"
     );
-    let expected_resumes = 0;
     assert_eq!(first_terminal.stream_resumes, expected_resumes);
     assert_eq!(first_terminal.transparent_stream_retries, 0);
     assert_eq!(
@@ -390,6 +473,18 @@ async fn verify_next_user_turn_after_loss(failure: Failure) {
         1,
         "the clean second user turn must issue exactly one loopback POST"
     );
+    for (index, request) in requests.iter().take(partial_count).enumerate() {
+        let history = request["messages"].to_string();
+        assert_eq!(history.matches(FIRST_USER).count(), 1, "{history}");
+        assert!(!history.contains(SECOND_USER));
+        for earlier in 1..=index {
+            assert_eq!(
+                history.matches(&format!("partial-{earlier}")).count(),
+                1,
+                "{history}"
+            );
+        }
+    }
     let replay = &requests.last().unwrap()["messages"];
     let replay_text = replay.to_string();
     for fragment in [FIRST_USER.to_string(), SECOND_USER.to_string()]
@@ -461,10 +556,20 @@ async fn verify_next_user_turn_after_loss(failure: Failure) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_partial_sse_loss_accepts_next_user_turn_on_same_engine() {
-    verify_next_user_turn_after_loss(Failure::TruncatedBody).await;
+    verify_next_user_turn_after_loss(Failure::TruncatedBody, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disabling_partial_sse_continuation_preserves_history_without_retry() {
+    verify_next_user_turn_after_loss(Failure::TruncatedBody, Some(0)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_partial_sse_releases_connection_and_accepts_next_user_turn() {
-    verify_next_user_turn_after_loss(Failure::StalledBody).await;
+    verify_next_user_turn_after_loss(Failure::StalledBody, None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_reply_keeps_continuation_after_a_retryable_open_failure() {
+    verify_next_user_turn_after_loss(Failure::RetryAfterDrop, Some(1)).await;
 }

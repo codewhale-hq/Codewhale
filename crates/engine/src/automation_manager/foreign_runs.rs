@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,14 @@ fn run_status_word(status: AutomationRunStatus) -> &'static str {
         AutomationRunStatus::Canceled => "canceled",
     }
 }
+
+/// Reason recorded on a foreign unfinished run settled by explicit user
+/// action after its owning runtime store was lost (#7916).
+pub const AUTOMATION_OWNER_LOST_REASON: &str = "owner lost";
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct RunOwnerUnverified(String);
 
 pub(super) fn collect_foreign_unfinished_runs(
     runs: &[AutomationRunRecord],
@@ -103,6 +111,17 @@ pub(super) fn format_foreign_block_reason(blocking: &[ForeignBlockingRun]) -> St
             blocking.len()
         )
     }
+}
+
+fn ensure_run_owner_dead(run: &AutomationRunRecord) -> Result<()> {
+    let (Some(dispatch), Some(task_id)) = (&run.dispatch, &run.task_id) else {
+        bail!("its owner cannot be determined because the run has no task binding");
+    };
+    let scope = dispatch
+        .execution_scope
+        .as_deref()
+        .context("its owner cannot be determined because the run does not name one")?;
+    crate::task_manager::ensure_execution_owner_dead(&dispatch.task_data_dir, scope, task_id)
 }
 
 impl AutomationManager {
@@ -194,6 +213,118 @@ impl AutomationManager {
                 self.emit_automation_event_with_block(event, &existing, &foreign_blocking);
             }
             Ok(existing)
+        })
+    }
+
+    fn run_owner_is_foreign(&self, run: &AutomationRunRecord) -> bool {
+        let Some(scope) = self.execution_scope() else {
+            return false;
+        };
+        run.dispatch
+            .as_ref()
+            .and_then(|dispatch| dispatch.execution_scope.as_deref())
+            != Some(scope)
+    }
+
+    /// Explicit user action (#7916): mark one unfinished foreign run failed
+    /// with reason `owner lost` so scheduling and deletion resume. The run is
+    /// never settled automatically: only a caller naming this `run_id` can
+    /// trigger it. A run bound to this live runtime scope, to an owner whose
+    /// execution lease is still held, or to an owner that cannot be determined
+    /// is refused.
+    pub fn settle_owner_lost_run(
+        &self,
+        automation_id: &str,
+        run_id: &str,
+        expected_revision: Option<u64>,
+    ) -> Result<AutomationRunRecord> {
+        self.settle_run_with(automation_id, run_id, expected_revision, false)
+    }
+
+    pub fn settle_confirmed_lost_run(
+        &self,
+        automation_id: &str,
+        run_id: &str,
+        expected_revision: Option<u64>,
+    ) -> Result<AutomationRunRecord> {
+        self.settle_run_with(automation_id, run_id, expected_revision, true)
+    }
+
+    fn settle_run_with(
+        &self,
+        automation_id: &str,
+        run_id: &str,
+        expected_revision: Option<u64>,
+        owner_confirmed_gone: bool,
+    ) -> Result<AutomationRunRecord> {
+        // Serialize with every scheduler dispatch and reconcile pass: a live
+        // runtime holds this lock while an enqueue await is in flight. Settling
+        // a run whose old owner is still admitting it would let the late
+        // receipt overwrite this failure and admit a task alongside the new
+        // scheduled occurrence.
+        let mut lock = self.open_lock("dispatch.lock")?;
+        let _dispatch = match lock.try_write() {
+            Ok(guard) => guard,
+            Err(error) if super::dispatch_lock_busy(&error) => {
+                bail!(
+                    "Automation dispatcher is busy; retry settling the run once active dispatch is idle"
+                )
+            }
+            Err(error) => return Err(error).context("settle automation run"),
+        };
+        self.with_transaction(|| {
+            let scope = self
+                .execution_scope()
+                .context("Automation execution ownership is unverified")?;
+            let mut automation = self.get_automation(automation_id)?;
+            check_expected_revision(&automation, expected_revision)?;
+            if automation.execution_scope.as_deref() != Some(scope) {
+                bail!("Automation belongs to another Runtime execution scope");
+            }
+            let mut run = self
+                .list_runs_with_visibility(automation_id, None, true)?
+                .into_iter()
+                .find(|run| run.id == run_id)
+                .with_context(|| format!("Automation run {run_id} not found"))?;
+            if !matches!(
+                run.status,
+                AutomationRunStatus::Queued | AutomationRunStatus::Running
+            ) {
+                bail!("Automation run {run_id} is not unfinished");
+            }
+            if !self.run_owner_is_foreign(&run) {
+                bail!("Automation run {run_id} belongs to this live runtime");
+            }
+            if let Err(error) = ensure_run_owner_dead(&run) {
+                let message = format!("Automation run {run_id} was not settled: {error:#}");
+                if !error.is::<crate::task_manager::MissingExecutionStore>() {
+                    bail!(message);
+                }
+                if !owner_confirmed_gone {
+                    return Err(RunOwnerUnverified(message).into());
+                }
+                tracing::warn!(automation_id, run_id, "settled on confirmation: {error:#}");
+            }
+            let now = Utc::now();
+            run.status = AutomationRunStatus::Failed;
+            run.ended_at = Some(now);
+            run.error = Some(AUTOMATION_OWNER_LOST_REASON.to_string());
+            self.save_run(&run)?;
+            automation.last_run_at = Some(
+                automation
+                    .last_run_at
+                    .map_or(now, |previous| previous.max(now)),
+            );
+            self.save_automation_unlocked(&automation)?;
+            // Recompute the remaining blockers: settling one of two
+            // unfinished foreign runs must leave the other holding the
+            // schedule and reported on the automation.
+            let remaining = self.foreign_unfinished_runs(automation_id, scope)?;
+            let mut state = self.read_missed_state(automation_id)?;
+            if self.apply_foreign_schedule_block(&mut state, &remaining, Utc::now()) {
+                self.save_missed_state(automation_id, &state)?;
+            }
+            Ok(run)
         })
     }
 

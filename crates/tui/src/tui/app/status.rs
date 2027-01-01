@@ -199,6 +199,22 @@ impl App {
         self.publish_recent_notice(receipt);
     }
 
+    pub(crate) const PENDING_TURN_STOP: &str = "pending-turn-stop";
+
+    pub(crate) fn show_turn_cancellation(&mut self, kind: StatusToastKind) {
+        const CANCELLED: &str = "Request cancelled";
+        let text = crate::tui::subagent_routing::parent_stop_status(self, CANCELLED);
+        let level = StatusToastLevel::Warning;
+        let mut receipt = StatusToast::new(text, level, Some(level.feedback_ttl_ms()));
+        receipt.kind = kind;
+        // A later interruption record covers only the stop. Keep the names
+        // of detached workers that are still running.
+        if receipt.text == CANCELLED {
+            receipt = receipt.for_event(Self::PENDING_TURN_STOP);
+        }
+        self.publish_recent_notice(receipt);
+    }
+
     fn publish_recent_notice(&mut self, mut receipt: StatusToast) {
         if let Some(previous) = self.status_toasts.iter().position(|notice| {
             notice.kind == receipt.kind
@@ -616,6 +632,27 @@ impl App {
     }
 
     pub(crate) fn report_engine_status(&mut self, message: String) {
+        let latest = self
+            .virtual_cell_count()
+            .checked_sub(1)
+            .and_then(|index| self.cell_at_virtual_index(index));
+        match latest {
+            Some(HistoryCell::Notice(notice))
+                if notice.compaction_id().is_some() && notice.title == message =>
+            {
+                return;
+            }
+            // The engine may echo a durable turn receipt immediately after
+            // completion. Keep warnings, errors and off-screen updates visible.
+            Some(HistoryCell::System { content })
+                if *content == message
+                    && self.viewport.transcript_scroll.is_at_tail()
+                    && Self::classify_engine_status(&message).0 == StatusToastLevel::Info =>
+            {
+                return;
+            }
+            _ => {}
+        }
         if message.trim().is_empty()
             || (message.starts_with("Switched to ") && message.ends_with(" mode"))
         {

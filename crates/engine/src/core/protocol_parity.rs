@@ -1326,6 +1326,13 @@ pub fn op_to_protocol(op: &Op) -> wire_op::Op {
             api_timeout_secs: *api_timeout_secs,
             heartbeat_timeout_secs: *heartbeat_timeout_secs,
         },
+        Op::SelectSearchProvider {
+            provider,
+            session_only,
+        } => wire_op::Op::SelectSearchProvider {
+            provider: provider.map(|p| p.as_str().to_string()),
+            session_only: *session_only,
+        },
         Op::SetSearchProvider { provider } => wire_op::Op::SetSearchProvider {
             provider: provider.as_str().to_string(),
         },

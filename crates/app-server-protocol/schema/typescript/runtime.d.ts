@@ -102,6 +102,7 @@ export type RuntimeCapabilities = {
   fleet_worker_provider_pins: boolean
   fleet_mission_board: boolean
   fleet_worker_model_pool: boolean
+  fleet_selected_models: boolean
   thread_fleet_members: boolean
   thread_fleet_member_durable_operations_v1: boolean
   fleet_run_start: boolean
@@ -110,6 +111,7 @@ export type RuntimeCapabilities = {
   fleet_local_target: boolean
   fleet_worker_thread_executor: boolean
   thread_goals: boolean
+  session_roles: boolean
   memory: boolean
   mcp_server_management: boolean
   skill_lifecycle: boolean

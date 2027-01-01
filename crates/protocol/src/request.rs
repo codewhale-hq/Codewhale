@@ -130,6 +130,17 @@ pub struct Message {
     pub content: Vec<ContentBlock>,
 }
 
+/// Borrow owned or shared messages uniformly, so one reader serves both.
+pub fn message_refs<M: AsRef<Message>>(messages: &[M]) -> Vec<&Message> {
+    messages.iter().map(AsRef::as_ref).collect()
+}
+
+impl AsRef<Message> for Message {
+    fn as_ref(&self) -> &Message {
+        self
+    }
+}
+
 impl Message {
     pub fn interrupted_assistant(text: &str) -> Self {
         Self {
@@ -359,6 +370,26 @@ impl ContentBlock {
 pub struct CacheControl {
     #[serde(rename = "type")]
     pub cache_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<CacheTtl>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+pub enum CacheTtl {
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    #[serde(rename = "1h")]
+    OneHour,
+}
+
+impl CacheControl {
+    #[must_use]
+    pub fn ephemeral() -> Self {
+        Self {
+            cache_type: "ephemeral".into(),
+            ttl: None,
+        }
+    }
 }
 
 /// Metadata describing who invoked a tool call.

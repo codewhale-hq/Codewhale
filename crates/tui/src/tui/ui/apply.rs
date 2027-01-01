@@ -11,6 +11,8 @@ use super::task_projection::refresh_active_task_panel;
 use super::*;
 mod plugin_runtime;
 pub(super) use plugin_runtime::refresh_plugin_runtime;
+mod project_hooks_editor;
+use project_hooks_editor::edit_project_hooks_from_tui;
 
 pub(super) fn apply_approve_auto_review_retry(
     app: &mut App,
@@ -166,22 +168,24 @@ pub(crate) fn apply_alt_4_shortcut(app: &mut App, _modifiers: KeyModifiers) {
 }
 
 pub(crate) fn apply_alt_0_shortcut(app: &mut App, modifiers: KeyModifiers) {
-    // Ctrl+Alt+0 toggles the rail off and back to the default bottom
-    // placement. Plain Alt+0 is unbound: it used to select the retired
-    // auto-collapse mode.
     if modifiers.contains(KeyModifiers::CONTROL) {
-        if app.work_surface.placement == crate::tui::work_surface::WorkSurfacePlacement::Off {
-            app.work_surface.placement = crate::tui::work_surface::WorkSurfacePlacement::Bottom;
-            app.show_command_result(
-                "Workbar: bottom placement".to_string(),
-                StatusToastLevel::Info,
-            );
-        } else {
-            app.work_surface.placement = crate::tui::work_surface::WorkSurfacePlacement::Off;
-            app.show_command_result("Workbar is off".to_string(), StatusToastLevel::Info);
-        }
-        app.needs_redraw = true;
+        toggle_workbar(app);
     }
+}
+
+pub(crate) fn toggle_workbar(app: &mut App) {
+    use crate::tui::work_surface::WorkSurfacePlacement;
+    app.work_surface.placement = if app.work_surface.placement == WorkSurfacePlacement::Off {
+        WorkSurfacePlacement::default()
+    } else {
+        crate::tui::work_surface::release_focus(app);
+        let message = app
+            .tr(codewhale_localization::MessageId::OneSeaBarOff)
+            .replace("{command}", "/workbar top");
+        app.show_command_result(message, StatusToastLevel::Info);
+        WorkSurfacePlacement::Off
+    };
+    app.needs_redraw = true;
 }
 
 pub(crate) fn apply_picker_session_rename_to_active_app(
@@ -1350,7 +1354,7 @@ pub(super) async fn apply_conversation_undo(
             && before.mode == app.mode.as_setting()
             && codewhale_engine::compaction::strip_compaction_summaries(app.system_prompt.as_ref())
                 == before_prompt
-            && before.messages.as_slice() == app.api_messages.as_slice()
+            && app.api_messages == before.messages
             && captured_owner
                 .as_ref()
                 .zip(before.source.as_ref())
@@ -1375,7 +1379,10 @@ pub(super) async fn apply_conversation_undo(
         ConversationRewind::Backtrack(depth) | ConversationRewind::FileRange(depth) => {
             let cut =
                 backtrack_api_cut_index(app, depth).ok_or_else(|| anyhow::anyhow!(changed()))?;
-            (app.api_messages[..cut].to_vec(), Some(depth))
+            (
+                app.api_messages.iter().take(cut).cloned().collect(),
+                Some(depth),
+            )
         }
     };
     anyhow::ensure!(
@@ -1434,7 +1441,9 @@ pub(super) async fn apply_conversation_undo(
     let previous_had_messages = !app.api_messages.is_empty();
     let has_journal_entries = !app.session_journal.entries.is_empty();
     let rollback_empty = installed.messages.is_empty();
-    let exact = app.set_api_messages(Arc::new(installed.messages));
+    let exact = app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+        installed.messages,
+    ));
     if previous_had_messages || has_journal_entries {
         if rollback_empty {
             app.window_reroot_cause = Some("rollback_to_empty");
@@ -1546,7 +1555,7 @@ pub(super) async fn apply_range_undo(
     })?;
     let before = engine.get_session_snapshot().await?;
     anyhow::ensure!(
-        before.messages == *app.api_messages
+        app.api_messages == before.messages
             && before.workspace == app.workspace
             && before.model == app.model
             && before.mode == app.mode.as_setting()
@@ -1718,6 +1727,7 @@ async fn apply_command_result_inner(
             result.action,
             Some(AppAction::OpenCommandReview { .. } | AppAction::ConversationUndo { .. })
         )
+        && (result.is_error || !matches!(result.action, Some(AppAction::CompactContext { .. })))
     {
         let cell = crate::tui::history::command_result_cell(msg, result.is_error);
         app.add_message(cell);
@@ -1882,8 +1892,38 @@ async fn apply_command_result_inner(
                     &app.workspace,
                 )
                 .await;
+                let runtime = config.clone();
+                let local = app.cloud_thread.is_none() && app.external_agent.is_none();
+                let identity = app.admitted_provider_identity().cloned();
+                #[cfg(test)]
+                let ticket = crate::test_support::env_scope_ticket();
+                let target = tokio::task::spawn_blocking(move || {
+                    #[cfg(test)]
+                    let _membership = crate::test_support::join_env_scope(ticket);
+                    if local {
+                        codewhale_engine::model_preference::new_session_route(&runtime, &identity?)
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|result| result);
+                let target = match target {
+                    Ok(Some(route)) if route.model != app.model => {
+                        route.validate_async().await.map(Some)
+                    }
+                    Ok(_) => Ok(None),
+                    Err(reason) => Err(reason),
+                };
                 let started = role.and_then(|role| {
-                    begin_fresh_session(app, engine_handle, sync, force, draft, role)
+                    let target = target?;
+                    begin_fresh_session(app, engine_handle, sync, force, draft, role)?;
+                    if let (Some(pending), Some(route)) = (&mut app.pending_fresh_session, target) {
+                        pending.target_model.clone_from(&route.model);
+                        pending.target_route = Some(Box::new(route));
+                    }
+                    Ok(())
                 });
                 if let Err(error) = started {
                     surface_session_load_failure(app, error);
@@ -1972,6 +2012,7 @@ async fn apply_command_result_inner(
                     .await;
                 let _ = engine_handle
                     .send(Op::SyncSession {
+                        fresh_route: None,
                         expected: None,
                         control: app.session_sync_control(),
                         session_id,
@@ -2684,16 +2725,20 @@ async fn apply_command_result_inner(
                     );
                 }
             }
-            AppAction::UpdateSearchProvider { provider } => {
+            AppAction::UpdateSearchProvider {
+                provider,
+                session_only,
+            } => {
                 // Reserve before committing the config change so a full
                 // channel cannot desync the engine from it.
                 match engine_handle.tx_op.clone().try_reserve_owned() {
                     Ok(permit) => {
-                        let effective_provider = config.set_search_provider(provider);
+                        app.select_search_provider(config, provider, session_only);
                         engine_handle.send_reserved_op(
                             permit,
-                            Op::SetSearchProvider {
-                                provider: effective_provider,
+                            Op::SelectSearchProvider {
+                                provider,
+                                session_only,
                             },
                         );
                     }
@@ -2828,6 +2873,9 @@ async fn apply_command_result_inner(
                             .push(crate::tui::model_picker::ModelPickerView::new(app, config));
                     }
                 }
+            }
+            AppAction::OpenSearchProviderPicker(filter) => {
+                crate::tui::views::search_consent::picker::open(app, config, &filter).await;
             }
             AppAction::OpenProviderPicker => {
                 open_provider_entry(app, config, engine_handle).await;
@@ -3056,7 +3104,8 @@ async fn apply_command_result_inner(
                             app.fleet_board.clone(),
                             app.fleet_coordination_mode,
                         )
-                        .with_profile(config.account_profile.clone()),
+                        .with_profile(config.account_profile.clone())
+                        .with_saved_board(app.current_session_id.clone()),
                     );
                 }
                 app.maybe_show_feature_intro();
@@ -3600,119 +3649,6 @@ pub(crate) fn apply_validated_profile_config(
     maybe_warn_context_pressure(app);
 }
 
-/// Open this workspace's `.codewhale/hooks.toml` in `$EDITOR`.
-///
-/// The Hooks screen could only ever be read: it listed what was configured
-/// and offered no way to configure anything. Rather than grow a second
-/// authority over hook definitions inside the TUI, this hands the file to the
-/// editor the user already has, seeds it with a commented template the first
-/// time, and reloads the hook set on return so the screen reflects the edit
-/// immediately.
-fn edit_project_hooks_from_tui(terminal: &mut AppTerminal, app: &mut App, config: &Config) {
-    // A home workspace may keep `.codewhale` on another volume behind a junction
-    // the user made; the walk starts at the real directory there, so the user's
-    // own relocation is not refused, while a link below it still is. Every other
-    // workspace keeps itself as the root with `.codewhale` in the walked path.
-    let (state_root, path) = codewhale_util::files::workspace_state_path(
-        &app.workspace,
-        std::path::Path::new("hooks.toml"),
-    );
-    // The editor takes the spelling the user would type. A resolved root is a
-    // verbatim path on Windows, which several terminal editors will not open,
-    // and the file is the same one either way.
-    let editor_path = app.workspace.join(".codewhale").join("hooks.toml");
-    // A link in `.codewhale` or at hooks.toml is never created through, and the
-    // editor is not pointed at one: the file must really live in the state
-    // directory.
-    if let Err(error) = codewhale_util::files::reject_linked_path(&state_root, &path) {
-        app.push_status_toast(
-            format!("Could not use {}: {error}", path.display()),
-            StatusToastLevel::Warning,
-            Some(8_000),
-        );
-        return;
-    }
-    if !path.exists()
-        && let Err(error) = codewhale_util::fs_confined::write(
-            &state_root,
-            &path,
-            codewhale_engine::hooks::PROJECT_HOOKS_TEMPLATE.as_bytes(),
-        )
-    {
-        app.push_status_toast(
-            format!("Could not create {}: {error}", path.display()),
-            StatusToastLevel::Warning,
-            Some(8_000),
-        );
-        return;
-    }
-
-    let outcome = crate::tui::external_editor::spawn_editor_for_path(
-        terminal,
-        app.use_mouse_capture,
-        app.use_bracketed_paste,
-        &editor_path,
-        // Open the file, not a position in it: this edits hooks.toml whole.
-        None,
-    );
-    app.needs_redraw = true;
-
-    match outcome {
-        Ok(crate::tui::external_editor::EditorOutcome::Edited(_)) => {
-            app.hooks = app.hooks.rebind(
-                codewhale_engine::hooks::config::load_with_project_and_plugins(
-                    config.hooks_config(),
-                    &app.workspace,
-                    Some(app.plugin_registry.as_ref()),
-                ),
-                app.workspace.clone(),
-            );
-            app.runtime_services.hook_executor = Some(std::sync::Arc::new(app.hooks.clone()));
-            let reloaded = app.hooks.config();
-            let mut content = format!(
-                "Reloaded hooks from {} — {} configured.",
-                editor_path.display(),
-                reloaded.hooks.len()
-            );
-            // Project hooks are executable repository configuration; an
-            // untrusted workspace parses them and then ignores them, which is
-            // a silent no-op unless it is said out loud.
-            if !codewhale_engine::hooks::workspace_allows_project_hooks(&app.workspace) {
-                content.push_str(
-                    " Project hooks are not approved for these exact contents. Use /hooks review, \
-                     then /hooks approve <digest> after reviewing the commands.",
-                );
-            }
-            if !reloaded.problems.is_empty() {
-                content.push_str(&format!(
-                    " {} entr{} rejected — see the Hooks screen.",
-                    reloaded.problems.len(),
-                    if reloaded.problems.len() == 1 {
-                        "y"
-                    } else {
-                        "ies"
-                    }
-                ));
-            }
-            app.add_message(HistoryCell::System { content });
-        }
-        Ok(crate::tui::external_editor::EditorOutcome::Unchanged) => {
-            app.push_status_toast(
-                "Hooks unchanged.".to_string(),
-                StatusToastLevel::Info,
-                Some(4_000),
-            );
-        }
-        Ok(crate::tui::external_editor::EditorOutcome::Cancelled) | Err(_) => {
-            app.push_status_toast(
-                format!("Editor did not save {}", path.display()),
-                StatusToastLevel::Warning,
-                Some(6_000),
-            );
-        }
-    }
-}
-
 pub(crate) fn apply_workspace_runtime_state(app: &mut App, config: &Config, workspace: PathBuf) {
     app.workspace = workspace.clone();
     app.retire_event_notices(COORDINATION_LOCK_NOTICE);
@@ -3833,10 +3769,7 @@ pub(crate) async fn apply_approval_decision(
         ReviewDecision::Abort => {
             engine_handle.cancel();
             mark_active_turn_cancelled_locally(app);
-            app.show_command_result(
-                parent_stop_status(app, "Request cancelled"),
-                StatusToastLevel::Warning,
-            );
+            app.show_turn_cancellation(StatusToastKind::CommandReceipt);
             return false;
         }
         ReviewDecision::Approved | ReviewDecision::ApprovedForSession => {
@@ -4245,6 +4178,7 @@ pub(super) fn sanitize_probe_status(reason: &str, api_key: &str) -> String {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply_provider_picker_setup_confirmed(
+    pin_model: bool,
     app: &mut App,
     engine_handle: &mut EngineHandle,
     config: &mut Config,
@@ -4313,9 +4247,6 @@ pub(crate) async fn apply_provider_picker_setup_confirmed(
         }
     }
 
-    // Persist key first via the existing comment-preserving path, then pin the
-    // chosen default model on the same document when the provider uses a
-    // `[providers.<name>]` table.
     let save_confirmation;
     match save_api_key_for_identity(&identity, config, &api_key) {
         Ok(saved) => {
@@ -4324,7 +4255,9 @@ pub(crate) async fn apply_provider_picker_setup_confirmed(
             // scope it is visible from — credential writes are rescoped to the
             // user-global config, so the key is available in every folder.
             let destination = saved.describe();
-            if let Err(err) = save_provider_model_for_identity(&identity, config, &model) {
+            if pin_model
+                && let Err(err) = save_provider_model_for_identity(&identity, config, &model)
+            {
                 let note = format!(
                     "Saved {} API key to {destination} (available in all folders), but failed to pin model `{model}`: {err}",
                     provider.as_str(),
@@ -4338,7 +4271,7 @@ pub(crate) async fn apply_provider_picker_setup_confirmed(
                     save_provider_context_window_for_identity(&identity, config, context_window)
                 {
                     let note = format!(
-                        "Saved {} API key and model to {destination} (available in all folders), but failed to save context window: {err}",
+                        "Saved {} API key to {destination} (available in all folders), but failed to save context window: {err}",
                         provider.as_str(),
                     );
                     app.add_message(HistoryCell::System {
@@ -4365,7 +4298,13 @@ pub(crate) async fn apply_provider_picker_setup_confirmed(
 
     if let Err(reason) = config
         .scope_to_provider_identity(&identity)
-        .and_then(|()| mirror_saved_model_in_config(config, &identity, model.clone()))
+        .and_then(|()| {
+            if pin_model {
+                mirror_saved_model_in_config(config, &identity, model.clone())
+            } else {
+                Ok(())
+            }
+        })
         .and_then(|()| {
             context_window.map_or(Ok(()), |window| {
                 mirror_saved_context_window_in_config(config, &identity, window)
@@ -4850,6 +4789,7 @@ pub(crate) fn apply_loaded_session_with_goal(
     app.last_exec_wait_command = None;
     let messages = app.api_messages.clone();
     let mut message_to_cell = std::collections::HashMap::new();
+    let mut message_ends = Vec::with_capacity(messages.len());
     // Failed-turn notices are replayed where they happened: after the
     // messages that existed when the turn ended (clamped to the transcript).
     let mut turn_outcomes = session.turn_outcomes.iter().peekable();
@@ -4898,6 +4838,7 @@ pub(crate) fn apply_loaded_session_with_goal(
             message_to_cell.insert(message_index, base + offset);
         }
         app.extend_restored_history(msg, cells);
+        message_ends.push(app.history.len());
         replay_outcomes_through(app, message_index + 1, message_index + 1 == messages.len());
     }
     app.sync_context_references_from_session(&session.context_references, &message_to_cell);
@@ -5007,6 +4948,7 @@ pub(crate) fn apply_loaded_session_with_goal(
     app.cumulative_turn_duration =
         std::time::Duration::from_secs(session.metadata.cumulative_turn_secs);
     app.set_current_session_id(Some(session.metadata.id.clone()));
+    crate::tui::shore::depths::restore(app, &session.context_depths, &message_ends);
     app.session_write_receipt = session.write_receipt.clone();
     app.session_write_owner = session
         .write_receipt

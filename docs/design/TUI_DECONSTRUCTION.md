@@ -247,7 +247,7 @@ to that loop; it does not own another one.
 | `tools-github` | `tools/github` | 4k |
 | `tools-review` | `tools/review` | 3k |
 | `goal` | `tools/goal`, `operate`, `goal_loop` | 5k + moved |
-| `workflow`, `workflow-js` | exist; absorb `tools/workflow` (16k) | |
+| `workflow`, `workflow-py` | exist (replaced `workflow-js`); absorb `tools/workflow` (16k) | |
 | `memory` | exists; absorbs `native_memory`, `tools/remember` | |
 | `mcp` | exists; absorbs the TUI MCP pool | 26k |
 | `skills` | `skills` | 14k |

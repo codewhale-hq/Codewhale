@@ -242,6 +242,15 @@ pub fn select_sessions<'a>(
     sessions: &'a [SessionMetadata],
     query: &SessionQuery,
 ) -> Vec<&'a SessionMetadata> {
+    select_sessions_where(sessions, query, |_| true)
+}
+
+#[must_use]
+pub fn select_sessions_where<'a>(
+    sessions: &'a [SessionMetadata],
+    query: &SessionQuery,
+    mut include: impl FnMut(&SessionMetadata) -> bool,
+) -> Vec<&'a SessionMetadata> {
     let mut matched: Vec<&SessionMetadata> = sessions
         .iter()
         .filter(|session| query.filter.admits(session.archived))
@@ -255,6 +264,7 @@ pub fn select_sessions<'a>(
         })
         .filter(|session| matches_workspace_scope(session, query.workspace_scope.as_deref()))
         .filter(|session| session_matches_query(&query.search, session))
+        .filter(|session| include(session))
         .collect();
 
     match query.sort {
@@ -537,6 +547,13 @@ mod tests {
 
         let rows = project_sessions(&sessions, &SessionQuery::default().with_limit(5), None);
         assert_eq!(rows.len(), 5);
+
+        let matched =
+            select_sessions_where(&sessions, &SessionQuery::default().with_limit(1), |s| {
+                s.id == "s19"
+            });
+        assert_eq!(matched.len(), 1);
+        assert!(std::ptr::eq(matched[0], &sessions[19]));
 
         let capped = project_sessions(
             &sessions,

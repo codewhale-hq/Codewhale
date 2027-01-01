@@ -664,9 +664,7 @@ pub fn apply_tool_cache_breakpoint(tools: &mut [Tool]) {
         .rposition(|tool| !tool.defer_loading.unwrap_or(false))
         .or_else(|| (!tools.is_empty()).then(|| tools.len() - 1));
     if let Some(idx) = idx {
-        tools[idx].cache_control = Some(codewhale_models::CacheControl {
-            cache_type: "ephemeral".to_string(),
-        });
+        tools[idx].cache_control = Some(codewhale_models::CacheControl::ephemeral());
     }
 }
 

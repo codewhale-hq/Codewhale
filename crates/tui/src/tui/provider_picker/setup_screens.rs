@@ -49,12 +49,12 @@ impl ProviderPickerView {
         }
     }
 
-    pub(super) fn setup_window(&self) -> Option<SetupWindow> {
+    pub(super) fn setup_window(&self, shelf: Option<&shelf::ProviderShelf>) -> Option<SetupWindow> {
         if !self.uses_setup_window() {
             return None;
         }
-        Some(match self.stage {
-            Stage::List => self.provider_list_window(),
+        let window = match self.stage {
+            Stage::List => return Some(self.provider_list_window(shelf)),
             Stage::SubscriptionAuthChoice => self.subscription_window(),
             Stage::ChatgptAuthChoice => self.chatgpt_window(),
             Stage::ChatgptSignOutConfirm => self.chatgpt_sign_out_window(),
@@ -68,11 +68,29 @@ impl ProviderPickerView {
             | Stage::ExternalConsentConfirm
             | Stage::ExternalConsentRevokeConfirm
             | Stage::CustomForm => return None,
-        })
+        };
+        let row = self.rows.get(self.selected_idx)?;
+        let logo = crate::tui::graphics::provider_logo(&row.provider_id, &row.display_name, 8, 4);
+        Some(window.logo(logo.show(crate::tui::graphics::logo_show())))
     }
 
-    pub(super) fn render_setup_window(&self, window: &SetupWindow, area: Rect, buf: &mut Buffer) {
+    pub(super) fn render_setup_window(
+        &self,
+        window: &SetupWindow,
+        area: Rect,
+        buf: &mut Buffer,
+        shelf: Option<shelf::ProviderShelf>,
+    ) {
         let hits = window.render(area, buf);
+        if let (Some(cards), Some(slot)) = (shelf, hits.shelf) {
+            self.paint_shelf(
+                cards,
+                slot,
+                hits.options.first().map(|(rect, _)| *rect),
+                buf,
+            );
+            return;
+        }
         *self.key_page_hitbox.borrow_mut() = hits.link;
         match self.stage {
             Stage::List => {
@@ -372,7 +390,7 @@ impl ProviderPickerView {
         window
     }
 
-    fn provider_list_actions(&self) -> Vec<ActionHint> {
+    fn provider_list_actions(&self, cards: bool) -> Vec<ActionHint> {
         if self.connection_check.is_some() {
             return vec![self.cancel_check_action()];
         }
@@ -399,13 +417,20 @@ impl ProviderPickerView {
         };
         vec![
             ActionHint::new("Enter", self.tr(enter)),
-            ActionHint::new("↑↓", self.tr(MessageId::PickerActionMove)),
+            ActionHint::new(
+                if cards { "↑↓←→" } else { "↑↓" },
+                self.tr(MessageId::PickerActionMove),
+            ),
             ActionHint::new("Esc", self.tr(leave)),
         ]
     }
 
-    fn provider_list_window(&self) -> SetupWindow {
-        let mut window = SetupWindow::new(self.onboarding_title());
+    fn provider_list_window(&self, shelf: Option<&shelf::ProviderShelf>) -> SetupWindow {
+        let mut window = if shelf.is_some() {
+            SetupWindow::browse(self.onboarding_title())
+        } else {
+            SetupWindow::new(self.onboarding_title())
+        };
         window.notice(self.setup_screen.notice.as_ref());
         let filtered = self.filtered_rows();
         let searching = self.search_mode || !self.query.trim().is_empty();
@@ -416,7 +441,7 @@ impl ProviderPickerView {
                 .tr(MessageId::ProviderSearchPrompt)
                 .replace("{count}", &self.rows.len().to_string()),
             resting_tone: Tone::Muted,
-            aside: if self.query.trim().is_empty() {
+            aside: if self.query.trim().is_empty() || shelf.is_some() {
                 String::new()
             } else {
                 format!("{}/{}", filtered.len(), self.rows.len())
@@ -427,7 +452,11 @@ impl ProviderPickerView {
             window.text(words);
         }
         window.gap();
-        window.actions(self.provider_list_actions());
+        window.actions(self.provider_list_actions(shelf.is_some()));
+        if let Some(cards) = shelf {
+            self.add_shelf(&mut window, cards, 0);
+            return window;
+        }
         if filtered.is_empty() {
             let (title, hint) = if searching {
                 (

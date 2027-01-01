@@ -1083,7 +1083,7 @@ fn last_word_start(row: &str, next: &str, width: usize) -> Option<usize> {
 #[cfg(test)]
 mod computer_use_tests {
     use super::super::{
-        McpToolCell, RenderMode, ToolStatus, execute_tools_header_summary,
+        McpToolCell, RenderMode, TOOL_DONE_SYMBOL, ToolStatus, execute_tools_header_summary,
         format_execute_tools_failure, tool_display_label,
     };
     use codewhale_localization::Locale;
@@ -1107,18 +1107,15 @@ mod computer_use_tests {
             })
             .to_string();
             for mode in [RenderMode::Live, RenderMode::Transcript, RenderMode::Source] {
-                let expected = if mode == RenderMode::Source {
-                    name
+                let (card, nested) = if mode == RenderMode::Source {
+                    (name, name)
                 } else {
-                    label
+                    ("Computer Use  list apps", label)
                 };
                 let lines = cell.render(140, false, mode, Locale::En);
-                assert!(
-                    lines[0].spans.iter().any(|span| span.content == expected),
-                    "{lines:?}"
-                );
+                assert_eq!(lines[0].to_string(), format!("{TOOL_DONE_SYMBOL} {card}"));
                 let header = execute_tools_header_summary(&receipt, mode).unwrap();
-                assert_eq!(header, format!("1 call: {expected} · 1 failed"));
+                assert_eq!(header, format!("1 call: {nested} · 1 failed"));
             }
             assert_eq!(
                 format_execute_tools_failure(&receipt).as_deref(),

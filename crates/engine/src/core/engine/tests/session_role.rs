@@ -48,7 +48,7 @@ async fn a_role_is_recorded_once_and_leaves_the_system_prompt_alone() {
 
     engine.record_current_project_instructions().await;
     engine.record_current_project_instructions().await;
-    let first = recorded(&engine.session.messages);
+    let first = recorded(&engine.session.messages.to_messages());
     assert_eq!(first.len(), 1);
     assert!(first[0].contains("Read diffs only."), "{}", first[0]);
     assert_eq!(engine.session.system_prompt, plain.session.system_prompt);
@@ -56,7 +56,7 @@ async fn a_role_is_recorded_once_and_leaves_the_system_prompt_alone() {
     engine.session.messages = Vec::new().into();
     engine.record_current_project_instructions().await;
     assert_eq!(
-        recorded(&engine.session.messages),
+        recorded(&engine.session.messages.to_messages()),
         first,
         "a role dropped by compaction is recorded again"
     );
@@ -83,6 +83,7 @@ async fn each_conversation_sends_only_its_own_role() {
     let model = engine.session.model.clone();
     let task = tokio::spawn(engine.run());
     let sync = |id: &str, session_role| Op::SyncSession {
+        fresh_route: None,
         expected: None,
         control: crate::core::ops::SessionControlId::new(),
         session_id: Some(id.to_string()),
@@ -194,6 +195,7 @@ async fn role_operations_reach_the_next_nested_model_call() {
     wait_for_completed_turn(&handle).await;
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: crate::core::ops::SessionControlId::new(),
             session_id: Some("another-conversation".to_string()),

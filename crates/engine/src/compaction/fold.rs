@@ -91,11 +91,15 @@ fn checkpoint_text(message: &Message) -> Option<&str> {
     })
 }
 
-fn estimate_span(messages: &[Message]) -> usize {
+fn estimate_span(messages: &[impl AsRef<Message>]) -> usize {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     estimate_tokens(messages).saturating_add(12 * messages.len())
 }
 
-pub fn fold_plan(messages: &[Message], config: &CompactionConfig) -> FoldPlanResult {
+pub fn fold_plan(messages: &[impl AsRef<Message>], config: &CompactionConfig) -> FoldPlanResult {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let recent_tokens = config.fold.recent_workspace_tokens;
     let cut = last_round::last_round_start(messages)
         .min(last_round::recent_tail_start(messages, recent_tokens));
@@ -103,9 +107,9 @@ pub fn fold_plan(messages: &[Message], config: &CompactionConfig) -> FoldPlanRes
     let mut increment = Vec::new();
     for (idx, message) in messages.iter().enumerate() {
         if is_checkpoint_for_compaction(message) {
-            blocks.push(message.clone());
+            blocks.push((*message).clone());
         } else if idx < cut {
-            increment.push(message.clone());
+            increment.push((*message).clone());
         }
     }
     if blocks.len() + 1 > config.fold.summary_block_budget {
@@ -135,11 +139,13 @@ pub fn fold_plan(messages: &[Message], config: &CompactionConfig) -> FoldPlanRes
 /// separate state or duplicate summaries.
 #[must_use]
 pub fn fold_due(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     config: &CompactionConfig,
     input_tokens: usize,
     effective_window: Option<u32>,
 ) -> Option<FoldPlan> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     if config.strategy != CompactionStrategy::Fold {
         return None;
     }
@@ -214,7 +220,13 @@ pub(super) fn handoff_focus_section(focus: &str) -> String {
 }
 
 impl PreparedCompactionEnvelope {
-    pub(super) fn summary_end(&self, messages: &[Message], recent_tokens: usize) -> usize {
+    pub(super) fn summary_end(
+        &self,
+        messages: &[impl AsRef<Message>],
+        recent_tokens: usize,
+    ) -> usize {
+        let messages = codewhale_models::message_refs(messages);
+        let messages = messages.as_slice();
         if self.summarize_full_history {
             messages.len()
         } else {
@@ -223,7 +235,9 @@ impl PreparedCompactionEnvelope {
     }
 }
 
-fn block_provenance(increment: &[Message], span_tokens: usize, id: &str) -> String {
+fn block_provenance(increment: &[impl AsRef<Message>], span_tokens: usize, id: &str) -> String {
+    let increment = codewhale_models::message_refs(increment);
+    let increment = increment.as_slice();
     let archive = increment
         .first()
         .zip(increment.last())
@@ -241,12 +255,18 @@ fn block_provenance(increment: &[Message], span_tokens: usize, id: &str) -> Stri
 }
 
 pub fn validate_fold_history(
-    original: &[Message],
-    replacement: &[Message],
+    original: &[impl AsRef<Message>],
+    replacement: &[impl AsRef<Message>],
     stable_prefix: &[Message],
     anchors: Option<&str>,
     recent_tokens: usize,
 ) -> Result<()> {
+    let original = codewhale_models::message_refs(original);
+    let original = original.as_slice();
+    let replacement = codewhale_models::message_refs(replacement);
+    let replacement = replacement.as_slice();
+    let stable_prefix = codewhale_models::message_refs(stable_prefix);
+    let stable_prefix = stable_prefix.as_slice();
     last_round::validate_retained_coverage(original, replacement, recent_tokens)?;
     if replacement.len() < stable_prefix.len()
         || !replacement
@@ -291,12 +311,14 @@ pub fn validate_fold_history(
 /// append the new block after the byte-stable prefix of earlier blocks.
 pub async fn compact_fold(
     client: &dyn ModelClient,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     system_prompt: Option<&SystemPrompt>,
     prepared: &PreparedCompactionEnvelope,
     invocation_usage: &mut Usage,
     todos: &str,
 ) -> Result<CompactionResult> {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let FoldPlanResult::Plan(plan) = fold_plan(messages, &prepared.config) else {
         anyhow::bail!(
             "Making room stopped: the summary block budget was reached; the original conversation was preserved."
@@ -313,7 +335,7 @@ pub async fn compact_fold(
         super::checkpoint::write_history(
             session_id.clone(),
             checkpoint_id.clone(),
-            messages.to_vec(),
+            messages.iter().copied().cloned().collect(),
         )
         .await?;
         progress::mark();
@@ -365,13 +387,13 @@ pub async fn compact_fold(
         }
         None => None,
     };
-    let estimate = |slice: &[Message]| {
+    let estimate = |slice: &[&Message]| {
         calibrate_token_estimate(
             estimate_request_input_tokens(slice, system_prompt, prepared.tools.as_deref()),
             prepared.input_token_ratio,
         )
     };
-    if estimate(&replacement) >= estimate(messages) {
+    if estimate(&codewhale_models::message_refs(&replacement)) >= estimate(messages) {
         anyhow::bail!(
             "Making room did not shrink the context; the original conversation was preserved."
         );

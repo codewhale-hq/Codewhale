@@ -560,13 +560,14 @@ async fn reasoning_only_forever_is_bounded_then_fails() {
 
 #[tokio::test]
 async fn headless_turn_fails_with_real_error_after_network_drop_budget_exhausted() {
-    let (model, events) =
-        run_headless_turn_with_flaky_network(1 + super::DEFAULT_STREAM_MAX_RESUMES as usize).await;
+    let partial_budget =
+        codewhale_runtime::turn_budget::DEFAULT_STREAM_PARTIAL_OUTPUT_RETRIES as usize;
+    let (model, events) = run_headless_turn_with_flaky_network(1 + partial_budget).await;
 
     assert_eq!(
         model.calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "initial attempt plus the bounded resume budget, then the turn fails"
+        1 + partial_budget,
+        "initial attempt plus the partial-output budget, then the turn fails"
     );
     let (status, error) = events
         .iter()
@@ -598,16 +599,16 @@ async fn headless_turn_fails_with_real_error_after_network_drop_budget_exhausted
         .count();
     assert_eq!(
         error_events, 1,
-        "only the final, budget-exhausted attempt may emit an error event: {events:?}"
+        "only the exhausted attempt surfaces a terminal error: {events:?}"
     );
     assert_eq!(
         events
             .iter()
             .filter(|event| matches!(event,
-                Event::Status { message } if message.starts_with("Retry attempt: stream-resume ")
+                Event::Status { message } if message.starts_with("Retry attempt: stream-partial-output ")
             ))
             .count(),
-        0,
+        partial_budget,
         "every admitted resume must have its own numbered progress receipt"
     );
 }

@@ -632,3 +632,157 @@ fn tool_report_shows_truncated_share_failure_rate_and_top_error_parity() {
     );
     assert!(line.contains("top error missing_dependency"), "{line}");
 }
+
+#[test]
+fn latest_prepared_components_use_actual_capture_time_and_numeric_fields_only() {
+    let root = Path::new("runtime");
+    let args = MetricsArgs {
+        since: Some("2026-11-29T10:00:00Z".parse().unwrap()),
+        ..Default::default()
+    };
+    let mut collector = Collector::new(&args);
+    collector.turns.insert(
+        scoped(root, "turn"),
+        TurnScope {
+            workspace: None,
+            inherited: false,
+        },
+    );
+    let mut metadata = session_with_sources("id", root, vec![]);
+    let receipt = |time| {
+        json!({
+            "prepared_at": time, "step": 1, "tool_schema_json_bytes": null,
+            "tokens": {"system":2, "tool_schemas":0, "history":5, "tool_results":0, "reasoning":0, "framing":60},
+            "prompt":"private message"
+        })
+    };
+    metadata.cost.latest_prepared_request =
+        Some(serde_json::from_value(receipt("2026-11-29T09:59:00Z")).unwrap());
+    collector.session(root, metadata.clone()).unwrap();
+    assert!(
+        collector
+            .report
+            .latest_prepared_request_components
+            .is_none()
+    );
+    let event = |prepared, terminal| RuntimeEventRecord {
+        schema_version: 1,
+        seq: 1,
+        timestamp: "2026-11-29T10:04:00Z".parse().unwrap(),
+        thread_id: "thread".into(),
+        turn_id: Some("turn".into()),
+        item_id: None,
+        event: "model.tools.snapshot".into(),
+        payload: json!({"snapshot":{"capture_source":"prepared model-client request","terminal":terminal,"payload_json_bytes":34,"tools":["private message"]}, "prepared_input":prepared}),
+    };
+    collector
+        .event(root, event(Value::Null, Value::Null))
+        .unwrap();
+    assert!(
+        collector
+            .report
+            .latest_prepared_request_components
+            .as_ref()
+            .unwrap()
+            .line()
+            .contains("34 JSON bytes")
+    );
+    metadata.cost.latest_prepared_request =
+        Some(serde_json::from_value(receipt("2026-11-29T10:05:00Z")).unwrap());
+    collector.session(root, metadata).unwrap();
+    collector
+        .event(root, event(receipt("2026-11-29T10:02:00Z"), json!({})))
+        .unwrap();
+    let saved = serde_json::to_value(&collector.report.latest_prepared_request_components).unwrap();
+    assert_eq!(saved["prepared_at"], "2026-11-29T10:05:00Z");
+    collector
+        .event(root, event(receipt("2026-11-29T10:06:00Z"), Value::Null))
+        .unwrap();
+    let report = collector.finish().unwrap();
+    let latest = report.latest_prepared_request_components.unwrap();
+    assert!(latest.line().contains("67 total"));
+    let row = serde_json::to_value(latest).unwrap();
+    assert_eq!(row["prepared_at"], "2026-11-29T10:06:00Z");
+    assert_eq!(row["tokens"]["tool_results"], 0);
+    assert!(!row.to_string().contains("private message"));
+}
+
+#[test]
+fn exact_retries_require_same_turn_arguments_and_judged_outcomes() {
+    let args = MetricsArgs::default();
+    let root = Path::new("workspace");
+    let call = |id, arg| json!({"role":"assistant","content":[{"type":"tool_use","name":"read","execution_id":id,"input":{"path":arg}}]});
+    let result = |id, error, text| json!({"role":"user","content":[{"type":"tool_result","execution_id":id,"content":text,"is_error":error}]});
+    let transcript = json!({"messages":[
+        call("a","private path"), result("a",json!(true),"private error"),
+        call("other","unrelated"), result("other",json!(false),"ok"),
+        call("b","private path"), result("b",json!(true),"private error"),
+        call("c","private path"), result("c",json!(false),"ok"),
+        call("d","private path"), result("d",json!(true),"different"),
+        call("e","private path"), result("e",json!(true),"changed"),
+        {"role":"user","content":[{"type":"text","text":"new turn"}]},
+        call("f","private path"), result("f",json!(false),"ok"),
+        call("g","private path"), result("g",json!(true),"unknown next"),
+        call("h","private path"), result("h",Value::Null,"ok"),
+        call("i","private path"), result("i",json!(false),"ok")
+    ]});
+    let mut collector = Collector::new(&args);
+    for _ in 0..2 {
+        collector.session_tools(&transcript, root).unwrap();
+    }
+    let report = collector.finish().unwrap();
+    let tool = &report.tools["read"];
+    assert_eq!(tool.exact_error_signature_retry_samples, 2);
+    assert_eq!(tool.exact_error_signature_recoveries, 1);
+    assert_eq!(tool.exact_error_signature_recovery_rate, Some(0.5));
+    assert_eq!(tool.most_frequent_exact_failure_count, Some(2));
+    assert!(tool_line("read", tool).contains("50.0% (1 of 2 judged)"));
+    assert!(!serde_json::to_string(&report).unwrap().contains("private"));
+    let mut collector = Collector::new(&args);
+    collector.session_tools(&transcript, root).unwrap();
+    collector
+        .tool(
+            Some("b"),
+            ToolObservation {
+                name: "read".into(),
+                outcome: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        collector.finish().unwrap().tools["read"].exact_error_signature_recovery_rate,
+        None
+    );
+}
+
+#[test]
+fn exact_recovery_skips_unlinked_attempts_and_conflicting_copies() {
+    let args = MetricsArgs::default();
+    let root = Path::new("workspace");
+    let call = |id: Option<&str>, path| json!({"role":"assistant","content":[{"type":"tool_use","name":"read","execution_id":id,"input":{"path":path}}]});
+    let result = |id, error| json!({"role":"user","content":[{"type":"tool_result","execution_id":id,"is_error":error,"content":"result"}]});
+    for unlinked in [true, false] {
+        let mut collector = Collector::new(&args);
+        let mut messages = vec![call(Some("a"), "x"), result("a", true)];
+        if unlinked {
+            messages.push(call(None, "x"));
+        }
+        messages.extend([call(Some("c"), "x"), result("c", false)]);
+        collector
+            .session_tools(&json!({"messages": messages}), root)
+            .unwrap();
+        if !unlinked {
+            collector
+                .session_tools(
+                    &json!({"messages":[call(Some("c"),"y"),result("c",false)]}),
+                    root,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            collector.finish().unwrap().tools["read"].exact_error_signature_retry_samples,
+            0
+        );
+    }
+}

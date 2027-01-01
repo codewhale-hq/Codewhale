@@ -890,9 +890,10 @@ pub(crate) fn completion_status(
 /// notification-ready summary of its `Text` content. Thinking blocks,
 /// tool calls, and tool results are skipped — only the user-visible
 /// reply contributes to the body.
-pub fn latest_assistant_text(messages: &[Message]) -> Option<String> {
+pub fn latest_assistant_text(messages: &[impl AsRef<Message>]) -> Option<String> {
     messages
         .iter()
+        .map(AsRef::as_ref)
         .rev()
         .find(|message| {
             message.role == "assistant"

@@ -357,7 +357,17 @@ async fn auto_compaction_deadline_restores_preparing_on_success_and_error() {
         assert_preparing(&handle.turn_heartbeat);
         let events = drain(&handle).await;
         if successful {
-            assert!(matches!(result, AutoCompactionStep::Proceed), "{events:?}");
+            let AutoCompactionStep::Proceed(pressure) = result else {
+                panic!("{events:?}")
+            };
+            assert_eq!(
+                pressure,
+                turn.input_pressure(
+                    &engine.session.messages,
+                    engine.session.system_prompt.as_ref(),
+                    engine.session.latest_parent_input_tokens,
+                )
+            );
             assert!(engine.session.compaction_summary_prompt.is_some());
             let completed = events
                 .iter()
@@ -682,7 +692,17 @@ async fn auto_compaction_keeps_a_slow_retry_that_outlasts_one_limit() {
         .run_auto_compaction(&client, None, &mut turn, &mut suppressed)
         .await;
     let events = drain(&handle).await;
-    assert!(matches!(result, AutoCompactionStep::Proceed), "{events:?}");
+    let AutoCompactionStep::Proceed(pressure) = result else {
+        panic!("{events:?}")
+    };
+    assert_eq!(
+        pressure,
+        turn.input_pressure(
+            &engine.session.messages,
+            engine.session.system_prompt.as_ref(),
+            engine.session.latest_parent_input_tokens,
+        )
+    );
     assert!(started.elapsed() > COMPACTION_PROGRESS_LIMIT);
     assert_eq!(client.0.call_count(), 2);
     assert!(engine.session.compaction_summary_prompt.is_some());

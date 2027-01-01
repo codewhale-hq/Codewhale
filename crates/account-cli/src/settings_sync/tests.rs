@@ -212,6 +212,7 @@ impl Computer {
             view: Mutex::new(ComputerView {
                 settings: SyncedSettings {
                     theme: Some("underwater".into()),
+                    model_preferences: None,
                     language: None,
                     default_model: Some(model("deepseek", "deepseek-v4-pro")),
                     pinned_models: Some(Vec::new()),
@@ -1120,5 +1121,118 @@ fn the_real_transport_sends_the_two_conditions() {
     assert_eq!(
         worker.join().unwrap(),
         ["if-match: \"7\"", "if-none-match: *"]
+    );
+}
+
+#[test]
+fn portable_choices_never_require_a_resolved_model() {
+    let settings = SyncedSettings {
+        model_preferences: Some(
+            [
+                ("openai-codex".into(), PortablePreference::Recommended {}),
+                (
+                    "anthropic".into(),
+                    PortablePreference::LatestFamily {
+                        model_family: "sonnet".into(),
+                    },
+                ),
+                (
+                    "deepseek".into(),
+                    PortablePreference::Pinned {
+                        model: "deepseek-v4-pro".into(),
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        ..Default::default()
+    };
+    let body: serde_json::Value =
+        serde_json::from_slice(&wire::document_body(&settings).unwrap()).unwrap();
+    assert_eq!(
+        body["settings"]["modelPreferences"],
+        json!({
+            "openai-codex":{"mode":"recommended"},
+            "anthropic":{"mode":"latest_family","model_family":"sonnet"},
+            "deepseek":{"mode":"pinned","model":"deepseek-v4-pro"}
+        })
+    );
+    assert!(
+        serde_json::from_value::<PortablePreference>(
+            json!({"mode":"recommended","model":"gpt-stale"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn disjoint_provider_choices_travel_both_ways_without_a_conflict() {
+    let mut local = ComputerView::default();
+    local.settings.model_preferences = Some(
+        [("deepseek".into(), PortablePreference::Recommended {})]
+            .into_iter()
+            .collect(),
+    );
+    let mut remote = UsableHere::default();
+    remote.settings.model_preferences = Some(
+        [(
+            "anthropic".into(),
+            PortablePreference::LatestFamily {
+                model_family: "sonnet".into(),
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+    local
+        .held_back
+        .push((SyncedField::ModelPreferences, HeldBack::CustomProvider));
+    let result = plan::Plan::merge(&local, &remote, &SyncState::default());
+    assert!(result.disagree.is_empty());
+    assert_eq!(
+        result.to_account.model_preferences,
+        local.settings.model_preferences
+    );
+    assert_eq!(
+        result.to_computer.model_preferences,
+        remote.settings.model_preferences
+    );
+    let doc = result.document(&remote.settings, &remote);
+    assert_eq!(doc.model_preferences.as_ref().unwrap().len(), 2);
+    assert_eq!(
+        result.remote_view(&remote).model_preferences,
+        doc.model_preferences
+    );
+}
+
+#[test]
+fn pending_family_download_does_not_hide_a_settled_provider() {
+    let mut local = ComputerView::default();
+    let mut remote = UsableHere::default();
+    let mut state = SyncState::default();
+    let choice = PortablePreference::Recommended {};
+    local.settings.model_preferences =
+        Some([("deepseek".into(), choice.clone())].into_iter().collect());
+    remote.settings.model_preferences = Some(
+        [
+            ("deepseek".into(), choice.clone()),
+            ("anthropic".into(), choice),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    state.settle_matching(&local.settings, &remote.settings);
+    remote.settings.model_preferences.as_mut().unwrap().insert(
+        "deepseek".into(),
+        PortablePreference::LatestFamily {
+            model_family: "pro".into(),
+        },
+    );
+    let result = plan::Plan::merge(&local, &remote, &state);
+    assert!(result.disagree.is_empty());
+    assert_eq!(
+        result.to_computer.model_preferences,
+        remote.settings.model_preferences
     );
 }

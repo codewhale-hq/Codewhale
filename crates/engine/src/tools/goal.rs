@@ -927,7 +927,7 @@ pub fn render_continuation_prompt(snapshot: &GoalSnapshot, continuation_index: u
 
 pub(crate) fn omit_repeated_goal_objective(
     prompt: &mut String,
-    messages: &[codewhale_models::Message],
+    messages: &[impl AsRef<codewhale_models::Message>],
 ) {
     const START: &str = "\n\nGoal objective ";
     let Some((instructions, reference_and_state)) = prompt.split_once(START) else {
@@ -936,7 +936,7 @@ pub(crate) fn omit_repeated_goal_objective(
     let Some((reference, _)) = reference_and_state.split_once('\n') else {
         return;
     };
-    let present = messages.iter().rev().take_while(|message| {
+    let present = messages.iter().map(AsRef::as_ref).rev().take_while(|message| {
         !codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(message)
     }).any(|message| {
         message.role == codewhale_models::Role::User

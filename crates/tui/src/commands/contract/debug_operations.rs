@@ -214,7 +214,7 @@ pub(in crate::commands) fn undo_conversation_for_engine(app: &mut App) -> DebugC
 fn session_sync_payload(app: &App) -> SessionSyncPayload {
     SessionSyncPayload {
         session_id: app.current_session_id.clone(),
-        messages: app.api_messages.as_ref().clone(),
+        messages: app.api_messages.to_messages(),
         system_prompt: app.system_prompt.clone(),
         model: app.model.clone(),
         workspace: app.workspace.clone(),
@@ -302,7 +302,7 @@ pub(crate) struct UndoRangeInput {
     session_id: Option<String>,
     metadata: Option<codewhale_engine::session_manager::SessionMetadata>,
     requests: Vec<Option<String>>,
-    messages: std::sync::Arc<Vec<codewhale_models::Message>>,
+    messages: codewhale_runtime::prompt_zones::AppendLog,
     boundaries: Vec<usize>,
     first_request: usize,
     delegated_writes: std::collections::BTreeMap<u64, Vec<String>>,

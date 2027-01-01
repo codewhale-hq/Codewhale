@@ -913,6 +913,8 @@ pub(crate) fn recover_engine_event_disconnect(app: &mut App) -> bool {
     app.is_loading = false;
     app.is_compacting = false;
     app.active_compaction = None;
+    app.manual_compaction_id = None;
+    app.retire_event_notices(super::compaction_flow::COMPACTION_PROGRESS);
     app.manual_compaction_queued = false;
     app.deferred_manual_compaction = None;
     app.is_purging = false;
@@ -1354,6 +1356,7 @@ async fn confirm_pending_launch(
         }
         let control = codewhale_engine::core::ops::SessionControlId::new();
         engine.try_send(Op::SyncSession {
+            fresh_route: None,
             expected: Some(Box::new(previous)),
             control: control.clone(),
             session_id: app.current_session_id.clone(),
@@ -1768,12 +1771,15 @@ pub(crate) fn mirror_saved_model_in_config(
 ) -> Result<(), String> {
     config.verify_provider_identity(identity)?;
     if identity.provider == ProviderKind::Deepseek {
-        config.default_text_model = Some(model);
-        return Ok(());
+        config.default_text_model = Some(model.clone());
     }
-    config
-        .set_provider_model_override(identity, Some(model))
-        .map_err(|error| error.to_string())
+    let entry = config
+        .provider_config_for_mut(identity)
+        .map_err(|error| error.to_string())?;
+    entry.model_policy = Some(codewhale_config::ModelPolicy::Pinned);
+    entry.model_family = None;
+    entry.model = Some(model);
+    Ok(())
 }
 
 pub(crate) fn mirror_saved_context_window_in_config(
@@ -1948,7 +1954,7 @@ pub(crate) fn resolve_loaded_session_route(app: &mut App, config: &Config) {
 ///    `SESSION_TITLE_MAX_CHARS`, never splitting mid-word.
 ///
 /// Never leaks raw prompt text — the result is always a concise label.
-pub(crate) fn derive_session_title(messages: &[Message]) -> Option<String> {
+pub(crate) fn derive_session_title(messages: &[impl AsRef<Message>]) -> Option<String> {
     let text = codewhale_engine::session_manager::conversation_title_prompt(messages)?;
 
     let first_line = codewhale_engine::session_manager::sanitize_session_title(
@@ -2711,6 +2717,8 @@ pub(crate) struct PendingFreshSession {
     previous_source: Option<codewhale_engine::core::ops::SessionSnapshotSource>,
     provider_identity: codewhale_runtime::config::ProviderIdentity,
     model: String,
+    pub(super) target_model: String,
+    pub(super) target_route: Option<Box<codewhale_engine::route_runtime::ValidatedRuntimeRoute>>,
     workspace: PathBuf,
     mode: AppMode,
     agent_preset: Option<String>,
@@ -2785,6 +2793,8 @@ pub(crate) fn begin_fresh_session(
         previous_source: None,
         provider_identity,
         model: app.model.clone(),
+        target_model: app.model.clone(),
+        target_route: None,
         workspace: app.workspace.clone(),
         mode: app.mode,
         agent_preset,
@@ -2868,13 +2878,24 @@ pub(crate) fn poll_fresh_session(app: &mut App, engine: &EngineHandle) -> bool {
             engine.send_reserved_op(
                 first,
                 Op::SyncSession {
+                    fresh_route: pending.target_route.as_deref().map(|route| {
+                        let compaction = app.compaction_config_for_route(
+                            route.identity.provider,
+                            &route.model,
+                            codewhale_engine::route_budget::known_route_limits(
+                                route.candidate.limits(),
+                            ),
+                            Some(route.context_window),
+                        );
+                        Box::new((route.clone(), compaction))
+                    }),
                     expected: Some(Box::new(snapshot)),
                     control: pending.control.clone(),
                     session_id: Some(pending.id.clone()),
                     messages: Vec::new(),
                     system_prompt: None,
                     system_prompt_override: false,
-                    model: pending.model.clone(),
+                    model: pending.target_model.clone(),
                     workspace: pending.workspace.clone(),
                     mode: pending.mode,
                     agent_preset: pending.agent_preset.clone(),
@@ -2957,7 +2978,7 @@ fn fresh_session_ack_matches(
                 ),
             )
         && workspace == pending.workspace.as_path()
-        && model == pending.model.as_str()
+        && model == pending.target_model.as_str()
 }
 
 pub(crate) fn acknowledge_fresh_session(
@@ -3045,6 +3066,15 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     app.session_context_references.clear();
     app.tool_evidence.clear();
     app.set_current_session_id(Some(pending.id.clone()));
+    if let Some(route) = pending.target_route {
+        app.set_model_selection(pending.target_model);
+        app.set_active_route_resolution(
+            route.candidate.endpoint().base_url.clone(),
+            route.candidate.limits(),
+            route.context_window,
+        );
+        app.update_model_compaction_budget();
+    }
     app.install_conversation_mode(pending.agent_preset.clone(), None);
     app.install_session_role(pending.session_role.clone());
     if let Some(draft) = pending.draft.take().filter(|_| !preserve_input) {

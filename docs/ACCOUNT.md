@@ -73,16 +73,17 @@ terminal.
 | Account session | The private Codewhale secrets file (mode `0600`), scoped to the profile and the account service address. It is not written to `config.toml` and does not use the operating-system keychain. |
 | Provider keys you set locally | Your local configuration and secret store. Sign-in never uploads them. |
 | Conversations, memory | Local, unless you start a conversation on a cloud computer. |
-| Settings | Local. Four choices can follow your account if you turn on [settings sync](#settings-sync). |
+| Settings | Local. Five choices can follow your account if you turn on [settings sync](#settings-sync). |
 
 ## Settings sync
 
-> Settings sync is not available yet: the account service does not offer it.
+> Settings sync requires a compatible account service.
 > When the service answers that it is missing or unavailable, the commands below
 > say so and change nothing, and Codewhale does not ask about it.
 
-Settings sync is off until you say yes. It covers four choices: your theme,
-your language, your default model with its provider, and your pinned models.
+Settings sync is off until you say yes. It can share your theme,
+language, default model and provider, pinned models and per-provider model
+preferences. Each device resolves automatic choices using its own accounts.
 It never sends permission settings, provider keys, browser sign-ins, folder
 trust, `.env` values, file paths, provider addresses or headers, or motion and
 accessibility settings.

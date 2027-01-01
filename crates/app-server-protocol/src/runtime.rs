@@ -204,6 +204,8 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub fleet_worker_model_pool: bool,
     #[serde(default)]
+    pub fleet_selected_models: bool,
+    #[serde(default)]
     pub thread_fleet_members: bool,
     /// Member starts are durable per `(store, thread, operation_key)`;
     /// `GET /v1/threads/{id}/members/operations/{operation_key}` reads them.
@@ -223,6 +225,13 @@ pub struct RuntimeCapabilities {
     /// lifecycle actions are available.
     #[serde(default)]
     pub thread_goals: bool,
+    /// `GET /v1/roles` lists the session roles a workspace and the personal
+    /// folders resolve, `GET /v1/roles/{id}` resolves one, and `PUT` /
+    /// `DELETE /v1/roles/{id}` create, replace or remove a Markdown role file.
+    /// Thread records accept `role` / `role_text` at creation and before the
+    /// first turn.
+    #[serde(default)]
+    pub session_roles: bool,
     /// `GET /v1/memory` and `GET /v1/memory/{id}` are available for
     /// bounded inspection of the native memory store.  `POST /v1/memory`
     /// and `DELETE /v1/memory` are also available (auth-gated via the
@@ -634,6 +643,7 @@ mod tests {
             fleet_worker_provider_pins: true,
             fleet_mission_board: true,
             fleet_worker_model_pool: true,
+            fleet_selected_models: true,
             thread_fleet_members: true,
             thread_fleet_member_durable_operations_v1: true,
             fleet_run_start: true,
@@ -642,6 +652,7 @@ mod tests {
             fleet_local_target: true,
             fleet_worker_thread_executor: true,
             thread_goals: true,
+            session_roles: true,
             memory: true,
             mcp_server_management: false,
             skill_lifecycle: false,

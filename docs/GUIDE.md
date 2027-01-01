@@ -284,14 +284,15 @@ and a branch switch. It is wording rather than a replayed recording: a saved
 answer that can no longer be read leaves the call and its result on screen
 without that message.
 
-The bottom chrome is configurable. Run `/statusline` to choose what is
-visible, or set `[tui].status_items` in `config.toml`. Each key owns exactly
-one thing on screen: `mode` is the posture bar's plan/work chip, and
-`model`, `context_percent`, `cost`, `balance` (prepaid providers only:
-DeepSeek, DeepSeekCN, OpenRouter, SiliconFlow), `cache`, `tokens` and
-`ttft`, `output_rate`, `workspace` and `git_branch` are segments of the metrics line below it. Omit
-`status_items` to keep the built-in default; set it to `[]` to strip the
-metrics line down to the help hint.
+Run `/statusline` to choose the status readings, or set `[tui].status_items`
+in `config.toml`. Each reading appears once. Moving or hiding the workbar
+can change where you see it.
+
+The available keys are `mode`, `model`, `context_percent`, `cost`, `balance`,
+`cache`, `tokens`, `ttft`, `output_rate`, `workspace` and `git_branch`.
+`balance` works with prepaid providers including DeepSeek, DeepSeekCN,
+OpenRouter and SiliconFlow. Omit `status_items` to keep the built-in
+selection or set it to `[]` to clear that selection.
 
 `workspace` and `git_branch` are opt-in. The workspace chip shows the folder
 name; linked worktrees include its parent to distinguish repeated names. The
@@ -301,31 +302,24 @@ metadata refreshes in the background on the existing 15-second cadence and
 when a refresh is requested; unavailable Git data removes the branch chip.
 These identify the active session workspace. The full path remains in `/status`.
 
-`context_percent` is on by default and shows `ctx NN%` at every fullness —
-0.9.12 went silent below 50% and left most of a session with no context
-signal at all. The reading keeps its warning colour from 80% up.
+The default selection includes `context_percent`. As the context fills,
+the water gets darker. At 80% a warning suggests making room.
 
 The keys `status`, `agents`, `reasoning_replay`, `prefix_stability`,
 `last_tool_elapsed` and `rate_limit` were retired in 0.9.13:
 they drove nothing. Old configuration files still load — the retired keys are
 ignored with a warning in the log.
 
-`status_items` composes the rows; two size presets decide how much of each
-row paints. `[tui].posture_bar` and `[tui].metrics_line` each take `full`,
-`compact`, or `hidden`. The posture bar defaults to `full` so active controls
-stay visible; the metrics line defaults to `compact` to keep selected performance
-readings while removing secondary counts and help. These are also settable at runtime with
-`/config posture_bar compact`. TOML values must be lowercase; `/config`
-accepts either case. `compact` is the row after its first shed
-rungs: the posture bar keeps its permission and mode chips — and the cap
-warning, which is advice, not decoration — and drops the clocks, counts and
-hint; the metrics line keeps the route, the context reading, the cost and
-the balance, plus selected TTFT and output rate when space allows, and drops
-secondary counts and the help hint. `hidden` gives the
-row back to the transcript. A small tmux pane can hide both rows without
-touching what `/statusline` composes.
+Use `[tui].posture_bar` and `[tui].metrics_line` to choose how much space
+the controls take. Both accept `full`, `compact` and `hidden`. The defaults
+are `full` for the posture bar and `compact` for metrics. Use lowercase in
+TOML. The `/config` command accepts either case.
 
-The default footer keeps mode, model, context and cost. Open `/status` for
+Try `/config posture_bar compact` to reduce hints. Use
+`/config metrics_line hidden` to give that row back to the conversation.
+These presets preserve your `/statusline` selection.
+
+The default selection includes mode, model, context and cost. Open `/status` for
 session diagnostics. Use `/statusline` to add `ttft`, `output_rate`, `cache`
 or `tokens`. Both timing readings work in full and compact rows. For cache
 and token counts, choose `/config metrics_line full`. Space previews changes
@@ -341,7 +335,7 @@ the last measured average stays visible. Both readings use the same
 accumulators `/status` prints in full. Missing evidence is omitted rather than
 estimated. On narrow rows the pair sheds before cost and context.
 
-Every file read, command, and edit appears in the transcript as it happens.
+Click the work line for a turn to see its file reads, commands and edits.
 `/receipts` lists what the session did, one line per action; see
 [What Codewhale records](#what-codewhale-records). If a command fails, use the
 visible failure output as part of your next instruction instead of starting
@@ -643,7 +637,15 @@ Codewhale keeps these records on your machine, under `~/.codewhale/`:
   including older sessions or turns run with snapshots disabled, cause a
   refusal that preserves the files and conversation. `/undo force` cannot
   bypass these checks. A request with no file-writing work can rewind only its
-  conversation. Esc Esc also rewinds the conversation only. `/restore` selects
+  conversation. Esc Esc also rewinds the conversation only.
+- **Agent restores.** If you ask the agent to use `revert_turn`, the default
+  target is the start of the previous turn in this session. Restoring that
+  snapshot also removes edits made during the current turn. Read the warning
+  before approving. A turn with no file changes still counts. Repeating the
+  request can undo an earlier restore and bring those edits back. If a
+  starting snapshot is missing or inconsistent, the agent refuses the
+  restore. Use `/restore` to review the available snapshots yourself.
+- **Workspace restores.** `/restore` selects
   an explicit workspace snapshot and can overwrite later edits; it requires
   `/trust on` or Full Access.
 - **Security events.** `audit.log` records credential changes, hook

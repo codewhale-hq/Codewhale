@@ -1,16 +1,18 @@
 //! Session resume picker view for the TUI.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use chrono::{DateTime, Local};
+use chrono::DateTime;
+#[cfg(test)]
+use chrono::Local;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Padding, Paragraph, Widget, Wrap},
 };
@@ -22,11 +24,13 @@ use crate::tui::views::rounded::{
 use crate::tui::views::{ActionHint, action_footer_lines, render_panel_scroll_rail};
 use crate::tui::views::{ModalKind, ModalView, ViewAction, ViewEvent};
 use codewhale_engine::session_manager::{
-    MAX_SESSION_TITLE_CHARS, SavedSession, SessionListFilter, SessionManager, SessionMetadata,
-    extract_title, extract_user_prompt, strip_thinking_tags,
+    MAX_SESSION_TITLE_CHARS, SessionListFilter, SessionManager, SessionMetadata, extract_title,
 };
+#[cfg(test)]
+use codewhale_engine::session_manager::{SavedSession, extract_user_prompt, strip_thinking_tags};
 use codewhale_engine::session_projection::{MAX_PROJECTED_SESSIONS, SessionQuery, SessionSortMode};
 use codewhale_localization::{Locale, MessageId, tr};
+#[cfg(test)]
 use codewhale_models::Role;
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
@@ -36,56 +40,15 @@ fn section_block(title: &str, active: bool, width: u16) -> Block<'static> {
         .padding(Padding::new(1, 1, 0, 0))
 }
 
-/// Previews kept in memory. Each entry is a whole rendered transcript, so the
-/// cache is bounded: scrolling a long list must not retain every session.
-const PREVIEW_CACHE_CAPACITY: usize = 16;
-
-/// Small least-recently-used cache of rendered previews keyed by session id.
-#[derive(Default)]
-struct PreviewCache {
-    /// Oldest first; a hit moves its entry to the back.
-    entries: VecDeque<(String, Vec<String>)>,
-}
-
-impl PreviewCache {
-    fn get(&mut self, id: &str) -> Option<&Vec<String>> {
-        let index = self.entries.iter().position(|(key, _)| key == id)?;
-        let entry = self.entries.remove(index)?;
-        self.entries.push_back(entry);
-        self.entries.back().map(|(_, lines)| lines)
-    }
-
-    fn remove(&mut self, id: &str) {
-        self.entries.retain(|(key, _)| key != id);
-    }
-
-    fn insert(&mut self, id: String, lines: Vec<String>) {
-        self.entries.retain(|(key, _)| *key != id);
-        self.entries.push_back((id, lines));
-        while self.entries.len() > PREVIEW_CACHE_CAPACITY {
-            self.entries.pop_front();
-        }
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.entries.len()
-    }
-}
-
-/// Outcome of reading one session from disk for the preview pane.
-struct PreviewLoad {
-    lines: Vec<String>,
-    /// Only a successful load is cached; a failure is retried on reselect.
-    cacheable: bool,
-}
-
-/// A preview load running off the event loop. The result is only applied if
-/// it still matches the selection that requested it.
-struct PendingPreview {
+/// Metadata hydration for one highlighted row (#8015). The saved-session
+/// transcript is never opened while browsing; only the metadata header is
+/// refreshed, and the result is applied only if it still matches the selection
+/// that requested it.
+struct PendingHydration {
+    due: Option<std::time::Instant>,
     session_id: String,
     generation: u64,
-    cell: Arc<Mutex<Option<PreviewLoad>>>,
+    cell: Arc<Mutex<Option<std::io::Result<SessionMetadata>>>>,
 }
 
 /// One session-store listing, or why the store could not be listed.
@@ -128,12 +91,13 @@ pub struct SessionPickerView {
     search_input: String,
     search_mode: bool,
     sort_mode: SessionSortMode,
-    preview_cache: PreviewCache,
+    /// Sessions whose full metadata has been hydrated on highlight.
+    hydrated_sessions: HashSet<String>,
     current_preview: Vec<String>,
-    /// Bumped on every preview refresh; a background load tagged with an
-    /// older generation is stale and dropped.
+    /// Bumped on every selection change; a hydration tagged with an older
+    /// generation is stale and dropped.
     preview_generation: u64,
-    pending_preview: Option<PendingPreview>,
+    pending_hydration: Option<PendingHydration>,
     confirm_delete: bool,
     delete_target: Option<String>,
     rename_mode: bool,
@@ -200,11 +164,12 @@ impl SessionPickerView {
     /// never as an empty store — and the list stays empty.
     fn apply_session_list(&mut self, listed: SessionListing, select: Option<String>) {
         self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.pending_preview = None;
-        self.preview_cache = PreviewCache::default();
+        self.pending_hydration = None;
+        self.hydrated_sessions.clear();
         match listed {
             Ok((sessions, recovery_sessions, warning)) => {
                 self.sessions = sessions;
+                self.hydrated_sessions.clone_from(&recovery_sessions);
                 self.recovery_sessions = recovery_sessions;
                 let warning = warning.map(|error| {
                     tr(self.locale, MessageId::SessionsLoadFailed).replace("{error}", &error)
@@ -227,7 +192,7 @@ impl SessionPickerView {
     }
 
     pub(crate) fn has_pending_load(&self) -> bool {
-        self.pending_list.is_some() || self.pending_preview.is_some()
+        self.pending_list.is_some() || self.pending_hydration.is_some()
     }
 
     /// Apply the store listing once it lands. Returns whether the view changed.
@@ -264,6 +229,7 @@ impl SessionPickerView {
 
     /// Shared constructor: everything except where the session list came from.
     fn from_session_list(workspace: &Path, locale: Locale, sessions: Vec<SessionMetadata>) -> Self {
+        let hydrated_sessions: HashSet<String> = sessions.iter().map(|s| s.id.clone()).collect();
         let mut view = Self {
             sessions,
             recovery_sessions: HashSet::new(),
@@ -281,10 +247,10 @@ impl SessionPickerView {
             search_input: String::new(),
             search_mode: false,
             sort_mode: SessionSortMode::Recent,
-            preview_cache: PreviewCache::default(),
+            hydrated_sessions,
             current_preview: Vec::new(),
             preview_generation: 0,
-            pending_preview: None,
+            pending_hydration: None,
             confirm_delete: false,
             delete_target: None,
             rename_mode: false,
@@ -427,16 +393,6 @@ impl SessionPickerView {
         self.apply_sort_and_filter();
     }
 
-    fn workspace_branch(&mut self, workspace: &Path) -> Option<String> {
-        if let Some(cached) = self.workspace_branches.get(workspace) {
-            return cached.clone();
-        }
-        let branch = read_git_branch(workspace);
-        self.workspace_branches
-            .insert(workspace.to_path_buf(), branch.clone());
-        branch
-    }
-
     /// Which archive states the list currently admits.
     fn archive_filter(&self) -> SessionListFilter {
         if self.show_archived {
@@ -474,38 +430,42 @@ impl SessionPickerView {
     }
 
     fn apply_sort_and_filter(&mut self) {
+        self.rebuild_list(None);
+    }
+
+    fn rebuild_list(&mut self, keep: Option<&str>) {
         if self.recovery_sessions.is_empty() {
             self.recovery_only = false;
         }
         let mut query = self.view_query();
         let search = std::mem::take(&mut query.search);
-        let mut sessions = self.sessions.clone();
-        if query.hide_empty_auto_created {
-            sessions.retain(|session| {
-                self.recovery_sessions.contains(&session.id)
-                    || !codewhale_engine::session_manager::is_empty_auto_created_session(session)
-            });
-            query.hide_empty_auto_created = false;
-        }
-        if self.recovery_only {
-            sessions.retain(|session| self.recovery_sessions.contains(&session.id));
-        }
-        if !search.trim().is_empty() {
-            let mut matched = Vec::with_capacity(sessions.len());
-            for session in sessions {
-                let branch = self.workspace_branch(&session.workspace);
-                if session_matches_multitoken_query(&search, &session, branch.as_deref()) {
-                    matched.push(session);
+        let hide_empty = std::mem::take(&mut query.hide_empty_auto_created);
+        let branches = &mut self.workspace_branches;
+        let normalized = search.trim().to_lowercase();
+        let tokens: Vec<_> = normalized.split_whitespace().collect();
+        self.filtered = codewhale_engine::session_projection::select_sessions_where(
+            &self.sessions,
+            &query,
+            |session| {
+                if !self.recovery_sessions.contains(&session.id)
+                    && (self.recovery_only
+                        || (hide_empty
+                            && codewhale_engine::session_manager::is_empty_auto_created_session(
+                                session,
+                            )))
+                {
+                    return false;
                 }
-            }
-            sessions = matched;
-        }
-        self.filtered = codewhale_engine::session_projection::select_sessions(&sessions, &query)
-            .into_iter()
-            .cloned()
-            .collect();
+                session_matches_multitoken_query(&tokens, session, branches)
+            },
+        )
+        .into_iter()
+        .cloned()
+        .collect();
 
-        if self.selected >= self.filtered.len() {
+        if let Some(index) = keep.and_then(|id| self.filtered.iter().position(|row| row.id == id)) {
+            self.selected = index;
+        } else if self.selected >= self.filtered.len() {
             self.selected = 0;
         }
         self.ensure_selected_visible();
@@ -622,8 +582,9 @@ impl SessionPickerView {
     }
 
     fn cycle_sort(&mut self) {
+        let keep = self.selected_session().map(|row| row.id.clone());
         self.sort_mode = self.sort_mode.next();
-        self.apply_sort_and_filter();
+        self.rebuild_list(keep.as_deref());
         self.status = Some(
             tr(self.locale, MessageId::SessionsSortStatus).replace("{sort}", &self.sort_label()),
         );
@@ -693,8 +654,8 @@ impl SessionPickerView {
         }
         self.sessions.retain(|s| s.id != session.id);
         self.recovery_sessions.remove(&session.id);
+        self.hydrated_sessions.remove(&session.id);
         self.apply_sort_and_filter();
-        self.refresh_preview();
         self.status = Some(tr(self.locale, MessageId::SessionsDeleted).replace(
             "{id}",
             codewhale_engine::session_manager::truncate_id(&session.id),
@@ -709,7 +670,10 @@ impl SessionPickerView {
         &mut self,
         manager: &SessionManager,
         session: &SessionMetadata,
-    ) -> std::io::Result<Option<codewhale_engine::session_manager::SessionLease>> {
+    ) -> std::io::Result<(
+        Option<codewhale_engine::session_manager::SessionLease>,
+        SessionMetadata,
+    )> {
         let lease = if self.current_session_id.as_deref() == Some(session.id.as_str()) {
             None
         } else {
@@ -717,9 +681,9 @@ impl SessionPickerView {
             manager.promote_interrupted_checkpoint(&session.id, Some(&session.workspace))?;
             Some(lease)
         };
-        let saved = manager.load_session(&session.id)?;
+        let saved = manager.load_session_metadata_by_id(&session.id)?;
         if !codewhale_engine::session_manager::workspace_scope_matches(
-            &saved.metadata.workspace,
+            &saved.workspace,
             &session.workspace,
         ) {
             return Err(std::io::Error::new(
@@ -728,7 +692,7 @@ impl SessionPickerView {
             ));
         }
         self.recovery_sessions.remove(&session.id);
-        Ok(lease)
+        Ok((lease, saved))
     }
 
     /// Archive or restore the selected session (#2934 / #4397).
@@ -736,7 +700,7 @@ impl SessionPickerView {
     /// Writes through [`SessionManager::set_session_archived`] — the same
     /// single writer `PATCH /v1/sessions/{id}` uses — so the picker and the
     /// dashboard cannot disagree about what "archived" means. Emits a
-    /// `SessionRenamed` event carrying the saved metadata so the app-level
+    /// `SessionArchived` event carrying the saved metadata so the app-level
     /// caches (and the sidebar rail) see the new lifecycle state without
     /// re-reading disk.
     fn toggle_archive_selected(&mut self) -> ViewAction {
@@ -754,7 +718,7 @@ impl SessionPickerView {
                 return ViewAction::None;
             }
         };
-        let _lease = match self.reserve_recovery_for_edit(&manager, &session) {
+        let (_lease, saved) = match self.reserve_recovery_for_edit(&manager, &session) {
             Ok(lease) => lease,
             Err(err) => {
                 self.status = Some(
@@ -764,20 +728,7 @@ impl SessionPickerView {
                 return ViewAction::None;
             }
         };
-        let archived = if _lease.is_some() {
-            match manager.load_session(&session.id) {
-                Ok(saved) => !saved.metadata.archived,
-                Err(err) => {
-                    self.status = Some(
-                        tr(self.locale, MessageId::SessionsArchiveFailed)
-                            .replace("{error}", &err.to_string()),
-                    );
-                    return ViewAction::None;
-                }
-            }
-        } else {
-            !session.archived
-        };
+        let archived = !saved.archived;
         if self.current_session_id.as_deref() == Some(session.id.as_str())
             && let Err(error) = crate::tui::persistence_actor::flush_before_transition()
         {
@@ -801,9 +752,10 @@ impl SessionPickerView {
         };
 
         if let Some(local) = self.sessions.iter_mut().find(|s| s.id == session.id) {
-            local.archived = metadata.archived;
+            *local = metadata.clone();
         }
-        self.apply_sort_and_filter();
+        self.hydrated_sessions.insert(session.id.clone());
+        self.rebuild_list(Some(&session.id));
         let message_id = if archived {
             MessageId::SessionsArchived
         } else {
@@ -850,7 +802,7 @@ impl SessionPickerView {
                 return ViewAction::None;
             }
         };
-        let _lease = match self.reserve_recovery_for_edit(&manager, &session) {
+        let (_lease, _) = match self.reserve_recovery_for_edit(&manager, &session) {
             Ok(lease) => lease,
             Err(err) => {
                 self.status = Some(
@@ -881,14 +833,12 @@ impl SessionPickerView {
                 return ViewAction::None;
             }
         };
-        // Update our local metadata cache. The cached preview renders the old
-        // title, so it is dropped rather than shown again (U08-09).
+        // Update our local metadata cache and the summary preview.
         if let Some(meta) = self.sessions.iter_mut().find(|s| s.id == session.id) {
             *meta = metadata.clone();
         }
-        self.preview_cache.remove(&session.id);
-        self.apply_sort_and_filter();
-        self.refresh_preview();
+        self.hydrated_sessions.insert(session.id.clone());
+        self.rebuild_list(Some(&session.id));
         self.status =
             Some(tr(self.locale, MessageId::SessionsRenamed).replace("{title}", new_title));
         ViewAction::Emit(ViewEvent::SessionRenamed {
@@ -896,10 +846,13 @@ impl SessionPickerView {
         })
     }
 
+    /// Refresh the summary pane for the highlighted row and hydrate its
+    /// metadata if it is still a title-only header. The saved transcript is
+    /// never opened here (#8015): full history loads only when the session is
+    /// confirmed/opened.
     fn refresh_preview(&mut self) {
-        // Any load still in flight belongs to the previous selection.
         self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.pending_preview = None;
+        self.pending_hydration = None;
 
         let Some(session) = self.selected_session() else {
             self.current_preview = vec![tr(self.locale, MessageId::SessionsNoResults).into_owned()];
@@ -907,155 +860,156 @@ impl SessionPickerView {
             return;
         };
         let session_id = session.id.clone();
-        let workspace = session.workspace.clone();
-
-        if let Some(lines) = self.preview_cache.get(&session_id) {
-            self.current_preview = lines.clone();
-            self.scroll_history_to_latest();
-            return;
-        }
-
-        // Reading and parsing a saved session is blocking disk I/O that grows
-        // with the transcript; arrowing through the list must not stall the
-        // event loop on it. Outside a runtime (unit tests, headless callers)
-        // there is no loop to stall, so load inline.
-        if tokio::runtime::Handle::try_current().is_err() {
-            let load = load_preview(&session_id, &workspace, self.locale);
-            self.apply_preview_load(session_id, load);
-            return;
-        }
-
-        if let Some(session) = self.selected_session() {
-            self.current_preview = loading_preview_lines(session, self.locale);
-        }
+        let hydrated = self.hydrated_sessions.contains(&session_id);
+        self.current_preview = metadata_preview_lines(session, hydrated, self.locale);
         self.scroll_history_to_latest();
+        if hydrated {
+            return;
+        }
 
-        let cell = Arc::new(Mutex::new(None));
-        let slot = Arc::clone(&cell);
-        let locale = self.locale;
-        let id = session_id.clone();
-        codewhale_util::utils::spawn_blocking_supervised("session-picker-preview", move || {
-            let load = load_preview(&id, &workspace, locale);
-            if let Ok(mut guard) = slot.lock() {
-                *guard = Some(load);
+        // Metadata is small but still disk I/O; keep it off the event loop
+        // inside a runtime. Outside one (unit tests, headless callers) load
+        // inline.
+        if tokio::runtime::Handle::try_current().is_err() {
+            match hydrate_session_metadata(&session_id) {
+                Ok(metadata) => self.apply_hydrated_metadata(session_id, metadata),
+                Err(_) => {
+                    self.show_header_preview();
+                }
             }
-        });
-        self.pending_preview = Some(PendingPreview {
+            return;
+        }
+
+        self.pending_hydration = Some(PendingHydration {
+            due: Some(std::time::Instant::now() + std::time::Duration::from_millis(65)),
             session_id,
             generation: self.preview_generation,
-            cell,
+            cell: Arc::new(Mutex::new(None)),
         });
     }
 
-    /// Apply a background preview load if it has landed and still belongs to
-    /// the current selection. Called from `tick`; returns whether the visible
-    /// preview changed, so the host knows to repaint.
     fn poll_preview(&mut self) -> bool {
-        let Some(pending) = self.pending_preview.as_ref() else {
+        let Some(pending) = self.pending_hydration.as_mut() else {
             return false;
         };
+        if let Some(due) = pending.due {
+            if std::time::Instant::now() < due {
+                return false;
+            }
+            pending.due = None;
+            let slot = Arc::downgrade(&pending.cell);
+            let id = pending.session_id.clone();
+            codewhale_util::utils::spawn_blocking_supervised(
+                "session-picker-metadata",
+                move || {
+                    let Some(slot) = slot.upgrade() else { return };
+                    let metadata = hydrate_session_metadata(&id);
+                    if let Ok(mut guard) = slot.lock() {
+                        *guard = Some(metadata);
+                    }
+                },
+            );
+            return false;
+        }
         let landed = pending.cell.lock().ok().and_then(|mut guard| guard.take());
-        let Some(load) = landed else {
+        let Some(metadata) = landed else {
             return false;
         };
-        let Some(pending) = self.pending_preview.take() else {
+        let Some(pending) = self.pending_hydration.take() else {
             return false;
         };
         let still_selected = self
             .selected_session()
             .is_some_and(|session| session.id == pending.session_id);
         if pending.generation != self.preview_generation || !still_selected {
-            // Stale: keep a good result for later, never show it now.
-            if load.cacheable {
-                self.preview_cache.insert(pending.session_id, load.lines);
-            }
+            // Rapid move: drop the stale result rather than showing it now.
             return false;
         }
-        self.apply_preview_load(pending.session_id, load);
+        match metadata {
+            Ok(metadata) => self.apply_hydrated_metadata(pending.session_id, metadata),
+            Err(_) => {
+                self.show_header_preview();
+            }
+        }
         true
     }
 
-    fn apply_preview_load(&mut self, session_id: String, load: PreviewLoad) {
-        if load.cacheable {
-            self.preview_cache.insert(session_id, load.lines.clone());
+    fn show_header_preview(&mut self) {
+        if let Some(row) = self.selected_session() {
+            self.current_preview = metadata_preview_lines(row, true, self.locale);
         }
-        self.current_preview = load.lines;
-        self.scroll_history_to_latest();
+    }
+
+    fn apply_hydrated_metadata(&mut self, session_id: String, metadata: SessionMetadata) {
+        if metadata.id != session_id
+            || self
+                .selected_session()
+                .is_some_and(|row| row.updated_at > metadata.updated_at)
+        {
+            self.show_header_preview();
+            return;
+        }
+        self.hydrated_sessions.insert(session_id.clone());
+        for list in [&mut self.sessions, &mut self.filtered] {
+            if let Some(slot) = list.iter_mut().find(|session| session.id == session_id) {
+                *slot = metadata.clone();
+            }
+        }
+        if self.hide_empty_sessions
+            && codewhale_engine::session_manager::is_empty_auto_created_session(&metadata)
+            && !self.recovery_sessions.contains(&session_id)
+        {
+            self.sessions.retain(|session| session.id != session_id);
+            self.filtered.retain(|session| session.id != session_id);
+            self.selected = self.selected.min(self.filtered.len().saturating_sub(1));
+            self.refresh_preview();
+            return;
+        }
+        if self
+            .selected_session()
+            .is_some_and(|session| session.id == session_id)
+        {
+            self.current_preview = metadata_preview_lines(&metadata, true, self.locale);
+            self.scroll_history_to_latest();
+        }
     }
 }
 
-/// List the saved-session store. Blocking; runs on the blocking pool when a
-/// runtime is available.
 fn list_session_store() -> SessionListing {
     SessionManager::default_location()
-        .and_then(|manager| manager.list_sessions_with_recovery())
+        .and_then(|manager| manager.list_session_headers())
         .map_err(|error| error.to_string())
 }
 
-/// Read one saved session and render its preview. Blocking; runs on the
-/// blocking pool when a runtime is available.
-fn load_preview(session_id: &str, workspace: &Path, locale: Locale) -> PreviewLoad {
-    let manager = match SessionManager::default_location() {
-        Ok(manager) => manager,
-        Err(_) => {
-            return PreviewLoad {
-                lines: vec![tr(locale, MessageId::SessionsDirectoryFailed).into_owned()],
-                cacheable: false,
-            };
-        }
-    };
-    let saved = manager.load_session(session_id);
-    let loaded = match saved {
-        Ok(saved) if !manager.is_session_live_anywhere(session_id) => {
-            match manager.load_recovery_checkpoint(session_id) {
-                Ok(Some(checkpoint))
-                    if checkpoint.metadata.updated_at > saved.metadata.updated_at =>
-                {
-                    Ok(checkpoint)
-                }
-                _ => Ok(saved),
-            }
-        }
-        Ok(saved) => Ok(saved),
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound
-                && !manager.is_session_live_anywhere(session_id) =>
-        {
-            manager
-                .load_recovery_checkpoint(session_id)
-                .and_then(|checkpoint| checkpoint.ok_or(error))
-        }
-        Err(error) => Err(error),
-    };
-    match loaded {
-        Ok(saved)
-            if codewhale_engine::session_manager::workspace_scope_matches(
-                &saved.metadata.workspace,
-                workspace,
-            ) =>
-        {
-            PreviewLoad {
-                lines: build_preview_lines(&saved, locale),
-                cacheable: true,
-            }
-        }
-        _ => PreviewLoad {
-            lines: vec![tr(locale, MessageId::SessionsPreviewFailed).into_owned()],
-            cacheable: false,
-        },
-    }
+/// Metadata read for one highlighted row, without opening the transcript.
+fn hydrate_session_metadata(session_id: &str) -> std::io::Result<SessionMetadata> {
+    SessionManager::default_location()?.hydrate_session_metadata(session_id)
 }
 
-/// What the preview pane shows while the transcript loads: the header facts
-/// the list row already knows, then an ellipsis where the transcript goes.
-/// Built from existing localized strings so no locale falls back to English.
-fn loading_preview_lines(session: &SessionMetadata, locale: Locale) -> Vec<String> {
-    vec![
+/// What the summary pane shows for the highlighted row: header facts from the
+/// list row, plus the hydrated columns once they land, and an ellipsis where
+/// the full history goes once the session is opened. Built from existing
+/// localized strings so no locale falls back to English.
+fn metadata_preview_lines(
+    session: &SessionMetadata,
+    hydrated: bool,
+    locale: Locale,
+) -> Vec<String> {
+    let mut lines = vec![
         tr(locale, MessageId::SessionsPreviewId).replace("{id}", &session.id),
         tr(locale, MessageId::SessionsPreviewTitle).replace("{title}", &session.title),
-        String::new(),
-        "\u{2026}".to_string(),
-    ]
+    ];
+    if hydrated {
+        lines.push(format_message_count(session.message_count, locale));
+        lines.push(session_mode(session, locale));
+        lines.push(format_relative_time(&session.updated_at, locale));
+        if !session.model.is_empty() && session.model != "unknown" {
+            lines.push(session.model.clone());
+        }
+    }
+    lines.push(String::new());
+    lines.push("\u{2026}".to_string());
+    lines
 }
 
 impl ModalView for SessionPickerView {
@@ -1321,34 +1275,51 @@ impl ModalView for SessionPickerView {
             Some(count_meta),
             active,
         );
-        let mut full_hints = vec![
-            ActionHint::new("Enter", tr(self.locale, MessageId::SessionsActionResume)),
-            ActionHint::new("/", tr(self.locale, MessageId::SessionsActionSearch)),
-            ActionHint::new("s", tr(self.locale, MessageId::SessionsActionSort)),
-            ActionHint::new("r", tr(self.locale, MessageId::SessionsActionRename)),
-            ActionHint::new("a", tr(self.locale, MessageId::SessionsActionAllWorkspaces)),
-            ActionHint::new("e", tr(self.locale, MessageId::SessionsActionArchive)),
-            ActionHint::new("x", tr(self.locale, MessageId::SessionsActionShowArchived)),
-            ActionHint::new("d", tr(self.locale, MessageId::SessionsActionDelete)),
+        let hint = |key: &'static str, id| ActionHint::new(key, tr(self.locale, id));
+        let full_hints = if self.confirm_delete {
+            vec![
+                hint("y", MessageId::SessionsActionDelete),
+                hint("n/Esc", MessageId::PickerActionCancel),
+            ]
+        } else if self.rename_mode {
+            vec![
+                hint("Enter", MessageId::SessionsActionRename),
+                hint("Esc", MessageId::PickerActionCancel),
+            ]
+        } else if self.search_mode {
+            vec![
+                hint("Enter", MessageId::SessionsActionResume),
+                hint("Esc", MessageId::PickerActionCancel),
+            ]
+        } else {
+            let mut hints = vec![
+                hint("Enter", MessageId::SessionsActionResume),
+                hint("/", MessageId::SessionsActionSearch),
+                hint("s", MessageId::SessionsActionSort),
+                hint("r", MessageId::SessionsActionRename),
+                hint("a", MessageId::SessionsActionAllWorkspaces),
+                hint("e", MessageId::SessionsActionArchive),
+                hint("x", MessageId::SessionsActionShowArchived),
+                hint("d", MessageId::SessionsActionDelete),
+            ];
+            if !self.recovery_sessions.is_empty() {
+                hints.push(ActionHint::new("Ctrl+R", "recovery"));
+            }
+            hints.push(hint("Esc", MessageId::SessionsActionClose));
+            hints
+        };
+        let compact_hints = [
+            hint("Enter", MessageId::SessionsActionResume),
+            hint("/", MessageId::SessionsActionSearch),
+            hint("Esc", MessageId::SessionsActionClose),
         ];
-        if !self.recovery_sessions.is_empty() {
-            full_hints.push(ActionHint::new("Ctrl+R", "recovery"));
-        }
-        full_hints.push(ActionHint::new(
-            "Esc",
-            tr(self.locale, MessageId::SessionsActionClose),
-        ));
         let full_footer_rows = action_footer_lines(&full_hints, surface.width).len();
         let compact = usize::from(surface.height).saturating_sub(full_footer_rows + 1) < 12;
         if compact {
             let content = render_rounded_footer(
                 surface,
                 buf,
-                &[
-                    ActionHint::new("Enter", tr(self.locale, MessageId::SessionsActionResume)),
-                    ActionHint::new("/", tr(self.locale, MessageId::SessionsActionSearch)),
-                    ActionHint::new("Esc", tr(self.locale, MessageId::SessionsActionClose)),
-                ],
+                if active { &full_hints } else { &compact_hints },
             );
             let header_rows = 1 + usize::from(self.confirm_delete || self.status.is_some());
             let footer_rows = usize::from(!self.filtered.is_empty());
@@ -1617,15 +1588,27 @@ fn build_list_lines(
         let is_current = current_session_id == Some(session.id.as_str());
         let is_interrupted = recovery_sessions.contains(&session.id);
         if idx == selected {
-            let mut text = format!(
-                "{prefix}{}",
-                format_session_line(session, is_current, locale)
-            );
-            if is_interrupted {
-                text = format!(
-                    "{prefix}{} · {}",
-                    recovery_badge(),
-                    format_session_line(session, is_current, locale)
+            let lead = if is_interrupted {
+                format!("{prefix}{} · ", recovery_badge())
+            } else {
+                prefix.clone()
+            };
+            let row = |title, compact| {
+                let line = format_session_line(session, is_current, locale, title, compact);
+                format!("{lead}{line}")
+            };
+            let mut text = row(ROW_TITLE_WIDTH, false);
+            if text.width() > usize::from(width) {
+                text = row(ROW_TITLE_WIDTH, true);
+            }
+            let over = text.width().saturating_sub(usize::from(width));
+            if over > 0 {
+                let over = u16::try_from(over).unwrap_or(u16::MAX);
+                text = row(
+                    ROW_TITLE_WIDTH
+                        .saturating_sub(over)
+                        .max(MIN_ROW_TITLE_WIDTH),
+                    true,
                 );
             }
             let clipped = truncate(&text, width);
@@ -1667,16 +1650,6 @@ fn build_list_lines(
     }
 
     lines
-}
-
-fn mode_badge_color(mode: &str) -> Color {
-    match mode {
-        "agent" => palette::MODE_AGENT,
-        "plan" => palette::MODE_PLAN,
-        "yolo" => palette::MODE_YOLO,
-        "operate" => palette::MODE_OPERATE,
-        _ => palette::TEXT_MUTED,
-    }
 }
 
 fn session_workspace_label(session: &SessionMetadata) -> Option<&str> {
@@ -1755,16 +1728,6 @@ fn build_styled_session_row(
     } else {
         truncate(raw_title, 32)
     };
-    let mode = session
-        .mode
-        .as_deref()
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| tr(locale, MessageId::SessionsUnknownMode).into_owned());
-    let message_count = format_message_count(session.message_count, locale);
-    let age = format_relative_time(&session.updated_at, locale);
-    let updated =
-        codewhale_engine::session_manager::format_session_updated_at(&session.updated_at, &age);
-
     let mut spans = Vec::new();
     if is_interrupted {
         spans.push(Span::styled(
@@ -1796,9 +1759,6 @@ fn build_styled_session_row(
     spans.push(Span::styled(sep, sep_style));
     spans.push(Span::styled(title, title_style));
 
-    spans.push(Span::styled(sep, sep_style));
-    spans.push(Span::styled(message_count, muted));
-
     if is_current {
         spans.push(Span::styled(sep, sep_style));
         spans.push(Span::styled(
@@ -1823,19 +1783,6 @@ fn build_styled_session_row(
         ));
     }
 
-    spans.push(Span::styled(sep, sep_style));
-    spans.push(Span::styled(
-        mode.clone(),
-        Style::default().fg(mode_badge_color(&mode)),
-    ));
-
-    spans.push(Span::styled(sep, sep_style));
-    spans.push(Span::styled(updated, muted));
-
-    if !session.model.is_empty() && session.model != "unknown" {
-        spans.push(Span::styled(sep, sep_style));
-        spans.push(Span::styled(session.model.clone(), muted));
-    }
     if let Some(workspace) = session_workspace_label(session) {
         spans.push(Span::styled(sep, sep_style));
         spans.push(Span::styled(workspace.to_string(), muted));
@@ -1852,29 +1799,47 @@ pub(super) fn format_message_count(count: usize, locale: Locale) -> String {
     }
 }
 
-fn format_session_line(session: &SessionMetadata, is_current: bool, locale: Locale) -> String {
-    let sep = if crate::tui::color_compat::ascii_safe_enabled() {
+const ROW_TITLE_WIDTH: u16 = 32;
+const MIN_ROW_TITLE_WIDTH: u16 = 18;
+
+fn session_mode(session: &SessionMetadata, locale: Locale) -> String {
+    session
+        .mode
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| tr(locale, MessageId::SessionsUnknownMode).into_owned())
+}
+
+fn format_session_line(
+    session: &SessionMetadata,
+    is_current: bool,
+    locale: Locale,
+    title_width: u16,
+    compact: bool,
+) -> String {
+    let sep = if compact {
+        " "
+    } else if crate::tui::color_compat::ascii_safe_enabled() {
         " | "
     } else {
         " · "
     };
     let age = format_relative_time(&session.updated_at, locale);
-    let updated =
-        codewhale_engine::session_manager::format_session_updated_at(&session.updated_at, &age);
+    let updated = if compact {
+        age
+    } else {
+        codewhale_engine::session_manager::format_session_updated_at(&session.updated_at, &age)
+    };
     let raw_title = extract_title(&session.title);
     let title = if raw_title == "Session" {
         truncate(
             codewhale_engine::session_manager::truncate_id(&session.id),
-            32,
+            title_width,
         )
     } else {
-        truncate(raw_title, 32)
+        truncate(raw_title, title_width)
     };
-    let mode = session
-        .mode
-        .as_deref()
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| tr(locale, MessageId::SessionsUnknownMode).into_owned());
+    let mode = session_mode(session, locale);
     let message_count = format_message_count(session.message_count, locale);
     let mut badges = String::new();
     if is_current {
@@ -1894,7 +1859,7 @@ fn format_session_line(session: &SessionMetadata, is_current: bool, locale: Loca
         tail.push_str(sep);
         tail.push_str(&session.model);
     }
-    if let Some(workspace) = session_workspace_label(session) {
+    if !compact && let Some(workspace) = session_workspace_label(session) {
         tail.push_str(sep);
         tail.push_str(workspace);
     }
@@ -1904,6 +1869,7 @@ fn format_session_line(session: &SessionMetadata, is_current: bool, locale: Loca
     )
 }
 
+#[cfg(test)]
 fn build_preview_lines(session: &SavedSession, locale: Locale) -> Vec<String> {
     // Runtime control traffic is persisted with `role = "user"` because strict
     // chat templates reject any other role mid-conversation. Both surfaces that
@@ -1984,6 +1950,7 @@ fn build_preview_lines(session: &SavedSession, locale: Locale) -> Vec<String> {
     out
 }
 
+#[cfg(test)]
 fn message_text_for_history(message: &codewhale_models::Message, locale: Locale) -> String {
     let mut text = String::new();
     for block in &message.content {
@@ -2185,35 +2152,35 @@ fn read_git_branch(workspace: &Path) -> Option<String> {
 }
 
 fn session_matches_multitoken_query(
-    query: &str,
+    tokens: &[&str],
     session: &SessionMetadata,
-    branch: Option<&str>,
+    branches: &mut HashMap<PathBuf, Option<String>>,
 ) -> bool {
-    let normalized = query.trim().to_lowercase();
-    if normalized.is_empty() {
+    if tokens.is_empty() {
         return true;
     }
-    let title = session.title.to_lowercase();
-    let id = session.id.to_lowercase();
-    let workspace = session.workspace.display().to_string().to_lowercase();
-    let workspace_folder = session_workspace_label(session)
-        .unwrap_or_default()
-        .to_lowercase();
-    let model = session.model.to_lowercase();
-    let branch = branch.unwrap_or_default().to_lowercase();
     let fields = [
-        title.as_str(),
-        id.as_str(),
-        workspace.as_str(),
-        workspace_folder.as_str(),
-        model.as_str(),
-        branch.as_str(),
+        session.title.to_lowercase(),
+        session.id.to_lowercase(),
+        session.workspace.to_string_lossy().to_lowercase(),
+        session.model.to_lowercase(),
     ];
-
-    normalized.split_whitespace().all(|token| {
-        fields.iter().any(|field| {
-            !field.is_empty() && (field.contains(token) || is_subsequence(token, field))
-        })
+    let branch = std::cell::OnceCell::new();
+    tokens.iter().all(|&token| {
+        let matches = |field: &str| field.contains(token) || is_subsequence(token, field);
+        fields.iter().any(|field| matches(field))
+            || branch
+                .get_or_init(|| {
+                    if let Some(cached) = branches.get(&session.workspace) {
+                        return cached.as_deref().map(str::to_lowercase);
+                    }
+                    let found = read_git_branch(&session.workspace);
+                    let normalized = found.as_deref().map(str::to_lowercase);
+                    branches.insert(session.workspace.clone(), found);
+                    normalized
+                })
+                .as_deref()
+                .is_some_and(matches)
     })
 }
 
@@ -2298,6 +2265,7 @@ mod tests {
 
     fn picker_with(sessions: Vec<SessionMetadata>, scope: Option<&str>) -> SessionPickerView {
         let workspace_scope = scope.map(PathBuf::from);
+        let hydrated_sessions: HashSet<String> = sessions.iter().map(|s| s.id.clone()).collect();
         let mut view = SessionPickerView {
             sessions: sessions.clone(),
             recovery_sessions: HashSet::new(),
@@ -2315,10 +2283,10 @@ mod tests {
             search_input: String::new(),
             search_mode: false,
             sort_mode: SessionSortMode::Recent,
-            preview_cache: PreviewCache::default(),
+            hydrated_sessions,
             current_preview: Vec::new(),
             preview_generation: 0,
-            pending_preview: None,
+            pending_hydration: None,
             confirm_delete: false,
             delete_target: None,
             rename_mode: false,
@@ -2431,7 +2399,16 @@ mod tests {
             view.current_preview
         );
 
+        let mut neighbor = saved.metadata.clone();
+        neighbor.id = "session-02".into();
+        neighbor.title = "Alpha".into();
+        view.hydrated_sessions.insert(neighbor.id.clone());
+        view.sessions.push(neighbor);
+        view.sort_mode = SessionSortMode::Name;
+        view.rebuild_list(Some("session-01"));
+        assert_eq!(view.selected, 1);
         let action = view.rename_selected("After");
+        assert_eq!(view.selected, 0);
         // U08-09: the cached preview rendered the old title; it must not be
         // shown again after the rename.
         assert!(
@@ -2554,7 +2531,11 @@ mod tests {
         assert!(view.filtered[0].archived);
 
         // And archiving is reversible from the same key.
+        view.sessions[0].title = "Outdated title".into();
+        view.filtered[0].title = "Outdated title".into();
         let restored = view.toggle_archive_selected();
+        assert_eq!(view.selected_session().unwrap().title, "Finished work");
+        assert!(view.pending_hydration.is_none());
         let ViewAction::Emit(ViewEvent::SessionArchived { metadata }) = restored else {
             panic!("expected SessionArchived event");
         };
@@ -2887,11 +2868,6 @@ mod tests {
             .map(|i| test_session(i, &format!("work {i}")))
             .collect();
         let mut view = picker_with(sessions, None);
-        // Seed the preview cache so refresh_preview never reaches the store.
-        for session in &view.sessions {
-            view.preview_cache
-                .insert(session.id.clone(), vec!["preview".to_string()]);
-        }
 
         view.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
         assert_eq!(view.selected, 8, "one viewport of eight rows");
@@ -2912,10 +2888,6 @@ mod tests {
             .map(|i| test_session(i, &format!("work {i}")))
             .collect();
         let mut view = picker_with(sessions, None);
-        for session in &view.sessions {
-            view.preview_cache
-                .insert(session.id.clone(), vec!["preview".to_string()]);
-        }
 
         view.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
         assert_eq!(view.selected, 19, "End lands on the last row");
@@ -3049,6 +3021,27 @@ mod tests {
     }
 
     #[test]
+    fn the_highlighted_row_keeps_its_facts_in_a_narrow_pane_and_the_summary_repeats_them() {
+        let mut session = test_session(3, "a long title that would push every fact off the row");
+        session.message_count = 41;
+        session.mode = Some("Plan".into());
+        session.model = "deepseek-v4-pro".into();
+        let summary = metadata_preview_lines(&session, true, Locale::En).join("\n");
+        for fact in ["41 msgs", "plan", "deepseek-v4-pro"] {
+            assert!(summary.contains(fact), "{fact}: {summary}");
+        }
+        let pending = metadata_preview_lines(&session, false, Locale::En).join("\n");
+        assert!(!pending.contains("41 msgs"), "{pending}");
+        let view = picker_with(vec![session], None);
+        let area = Rect::new(0, 0, 60, 14);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let screen = buffer_text(&buf, area);
+        assert!(screen.contains("41 msgs"), "{screen}");
+        assert!(screen.contains("plan"), "{screen}");
+    }
+
+    #[test]
     fn build_list_lines_selected_row_uses_muted_selection_highlight() {
         let sessions = vec![
             test_session(1, "first session"),
@@ -3073,6 +3066,11 @@ mod tests {
             Locale::En,
         );
 
+        let unselected = lines
+            .iter()
+            .find(|line| line.to_string().contains("first session"))
+            .unwrap();
+        assert!(!unselected.to_string().contains("1 msg"));
         let selected_line = lines
             .iter()
             .find(|line| {
@@ -3086,6 +3084,9 @@ mod tests {
             .first()
             .expect("selected row should have a span");
 
+        for fact in ["3 msgs", "agent", "deepseek-v4-pro"] {
+            assert!(span.content.contains(fact), "{fact}: {}", span.content);
+        }
         assert_eq!(span.style.fg, Some(palette::SELECTION_TEXT));
         assert_eq!(span.style.bg, Some(palette::SELECTION_BG));
         assert_ne!(span.style.bg, Some(palette::WHALE_ACTION));
@@ -3502,10 +3503,10 @@ mod tests {
             search_input: String::new(),
             search_mode: false,
             sort_mode: SessionSortMode::Recent,
-            preview_cache: PreviewCache::default(),
+            hydrated_sessions: HashSet::new(),
             current_preview: Vec::new(),
             preview_generation: 0,
-            pending_preview: None,
+            pending_hydration: None,
             confirm_delete: false,
             delete_target: None,
             rename_mode: false,
@@ -3593,14 +3594,14 @@ mod tests {
         }
     }
 
-    /// Drive `tick` until the background preview load has been applied.
+    /// Drive `tick` until the background metadata hydration has been applied.
     fn wait_for_preview(view: &mut SessionPickerView) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while view.pending_preview.is_some() {
+        while view.pending_hydration.is_some() {
             view.tick();
             assert!(
                 std::time::Instant::now() < deadline,
-                "preview load never landed"
+                "metadata hydration never landed"
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -3614,47 +3615,53 @@ mod tests {
             .expect("session listed");
     }
 
-    #[test]
-    fn preview_cache_is_a_bounded_lru() {
-        let mut cache = PreviewCache::default();
-        for idx in 0..PREVIEW_CACHE_CAPACITY {
-            cache.insert(format!("s{idx}"), vec![format!("line {idx}")]);
-        }
-        // Touch the oldest so it survives the next eviction.
-        assert!(cache.get("s0").is_some());
-        cache.insert("new".to_string(), vec!["new".to_string()]);
-        assert_eq!(cache.len(), PREVIEW_CACHE_CAPACITY);
-        assert!(cache.get("s0").is_some(), "recently used entry survives");
-        assert!(cache.get("s1").is_none(), "least recently used is evicted");
-        for idx in 0..40 {
-            cache.insert(format!("more{idx}"), Vec::new());
-        }
-        assert_eq!(cache.len(), PREVIEW_CACHE_CAPACITY);
+    fn make_header_only(view: &mut SessionPickerView) {
+        view.hydrated_sessions.clear();
     }
 
-    /// Selecting a session must not read and parse its transcript on the
-    /// event loop: inside a runtime the pane shows a loading placeholder at
-    /// once, and the transcript arrives through `tick`. A load that finishes
-    /// after the selection moved on is never shown.
     #[tokio::test]
-    async fn preview_loads_off_the_event_loop_and_drops_stale_results() {
+    async fn recovery_rows_keep_the_checkpoint_without_reading_an_older_save() {
+        let mut row = test_session(1, "recovered");
+        row.message_count = 17;
+        row.model = "checkpoint-model".into();
+        let mut view = picker_with(vec![row.clone()], None);
+        view.apply_session_list(
+            Ok((vec![row.clone()], HashSet::from([row.id.clone()]), None)),
+            None,
+        );
+        view.refresh_preview();
+        assert!(view.pending_hydration.is_none());
+        assert!(view.current_preview.join(" ").contains("checkpoint-model"));
+        assert_eq!(view.selected_session().unwrap().message_count, 17);
+    }
+
+    /// Highlighting a row hydrates only its metadata off the event loop; the
+    /// transcript is never opened, and a result that lands after the cursor
+    /// moved on is dropped (#8015).
+    #[tokio::test]
+    async fn metadata_hydrates_off_the_event_loop_and_drops_stale_results() {
         let _lock = crate::test_support::lock_test_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", tmp.path());
         let manager = SessionManager::default_location().expect("session manager");
         let mut first = saved_session_with_messages(vec![text_message("user", "alpha body")]);
         first.metadata.id = "session-alpha".to_string();
+        first.metadata.model = "model-alpha".to_string();
+        first.metadata.message_count = 11;
         let mut second = saved_session_with_messages(vec![text_message("user", "beta body")]);
         second.metadata.id = "session-beta".to_string();
+        second.metadata.model = "model-beta".to_string();
+        second.metadata.message_count = 22;
         manager.save_session(&first).expect("save first");
         manager.save_session(&second).expect("save second");
         let mut view = picker_with(vec![first.metadata.clone(), second.metadata.clone()], None);
+        make_header_only(&mut view);
 
         select_id(&mut view, "session-alpha");
         view.refresh_preview();
         assert!(
-            view.pending_preview.is_some(),
-            "load must run in the background"
+            view.pending_hydration.is_some(),
+            "metadata hydration must run in the background"
         );
         assert!(
             view.current_preview.iter().any(|line| line == "\u{2026}")
@@ -3662,36 +3669,109 @@ mod tests {
                     .current_preview
                     .iter()
                     .any(|line| line.contains("session-alpha")),
-            "placeholder names the session and marks the pending body: {:?}",
+            "summary names the session and marks pending metadata: {:?}",
             view.current_preview
         );
+        assert!(
+            !view
+                .current_preview
+                .iter()
+                .any(|line| line.contains("alpha body")),
+            "highlight never opens the transcript"
+        );
+        assert!(view.pending_hydration.as_ref().unwrap().due.is_some());
         let alpha_generation = view.preview_generation;
 
-        // Move on before alpha lands: alpha's result must never be shown.
+        // Move on before alpha lands: alpha's hydration must never be shown.
         select_id(&mut view, "session-beta");
         view.refresh_preview();
         assert_ne!(view.preview_generation, alpha_generation);
         wait_for_preview(&mut view);
+        let beta = view
+            .filtered
+            .iter()
+            .find(|session| session.id == "session-beta")
+            .expect("beta row");
+        assert_eq!(beta.message_count, 22);
+        assert_eq!(beta.model, "model-beta");
         let shown = view.current_preview.join("\n");
-        assert!(shown.contains("beta body"), "{shown}");
+        assert!(
+            shown.contains("22") && shown.contains("model-beta"),
+            "{shown}"
+        );
+        assert!(
+            !shown.contains("beta body"),
+            "transcript stays unopened: {shown}"
+        );
         assert!(!shown.contains("alpha body"), "{shown}");
+        let alpha = view
+            .filtered
+            .iter()
+            .find(|session| session.id == "session-alpha")
+            .expect("alpha row");
+        assert!(!view.hydrated_sessions.contains("session-alpha"));
+        assert_eq!(alpha.message_count, 11);
+        assert_eq!(alpha.model, "model-alpha");
 
-        // Returning to alpha loads it again, and a second visit is cached.
+        // Returning to alpha hydrates it on highlight; beta is already known.
         select_id(&mut view, "session-alpha");
         view.refresh_preview();
+        assert!(view.pending_hydration.is_some());
         wait_for_preview(&mut view);
-        assert!(view.current_preview.join("\n").contains("alpha body"));
+        let alpha = view
+            .filtered
+            .iter()
+            .find(|session| session.id == "session-alpha")
+            .expect("alpha row");
+        assert_eq!(alpha.message_count, 11);
+        assert_eq!(alpha.model, "model-alpha");
+        let shown = view.current_preview.join("\n");
+        assert!(
+            shown.contains("11") && shown.contains("model-alpha"),
+            "{shown}"
+        );
+        assert!(
+            !shown.contains("alpha body"),
+            "transcript stays unopened: {shown}"
+        );
         select_id(&mut view, "session-beta");
         view.refresh_preview();
         assert!(
-            view.pending_preview.is_none(),
-            "a cached preview is shown without another load"
+            view.pending_hydration.is_none(),
+            "a hydrated row needs no second metadata read"
         );
-        assert!(view.current_preview.join("\n").contains("beta body"));
+        assert!(view.current_preview.join("\n").contains("model-beta"));
     }
 
-    /// A preview that lands in the background must repaint the frame on its
-    /// own; otherwise the placeholder stays up until the next key press.
+    #[test]
+    fn text_entry_never_lists_letters_that_would_be_typed() {
+        let mut saved = saved_session_with_messages(vec![text_message("user", "body")]);
+        saved.metadata.id = "session-hints".to_string();
+        for area in [Rect::new(0, 0, 120, 40), Rect::new(0, 0, 80, 12)] {
+            for (open, typed) in [('/', "d"), ('r', "d")] {
+                let mut view = picker_with(vec![saved.metadata.clone()], None);
+                view.handle_key(KeyEvent::new(KeyCode::Char(open), KeyModifiers::NONE));
+                let mut buf = Buffer::empty(area);
+                ModalView::render(&view, area, &mut buf);
+                let screen = buffer_text(&buf, area);
+                assert!(screen.contains("cancel"), "{screen}");
+                for hidden in ["d delete", "s sort", "e archive"] {
+                    assert!(!screen.contains(hidden), "{open}: {screen}");
+                }
+                view.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
+                assert!(!view.confirm_delete);
+                let entered = if open == '/' {
+                    &view.search_input
+                } else {
+                    &view.rename_input
+                };
+                assert_eq!(entered, typed);
+            }
+        }
+    }
+
+    /// A metadata hydration that lands in the background must repaint the
+    /// frame on its own; otherwise the placeholder stays up until a key press.
     #[tokio::test]
     async fn landed_preview_requests_a_redraw_through_the_view_stack() {
         let _lock = crate::test_support::lock_test_env();
@@ -3700,13 +3780,15 @@ mod tests {
         let manager = SessionManager::default_location().expect("session manager");
         let mut saved = saved_session_with_messages(vec![text_message("user", "gamma body")]);
         saved.metadata.id = "session-gamma".to_string();
+        saved.metadata.message_count = 9;
         manager.save_session(&saved).expect("save session");
         let mut view = picker_with(vec![saved.metadata.clone()], None);
+        make_header_only(&mut view);
         select_id(&mut view, "session-gamma");
         view.refresh_preview();
         assert!(
-            view.pending_preview.is_some(),
-            "load runs in the background"
+            view.pending_hydration.is_some(),
+            "metadata read runs in the background"
         );
 
         let mut stack = crate::tui::views::ViewStack::new();
@@ -3720,14 +3802,14 @@ mod tests {
         let mut redraws = 0;
         loop {
             let tick = stack.tick();
-            assert!(tick.events.is_empty(), "a preview load emits no event");
+            assert!(tick.events.is_empty(), "a metadata load emits no event");
             if tick.redraw {
                 redraws += 1;
                 break;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "preview load never requested a redraw"
+                "metadata load never requested a redraw"
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -3738,7 +3820,37 @@ mod tests {
         );
         assert!(
             !stack.tick().redraw,
-            "an idle tick after the preview landed must not keep repainting"
+            "an idle tick after the metadata landed must not keep repainting"
+        );
+    }
+
+    #[test]
+    fn confirmation_emits_only_the_selected_session_and_opens_no_transcript() {
+        let sessions: Vec<SessionMetadata> = (0..3)
+            .map(|index| test_session(index, &format!("work {index}")))
+            .collect();
+        let mut view = picker_with(sessions, None);
+        make_header_only(&mut view);
+        let target = view.filtered[1].id.clone();
+        let target_workspace = view.filtered[1].workspace.clone();
+        view.selected = 1;
+        let action = view.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let ViewAction::EmitAndClose(ViewEvent::SessionSelected {
+            session_id,
+            workspace,
+        }) = action
+        else {
+            panic!("Enter confirms the highlighted session");
+        };
+        assert_eq!(session_id, target);
+        assert_eq!(workspace, target_workspace);
+        assert!(view.pending_hydration.is_none());
+        assert!(
+            !view
+                .current_preview
+                .iter()
+                .any(|line| line.contains("USER:")),
+            "the picker never opens a transcript before the host resumes the chosen session"
         );
     }
 
@@ -3822,127 +3934,5 @@ mod tests {
         assert!(cjk.ends_with("..."), "{cjk:?}");
     }
 
-    #[test]
-    fn multitoken_search_matches_across_title_workspace_branch_and_model() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let repo_a = tmp.path().join("alpha-api");
-        let repo_b = tmp.path().join("beta-web");
-        std::fs::create_dir_all(repo_a.join(".git/objects")).expect("git objects a");
-        std::fs::create_dir_all(repo_a.join(".git/refs")).expect("git refs a");
-        std::fs::create_dir_all(repo_b.join(".git/objects")).expect("git objects b");
-        std::fs::create_dir_all(repo_b.join(".git/refs")).expect("git refs b");
-        std::fs::write(
-            repo_a.join(".git/HEAD"),
-            "ref: refs/heads/feat/oauth-refresh\n",
-        )
-        .expect("head a");
-        std::fs::write(repo_b.join(".git/HEAD"), "ref: refs/heads/main\n").expect("head b");
-
-        let mut first = test_session_in(1, "Fix token refresh", repo_a.to_str().unwrap());
-        first.model = "deepseek-v4-pro".to_string();
-        let first_id = first.id.clone();
-
-        let mut second = test_session_in(2, "Fix CSS layout", repo_b.to_str().unwrap());
-        second.model = "qwen-coder-plus".to_string();
-        let second_id = second.id.clone();
-
-        let mut view = picker_with(vec![first, second], None);
-
-        view.set_search_for_test("fix alpha-api oauth-refresh deepseek");
-        assert_eq!(view.visible_session_ids(), vec![first_id.clone()]);
-
-        view.set_search_for_test("fix beta-web main qwen");
-        assert_eq!(view.visible_session_ids(), vec![second_id]);
-
-        view.set_search_for_test("fix alpha-api qwen");
-        assert!(view.visible_session_ids().is_empty());
-
-        view.set_search_for_test("oauth-refresh");
-        assert_eq!(view.visible_session_ids(), vec![first_id]);
-    }
-
-    #[test]
-    fn recovery_badge_and_ctrl_r_toggle_respect_search_and_rename_modes() {
-        let first = test_session(1, "Interrupted work");
-        let second = test_session(2, "Normal work");
-        let first_id = first.id.clone();
-        let second_id = second.id.clone();
-        let mut view = picker_with(vec![first, second], None);
-        view.recovery_sessions.insert(first_id.clone());
-        view.apply_sort_and_filter();
-
-        let non_recovery_idx = view
-            .filtered
-            .iter()
-            .position(|s| s.id == second_id)
-            .expect("normal session present");
-        let lines = build_list_lines(
-            &view.filtered,
-            non_recovery_idx,
-            120,
-            0,
-            5,
-            false,
-            "",
-            "recent",
-            false,
-            false,
-            "",
-            None,
-            None,
-            None,
-            &view.recovery_sessions,
-            Locale::En,
-        );
-        let recovery_row = lines
-            .iter()
-            .find(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-                    .contains("Interrupted work")
-            })
-            .expect("recovery row should render");
-        let row_text: String = recovery_row
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect();
-        assert!(row_text.contains("◆ Recovery"), "{row_text}");
-        assert!(
-            recovery_row
-                .spans
-                .iter()
-                .any(|span| span.content.contains("◆ Recovery")
-                    && span.style.fg == Some(palette::STATUS_WARNING)),
-            "recovery badge must use STATUS_WARNING"
-        );
-
-        let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
-        view.handle_key(ctrl_r);
-        assert!(view.recovery_only);
-        assert_eq!(view.visible_session_ids(), vec![first_id.clone()]);
-
-        view.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
-        assert!(view.search_mode);
-        view.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
-        assert_eq!(view.search_input, "r");
-        assert!(view.recovery_only);
-        view.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        view.search_input.clear();
-        view.apply_sort_and_filter();
-
-        view.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
-        assert!(view.rename_mode);
-        view.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
-        assert_eq!(view.rename_input, "r");
-        assert!(view.recovery_only);
-        view.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-
-        view.handle_key(ctrl_r);
-        assert!(!view.recovery_only);
-        assert_eq!(view.visible_session_ids().len(), 2);
-        assert!(view.visible_session_ids().contains(&second_id));
-    }
+    mod search;
 }

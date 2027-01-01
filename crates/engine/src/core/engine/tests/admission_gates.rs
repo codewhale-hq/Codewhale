@@ -169,16 +169,16 @@ async fn terminal_stream_error_after_a_complete_tool_call_never_reaches_the_hand
 }
 
 #[tokio::test]
-async fn exhausted_stream_resume_never_executes_the_failed_batch() {
-    // C02-05, retry path: every attempt streams a complete call and then
-    // drops. Each resume discards its batch; the last, unretried attempt is
-    // refused at admission instead of executing.
+async fn partial_text_followed_by_tool_call_never_retries_or_executes_after_drop() {
     fn tool_then_drop(_call: usize) -> Vec<anyhow::Result<StreamEvent>> {
         vec![
             Ok(canned::message_start("tool-then-drop")),
-            Ok(canned::tool_use_block_start(0, "call-write", WRITE_TOOL)),
-            Ok(canned::tool_input_delta(0, "{}")),
+            Ok(canned::text_block_start(0)),
+            Ok(canned::text_delta(0, "Preparing the write")),
             Ok(canned::block_stop(0)),
+            Ok(canned::tool_use_block_start(1, "call-write", WRITE_TOOL)),
+            Ok(canned::tool_input_delta(1, "{}")),
+            Ok(canned::block_stop(1)),
             Err(anyhow::anyhow!(
                 "Stream read error: error decoding response body"
             )),

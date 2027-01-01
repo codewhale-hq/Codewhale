@@ -207,19 +207,20 @@ pub(crate) fn replace_matching_assistant_text(
     original_text: &str,
     translated_text: String,
 ) -> bool {
-    for message in app.api_messages_mut().iter_mut().rev() {
+    for index in (0..app.api_messages.len()).rev() {
+        let message = &app.api_messages[index];
         if message.role != "assistant"
             && message.role != codewhale_models::INTERRUPTED_ASSISTANT_ROLE
         {
             continue;
         }
-        for block in &mut message.content {
-            if let ContentBlock::Text { text, .. } = block
-                && text == original_text
-            {
-                *text = translated_text;
-                return true;
-            }
+        if let Some(i) = message.content.iter().position(
+            |block| matches!(block, ContentBlock::Text { text, .. } if text == original_text),
+        ) && let Some(message) = app.api_messages_mut().get_mut(index)
+            && let ContentBlock::Text { text, .. } = &mut message.content[i]
+        {
+            *text = translated_text;
+            return true;
         }
     }
     false
@@ -411,7 +412,11 @@ pub(crate) fn release_dropped_mission(app: &mut App, dropped: Option<u64>) {
 
 pub(crate) fn refresh_fleet_board_view(app: &mut App) {
     if let Some(view) = app.view_stack.top_fleet_missions_mut() {
-        view.sync_live_board(app.fleet_board.clone(), app.fleet_coordination_mode);
+        view.sync_live_board(
+            app.fleet_board.clone(),
+            app.fleet_coordination_mode,
+            app.current_session_id.as_deref(),
+        );
     }
 }
 

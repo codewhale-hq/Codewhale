@@ -16,7 +16,7 @@ fn reopened_mode(manager: &SessionManager, id: &str) -> Result<Option<String>> {
 
 #[tokio::test]
 async fn mounted_resume_reopens_in_the_mode_the_session_was_closed_in() -> Result<()> {
-    let _env = lock_test_env();
+    let _env = lock_offline_runtime_env();
     let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
     let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
     let temp = tempfile::tempdir()?;

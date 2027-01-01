@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -118,7 +117,7 @@ fn host(workspace: &Path) -> Host {
             "fixture-model".into(),
             workspace.to_path_buf(),
             None,
-            Arc::new(Vec::new()),
+            Vec::new(),
         ))
         .with_origin_turn_id("grant-turn");
     Host {

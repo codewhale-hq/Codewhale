@@ -1,5 +1,6 @@
 #![allow(clippy::uninlined_format_args)]
 
+mod completion_alias;
 mod config_bundles;
 mod config_warnings;
 mod credential_handoff;
@@ -14,6 +15,7 @@ mod telemetry_layers;
 mod update;
 mod voice;
 
+use completion_alias::register_completion_alias;
 use passthrough::{forward_root_exec_flags, refuse_unused_launch_flags, root_tui_passthrough};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -634,55 +636,6 @@ fn render_completion_script(shell: Shell) -> String {
     generate(shell, &mut cmd, COMPLETION_BIN_NAME, &mut buf);
     let script = String::from_utf8_lossy(&buf).into_owned();
     register_completion_alias(shell, script)
-}
-
-/// Extend a clap_complete script so the `codew` shorthand completes too.
-///
-/// Each shell gets its own idiomatic hook rather than a second copy of the
-/// script: bash re-binds the generated function, zsh widens the `#compdef`
-/// tag line, fish wraps the primary command, PowerShell registers an array
-/// of command names, and Elvish aliases the completer map entry. `Shell` is
-/// non-exhaustive, so any future variant falls through unchanged.
-fn register_completion_alias(shell: Shell, script: String) -> String {
-    let bin = COMPLETION_BIN_NAME;
-    let alias = COMPLETION_ALIAS_NAME;
-    match shell {
-        Shell::Bash => format!(
-            "{script}\n\
-             if [[ \"${{BASH_VERSINFO[0]}}\" -eq 4 && \"${{BASH_VERSINFO[1]}}\" -ge 4 || \"${{BASH_VERSINFO[0]}}\" -gt 4 ]]; then\n    \
-             complete -F _{bin} -o nosort -o bashdefault -o default {alias}\n\
-             else\n    \
-             complete -F _{bin} -o bashdefault -o default {alias}\n\
-             fi\n"
-        ),
-        // Two install paths, two hooks. Autoloaded from `fpath` the tag line
-        // on the first line is what binds the names; sourced directly, the
-        // `compdef` call clap emits at the bottom is. Cover both, and reuse
-        // clap's own `funcstack` guard so the appended call is skipped when
-        // the body runs as the completion function itself.
-        Shell::Zsh => {
-            let tagged = match script.strip_prefix(&format!("#compdef {bin}\n")) {
-                Some(rest) => format!("#compdef {bin} {alias}\n{rest}"),
-                None => script,
-            };
-            format!(
-                "{tagged}\nif [ \"$funcstack[1]\" != \"_{bin}\" ]; then\n    \
-                 compdef _{bin} {alias}\n\
-                 fi\n"
-            )
-        }
-        Shell::Fish => format!("{script}\ncomplete -c {alias} -w {bin}\n"),
-        Shell::PowerShell => script.replacen(
-            &format!("-CommandName '{bin}'"),
-            &format!("-CommandName '{bin}','{alias}'"),
-            1,
-        ),
-        Shell::Elvish => format!(
-            "{script}\n\
-             set edit:completion:arg-completer[{alias}] = $edit:completion:arg-completer[{bin}]\n"
-        ),
-        _ => script,
-    }
 }
 
 fn command_accepts_raw_provider(command: Option<&Commands>) -> bool {
@@ -16083,3 +16036,6 @@ verbosity = "concise"
         assert!(!dir.path().join(".codewhale").exists());
     }
 }
+
+#[cfg(test)]
+mod serve_full_access_tests;

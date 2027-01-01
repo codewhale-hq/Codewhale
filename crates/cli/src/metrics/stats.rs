@@ -16,6 +16,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::MetricsArgs;
+mod evidence;
+use evidence::{RequestComponents, Transcript};
 
 #[derive(Debug, Default, Serialize)]
 pub(super) struct InspectionCoverage {
@@ -112,6 +114,9 @@ pub(super) struct ToolReport {
     pub spooled_samples: u64,
     pub output_shape_unknown_executions: u64,
     pub failure_categories: BTreeMap<String, u64>,
+    pub most_frequent_exact_failure_count: Option<u64>,
+    pub exact_error_signature_retry_samples: u64,
+    pub exact_error_signature_recoveries: u64,
     pub exact_error_signature_recovery_rate: Option<f64>,
     pub failure_rate_percent: Option<f64>,
     pub truncated_known_samples: u64,
@@ -159,7 +164,7 @@ pub(super) struct StatsReport {
     pub accounting: Option<MoneyUsage>,
     pub models: BTreeMap<String, MoneyUsage>,
     pub legacy_display_subtotals_not_added_to_accounting: Vec<LegacyDisplay>,
-    pub latest_prepared_request_components: Option<Value>,
+    pub latest_prepared_request_components: Option<RequestComponents>,
     pub tools: BTreeMap<String, ToolReport>,
     pub unattributed_tool_receipts: u64,
     pub compaction: CompactionReport,
@@ -191,6 +196,7 @@ struct TurnScope {
 
 #[derive(Default, Serialize)]
 struct ToolObservation {
+    call_signature: Option<String>,
     name: String,
     outcome: Option<bool>,
     history_estimate: Option<u64>,
@@ -238,6 +244,8 @@ struct Collector<'a> {
     report: StatsReport,
     sources: BTreeMap<String, BTreeMap<u64, SourceEntry>>,
     tools: BTreeMap<String, ToolObservation>,
+    retries: BTreeMap<String, Option<String>>,
+    failures: BTreeMap<String, Option<String>>,
     threads: BTreeMap<String, ThreadScope>,
     turns: BTreeMap<String, TurnScope>,
     workspaces: BTreeSet<PathBuf>,
@@ -456,6 +464,8 @@ impl<'a> Collector<'a> {
             report,
             sources: BTreeMap::new(),
             tools: BTreeMap::new(),
+            retries: BTreeMap::new(),
+            failures: BTreeMap::new(),
             threads: BTreeMap::new(),
             turns: BTreeMap::new(),
             workspaces: BTreeSet::new(),
@@ -645,6 +655,9 @@ impl<'a> Collector<'a> {
         if !metadata.cost.unpriced_reasons.is_empty() {
             self.report.coverage.gap("session_usage_coverage_gap");
         }
+        if let Some(receipt) = metadata.cost.latest_prepared_request {
+            self.prepared(RequestComponents::Estimated(receipt));
+        }
         for contribution in metadata.cost.accounted_usage_sources.into_values() {
             if self.inspection_cap_reached {
                 break;
@@ -715,7 +728,28 @@ impl<'a> Collector<'a> {
             return Ok(());
         };
         let key = usage_source_fingerprint(execution);
+        if let Some(signature) = &row.call_signature
+            && self
+                .tools
+                .get(&key)
+                .is_some_and(|old| old.call_signature.is_none())
+            && !self.retain(signature)?
+        {
+            return Ok(());
+        }
         if let Some(old) = self.tools.get_mut(&key) {
+            if let Some(signature) = row.call_signature {
+                if old
+                    .call_signature
+                    .as_ref()
+                    .is_some_and(|previous| previous != &signature)
+                {
+                    old.identity_conflicted = true;
+                    self.report.coverage.gap("tool_execution_identity_conflict");
+                } else {
+                    old.call_signature = Some(signature);
+                }
+            }
             if old.name == "unknown" && row.name != "unknown" {
                 old.name = row.name.clone();
             } else if row.name != "unknown" && old.name != row.name {
@@ -830,7 +864,12 @@ impl<'a> Collector<'a> {
     }
 
     fn event(&mut self, root: &Path, event: RuntimeEventRecord) -> Result<()> {
-        if self.inspection_cap_reached || event.event != "item.completed" {
+        if self.inspection_cap_reached
+            || !matches!(
+                event.event.as_str(),
+                "item.completed" | "model.tools.snapshot"
+            )
+        {
             return Ok(());
         }
         let Some(turn) = event
@@ -844,6 +883,10 @@ impl<'a> Collector<'a> {
             || !self.in_project(turn.workspace.as_deref())
             || !self.in_window(event.timestamp)
         {
+            return Ok(());
+        }
+        if event.event == "model.tools.snapshot" {
+            self.prepared_event(event);
             return Ok(());
         }
         if event.payload.pointer("/item/kind").and_then(Value::as_str) != Some("context_compaction")
@@ -1058,7 +1101,7 @@ impl<'a> Collector<'a> {
         if self.inspection_cap_reached || !self.in_project(Some(workspace)) {
             return Ok(());
         }
-        let mut names = BTreeMap::new();
+        let mut transcript = Transcript::default();
         if let Some(journal) = value.get("journal").filter(|journal| !journal.is_null()) {
             let journal: SessionJournal = match serde_json::from_value(journal.clone()) {
                 Ok(journal) => journal,
@@ -1079,7 +1122,7 @@ impl<'a> Collector<'a> {
                     self.session_message_tools(
                         &serde_json::to_value(message)?,
                         Some(entry.created_at),
-                        &mut names,
+                        &mut transcript,
                     )?;
                 }
             }
@@ -1090,7 +1133,7 @@ impl<'a> Collector<'a> {
                 if self.inspection_cap_reached {
                     break;
                 }
-                self.session_message_tools(message, None, &mut names)?;
+                self.session_message_tools(message, None, &mut transcript)?;
             }
         }
         Ok(())
@@ -1100,7 +1143,7 @@ impl<'a> Collector<'a> {
         &mut self,
         message: &Value,
         timestamp: Option<DateTime<Utc>>,
-        names: &mut BTreeMap<String, String>,
+        transcript: &mut Transcript,
     ) -> Result<()> {
         if self.inspection_cap_reached {
             return Ok(());
@@ -1115,6 +1158,7 @@ impl<'a> Collector<'a> {
             }
             None => true,
         };
+        transcript.boundary(message);
         for block in message
             .get("content")
             .and_then(Value::as_array)
@@ -1138,6 +1182,7 @@ impl<'a> Collector<'a> {
                                 Some(execution),
                                 ToolObservation {
                                     name: name.clone(),
+                                    call_signature: transcript.call(execution, block)?,
                                     ..Default::default()
                                 },
                             )?;
@@ -1145,15 +1190,16 @@ impl<'a> Collector<'a> {
                                 break;
                             }
                         }
-                        names.insert(execution.to_string(), name);
+                        transcript.names.insert(execution.to_string(), name);
                     } else if include {
+                        transcript.call("", block)?;
                         checked_sum(&mut self.report.unattributed_tool_receipts, 1)?;
                     }
                 }
                 Some("tool_result") if include => {
                     let execution = block.get("execution_id").and_then(Value::as_str);
                     let name = execution
-                        .and_then(|id| names.get(id))
+                        .and_then(|id| transcript.names.get(id))
                         .cloned()
                         .unwrap_or_else(|| "unknown".to_string());
                     let content = block.get("content").and_then(Value::as_str);
@@ -1161,6 +1207,9 @@ impl<'a> Collector<'a> {
                         .get("is_error")
                         .and_then(Value::as_bool)
                         .map(|error| !error);
+                    if let Some(id) = execution {
+                        transcript.result(self, id, outcome, content)?;
+                    }
                     self.tool(
                         execution,
                         ToolObservation {
@@ -1544,6 +1593,7 @@ impl<'a> Collector<'a> {
                 )?;
             }
         }
+        self.finish_evidence()?;
         for report in self.report.tools.values_mut() {
             let judged = report.successful_executions + report.failed_executions;
             report.failure_rate_percent =
@@ -1931,7 +1981,11 @@ pub(super) fn print_human(report: &StatsReport) {
         println!("{}", model_line(name, usage));
     }
     println!(
-        "Latest prepared-request components: unavailable; no layer estimate is inferred from prefix hashes."
+        "Latest prepared-request components: {}.",
+        report
+            .latest_prepared_request_components
+            .as_ref()
+            .map_or_else(|| "unavailable".to_string(), RequestComponents::line)
     );
     for (name, tool) in &report.tools {
         println!("{}", tool_line(name, tool));
@@ -1993,8 +2047,24 @@ fn tool_line(name: &str, tool: &ToolReport) -> String {
             )
         },
     );
+    let frequent = tool
+        .most_frequent_exact_failure_count
+        .filter(|count| *count > 1)
+        .map_or_else(String::new, |count| {
+            format!(" Most frequent identical failure appeared {count} times.")
+        });
+    let recovery = tool
+        .exact_error_signature_recovery_rate
+        .map_or_else(String::new, |rate| {
+            format!(
+                " Exact retry recovery {:.1}% ({} of {} judged).",
+                100.0 * rate,
+                tool.exact_error_signature_recoveries,
+                tool.exact_error_signature_retry_samples
+            )
+        });
     format!(
-        "Tool {}: {} identified executions, {} success, {} failure, {} unknown outcomes; retained-text token estimate {} ({} samples); output shape unknown {}; truncated {}; spooled {}; failure rate {}; top error {}.",
+        "Tool {}: {} identified executions, {} success, {} failure, {} unknown outcomes; retained-text token estimate {} ({} samples); output shape unknown {}; truncated {}; spooled {}; failure rate {}; top error {}.{frequent}{recovery}",
         serde_json::to_string(name).unwrap_or_default(),
         tool.identified_executions,
         tool.successful_executions,
@@ -2109,7 +2179,7 @@ mod tests {
 
     fn record_session_tool_pair(
         collector: &mut Collector<'_>,
-        names: &mut BTreeMap<String, String>,
+        transcript: &mut Transcript,
         id: &str,
         tool_name: &str,
         is_error: Option<Value>,
@@ -2139,10 +2209,10 @@ mod tests {
             "content": [result_block]
         });
         collector
-            .session_message_tools(&call, None, names)
+            .session_message_tools(&call, None, transcript)
             .expect("record tool_use");
         collector
-            .session_message_tools(&result, None, names)
+            .session_message_tools(&result, None, transcript)
             .expect("record tool_result");
     }
 
@@ -2150,10 +2220,10 @@ mod tests {
     fn failed_tool_result_populates_command_exit_failure_category() {
         let args = MetricsArgs::default();
         let mut collector = Collector::new(&args);
-        let mut names = BTreeMap::new();
+        let mut transcript = Transcript::default();
         record_session_tool_pair(
             &mut collector,
-            &mut names,
+            &mut transcript,
             "1",
             "exec_shell",
             Some(json!(true)),
@@ -2172,14 +2242,21 @@ mod tests {
     fn missing_or_invalid_outcomes_need_a_matching_runtime_receipt() {
         let args = MetricsArgs::default();
         let mut collector = Collector::new(&args);
-        let mut names = BTreeMap::new();
+        let mut transcript = Transcript::default();
         for (id, flag) in [
             ("ok", Some(json!(false))),
             ("legacy", None),
             ("null", Some(Value::Null)),
             ("str", Some(json!("yes"))),
         ] {
-            record_session_tool_pair(&mut collector, &mut names, id, "read_file", flag, "hello");
+            record_session_tool_pair(
+                &mut collector,
+                &mut transcript,
+                id,
+                "read_file",
+                flag,
+                "hello",
+            );
         }
         let root = Path::new("runtime");
         collector.turns.insert(
@@ -2207,7 +2284,14 @@ mod tests {
             } else if id == "explicit_seed" {
                 metadata["is_error_explicit"] = json!(true);
             }
-            record_session_tool_pair(&mut collector, &mut names, id, "read_file", None, "hello");
+            record_session_tool_pair(
+                &mut collector,
+                &mut transcript,
+                id,
+                "read_file",
+                None,
+                "hello",
+            );
             collector
                 .item(
                     root,
@@ -2236,10 +2320,10 @@ mod tests {
     fn tool_result_with_is_error_true_counts_as_failure() {
         let args = MetricsArgs::default();
         let mut collector = Collector::new(&args);
-        let mut names = BTreeMap::new();
+        let mut transcript = Transcript::default();
         record_session_tool_pair(
             &mut collector,
-            &mut names,
+            &mut transcript,
             "err",
             "read_file",
             Some(json!(true)),
@@ -2257,10 +2341,10 @@ mod tests {
     fn conflicting_outcomes_count_unknown_without_failure_category() {
         let args = MetricsArgs::default();
         let mut collector = Collector::new(&args);
-        let mut names = BTreeMap::new();
+        let mut transcript = Transcript::default();
         record_session_tool_pair(
             &mut collector,
-            &mut names,
+            &mut transcript,
             "c",
             "exec_shell",
             Some(json!(false)),
@@ -2301,7 +2385,7 @@ mod tests {
     fn unanswered_tool_call_and_non_result_runtime_items_stay_unknown() {
         let args = MetricsArgs::default();
         let mut collector = Collector::new(&args);
-        let mut names = BTreeMap::new();
+        let mut transcript = Transcript::default();
         let call = json!({
             "role": "assistant",
             "content": [{
@@ -2313,7 +2397,7 @@ mod tests {
             }]
         });
         collector
-            .session_message_tools(&call, None, &mut names)
+            .session_message_tools(&call, None, &mut transcript)
             .expect("record unanswered tool_use");
 
         let root = Path::new("runtime");
@@ -2401,11 +2485,11 @@ mod tests {
         let args = MetricsArgs::default();
         let mut collector = Collector::new(&args);
         collector.retention_limit = 512;
-        let mut names = BTreeMap::new();
+        let mut transcript = Transcript::default();
         for idx in 0..10 {
             record_session_tool_pair(
                 &mut collector,
-                &mut names,
+                &mut transcript,
                 &idx.to_string(),
                 "exec_shell",
                 None,
@@ -2833,8 +2917,13 @@ mod tests {
                 .expect("probe session")
         );
         let session_bytes = probe.retained_bytes;
+        let mut transcript = Transcript::default();
+        let signature = transcript
+            .call("exec_a_1", &json!({"name":"read_file","input":{}}))
+            .expect("read_file signature");
         let one_tool_bytes = Collector::retained_size(&ToolObservation {
             name: "read_file".to_string(),
+            call_signature: signature,
             ..Default::default()
         })
         .expect("tool size");
@@ -2885,15 +2974,15 @@ mod tests {
         };
         let mut since_collector = Collector::new(&since_args);
         since_collector.inspection_cap_reached = true;
-        let mut names = BTreeMap::new();
+        let mut transcript = Transcript::default();
         since_collector
             .session_tools(&sess_a, &workspace)
             .expect("session_tools after cap");
         since_collector
-            .session_message_tools(&sess_a["messages"][0], None, &mut names)
+            .session_message_tools(&sess_a["messages"][0], None, &mut transcript)
             .expect("session_message_tools after cap");
         let since_report = since_collector.finish().expect("finish since report");
-        assert!(names.is_empty());
+        assert!(transcript.names.is_empty());
         assert_eq!(since_report.unattributed_tool_receipts, 0);
         assert_eq!(
             since_report

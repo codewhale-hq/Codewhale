@@ -465,10 +465,10 @@ impl Engine {
             return Ok(false);
         }
         if let Some(job) = self.child_job() {
-            let old = self.session.messages.to_vec();
+            let old = self.session.messages.snapshot();
             // Preserve durable dispatch/history evidence before changing the
             // live projection. The one actor owns both sides of this await.
-            if let Err(error) = job.before_replace(&old, &old[..mark.index]).await {
+            if let Err(error) = job.before_retract(old, mark.index).await {
                 self.child_host
                     .as_mut()
                     .expect("captured child")

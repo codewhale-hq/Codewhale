@@ -52,7 +52,7 @@ fn result(content: &str, is_error: Option<bool>) -> ContentBlock {
 }
 
 fn seed(app: &mut App) {
-    app.api_messages = std::sync::Arc::new(vec![
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
         Message {
             role: Role::System,
             content: vec![ContentBlock::Text {
@@ -179,7 +179,7 @@ fn baseline_observations() -> Value {
     // Upstream now refuses duplicate identities instead of selecting the last.
     assert_eq!(captures["tool_duplicate_last"]["is_error"], true);
     assert_eq!(captures["tool_duplicate_last"]["clipboard"], Value::Null);
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::Assistant,
         content: vec![call("lonely")],
     }]);
@@ -194,8 +194,14 @@ fn baseline_observations() -> Value {
     ] {
         // Each tri-state case has one result; accumulated duplicates are now
         // rejected by upstream's execution-identity contract.
-        app.api_messages_mut()[0].content.truncate(1);
-        app.api_messages_mut()[0]
+        app.api_messages_mut()
+            .get_mut(0)
+            .unwrap()
+            .content
+            .truncate(1);
+        app.api_messages_mut()
+            .get_mut(0)
+            .unwrap()
             .content
             .push(result("result", flag));
         captures.insert(
@@ -459,7 +465,7 @@ fn structcopy_public_workflow_preserves_payload_across_locales_and_transports() 
     seed(&mut app);
     // This successful transport matrix needs a unique tool pair. Duplicate
     // identities are exercised by the separate refusal regressions.
-    app.api_messages_mut()[2].content.clear();
+    app.api_messages_mut().get_mut(2).unwrap().content.clear();
     codewhale_engine::tools::workflow::structcopy_test_seed_run(
         temp.path(),
         "transport-run",

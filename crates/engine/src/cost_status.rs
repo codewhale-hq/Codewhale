@@ -1291,18 +1291,15 @@ impl NativeUsageOrigin {
                 session_id,
                 operation_id,
             } => {
-                if let Err(error) = crate::session_manager::SessionManager::new(
-                    sessions_dir.clone(),
-                )
-                .and_then(|manager| {
-                    crate::usage_persistence::report_runtime_usage_record_for_origin_with_manager(
+                if let Err(error) = crate::session_usage_store::session_usage_store()
+                    .publish_runtime_usage(
+                        sessions_dir,
                         self.scope,
                         session_id,
                         operation_id,
                         record,
-                        &manager,
                     )
-                }) {
+                {
                     if should_warn_usage_persistence_failure(session_id, &error) {
                         tracing::warn!(%error, session_id = %session_id, "usage persistence failed; continuing with unknown cost");
                     } else {
@@ -1330,18 +1327,13 @@ impl NativeUsageOrigin {
                 session_id,
                 operation_id,
             } => {
-                let ok = crate::session_manager::SessionManager::new(sessions_dir.clone())
-                    .is_ok_and(|manager| {
-                        crate::usage_persistence::report_missing_usage_for_interactive_origin_with_manager(
-                            self.scope,
-                            session_id,
-                            operation_id,
-                            &record.source_id,
-                            &record.route,
-                            record.reason,
-                            &manager,
-                        )
-                    });
+                let ok = crate::session_usage_store::session_usage_store().publish_missing_usage(
+                    sessions_dir,
+                    self.scope,
+                    session_id,
+                    operation_id,
+                    record,
+                );
                 if !ok {
                     tracing::warn!(session_id = %session_id, "missing-usage receipt was not persisted; continuing");
                 }
@@ -1373,17 +1365,15 @@ impl NativeUsageOrigin {
                 session_id,
                 operation_id,
             } => {
-                if let Ok(manager) =
-                    crate::session_manager::SessionManager::new(sessions_dir.clone())
-                    && manager
-                        .persist_late_decision_receipt(session_id, operation_id, receipt)
-                        .unwrap_or(false)
-                {
-                    let _ = manager.with_live_session_origin(session_id, || {
-                        report_interactive_decision(self.scope, receipt);
-                        true
-                    });
-                }
+                let mut on_live_origin = || report_interactive_decision(self.scope, receipt);
+                crate::session_usage_store::session_usage_store().publish_decision_receipt(
+                    sessions_dir,
+                    self.scope,
+                    session_id,
+                    operation_id,
+                    receipt,
+                    &mut on_live_origin,
+                );
             }
             NativeUsageDestination::Runtime {
                 owner,

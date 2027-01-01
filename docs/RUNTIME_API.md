@@ -1374,7 +1374,9 @@ as quoted third-party text inside a directional isolate (such as `<bdi>`) beside
   read-only peek instead of the full transcript). The full response carries
   `turn_outcomes` when a turn ended `Failed`: `{ status, error, ended_at,
   after_message_count }` per failure, oldest first, bounded to 64, with the
-  error text the transcript showed and secrets redacted
+  error text the transcript showed and secrets redacted. The full detail also
+  carries the saved `session_role` when one was set, and omits it for a
+  session without a role
 - `PATCH /v1/sessions/{id}` (`{ "title"?: string, "archived"?: bool }`)
 - `DELETE /v1/sessions/{id}`
 - `POST /v1/sessions/{id}/resume-thread` returns the open thread that already
@@ -1870,6 +1872,32 @@ Refusals carry `error.code`:
 | `mode_unavailable` | `424` | The row is listed with `available: false`; the message is its `reason`. |
 | `mode_locked` | `409` | The thread already has a turn, so its mode cannot change. |
 | `mode_not_supported_with_executor` | `400` | `agent_preset` with `executor` (another vendor's agent). |
+
+### Session roles
+
+`GET /v1/roles` lists the session roles a client can offer in this workspace:
+every `<id>.md` role file and `<id>.toml` agent profile the workspace and
+`$CODEWHALE_HOME` resolve, in source-precedence order. Each row carries the
+resolved role (`id`, `display_name`, `text`, `source_path`, `sha256`) plus
+`scope` (`workspace` or `personal`) and `kind` (`role` or `agent_profile`).
+A candidate file that cannot be used is skipped and reported in `warnings`
+rather than failing the listing. `GET /v1/roles/{id}` resolves one role by id:
+`404` for an unknown id, `400` for an invalid id or an unusable file. A
+thread's `role` / `role_text` fields (see [session roles](SESSION_ROLES.md))
+accept any id the listing returns; a role with no file can still be sent as
+`role_text`. Advertised as `capabilities.session_roles` on
+`GET /v1/runtime/info`.
+
+`PUT /v1/roles/{id}` creates or replaces the Markdown role file
+`<id>.md`: `{ "text": "...", "scope": "workspace" | "personal" }`, with
+`scope` defaulting to `workspace`. A `workspace` role is written to
+`<workspace>/.codewhale/roles/<id>.md` through the same confinement a read
+enforces (a link at any level below the workspace is refused); a `personal`
+role is written to `$CODEWHALE_HOME/roles/<id>.md` and never replaces a link.
+The id grammar and 4,096-byte text ceiling are the same as for reads; refused
+requests write nothing. Agent profiles (`.toml`) are not editable through
+this route. `DELETE /v1/roles/{id}?scope=workspace|personal` removes the
+Markdown role file in that scope (`204`, or `404` when no such file exists).
 
 ### Read markers
 
@@ -2619,7 +2647,14 @@ degrade with an explanation otherwise.
 - `POST /v1/automations/{id}/pause`
 - `POST /v1/automations/{id}/resume`
 - `POST /v1/automations/{id}/adopt`
+- `POST /v1/automations/{id}/runs/{run_id}/settle?owner_confirmed_gone=false`
 - `GET /v1/automations/{id}/runs?limit=20`
+
+`settle` marks an unfinished run from another runtime store as failed with the
+reason `owner lost`, so the schedule and deletion work again. It refuses while
+the old runtime is still running. If the old store is missing, ownership cannot
+be checked; send `owner_confirmed_gone=true` only after a person confirms that
+the runtime is gone. In the terminal, use `/automation settle <id> <run-id>`.
 
 Create and update requests accept an optional `model`. When present, each
 scheduled or manually triggered run uses that model; omitting it keeps the
@@ -2791,6 +2826,9 @@ This persisted project decision is separate from a thread’s `trust_mode` / Ful
 - `GET /v1/workspace/files?path=<dir>&limit=<1-2000>`, `GET /v1/workspace/files/read?path=<file>&offset=&limit=`
   and `PUT /v1/workspace/files` (see workspace files and session artifacts above)
 - `GET /v1/modes` (see Conversation modes)
+- `GET /v1/roles` and `GET /v1/roles/{id}` — session roles this workspace and
+  `$CODEWHALE_HOME` resolve; `PUT` / `DELETE /v1/roles/{id}` create, replace or
+  remove their Markdown files (see Session roles)
 - `GET /v1/skills`
 - `GET /v1/skills/{name}` — one skill's routing metadata (`source`,
   `invocation`, `aliases`, `bundled_tier`, `enabled`) plus its full
@@ -4272,6 +4310,24 @@ URL; no status, error or log line carries it, the key, the code or the verifier.
 
 ### `POST /v1/providers/{id}/switch`
 
+To set a startup preference, send one of the following request bodies.
+
+```json
+{ "model_preference": { "mode": "recommended" } }
+```
+```json
+{ "model_preference": { "mode": "latest_family", "model_family": "sonnet" } }
+```
+```json
+{ "model_preference": { "mode": "pinned", "model": "deepseek-v4-pro" } }
+```
+
+Omit the top-level `model` when sending an automatic preference. With a pin,
+a supplied `model` must match. `GET /v1/providers` separates `model_preference`
+from the local `resolved_model` and `recommended_model`. An older selection of
+unknown origin appears as `legacy_model`. An unavailable preview can be null.
+Model rows include `model_family` and `release_date` when the catalog supplies them.
+
 ```json
 // request  (model is optional; omit to take the provider default)
 { "model": "qwen3.8-max" }
@@ -4726,6 +4782,20 @@ model is preserved. Cross-origin preflights advertise only `Authorization`,
 allowed (#561, #4454).
 
 ## Managed Fleet Runtime and SDK helpers
+
+When `fleet_selected_models` is available, `GET /v1/fleet/selected/models`
+returns `null` for no selection or the selected Fleet's `name`, `scope`,
+opaque `revision` and ordered `models`. Each row includes the exact
+`provider` and `model`, `operator`, `roles`, `shortlist` and `removable`.
+Reading does not refresh credentials or create a Fleet.
+
+Drivers can `PUT` to the same path with `expected_revision`, `provider`,
+`model` and `action`. For `add`, also pass the exact `selection` from
+the provider models inventory. For `remove`, only a removable shortlist
+entry can be deleted, even if the provider has since gone offline.
+Both return the updated view. On HTTP 409, reload the selected Fleet and
+provider inventory before asking the user to retry. Operator routes, member
+pins and per-provider worker approvals remain separate.
 
 `GET /v1/fleet/profiles` reads the captured workspace's effective roster,
 including its selected Fleet and admitted plugins, without opening a run ledger.

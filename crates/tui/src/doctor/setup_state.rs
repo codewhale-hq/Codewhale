@@ -1,14 +1,8 @@
-use std::path::Path;
+//! Setup and runtime posture sections of the doctor report.
 
-use codewhale_runtime::config::Config;
+use crate::*;
 
-use super::endpoint::{
-    DoctorApiTarget, DoctorRouteSource, doctor_api_key_source_label,
-    doctor_setup_route_record_is_stale,
-};
-use crate::resolve_credential_diagnostic;
-
-pub(super) fn doctor_setup_state(
+pub(crate) fn doctor_setup_state(
     config: &Config,
     workspace: &Path,
 ) -> (codewhale_config::SetupState, &'static str) {
@@ -24,7 +18,7 @@ pub(super) fn doctor_setup_state(
     )
 }
 
-pub(super) fn doctor_inherited_setup_facts(
+pub(crate) fn doctor_inherited_setup_facts(
     config: &Config,
     workspace: &Path,
 ) -> codewhale_config::InheritedConfigFacts {
@@ -63,7 +57,7 @@ pub(crate) fn doctor_has_credentials_or_local_runtime(config: &Config) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn print_doctor_setup_report(
+pub(crate) fn print_doctor_setup_report(
     config: &Config,
     workspace: &Path,
     state: &codewhale_config::SetupState,
@@ -196,7 +190,7 @@ pub(super) fn print_doctor_setup_report(
 /// #5098: print every profile id that exists in more than one roster layer
 /// so a personal/config edit that loses to project is visible without
 /// opening `/fleet`.
-pub(super) fn print_doctor_fleet_roster_layers(config: &Config, workspace: &Path) {
+pub(crate) fn print_doctor_fleet_roster_layers(config: &Config, workspace: &Path) {
     use colored::Colorize;
 
     let roster = codewhale_engine::fleet::identity::load_effective_roster(
@@ -229,7 +223,7 @@ pub(super) fn print_doctor_fleet_roster_layers(config: &Config, workspace: &Path
     }
 }
 
-fn doctor_ready_label(ready: bool) -> &'static str {
+pub(crate) fn doctor_ready_label(ready: bool) -> &'static str {
     if ready { "ready" } else { "needs action" }
 }
 
@@ -240,7 +234,7 @@ fn doctor_ready_label(ready: bool) -> &'static str {
 /// which is missing or unusable on disk means a write was interrupted or a
 /// file was removed out-of-band. Stale `.tmp*` files in `$CODEWHALE_HOME`
 /// are the other fingerprint of an interrupted atomic write.
-pub(super) fn doctor_setup_consistency(
+pub(crate) fn doctor_setup_consistency(
     state: &codewhale_config::SetupState,
     source: &str,
 ) -> serde_json::Value {
@@ -282,7 +276,7 @@ pub(super) fn doctor_setup_consistency(
     })
 }
 
-fn doctor_home_has_stale_setup_temp_files() -> bool {
+pub(crate) fn doctor_home_has_stale_setup_temp_files() -> bool {
     let Ok(home) = codewhale_config::codewhale_home() else {
         return false;
     };
@@ -304,7 +298,7 @@ fn doctor_home_has_stale_setup_temp_files() -> bool {
     })
 }
 
-fn doctor_constitution_autonomy_preference() -> codewhale_config::AutonomyPreference {
+pub(crate) fn doctor_constitution_autonomy_preference() -> codewhale_config::AutonomyPreference {
     codewhale_config::UserConstitution::load()
         .ok()
         .and_then(|load| {
@@ -314,7 +308,7 @@ fn doctor_constitution_autonomy_preference() -> codewhale_config::AutonomyPrefer
         .unwrap_or(codewhale_config::AutonomyPreference::Unspecified)
 }
 
-pub(super) fn doctor_constitution_autonomy_preference_id(
+pub(crate) fn doctor_constitution_autonomy_preference_id(
     state: &codewhale_config::SetupState,
 ) -> &'static str {
     if !state.constitution_choice.applies_user_global() {
@@ -323,7 +317,9 @@ pub(super) fn doctor_constitution_autonomy_preference_id(
     autonomy_preference_id(doctor_constitution_autonomy_preference())
 }
 
-fn autonomy_preference_id(preference: codewhale_config::AutonomyPreference) -> &'static str {
+pub(crate) fn autonomy_preference_id(
+    preference: codewhale_config::AutonomyPreference,
+) -> &'static str {
     match preference {
         codewhale_config::AutonomyPreference::Unspecified => "unspecified",
         codewhale_config::AutonomyPreference::Cautious => "cautious",
@@ -345,7 +341,7 @@ pub(crate) fn doctor_runtime_default_mode() -> (String, &'static str) {
 /// TUI settings posture used when `config.approval_policy` is unset.
 /// Doctor must surface this separately so a saved Full Access baseline is not
 /// misreported as the config default `approval_policy=on-request`.
-pub(super) fn doctor_runtime_permission_posture() -> (String, &'static str) {
+pub(crate) fn doctor_runtime_permission_posture() -> (String, &'static str) {
     match codewhale_runtime::settings::Settings::load_read_only() {
         Ok(settings) => match settings.permission_posture {
             Some(posture) => (posture, "settings"),
@@ -355,7 +351,7 @@ pub(super) fn doctor_runtime_permission_posture() -> (String, &'static str) {
     }
 }
 
-pub(super) fn doctor_runtime_posture_line(config: &Config, workspace: &Path) -> String {
+pub(crate) fn doctor_runtime_posture_line(config: &Config, workspace: &Path) -> String {
     let (default_mode, default_mode_source) = doctor_runtime_default_mode();
     let (permission_posture, permission_posture_source) = doctor_runtime_permission_posture();
     let approval = config.approval_policy.as_deref().unwrap_or("on-request");
@@ -402,7 +398,7 @@ pub(super) fn doctor_runtime_posture_line(config: &Config, workspace: &Path) -> 
 /// `[control_socket].enabled` (false = off, the default). Report the
 /// resolved state and, when enabled, where the socket appears for the
 /// running session.
-pub(super) fn doctor_control_socket_posture_line(config: &Config) -> String {
+pub(crate) fn doctor_control_socket_posture_line(config: &Config) -> String {
     let enabled = config
         .control_socket
         .as_ref()
@@ -562,7 +558,7 @@ pub(crate) fn doctor_operate_fleet_report_json(
 /// prove drift, and bundled catalog rows say nothing about what the account
 /// currently serves. The id may still answer (soft deprecation) or be served
 /// by other providers on their own routes, so this never rewrites the pin.
-pub(super) fn doctor_model_pin_drift(
+pub(crate) fn doctor_model_pin_drift(
     config: &Config,
     workspace: &Path,
     roster: &codewhale_engine::fleet::roster::FleetRoster,
@@ -691,7 +687,7 @@ pub(crate) fn doctor_provider_model_report_json(config: &Config) -> serde_json::
     })
 }
 
-pub(super) fn doctor_dsh_integration_report(
+pub(crate) fn doctor_dsh_integration_report(
     config: &Config,
     workspace: &Path,
 ) -> anyhow::Result<codewhale_integrations::dsh::DshStatusReport> {
@@ -708,7 +704,7 @@ pub(super) fn doctor_dsh_integration_report(
     )
 }
 
-pub(super) fn doctor_dsh_integration_lines(config: &Config, workspace: &Path) -> Vec<String> {
+pub(crate) fn doctor_dsh_integration_lines(config: &Config, workspace: &Path) -> Vec<String> {
     match doctor_dsh_integration_report(config, workspace) {
         Ok(report) => {
             let mut lines = vec![
@@ -736,7 +732,7 @@ pub(super) fn doctor_dsh_integration_lines(config: &Config, workspace: &Path) ->
     }
 }
 
-pub(super) fn doctor_dsh_integration_json(config: &Config, workspace: &Path) -> serde_json::Value {
+pub(crate) fn doctor_dsh_integration_json(config: &Config, workspace: &Path) -> serde_json::Value {
     match doctor_dsh_integration_report(config, workspace) {
         Ok(report) => serde_json::json!({
             "state": report.state.label(),
@@ -750,7 +746,7 @@ pub(super) fn doctor_dsh_integration_json(config: &Config, workspace: &Path) -> 
     }
 }
 
-pub(super) fn doctor_external_credential_consent_statuses(
+pub(crate) fn doctor_external_credential_consent_statuses(
     config: &Config,
 ) -> Vec<codewhale_config::ExternalCredentialConsentStatus> {
     [
@@ -766,7 +762,7 @@ pub(super) fn doctor_external_credential_consent_statuses(
     .collect()
 }
 
-pub(super) fn doctor_external_credential_consent_lines(config: &Config) -> Vec<String> {
+pub(crate) fn doctor_external_credential_consent_lines(config: &Config) -> Vec<String> {
     doctor_external_credential_consent_statuses(config)
         .into_iter()
         .flat_map(|status| {
@@ -794,7 +790,7 @@ pub(super) fn doctor_external_credential_consent_lines(config: &Config) -> Vec<S
         .collect()
 }
 
-pub(super) fn doctor_external_credential_consent_json(config: &Config) -> serde_json::Value {
+pub(crate) fn doctor_external_credential_consent_json(config: &Config) -> serde_json::Value {
     serde_json::Value::Array(
         doctor_external_credential_consent_statuses(config)
             .into_iter()
@@ -947,7 +943,7 @@ pub(crate) fn doctor_setup_report_json(config: &Config, workspace: &Path) -> ser
     })
 }
 
-fn setup_step_id(step: codewhale_config::SetupStep) -> &'static str {
+pub(crate) fn setup_step_id(step: codewhale_config::SetupStep) -> &'static str {
     match step {
         codewhale_config::SetupStep::Language => "language",
         codewhale_config::SetupStep::ProviderModel => "provider_model",
@@ -962,7 +958,7 @@ fn setup_step_id(step: codewhale_config::SetupStep) -> &'static str {
     }
 }
 
-fn setup_status_id(status: codewhale_config::StepStatus) -> &'static str {
+pub(crate) fn setup_status_id(status: codewhale_config::StepStatus) -> &'static str {
     match status {
         codewhale_config::StepStatus::NotStarted => "not_started",
         codewhale_config::StepStatus::Recommended => "recommended",
@@ -977,7 +973,7 @@ fn setup_status_id(status: codewhale_config::StepStatus) -> &'static str {
     }
 }
 
-fn constitution_choice_id(choice: codewhale_config::ConstitutionChoice) -> &'static str {
+pub(crate) fn constitution_choice_id(choice: codewhale_config::ConstitutionChoice) -> &'static str {
     match choice {
         codewhale_config::ConstitutionChoice::Unset => "unset",
         codewhale_config::ConstitutionChoice::Bundled => "bundled",
@@ -987,7 +983,7 @@ fn constitution_choice_id(choice: codewhale_config::ConstitutionChoice) -> &'sta
     }
 }
 
-fn constitution_source_id(source: codewhale_config::ConstitutionSource) -> &'static str {
+pub(crate) fn constitution_source_id(source: codewhale_config::ConstitutionSource) -> &'static str {
     match source {
         codewhale_config::ConstitutionSource::Bundled => "bundled",
         codewhale_config::ConstitutionSource::UserGlobal => "user_global",
@@ -995,7 +991,9 @@ fn constitution_source_id(source: codewhale_config::ConstitutionSource) -> &'sta
     }
 }
 
-fn constitution_validity_id(validity: codewhale_config::ConstitutionValidity) -> &'static str {
+pub(crate) fn constitution_validity_id(
+    validity: codewhale_config::ConstitutionValidity,
+) -> &'static str {
     match validity {
         codewhale_config::ConstitutionValidity::Unknown => "unknown",
         codewhale_config::ConstitutionValidity::Valid => "valid",
@@ -1005,7 +1003,9 @@ fn constitution_validity_id(validity: codewhale_config::ConstitutionValidity) ->
     }
 }
 
-fn runtime_posture_source_id(source: codewhale_config::RuntimePostureSource) -> &'static str {
+pub(crate) fn runtime_posture_source_id(
+    source: codewhale_config::RuntimePostureSource,
+) -> &'static str {
     match source {
         codewhale_config::RuntimePostureSource::Unset => "unset",
         codewhale_config::RuntimePostureSource::Inherited => "inherited",

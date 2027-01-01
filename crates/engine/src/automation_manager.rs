@@ -31,7 +31,8 @@ use crate::task_manager::{NewTaskRequest, SharedTaskManager, TaskStatus};
 use codewhale_util::utils::spawn_supervised;
 
 mod foreign_runs;
-pub use foreign_runs::ForeignBlockingRun;
+mod run_paths;
+pub use foreign_runs::{AUTOMATION_OWNER_LOST_REASON, ForeignBlockingRun, RunOwnerUnverified};
 
 #[derive(Clone)]
 pub struct ThreadEventSink(pub Arc<dyn Fn(String, &'static str, serde_json::Value) + Send + Sync>);
@@ -1495,60 +1496,6 @@ impl AutomationManager {
         Self::open(default_automations_dir())
     }
 
-    fn automation_path(&self, id: &str) -> Result<PathBuf> {
-        ensure_safe_storage_id("automation id", id)?;
-        Ok(self.automations_dir.join(format!("{id}.json")))
-    }
-
-    fn runs_dir_for(&self, automation_id: &str) -> Result<PathBuf> {
-        ensure_safe_storage_id("automation id", automation_id)?;
-        Ok(self.runs_dir.join(automation_id))
-    }
-
-    fn trigger_path(&self, trigger_id: &str) -> Result<PathBuf> {
-        ensure_safe_storage_id("trigger id", trigger_id)?;
-        Ok(self.triggers_dir.join(format!("{trigger_id}.json")))
-    }
-
-    /// Current run file name: `{sortable-created-at}-{run_id}.json`. The
-    /// fixed-width timestamp prefix makes directory listings sort
-    /// chronologically without reading file contents (see [`Self::list_runs`]).
-    fn run_path(&self, run: &AutomationRunRecord) -> Result<PathBuf> {
-        ensure_safe_storage_id("run id", &run.id)?;
-        Ok(self.runs_dir_for(&run.automation_id)?.join(format!(
-            "{}-{}.json",
-            run_file_stamp(run.created_at),
-            run.id
-        )))
-    }
-
-    /// Pre-sortable-name run file: `{run_id}.json` (run ids are UUIDs, so
-    /// these carry no ordering hint and must be read to learn `created_at`).
-    fn legacy_run_path(&self, automation_id: &str, run_id: &str) -> Result<PathBuf> {
-        ensure_safe_storage_id("run id", run_id)?;
-        Ok(self
-            .runs_dir_for(automation_id)?
-            .join(format!("{run_id}.json")))
-    }
-
-    /// Terminal-run archive for one automation. Lives beside — never inside —
-    /// the live `runs/` tree so `list_runs` and scheduler scans cannot see it.
-    fn archive_dir_for(&self, automation_id: &str) -> Result<PathBuf> {
-        ensure_safe_storage_id("automation id", automation_id)?;
-        Ok(self.archive_dir.join(automation_id))
-    }
-
-    /// Archived run file name: the same sortable `{stamp}-{run_id}.json` shape
-    /// as live runs, so legacy-named runs are normalized when archived.
-    fn archive_run_path(&self, run: &AutomationRunRecord) -> Result<PathBuf> {
-        ensure_safe_storage_id("run id", &run.id)?;
-        Ok(self.archive_dir_for(&run.automation_id)?.join(format!(
-            "{}-{}.json",
-            run_file_stamp(run.created_at),
-            run.id
-        )))
-    }
-
     pub fn create_automation(&self, req: CreateAutomationRequest) -> Result<AutomationRecord> {
         validate_name_and_prompt(&req.name, &req.prompt)?;
         let schedule = AutomationSchedule::parse_rrule(&req.rrule)?;
@@ -2371,6 +2318,29 @@ impl AutomationManager {
     /// a definition that may have been edited during the enqueue await.
     fn finish_scheduled_run(&self, run: &AutomationRunRecord, now: DateTime<Utc>) -> Result<()> {
         self.with_transaction(|| {
+            // A terminal receipt already on disk (for example an explicit
+            // owner-lost settlement) is final. A late enqueue result from an
+            // older dispatch must not overwrite it (#7916).
+            if let Some(existing) = self.stored_run(run)?
+                && matches!(
+                    existing.status,
+                    AutomationRunStatus::Completed
+                        | AutomationRunStatus::Failed
+                        | AutomationRunStatus::Canceled
+                )
+            {
+                if existing.status != run.status
+                    || existing.error != run.error
+                    || existing.ended_at != run.ended_at
+                {
+                    tracing::warn!(
+                        automation_id = %run.automation_id,
+                        run_id = %run.id,
+                        "Refusing stale automation run receipt: terminal state already recorded"
+                    );
+                }
+                return Ok(());
+            }
             self.save_run(run)?;
             if matches!(
                 run.status,

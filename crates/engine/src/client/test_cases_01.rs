@@ -2770,3 +2770,64 @@ async fn assert_modelstudio_request_truth(streaming: bool) {
     assert!(proxied.get("preserve_thinking").is_none(), "{proxied}");
     assert!(proxied.get("reasoning_effort").is_none(), "{proxied}");
 }
+
+#[test]
+fn image_free_request_preparation_matches_the_direct_body_and_keeps_no_retry_source() {
+    let _env = crate::test_support::lock_test_env();
+    let config: Config = toml::from_str(
+        r#"
+        provider = "concentrate"
+        [providers.concentrate]
+        base_url = "https://concentrate.example/v1"
+        api_key = "concentrate-test-key"
+        model = "zen-test"
+        "#,
+    )
+    .unwrap();
+    let client = CodewhaleClient::new(&config).unwrap();
+    let text_only = minimal_zen_request("zen-test");
+    let prepared = client
+        .prepare_outbound_request(text_only.clone(), false)
+        .unwrap();
+    let direct = client
+        .prepare_outbound_request_body(text_only.clone(), false)
+        .expect("direct body build");
+    assert_eq!(
+        prepared.serialized_body_bytes().unwrap(),
+        direct.serialized_body_bytes().unwrap(),
+        "dropping the image retry copy must keep request bytes identical"
+    );
+
+    let error = anyhow::Error::new(crate::llm_client::LlmError::InvalidRequest {
+        status: 413,
+        message: "payload too large".into(),
+    });
+    assert!(
+        client
+            .prepare_image_retry_for_source(None, false, &prepared, &error)
+            .unwrap()
+            .is_none(),
+        "an image-free request never keeps a source copy for the 413 retry"
+    );
+
+    let mut with_tool_image = text_only;
+    with_tool_image
+        .messages
+        .push(
+            serde_json::from_value(json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "call-1",
+                    "content": "screenshot attached",
+                    "content_blocks": [{"type": "image", "data": "aGVsbG8="}]
+                }]
+            }))
+            .unwrap(),
+        );
+    assert_eq!(
+        codewhale_models::image_window::count_request_images(&with_tool_image.messages),
+        1,
+        "an image inside a tool result keeps the retry source"
+    );
+}

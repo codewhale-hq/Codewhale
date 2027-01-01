@@ -17,6 +17,28 @@ const COMMAND_INFO: CommandInfo = CommandInfo {
     description_key: "cmd_provider_description",
 };
 
+pub struct SearchProviderCmd;
+
+impl<A: for<'a> TryFrom<ProviderAction<'a>, Error = String>> RegisterCommand<CommandResult<A>>
+    for SearchProviderCmd
+{
+    fn info() -> &'static CommandInfo {
+        &CommandInfo {
+            name: "search-provider",
+            aliases: &[],
+            usage: "/search-provider [filter]",
+            description_key: "cmd_search_provider_description",
+        }
+    }
+
+    fn handler() -> CommandHandler<CommandResult<A>> {
+        CommandHandler::Contextual {
+            capabilities: CommandCapabilities::PROVIDER_ROUTES,
+            handler: |_, arg| resolve_action(ProviderAction::SearchPicker(arg), None),
+        }
+    }
+}
+
 pub struct ProviderCmd;
 
 impl<A: for<'a> TryFrom<ProviderAction<'a>, Error = String>> RegisterCommand<CommandResult<A>>

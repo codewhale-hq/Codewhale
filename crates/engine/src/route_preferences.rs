@@ -84,20 +84,24 @@ pub fn model_slot_for_document(body: &str, key: &str) -> Result<Vec<String>> {
         .collect())
 }
 
-fn document_slot_value(document: &toml::value::Table, slot: &[String]) -> Option<String> {
+fn document_slot_has_choice(document: &toml::value::Table, slot: &[String]) -> bool {
     let [root, provider, field] = slot else {
-        return None;
+        return false;
     };
-    document
-        .get(root)?
-        .as_table()?
-        .get(provider)?
-        .as_table()?
-        .get(field)?
-        .as_str()
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .map(str::to_string)
+    let Some(entry) = document
+        .get(root)
+        .and_then(|providers| providers.get(provider.as_str()))
+    else {
+        return false;
+    };
+    entry
+        .get(field.as_str())
+        .and_then(toml::Value::as_str)
+        .is_some_and(|model| !model.trim().is_empty())
+        || matches!(
+            entry.get("model_policy").and_then(toml::Value::as_str),
+            Some("recommended" | "latest_family")
+        )
 }
 
 fn insert_document_slot_value(
@@ -134,7 +138,7 @@ fn insert_document_slot_value(
 /// check. This rewrites `document` in place:
 ///
 /// - A root alias the active route still consumes is shadowed state once the
-///   route's canonical leaf is exported; it is dropped.
+///   route's model or automatic preference is exported; it is dropped.
 /// - A root alias the active route ignores but DeepSeek recognizes is
 ///   DeepSeek's saved fallback; it moves to `providers.deepseek.model` unless
 ///   that slot already carries a value. Any other unrecognized value is dead
@@ -170,7 +174,7 @@ pub fn scrub_root_model_aliases_for_export(document: &mut toml::value::Table) ->
     let config = parse_config(&body)?;
     let identity = model_identity(&config, "model")?;
 
-    if document_slot_value(document, &active_slot).is_some() {
+    if document_slot_has_choice(document, &active_slot) {
         for root_key in ["model", "default_text_model"] {
             let Some(value) = document
                 .get(root_key)
@@ -206,7 +210,7 @@ pub fn scrub_root_model_aliases_for_export(document: &mut toml::value::Table) ->
                 document.remove(root_key);
                 continue;
             }
-            if document_slot_value(document, &deepseek_slot).is_some() {
+            if document_slot_has_choice(document, &deepseek_slot) {
                 document.remove(root_key);
                 continue;
             }
@@ -229,7 +233,7 @@ pub fn scrub_root_model_aliases_for_export(document: &mut toml::value::Table) ->
                     .any(|key| document.get(*key).and_then(toml::Value::as_str).is_some());
             let folded = !value.is_empty()
                 && !root_covers_slot
-                && document_slot_value(document, &deepseek_slot).is_none();
+                && !document_slot_has_choice(document, &deepseek_slot);
             if folded {
                 ensure!(
                     insert_document_slot_value(document, &deepseek_slot, &value),
@@ -254,7 +258,7 @@ fn project_root_key<'a>(path: &Path, key: &'a str) -> Option<&'a str> {
     .then_some(key)
 }
 
-pub(crate) fn saved_config(store: &codewhale_config::ConfigStore) -> Result<Config> {
+pub fn saved_config(store: &codewhale_config::ConfigStore) -> Result<Config> {
     let rendered;
     let body = if let Some(original) = store.original_body() {
         original
@@ -334,7 +338,17 @@ pub fn selected_route(path: &Path) -> Result<(String, String, codewhale_config::
     } else {
         codewhale_config::ModelSource::ProviderDefault
     };
-    Ok((provider, config.default_model(), source))
+    let model = if config
+        .provider_config_for(&identity)
+        .is_some_and(|e| e.model_policy.is_some())
+    {
+        crate::route_runtime::resolve_runtime_route_for_identity(&config, &identity, None)
+            .map_err(anyhow::Error::msg)?
+            .model
+    } else {
+        config.default_model()
+    };
+    Ok((provider, model, source))
 }
 
 pub fn list_models(
@@ -497,6 +511,12 @@ pub fn unset(path: &Path, key: &str) -> Result<()> {
         let config = parse_config(&doc.to_string())?;
         let identity = model_identity(&config, key)?;
         persistence::unset_document_value(doc, &model_slot(&identity)?)?;
+        for field in ["model_family", "model_policy"] {
+            persistence::unset_document_value(
+                doc,
+                &["providers", identity.config_table_key()?, field],
+            )?;
+        }
         // Clear relevant legacy fallbacks as well, or deleting the canonical
         // leaf would restore an older choice on reload. Root fields belong to
         // the active route, with DeepSeek's historical default as an exception.
@@ -543,7 +563,14 @@ pub fn set_provider_model_document(
         &doc.to_string(),
     )?;
     codewhale_plugins::providers::apply_startup_providers(&mut config)?;
-    persistence::set_verified_provider_model_document(doc, &config, identity, model)
+    config
+        .verify_provider_identity(identity)
+        .map_err(anyhow::Error::msg)?;
+    crate::model_preference::write_choice(
+        doc,
+        identity,
+        &crate::model_preference::ModelPreference::Pinned(model.to_owned()),
+    )
 }
 
 /// One persistent owner and atomic write for an explicitly saved route.
@@ -571,7 +598,11 @@ pub fn persist_provider_selection(
                 .verify_provider_identity(identity)
                 .map_err(anyhow::Error::msg)?;
             if let Some(model) = model {
-                persistence::set_verified_provider_model_document(doc, &config, identity, model)?;
+                crate::model_preference::write_choice(
+                    doc,
+                    identity,
+                    &crate::model_preference::ModelPreference::Pinned(model.to_owned()),
+                )?;
             }
             persistence::set_document_value(
                 doc,

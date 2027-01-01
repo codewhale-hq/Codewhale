@@ -1,7 +1,8 @@
-use std::io;
-use std::path::{Path, PathBuf};
+//! Legacy state and session recovery sections of the doctor report.
 
-pub(super) const DOCTOR_LEGACY_STATE_ITEMS: &[&str] = &[
+use crate::*;
+
+pub(crate) const DOCTOR_LEGACY_STATE_ITEMS: &[&str] = &[
     "sessions",
     "tasks",
     "skills",
@@ -13,11 +14,11 @@ pub(super) const DOCTOR_LEGACY_STATE_ITEMS: &[&str] = &[
     "settings.toml",
     "mcp.json",
 ];
-pub(super) const DOCTOR_SESSION_RECOVERY_HUMAN_SAMPLE_LIMIT: usize = 20;
-pub(super) const DOCTOR_SESSION_RECOVERY_JSON_SAMPLE_LIMIT: usize = 100;
+pub(crate) const DOCTOR_SESSION_RECOVERY_HUMAN_SAMPLE_LIMIT: usize = 20;
+pub(crate) const DOCTOR_SESSION_RECOVERY_JSON_SAMPLE_LIMIT: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DoctorLegacyStateStatus {
+pub(crate) enum DoctorLegacyStateStatus {
     PrimaryOnly,
     LegacyOnly,
     Both,
@@ -36,7 +37,7 @@ impl DoctorLegacyStateStatus {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct DoctorLegacyStateEntry {
+pub(crate) struct DoctorLegacyStateEntry {
     pub(super) name: &'static str,
     primary_path: PathBuf,
     legacy_path: PathBuf,
@@ -46,7 +47,7 @@ pub(super) struct DoctorLegacyStateEntry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DoctorSessionRecoveryStatus {
+pub(crate) enum DoctorSessionRecoveryStatus {
     Isolated,
     NoLegacySessions,
     MigrationPending,
@@ -69,14 +70,14 @@ impl DoctorSessionRecoveryStatus {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct DoctorRecoverableSessionEntry {
+pub(crate) struct DoctorRecoverableSessionEntry {
     pub(super) name: PathBuf,
     source_path: PathBuf,
     destination_path: PathBuf,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct DoctorSessionRecoveryReport {
+pub(crate) struct DoctorSessionRecoveryReport {
     pub(super) status: DoctorSessionRecoveryStatus,
     primary_sessions_path: PathBuf,
     legacy_sessions_path: PathBuf,
@@ -100,7 +101,7 @@ impl DoctorSessionRecoveryReport {
     }
 }
 
-pub(super) fn doctor_legacy_state_status(
+pub(crate) fn doctor_legacy_state_status(
     primary_present: bool,
     legacy_present: bool,
 ) -> DoctorLegacyStateStatus {
@@ -112,7 +113,7 @@ pub(super) fn doctor_legacy_state_status(
     }
 }
 
-pub(super) fn doctor_state_roots() -> (PathBuf, PathBuf) {
+pub(crate) fn doctor_state_roots() -> (PathBuf, PathBuf) {
     let code_home =
         codewhale_config::codewhale_home().unwrap_or_else(|_| PathBuf::from("~/.codewhale"));
     let legacy_home = if codewhale_config::codewhale_home_is_explicit() {
@@ -123,7 +124,7 @@ pub(super) fn doctor_state_roots() -> (PathBuf, PathBuf) {
     (code_home, legacy_home)
 }
 
-pub(super) fn doctor_legacy_state_report(
+pub(crate) fn doctor_legacy_state_report(
     primary_root: &Path,
     legacy_root: &Path,
 ) -> Vec<DoctorLegacyStateEntry> {
@@ -161,7 +162,7 @@ pub(super) fn doctor_legacy_state_report(
 /// per-file link targets. These checks are best-effort observations, not a
 /// race-free no-follow guarantee. A matching filename is only a regular-file
 /// counterpart check: doctor does not parse or compare session descriptors.
-pub(super) fn doctor_session_recovery_report(
+pub(crate) fn doctor_session_recovery_report(
     primary_root: &Path,
     legacy_root: &Path,
     codewhale_home_is_explicit: bool,
@@ -333,7 +334,10 @@ pub(super) fn doctor_session_recovery_report(
 ///
 /// This is a best-effort observation, not a race-free no-follow guarantee.
 /// Missing paths are normal on a fresh install and are reported as `false`.
-fn doctor_session_directory_is_safe(path: &Path, label: &str) -> std::result::Result<bool, String> {
+pub(crate) fn doctor_session_directory_is_safe(
+    path: &Path,
+    label: &str,
+) -> std::result::Result<bool, String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -369,7 +373,7 @@ fn doctor_session_directory_is_safe(path: &Path, label: &str) -> std::result::Re
 /// Keep the report bounded while preserving a deterministic, lexical sample.
 /// `read_dir` order is platform- and filesystem-dependent, so retaining the
 /// first entries encountered would make the JSON and human receipts drift.
-fn record_doctor_recoverable_session(
+pub(crate) fn record_doctor_recoverable_session(
     recoverable: &mut Vec<DoctorRecoverableSessionEntry>,
     entry: DoctorRecoverableSessionEntry,
 ) {
@@ -387,7 +391,7 @@ fn record_doctor_recoverable_session(
     }
 }
 
-pub(super) fn legacy_state_needs_attention(entry: &DoctorLegacyStateEntry) -> bool {
+pub(crate) fn legacy_state_needs_attention(entry: &DoctorLegacyStateEntry) -> bool {
     entry.name != "sessions"
         && matches!(
             entry.status,
@@ -395,7 +399,7 @@ pub(super) fn legacy_state_needs_attention(entry: &DoctorLegacyStateEntry) -> bo
         )
 }
 
-pub(super) fn print_doctor_legacy_state_report(
+pub(crate) fn print_doctor_legacy_state_report(
     report: &[DoctorLegacyStateEntry],
     session_recovery: &DoctorSessionRecoveryReport,
     ok_rgb: (u8, u8, u8),
@@ -449,7 +453,7 @@ pub(super) fn print_doctor_legacy_state_report(
     print_doctor_session_recovery_report(session_recovery, ok_rgb, warn_rgb);
 }
 
-fn print_doctor_session_recovery_report(
+pub(crate) fn print_doctor_session_recovery_report(
     report: &DoctorSessionRecoveryReport,
     ok_rgb: (u8, u8, u8),
     warn_rgb: (u8, u8, u8),
@@ -544,7 +548,7 @@ fn print_doctor_session_recovery_report(
     }
 }
 
-pub(super) fn doctor_session_recovery_json(
+pub(crate) fn doctor_session_recovery_json(
     report: &DoctorSessionRecoveryReport,
 ) -> serde_json::Value {
     use serde_json::json;
@@ -587,7 +591,7 @@ pub(super) fn doctor_session_recovery_json(
     })
 }
 
-pub(super) fn doctor_legacy_state_json(
+pub(crate) fn doctor_legacy_state_json(
     primary_root: &Path,
     legacy_root: &Path,
     report: &[DoctorLegacyStateEntry],

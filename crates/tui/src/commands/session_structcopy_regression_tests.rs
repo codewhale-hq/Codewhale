@@ -37,7 +37,7 @@ fn parsed(json: &str) -> Value {
 }
 
 fn seed_transcript(app: &mut App) {
-    app.api_messages = std::sync::Arc::new(vec![
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
         Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -135,7 +135,7 @@ fn turn_copy_projects_one_item_and_redacts() {
 fn generated_omissions_are_language_neutral_codes() {
     let tmpdir = TempDir::new().expect("tempdir");
     let mut app = test_app(&tmpdir);
-    app.api_messages = std::sync::Arc::new(vec![
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
         Message {
             role: Role::System,
             content: vec![ContentBlock::Text {
@@ -198,7 +198,9 @@ fn tool_copy_pairs_call_and_result() {
     assert!(!json.contains("result-secret-token"), "{json}");
 
     // A call without a result is honest, not fabricated.
-    app.api_messages_mut()[1]
+    app.api_messages_mut()
+        .get_mut(1)
+        .unwrap()
         .content
         .push(ContentBlock::ToolUse {
             execution_id: None,
@@ -226,7 +228,7 @@ fn unknown_optional_booleans_stay_null_and_are_not_dropped() {
 
     let tmpdir = TempDir::new().expect("tempdir");
     let mut app = test_app(&tmpdir);
-    app.api_messages = std::sync::Arc::new(vec![
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
         Message {
             role: Role::Assistant,
             content: vec![ContentBlock::ToolUse {
@@ -522,7 +524,9 @@ fn hostile_selectors_are_redacted_and_bounded_everywhere() {
 
     // Receipt path: a long but *available* selector is bounded too.
     let long_id = format!("call-{}", "z".repeat(4096));
-    app.api_messages_mut()[1]
+    app.api_messages_mut()
+        .get_mut(1)
+        .unwrap()
         .content
         .push(ContentBlock::ToolUse {
             execution_id: None,
@@ -551,7 +555,9 @@ fn hostile_selectors_are_redacted_and_bounded_everywhere() {
         "call-Bearer-abcdef1234567890",
         "call-Bearer=zyxwvutsrqponmlk",
     ] {
-        app.api_messages_mut()[1]
+        app.api_messages_mut()
+            .get_mut(1)
+            .unwrap()
             .content
             .push(ContentBlock::ToolUse {
                 execution_id: None,
@@ -594,7 +600,7 @@ fn hostile_object_keys_are_scrubbed_bounded_and_deduped_deterministically() {
         "\u{1b}[31mansi\u{1b}[0m\nlabel": 4,
         format!("at {workspace}/src"): 5,
     });
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::Assistant,
         content: vec![ContentBlock::ToolUse {
             execution_id: None,
@@ -664,7 +670,7 @@ fn hostile_object_keys_are_scrubbed_bounded_and_deduped_deterministically() {
 fn sensitive_keys_are_classified_after_control_and_ansi_normalization() {
     let tmpdir = TempDir::new().expect("tempdir");
     let mut app = test_app(&tmpdir);
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::Assistant,
         content: vec![ContentBlock::ToolUse {
             execution_id: None,
@@ -705,7 +711,7 @@ fn collision_suffix_reserve_reports_its_own_truncation() {
     let mut app = test_app(&tmpdir);
     let exact = "x".repeat(MAX_KEY_BYTES);
     let same_after_flatten = format!("{exact}\n");
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::Assistant,
         content: vec![ContentBlock::ToolUse {
             execution_id: None,
@@ -788,7 +794,7 @@ fn hostile_content_is_redacted_before_serialization() {
     let tmpdir = TempDir::new().expect("tempdir");
     let mut app = test_app(&tmpdir);
     let workspace = tmpdir.path().to_string_lossy().into_owned();
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: format!(
@@ -891,7 +897,7 @@ fn absolute_paths_are_scrubbed_from_values_keys_and_selectors() {
     let tmpdir = TempDir::new().expect("tempdir");
     let mut app = test_app(&tmpdir);
     let call_id = "call=/opt/customer/private-id";
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::Assistant,
         content: vec![ContentBlock::ToolUse {
             execution_id: None,
@@ -927,7 +933,7 @@ fn absolute_paths_are_scrubbed_from_values_keys_and_selectors() {
 fn string_bytes_cap_truncates_grapheme_safely() {
     let tmpdir = TempDir::new().expect("tempdir");
     let mut app = test_app(&tmpdir);
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: "emoji cluster test: 👨‍👩‍👧‍👦🏳️‍🌈 repeated many times over".repeat(20),
@@ -996,7 +1002,7 @@ fn string_cap_below_the_ellipsis_is_safe() {
     // receipt still reports the truncation.
     let tmpdir = TempDir::new().expect("tempdir");
     let mut app = test_app(&tmpdir);
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
             text: "a longer body that cannot fit".to_string(),
@@ -1053,7 +1059,7 @@ fn array_items_cap_counts_original_and_retained_exactly() {
 fn depth_cap_omits_deep_subtrees() {
     let tmpdir = TempDir::new().expect("tempdir");
     let mut app = test_app(&tmpdir);
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::Assistant,
         content: vec![ContentBlock::ToolUse {
             execution_id: None,
@@ -1094,7 +1100,7 @@ fn counts_stay_exact_across_a_depth_omission() {
     let mut app = test_app(&tmpdir);
     // Two strings and two array items live below the depth cut, plus one
     // string and one array item above it.
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::Assistant,
         content: vec![ContentBlock::ToolUse {
             execution_id: None,
@@ -1167,7 +1173,7 @@ fn omitted_key_transformations_do_not_claim_emitted_reasons() {
     let mut app = test_app(&tmpdir);
     let long_a = format!("{}A", "private-key-name-".repeat(32));
     let long_b = format!("{}B", "private-key-name-".repeat(32));
-    app.api_messages = std::sync::Arc::new(vec![Message {
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
         role: Role::Assistant,
         content: vec![ContentBlock::ToolUse {
             execution_id: None,
@@ -1523,7 +1529,7 @@ fn render_copy(app: &mut App, kind: &CopyKind, caps: &Caps) -> Result<String, St
 fn tool_copy_selects_execution_when_provider_reuses_wire_id() {
     let tmpdir = TempDir::new().expect("tempdir");
     let mut app = test_app(&tmpdir);
-    app.api_messages = std::sync::Arc::new(
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(
         serde_json::from_value(json!([
             {"role":"assistant", "content":[{"type":"tool_use", "id":"wire",
                 "execution_id":"first", "name":"read_file", "input":{"path":"first.txt"}}]},
@@ -1536,7 +1542,7 @@ fn tool_copy_selects_execution_when_provider_reuses_wire_id() {
         ]))
         .expect("transcript"),
     );
-    let before = serde_json::to_value(app.api_messages.as_ref()).expect("transcript");
+    let before = serde_json::to_value(app.api_messages.to_messages()).expect("transcript");
     for (selector, path, output) in [
         ("first", "first.txt", "first output"),
         ("second", "second.txt", "second output"),
@@ -1552,7 +1558,7 @@ fn tool_copy_selects_execution_when_provider_reuses_wire_id() {
     }
     assert!(execute_structcopy(&mut app, Some("tool wire stdout")).is_error);
     assert_eq!(
-        serde_json::to_value(app.api_messages.as_ref()).unwrap(),
+        serde_json::to_value(app.api_messages.to_messages()).unwrap(),
         before
     );
 }
@@ -1638,13 +1644,13 @@ fn tool_copy_refuses_ambiguous_or_inconsistent_identity() {
             false,
         ),
     ] {
-        app.api_messages = std::sync::Arc::new(
+        app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(
             serde_json::from_value(json!([
                 {"role":"assistant", "content":calls}, {"role":"user", "content":results}
             ]))
             .expect("transcript"),
         );
-        let before = serde_json::to_value(app.api_messages.as_ref()).unwrap();
+        let before = serde_json::to_value(app.api_messages.to_messages()).unwrap();
         let copied = execute_structcopy(&mut app, Some(&format!("tool {selector} stdout")));
         assert_eq!(copied.is_error, unavailable, "{label}");
         if !unavailable {
@@ -1660,7 +1666,7 @@ fn tool_copy_refuses_ambiguous_or_inconsistent_identity() {
             "{label}"
         );
         assert_eq!(
-            serde_json::to_value(app.api_messages.as_ref()).unwrap(),
+            serde_json::to_value(app.api_messages.to_messages()).unwrap(),
             before,
             "{label}"
         );

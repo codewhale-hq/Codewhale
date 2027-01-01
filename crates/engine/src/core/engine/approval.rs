@@ -320,28 +320,13 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) async fn request_tool_approval(
-        &mut self,
-        tool_id: &str,
-        tool_name: &str,
-        event: Event,
-    ) -> Result<ApprovalResult, ToolError> {
-        self.request_tool_approval_until(tool_id, tool_name, event, None)
-            .await
-    }
-
-    /// [`Self::request_tool_approval`] that stops waiting when `withdraw`
-    /// fires, for an approval whose asker went away (an extension's host
-    /// cancelled the call, its owner was revoked, the host exited, the
-    /// invocation ended). The wait ends with a `Cancelled` outcome in the
-    /// approval log and a cancelled error; the call is never decided for the
-    /// person, and an answer that arrives afterwards finds no waiter.
-    pub(super) async fn request_tool_approval_until(
+    pub(super) async fn request_bound_approval(
         &mut self,
         tool_id: &str,
         tool_name: &str,
         mut event: Event,
         withdraw: Option<&CancellationToken>,
+        binding: Option<&mut Option<super::NativeApprovalPublication>>,
     ) -> Result<ApprovalResult, ToolError> {
         let _timing = codewhale_runtime::logging::PhaseTimer::start("approval_wait");
         let ask = match &event {
@@ -358,6 +343,9 @@ impl Engine {
         };
         self.commit_approval_receipt(ask).await?;
         let (publication, mut _producer) = super::NativeApprovalPublication::new(tool_id);
+        if let Some(binding) = binding {
+            *binding = Some(publication.clone());
+        }
         publication.set_timeout(self.effective_approval_timeout());
         _producer
             .install(self.current_approval.clone())

@@ -71,7 +71,7 @@ impl TokenEstimateCache {
         &mut self,
         messages_revision: u64,
         system_prompt: Option<&SystemPrompt>,
-        messages: &[Message],
+        messages: &[impl AsRef<Message>],
     ) -> usize {
         let system_fingerprint = fingerprint_system_prompt(system_prompt);
 

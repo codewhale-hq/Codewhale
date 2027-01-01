@@ -140,23 +140,6 @@ impl Table {
         self.rows.len() + self.headings + gaps
     }
 
-    pub(crate) fn cuts_first_cell(
-        &self,
-        index: usize,
-        headers: &[(String, usize)],
-        width: usize,
-    ) -> bool {
-        let columns = self.columns(headers, width);
-        self.rows.get(index).is_some_and(|row| {
-            let room = columns.cells.first().copied().unwrap_or(0).min(
-                columns
-                    .free(row, width)
-                    .saturating_sub(columns.name + columns.gap),
-            );
-            row.cells.first().is_some_and(|cell| cell.width() > room)
-        })
-    }
-
     fn columns(&self, headers: &[(String, usize)], width: usize) -> Columns {
         let mut natural = self.cells.clone();
         let mut name = self.name;
@@ -303,7 +286,7 @@ impl SetupTable {
                 y += 1;
             }
             let band = Rect::new(rect.x, y, content_width + 2, 1);
-            self.paint_row(index, row, band, width, &columns, buf, look, hits);
+            self.paint_row(index, row, band, width, &columns, buf, look);
             hits.rows.push((band, index));
             y += 1;
         }
@@ -352,7 +335,6 @@ impl SetupTable {
         columns: &Columns,
         buf: &mut Buffer,
         look: &Look,
-        hits: &mut SetupHits,
     ) {
         let selected = index == self.selected;
         let hovered = self.hovered == Some(index);
@@ -444,17 +426,16 @@ impl SetupTable {
                 } else {
                     quiet
                 };
-                let text = if cell == 0 && row.cell_is_name {
-                    fit_identifier(text, room)
-                } else {
-                    semantic_truncate(text, room)
-                };
-                let width = text.width().min(room);
-                if width > 0 {
-                    hits.cells
-                        .push((Rect::new(x + rows(at), band.y, rows(width), 1), index, cell));
-                }
-                buf.set_string(x + rows(at), band.y, text, look.on(tone, ground));
+                buf.set_string(
+                    x + rows(at),
+                    band.y,
+                    if cell == 0 && row.cell_is_name {
+                        fit_identifier(text, room)
+                    } else {
+                        semantic_truncate(text, room)
+                    },
+                    look.on(tone, ground),
+                );
             }
             at += cell_width + columns.gap;
         }
@@ -665,6 +646,11 @@ impl SetupChoices {
 }
 
 impl SetupWindow {
+    pub(crate) fn with_max_width(mut self, width: u16) -> Self {
+        self.widest = width;
+        self
+    }
+
     pub(crate) fn browse(title: impl Into<String>) -> Self {
         Self {
             widest: BROWSE_WIDTH,

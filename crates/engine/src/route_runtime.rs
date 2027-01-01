@@ -1167,6 +1167,18 @@ pub fn resolve_runtime_route_for_identity(
     identity: &ProviderIdentity,
     model_selector: Option<&str>,
 ) -> Result<ResolvedRuntimeRoute, String> {
+    if model_selector.is_none() && crate::model_preference::uses_policy(config, identity) {
+        let choice = crate::model_preference::preference(config, identity);
+        return crate::model_preference::resolve_route(config, identity, &choice);
+    }
+    resolve_concrete_route(config, identity, model_selector)
+}
+
+pub(crate) fn resolve_concrete_route(
+    config: &Config,
+    identity: &ProviderIdentity,
+    model_selector: Option<&str>,
+) -> Result<ResolvedRuntimeRoute, String> {
     if identity.provider == ProviderKind::Antigravity {
         return Err(codewhale_config::LEGACY_ANTIGRAVITY_TOMBSTONE_MESSAGE.to_string());
     }

@@ -351,10 +351,12 @@ mod tests {
     }
 
     fn with_history(app: &mut App) {
-        app.api_messages = Arc::new(vec![codewhale_models::Message {
-            role: codewhale_models::Role::User,
-            content: Vec::new(),
-        }]);
+        app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
+            codewhale_models::Message {
+                role: codewhale_models::Role::User,
+                content: Vec::new(),
+            },
+        ]);
     }
 
     fn after_first_request(app: &mut App) {

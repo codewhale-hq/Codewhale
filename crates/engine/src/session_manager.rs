@@ -36,6 +36,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+mod list_headers;
 mod offline_queue;
 pub use offline_queue::{OfflineQueueState, QueuedSessionMessage};
 
@@ -1491,6 +1492,8 @@ pub struct SessionCostSnapshot {
     pub pinned_late_usage_fingerprints: std::collections::HashSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounted_usage_sources: BTreeMap<String, crate::cost_status::UsageSourceContribution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_prepared_request: Option<crate::tool_inspection::PreparedInputEstimate>,
     /// Written by builds that track coverage, so a reader can tell "this session
     /// genuinely had zero money-metered turns" apart from "this session predates
     /// coverage tracking". Absent on legacy rows.
@@ -2003,6 +2006,12 @@ pub const MAX_SAVED_TURN_OUTCOMES: usize = 64;
 /// Longest error text one saved outcome keeps, in `char`s.
 const MAX_SAVED_TURN_OUTCOME_ERROR_CHARS: usize = 4_000;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SavedContextDepth {
+    pub at: DateTime<Utc>,
+    pub permille: u16,
+}
+
 /// A turn that ended `Failed`, as the person saw it end.
 ///
 /// The transcript only holds messages, so before this record a failed turn
@@ -2133,6 +2142,8 @@ pub struct SavedSession {
     pub turn_outcomes: Vec<SavedTurnOutcome>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub delegated_writes: std::collections::BTreeMap<u64, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_depths: Vec<SavedContextDepth>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -4529,7 +4540,6 @@ impl SessionManager {
                 let persisted = self.load_session_write_metadata(&id)?;
                 Self::prepare_session_write(&mut session, &persisted, true)?;
                 let session_path = self.validated_session_path(&id)?;
-                self.archive_before_first_graph_write(&session, &session_path)?;
                 fs::create_dir_all(self.checkpoints_dir())?;
                 let path = self.validated_checkpoint_path(&id)?;
                 let already_persisted = path.exists() || session_path.exists();
@@ -4660,6 +4670,13 @@ impl SessionManager {
         self.save_session_inner(session, JournalPrune::Excess, true)
     }
 
+    fn snapshot_bytes(session: &SavedSession) -> io::Result<u64> {
+        let mut counter = codewhale_util::utils::CountingWriter::new();
+        serde_json::to_writer(&mut counter, session)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        Ok(counter.count() as u64)
+    }
+
     /// Make a saved document whose file exceeds the full-history transport
     /// bound readable under it. The bound counts what a canonical handoff
     /// carries: compact JSON without the journal-derived `messages` copy
@@ -4667,22 +4684,20 @@ impl SessionManager {
     /// projected into the journal archive sidecar (the same durable step the
     /// autosave prune uses) and, only when the whole projected document is
     /// still over `limit`, ended non-durable unpinned Work Graph operations
-    /// beyond the newest `ENDED_OPERATION_CAP` are dropped too. Then, in
-    /// order: when the whole projected document fits, it is written; when the
-    /// carried form already fits as loaded, nothing is written; when the
-    /// projected carried form fits, the projection is written; otherwise
+    /// beyond the newest `ENDED_OPERATION_CAP` are dropped too. When the
+    /// projected carried form fits, the projection is written. Otherwise
     /// nothing is archived or rewritten and the projected carried size is
     /// returned with whether that projection pruned ended operations. The
     /// active branch and durable or pinned operations are never touched.
     /// Known limits: a file left over `limit` is parsed whole on every bounded
     /// read, and readers that bound the whole document (Runtime API history,
-    /// native fork, import merge) can see that write and still refuse.
-    fn compact_oversized_session(&self, id: &str, limit: u64) -> io::Result<Option<(u64, bool)>> {
-        let size = |session: &SavedSession| -> io::Result<u64> {
-            serde_json::to_vec(session)
-                .map(|bytes| bytes.len() as u64)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-        };
+    /// import merge) can see that write and still refuse.
+    fn compact_oversized_session(
+        &self,
+        mut session: SavedSession,
+        limit: u64,
+    ) -> io::Result<Option<(u64, bool)>> {
+        let size = Self::snapshot_bytes;
         let project = |session: &SavedSession| -> io::Result<(u64, u64)> {
             let mut projected = session.clone();
             if let Some(journal) = projected.journal.as_mut() {
@@ -4701,9 +4716,7 @@ impl SessionManager {
             projected.make_storage_compatible();
             Ok((size(&projected)?, size(&projected.transport_form())?))
         };
-        let mut session = self.load_session_snapshot_with_limit(id, None, false)?;
         session.capture_publication(SessionWriteOwner::control())?;
-        let loaded = size(&session.transport_form())?;
         let (mut whole, mut carried) = project(&session)?;
         let mut pruned_operations = false;
         let session_id = session.metadata.id.clone();
@@ -4737,9 +4750,6 @@ impl SessionManager {
                     "ended-operation prune refused; keeping the full Work Graph"
                 ),
             }
-        }
-        if whole > limit && loaded <= limit {
-            return Ok(None);
         }
         if whole > limit && carried > limit {
             return Ok(Some((carried, pruned_operations)));
@@ -5299,7 +5309,6 @@ impl SessionManager {
             let mut durable_session = session;
             Self::prepare_session_write(&mut durable_session, &persisted, true)?;
             let session_path = self.validated_session_path(&session_id)?;
-            self.archive_before_first_graph_write(&durable_session, &session_path)?;
             fs::create_dir_all(self.checkpoints_dir())?;
             let already_persisted = path.exists() || session_path.exists();
             self.hydrate_approval_receipts(&mut durable_session)?;
@@ -6987,8 +6996,13 @@ impl SessionManager {
                 if file.metadata()?.len() > limit as u64 {
                     let before = file.metadata()?.len();
                     let mib = |bytes: u64| bytes as f64 / 1_048_576.0;
+                    let snapshot =
+                        self.load_session_snapshot_with_limit(id, None, admission_held)?;
+                    if Self::snapshot_bytes(&snapshot.transport_form())? <= limit as u64 {
+                        return Ok(snapshot);
+                    }
                     let projected = self
-                        .compact_oversized_session(id, limit as u64)
+                        .compact_oversized_session(snapshot, limit as u64)
                         .map_err(|error| {
                             io::Error::new(
                                 error.kind(),
@@ -7047,10 +7061,7 @@ impl SessionManager {
             self.apply_late_usage_to_metadata(&mut session.metadata);
         }
         if let Some(limit) = limit.filter(|_| oversized)
-            && serde_json::to_vec(&session.transport_form())
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
-                .len()
-                > limit
+            && Self::snapshot_bytes(&session.transport_form())? > limit as u64
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -7400,9 +7411,10 @@ impl SessionManager {
         include_recovery: bool,
     ) -> std::io::Result<String> {
         let mut matches: Vec<_> = self
-            .list_sessions()?
+            .scan_session_records_named(|id| id.starts_with(prefix) || id.starts_with("session_"))?
+            .into_complete()?
             .into_iter()
-            .map(|session| session.id)
+            .map(|(_, metadata)| metadata.id)
             .filter(|id| id.starts_with(prefix))
             .collect();
         for checkpoint in if include_recovery {
@@ -7482,86 +7494,7 @@ impl SessionManager {
         std::collections::HashSet<String>,
         Option<String>,
     )> {
-        let catalog = self.scan_session_records()?;
-        let mut warning = catalog.warning();
-        let mut sessions: Vec<_> = catalog
-            .records
-            .into_iter()
-            .map(|(_, mut metadata)| {
-                self.apply_late_usage_to_metadata(&mut metadata);
-                metadata
-            })
-            .collect();
-        let mut positions: std::collections::HashMap<String, usize> = sessions
-            .iter()
-            .enumerate()
-            .map(|(index, session)| (session.id.clone(), index))
-            .collect();
-        let saved: std::collections::HashSet<String> = positions.keys().cloned().collect();
-        let mut recovery = std::collections::HashSet::new();
-        let checkpoints = match self.list_checkpoints() {
-            Ok(checkpoints) => checkpoints,
-            Err(error) => {
-                warning.get_or_insert_with(|| error.to_string());
-                Vec::new()
-            }
-        };
-        for checkpoint in checkpoints {
-            if let CheckpointSource::Session(id) = &checkpoint.source
-                && self.is_session_live_anywhere(id)
-            {
-                continue;
-            }
-            let metadata = match self.checkpoint_metadata(&checkpoint) {
-                Ok(Some(metadata)) => metadata,
-                Ok(None) => continue,
-                Err(error) => {
-                    warning.get_or_insert_with(|| error.to_string());
-                    continue;
-                }
-            };
-            let id = &metadata.id;
-            if self.is_session_live_anywhere(id) {
-                continue;
-            }
-            if let Some(index) = positions.get(id).copied() {
-                let existing = &mut sessions[index];
-                if saved.contains(id) && metadata.updated_at > existing.updated_at {
-                    if !workspace_scope_matches(&metadata.workspace, &existing.workspace) {
-                        warning.get_or_insert_with(|| "recovery checkpoint and saved session belong to different workspaces".to_string());
-                        continue;
-                    }
-                    recovery.insert(id.clone());
-                    let mut metadata = metadata;
-                    metadata.title = existing.title.clone();
-                    metadata.title_is_custom = existing.title_is_custom;
-                    metadata.archived = existing.archived;
-                    metadata.created_at = existing.created_at;
-                    metadata.parent_session_id = existing.parent_session_id.clone();
-                    metadata.forked_from_message_count = existing.forked_from_message_count;
-                    metadata.runtime_store = existing.runtime_store.clone();
-                    *existing = metadata;
-                } else if recovery.contains(id)
-                    && !saved.contains(id)
-                    && metadata.updated_at > existing.updated_at
-                {
-                    *existing = metadata;
-                }
-                continue;
-            }
-            let Ok(path) = self.validated_session_path(id) else {
-                continue;
-            };
-            if !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
-            {
-                continue;
-            }
-            recovery.insert(id.clone());
-            positions.insert(id.clone(), sessions.len());
-            sessions.push(metadata);
-        }
-        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
-        Ok((sessions, recovery, warning))
+        self.catalog_with_recovery(true)
     }
 
     pub fn checkpoint_metadata(
@@ -7628,6 +7561,13 @@ impl SessionManager {
     }
 
     fn scan_session_records(&self) -> io::Result<SessionCatalog> {
+        self.scan_session_records_named(|_| true)
+    }
+
+    fn scan_session_records_named(
+        &self,
+        wanted: impl Fn(&str) -> bool,
+    ) -> io::Result<SessionCatalog> {
         let mut catalog = SessionCatalog::default();
         for entry in fs::read_dir(&self.sessions_dir)? {
             let entry = match entry {
@@ -7638,7 +7578,12 @@ impl SessionManager {
                 }
             };
             let path = entry.path();
-            if !Self::is_session_document(&path) {
+            if !Self::is_session_document(&path)
+                || !path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(&wanted)
+            {
                 continue;
             }
             match Self::load_session_metadata(&path) {
@@ -9443,7 +9388,7 @@ pub fn create_saved_session_with_id_and_mode(
 /// live stamp log pass `&[]` and get the historical save-time behavior.
 pub fn create_saved_session_with_id_mode_and_stamps(
     id: String,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     message_stamps: &[DateTime<Utc>],
     model: &str,
     workspace: &Path,
@@ -9451,10 +9396,16 @@ pub fn create_saved_session_with_id_mode_and_stamps(
     system_prompt: Option<&SystemPrompt>,
     mode: Option<&str>,
 ) -> SavedSession {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     create_saved_session_inner(
         id,
         messages,
-        SessionJournal::from_messages_stamped(messages.to_vec(), message_stamps, 0),
+        SessionJournal::from_messages_stamped(
+            messages.iter().copied().cloned().collect(),
+            message_stamps,
+            0,
+        ),
         model,
         workspace,
         total_tokens,
@@ -9475,7 +9426,7 @@ pub fn create_saved_session_with_id_mode_and_stamps(
 /// journal-only snapshot directly must run `make_storage_compatible` first.
 pub fn create_saved_session_journal_only(
     id: String,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     journal: SessionJournal,
     model: &str,
     workspace: &Path,
@@ -9515,6 +9466,7 @@ fn blank_saved_session(metadata: SessionMetadata) -> SavedSession {
         last_auto_route: None,
         turn_outcomes: Vec::new(),
         delegated_writes: std::collections::BTreeMap::new(),
+        context_depths: Vec::new(),
         agent_preset: None,
         session_role: None,
     }
@@ -9522,7 +9474,7 @@ fn blank_saved_session(metadata: SessionMetadata) -> SavedSession {
 
 fn create_saved_session_inner(
     id: String,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     journal: SessionJournal,
     model: &str,
     workspace: &Path,
@@ -9531,6 +9483,8 @@ fn create_saved_session_inner(
     mode: Option<&str>,
     fill_messages: bool,
 ) -> SavedSession {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let now = Utc::now();
 
     // Generate title from the first real user message (runtime-owned control
@@ -9542,7 +9496,7 @@ fn create_saved_session_inner(
     let (leaf_id, spawn_depth) = (journal.leaf_id.clone(), journal.spawn_depth);
     SavedSession {
         messages: if fill_messages {
-            messages.to_vec()
+            messages.iter().copied().cloned().collect()
         } else {
             Vec::new()
         },
@@ -9579,10 +9533,12 @@ fn create_saved_session_inner(
 /// Update an existing session with new messages
 pub fn update_session(
     mut session: SavedSession,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     total_tokens: u64,
     system_prompt: Option<&SystemPrompt>,
 ) -> SavedSession {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     session.schema_version = CURRENT_SESSION_SCHEMA_VERSION;
     session.ensure_journal();
     let old_len = session.messages.len();
@@ -9593,14 +9549,14 @@ pub fn update_session(
         .take_while(|(a, b)| same_recorded_turn(a, b))
         .count();
     let mut kept_recorded_metadata = false;
-    if new_len >= old_len && messages[..old_len] == session.messages[..] {
+    if new_len >= old_len && messages[..old_len].iter().copied().eq(&session.messages) {
         if let Some(journal) = session.journal.as_mut() {
             for msg in &messages[old_len..] {
-                journal.append_message(msg.clone());
+                journal.append_message((*msg).clone());
             }
             session.leaf_id = journal.leaf_id.clone();
         }
-    } else if (new_len != old_len || messages != session.messages.as_slice())
+    } else if (new_len != old_len || !messages.iter().copied().eq(&session.messages))
         && let Some(journal) = session.journal.as_mut()
     {
         kept_recorded_metadata = journal
@@ -9612,7 +9568,7 @@ pub fn update_session(
         session.messages = journal.to_messages();
     } else {
         session.messages.clear();
-        session.messages.extend_from_slice(messages);
+        session.messages.extend(messages.iter().copied().cloned());
     }
     session
         .turn_outcomes
@@ -9975,16 +9931,17 @@ pub(crate) fn truncate_title(s: &str, max_len: usize) -> String {
 /// `role = "user"`, but an internal envelope is not what the person typed.
 /// Prompt eligibility comes from the existing user-turn classifier; the live
 /// title fallback shares the same selection through `conversation_title_prompt`.
-fn conversation_derived_title(messages: &[Message]) -> Option<String> {
+fn conversation_derived_title(messages: &[impl AsRef<Message>]) -> Option<String> {
     conversation_title_prompt(messages).map(|prompt| truncate_title(prompt, 50))
 }
 
 /// Select the first real user turn's text for persisted and live titles.
 /// Keep an image-only turn as the first user boundary, and strip historical
 /// leading turn metadata without introducing another provenance classifier.
-pub fn conversation_title_prompt(messages: &[Message]) -> Option<&str> {
+pub fn conversation_title_prompt(messages: &[impl AsRef<Message>]) -> Option<&str> {
     messages
         .iter()
+        .map(AsRef::as_ref)
         .find(|message| {
             codewhale_models::turn_classify::classify_user_turn_prompt(message)
                 != codewhale_models::turn_classify::UserTurnPromptKind::NotPrompt
@@ -10216,7 +10173,7 @@ mod canonical_journal_admission_tests {
         graph.rebranch_active_messages(&alternative);
         let retained_entries = graph.entries.clone();
         assert_eq!(retained_entries.len(), 2);
-        graph.rebranch_active_messages(&[]);
+        graph.rebranch_active_messages(&[] as &[codewhale_models::Message]);
         empty_root.leaf_id = None;
         empty_root.messages.clear();
         empty_root.metadata.message_count = 0;
@@ -10502,6 +10459,31 @@ mod journal_bound_tests {
                 .usage_source_fingerprints
                 .contains(&crate::cost_status::usage_source_fingerprint("call-8999"))
         );
+    }
+
+    #[test]
+    fn bounded_read_keeps_off_branch_history_when_transport_already_fits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = SessionManager::new(tmp.path().join("sessions")).unwrap();
+        let id = "carried-fit";
+        let session = compacted_session(id, tmp.path(), 3);
+        let path = manager.save_session(&session).unwrap();
+        let complete = manager.load_session_snapshot(id).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let limit = bytes.len().max(
+            serde_json::to_vec(&complete.transport_form())
+                .unwrap()
+                .len(),
+        );
+        bytes.resize(limit + 1, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        let loaded = manager.load_session_snapshot_bounded(id, limit).unwrap();
+        assert!(loaded.write_receipt.is_some());
+        assert_eq!(
+            loaded.journal.unwrap().entries,
+            complete.journal.unwrap().entries
+        );
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
 
     #[test]

@@ -91,22 +91,6 @@ impl ModelPickerView {
                 .unwrap_or_default();
             push(shift, KeyCode::Char('T'), "Shift+T", what, now);
         }
-        if self.focus == super::Pane::Model {
-            for (code, chord, link) in [
-                (KeyCode::Left, "←", super::RowLink::Provider),
-                (KeyCode::Right, "→", super::RowLink::Maker),
-            ] {
-                if let Some(label) = self.row_link_label(link) {
-                    push(
-                        KeyModifiers::NONE,
-                        code,
-                        chord,
-                        label,
-                        format!("Enter · {}", words(MessageId::LaunchHintOpen)),
-                    );
-                }
-            }
-        }
         let what = words(MessageId::ModelPickerKeysSort);
         push(ctrl, KeyCode::Char('s'), "Ctrl+S", what, String::new());
         if !searching {

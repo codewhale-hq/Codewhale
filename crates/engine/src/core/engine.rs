@@ -1239,6 +1239,8 @@ pub struct Engine {
     pub(super) cancel_reason: Arc<StdMutex<Option<CancelReason>>>,
     tool_exec_lock: Arc<RwLock<()>>,
     turn_counter: u64,
+    current_pre_turn: crate::tools::revert_turn::TurnBoundary,
+    session_turn_starts: crate::tools::revert_turn::SessionTurnStarts,
     /// Tree of the running turn's latest restore-point snapshot, the base the
     /// next receipt's `changed_paths` is computed against. `None` before a
     /// turn's first snapshot and after one failed, so a span that cannot be
@@ -1246,6 +1248,7 @@ pub struct Engine {
     restore_point_since: Option<codewhale_snapshot::SnapshotId>,
     restore_point_landing: Option<tokio::sync::oneshot::Receiver<()>>,
     restore_point_batch: Option<restore_point_batch::RestorePointBatchMarker>,
+    restore_point_hooks_seen: bool,
     /// Post-edit LSP diagnostics injection (#136). Populated unconditionally
     /// — when LSP is disabled in config, this is an inert manager that
     /// always returns `None` from `diagnostics_for`.
@@ -2160,7 +2163,7 @@ impl Engine {
             && Self::message_content_sha256(message) == mark.content_sha256
             && self.session.messages[mark.index + 1..]
                 .iter()
-                .all(crate::runtime_handoff::is_internal_runtime_handoff)
+                .all(|message| crate::runtime_handoff::is_internal_runtime_handoff(message))
     }
 
     pub(super) fn decorate_auth_error_message(&self, message: String) -> String {
@@ -3062,9 +3065,12 @@ impl Engine {
             cancel_reason: cancel_reason.clone(),
             tool_exec_lock,
             turn_counter: 0,
+            current_pre_turn: Default::default(),
+            session_turn_starts: Default::default(),
             restore_point_since: None,
             restore_point_landing: None,
             restore_point_batch: None,
+            restore_point_hooks_seen: false,
             lsp_manager,
             pending_lsp_blocks: Vec::new(),
             sandbox_backend,
@@ -3415,6 +3421,13 @@ impl Engine {
         write_paths: Option<Vec<String>>,
         known_tree: Option<codewhale_snapshot::SnapshotId>,
     ) -> bool {
+        let mut earlier_turns = Vec::new();
+        if kind == WorkspaceSnapshotKind::PreTurn {
+            self.current_pre_turn = crate::tools::revert_turn::TurnBoundary::Unavailable;
+            earlier_turns = self
+                .session_turn_starts
+                .begin(&self.session.id, self.turn_counter);
+        }
         if !self.config.snapshots_enabled {
             return false;
         }
@@ -3509,6 +3522,13 @@ impl Engine {
         };
         if record {
             self.restore_point_since = Some(taken.tree.clone());
+        }
+        if kind == WorkspaceSnapshotKind::PreTurn {
+            self.current_pre_turn = crate::tools::revert_turn::TurnBoundary::Captured {
+                number: self.turn_counter,
+                tree: taken.tree.clone(),
+                earlier: earlier_turns,
+            };
         }
         self.refresh_restore_point_batch_marker(&taken, kind).await;
         let mut snapshot = WorkspaceSnapshotRef::new(kind, &taken, &self.session.id, tool_call_id);
@@ -4050,7 +4070,7 @@ impl Engine {
         SessionSnapshot {
             source: self.session.snapshot_source.clone(),
             session_id: self.session.id.clone(),
-            messages: self.session.messages.to_vec(),
+            messages: self.session.messages.to_messages(),
             total_tokens,
             model: self.session.model.clone(),
             model_provider: self.api_provider_identity.as_ref().map_or_else(
@@ -5118,6 +5138,7 @@ impl Engine {
                         }
                         Op::SetSessionRole { role } => self.set_session_role(role).await,
                         Op::SyncSession {
+                            fresh_route,
                             expected,
                             control,
                             session_id,
@@ -5149,6 +5170,22 @@ impl Engine {
                             } else {
                                 previous_session_id.clone()
                             };
+                            if let Some(target) = fresh_route.as_deref()
+                                && (expected.is_none()
+                                    || next_session_id == previous_session_id
+                                    || !messages.is_empty()
+                                    || target.0.model != model
+                                    || self.api_provider_identity.as_ref()
+                                        != Some(&target.0.identity))
+                            {
+                                let _ = self
+                                    .send_event(Event::error(ErrorEnvelope::transient(
+                                        "The requested model does not match the new session route."
+                                            .to_string(),
+                                    )))
+                                    .await;
+                                continue;
+                            }
                             let keep_identity = next_session_id == previous_session_id
                                 && !self.session.messages.is_empty();
                             let keep_conversation_mode =
@@ -5207,7 +5244,15 @@ impl Engine {
                             self.instruction_guard_key = None;
                             self.pending_instruction_notices.clear();
                             self.session.instruction_assembly = None;
+                            if let Some(target) = fresh_route {
+                                let (route, compaction) = *target;
+                                self.install_validated_runtime_route(route);
+                                self.config.compaction = compaction;
+                            }
                             let _ = self.install_synced_session_id(next_session_id);
+                            if closed_session_id.is_some() {
+                                self.reset_conversation_search();
+                            }
                             self.restore_session_history(
                                 messages,
                                 system_prompt,
@@ -5581,6 +5626,12 @@ impl Engine {
                             .await;
                             tracing::info!(target: "advisor", "advisor watcher {state}");
                         }
+                        Op::SelectSearchProvider {
+                            provider,
+                            session_only,
+                        } => {
+                            self.select_search_provider(provider, session_only);
+                        }
                         Op::SetSearchProvider { provider } => {
                             self.set_search_provider(provider);
                         }
@@ -5829,7 +5880,7 @@ impl Engine {
         _reasoning_effort_auto: bool,
         provenance: UserInputProvenance,
         current_text: &str,
-        snapshot: TurnMetadataSnapshot<'_>,
+        snapshot: TurnMetadataSnapshot<'_, impl AsRef<Message>>,
     ) -> ContentBlock {
         let TurnMetadataSnapshot {
             planned_compaction,
@@ -6102,7 +6153,7 @@ impl Engine {
         reasoning_effort: Option<&str>,
         reasoning_effort_auto: bool,
         provenance: UserInputProvenance,
-        snapshot: TurnMetadataSnapshot<'_>,
+        snapshot: TurnMetadataSnapshot<'_, impl AsRef<Message>>,
     ) -> Message {
         if provenance == UserInputProvenance::GoalContinuation
             && !self.api_config.runtime_chat_isolated
@@ -6999,6 +7050,9 @@ impl Engine {
         let todo_list = self.config.todos.clone();
 
         let mut tool_context = self.build_tool_context_for_turn(input_policy, &route);
+        tool_context
+            .current_pre_turn
+            .clone_from(&self.current_pre_turn);
         if wiring.is_live() {
             if let Some(origin) = self.turn_accounting_origin() {
                 tool_context.accounting_origin = Some(origin);
@@ -8153,6 +8207,7 @@ impl Engine {
             self.child_host.is_some() || self.rlm_host.is_some(),
         );
         self.turn_counter = self.turn_counter.saturating_add(1);
+        self.current_pre_turn = Default::default();
         let turn_started_at = chrono::Utc::now();
         // Mint the route receipt from the client that
         // `install_resolved_runtime_route_async` installed above — the same
@@ -8798,13 +8853,13 @@ impl Engine {
             // Keep the turn state machine out of the enclosing event-loop
             // futures. Their nested poll frames must fit ordinary thread
             // stacks while cloning route config or executing tools.
-            Box::pin(self.run_turn(
+            let running: futures_util::future::BoxFuture<'_, _> = Box::pin(self.run_turn(
                 &mut turn,
                 surface,
                 foreground_children_for_turn,
                 tool_surface,
-            ))
-            .await
+            ));
+            running.await
         })
         .catch_unwind()
         .await;
@@ -8985,7 +9040,7 @@ impl Engine {
                 })
                 .clone();
 
-            let advisor_messages: Vec<codewhale_models::Message> = self.session.messages.to_vec();
+            let advisor_messages = self.session.messages.to_messages();
             let advisor_config = self.config.advisor_config.clone();
             // This clone is frozen before the detached task starts and keeps
             // every configured provider route available for an explicit
@@ -9556,6 +9611,7 @@ impl Engine {
 
         // Wire search provider config.
         ctx.search_provider = self.config.search_provider;
+        ctx.configure_image_search(&self.api_config);
         ctx.search_api_key = self.config.search_api_key.clone();
         ctx.search_base_url = self.config.search_base_url.clone();
         ctx.third_party_search = self.refreshed_third_party_search();
@@ -11070,10 +11126,11 @@ impl Engine {
 
     fn planned_skills_context_message(
         block: Option<&str>,
-        messages: &[Message],
+        messages: &[impl AsRef<Message>],
     ) -> Option<Message> {
         let previous = messages
             .iter()
+            .map(AsRef::as_ref)
             .rev()
             .find(|message| crate::runtime_handoff::skills_context_display(message).is_some());
         let block = block.filter(|text| !text.trim().is_empty());
@@ -11514,13 +11571,14 @@ impl Engine {
         }
     }
 
-    fn instruction_notice_in_history(&self, body: &str, messages: &[Message]) -> bool {
+    fn instruction_notice_in_history(&self, body: &str, messages: &[impl AsRef<Message>]) -> bool {
         let header = codewhale_localization::tr(
             codewhale_localization::resolve_locale(&self.config.locale_tag),
             codewhale_localization::MessageId::InstructionNoticeHeader,
         );
         messages
             .iter()
+            .map(AsRef::as_ref)
             .filter_map(|message| match message.content.first() {
                 Some(ContentBlock::Text { text, .. })
                     if matches!(&message.role, Role::User) && text.starts_with(header.as_ref()) =>
@@ -12658,14 +12716,14 @@ pub fn mock_engine_handle() -> MockEngineHandle {
 /// Production reads it back off `self` after installing it; `/preview-request`
 /// supplies the values it *would* install, so an inspection can reproduce the
 /// block exactly without writing any of them.
-pub struct TurnMetadataSnapshot<'a> {
+pub struct TurnMetadataSnapshot<'a, M = Message> {
     pub planned_compaction: Option<&'a CompactionConfig>,
     pub prompt_context: &'a NextTurnPromptContext,
     pub system_prompt: Option<&'a SystemPrompt>,
     pub approval_mode: ApprovalMode,
     pub working_set: &'a codewhale_runtime::working_set::WorkingSet,
     pub policy_narrowing: Option<&'a PolicyNarrowingEvent>,
-    pub messages: &'a [Message],
+    pub messages: &'a [M],
 }
 
 /// Immutable prompt facts for the next accepted turn.
@@ -13213,75 +13271,4 @@ use codewhale_tools::names::{REQUEST_USER_INPUT_NAME, is_tool_search_tool};
 pub mod tests;
 
 #[cfg(test)]
-mod interrupted_restore_point_tests {
-    use super::*;
-    use crate::llm_client::mock::{MockLlmClient, canned};
-    use crate::test_support::{EnvVarGuard, lock_test_env};
-
-    #[test]
-    fn interrupted_closing_restore_points_stay_reserved_and_land_in_order() {
-        let _env = lock_test_env();
-        let root = tempfile::tempdir().unwrap();
-        let _home = EnvVarGuard::set("CODEWHALE_HOME", root.path());
-        let _user_home = EnvVarGuard::set("HOME", root.path());
-        let _user_profile = EnvVarGuard::set("USERPROFILE", root.path());
-        let workspace = root.path().join("workspace");
-        std::fs::create_dir(&workspace).unwrap();
-        std::fs::write(workspace.join("out.md"), "out\n").unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let config = Config::default();
-            let client = Arc::new(MockLlmClient::new(vec![canned::simple_text_turn("unused")]));
-            let (mut engine, _handle) = Engine::new_with_model_client(
-                EngineConfig {
-                    workspace: workspace.clone(),
-                    session_id: Some("session-interrupted".into()),
-                    snapshots_enabled: true,
-                    snapshots_max_workspace_bytes: 0,
-                    record_restore_points: true,
-                    subagents_enabled: false,
-                    ..EngineConfig::default()
-                },
-                &config,
-                client,
-            );
-            engine.cancel_token.cancel();
-            let closed_tool = engine
-                .take_restore_point(
-                    WorkspaceSnapshotKind::PostTool,
-                    "post-tool:call-write".to_string(),
-                    Some("call-write"),
-                    None,
-                )
-                .await;
-            let closed_turn = engine
-                .take_restore_point(
-                    WorkspaceSnapshotKind::PostTurn,
-                    format_snapshot_label("post-turn", 1, Some("write out.md")),
-                    None,
-                    None,
-                )
-                .await;
-            assert!(!closed_tool && !closed_turn);
-        });
-        assert!(codewhale_snapshot::wait_for_pending_post_turn_snapshots(
-            Duration::from_secs(60)
-        ));
-        let repo = codewhale_snapshot::SnapshotRepo::open_existing(&workspace)
-            .unwrap()
-            .expect("snapshot repo");
-        let labels: Vec<String> = repo
-            .list(usize::MAX)
-            .unwrap()
-            .into_iter()
-            .map(|snapshot| snapshot.label)
-            .collect();
-        assert_eq!(labels.len(), 2, "{labels:?}");
-        assert!(labels[0].starts_with("post-turn:"), "{labels:?}");
-        assert_eq!(labels[1], "post-tool:call-write");
-        drop(runtime);
-    }
-}
+mod interrupted_restore_point_tests;

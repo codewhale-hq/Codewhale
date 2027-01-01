@@ -1,5 +1,7 @@
 //! Active tool-card routing helpers for the TUI loop.
 
+mod image_activity;
+
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -305,6 +307,7 @@ pub(super) fn handle_tool_call_started(
             name,
             input,
             HistoryCell::Tool(ToolCell::WebSearch(WebSearchCell {
+                images: codewhale_engine::tools::web::consent::has_image_query(input),
                 query,
                 status: ToolStatus::Queued,
                 summary: None,
@@ -316,7 +319,8 @@ pub(super) fn handle_tool_call_started(
         return;
     }
 
-    let mut input_summary = summarize_tool_args(input);
+    let mut input_summary =
+        crate::tui::history::question_asked(input).or_else(|| summarize_tool_args(input));
     // Lead the `agent` args summary with the non-default action so renderers
     // can tell inspections (peek/status/wait) apart from spawns without a
     // schema change — a peek must not draw the same "delegate done" line as
@@ -564,30 +568,28 @@ fn register_tool_cell(
 /// shows an excerpt — nothing reads the whole thing. `Bash` already arrives
 /// truncated at 30 KB, but tools with no such contract (`rlm`, large file
 /// reads, MCP responses) previously stored whatever they returned, for every
-/// call, until the 5,000-cell history fold.
+/// call.
 const TOOL_DETAIL_OUTPUT_MAX_BYTES: usize = 64 * 1024;
 
 /// Ceiling on retained tool outputs across the whole transcript.
 ///
-/// The history cap is counted in *cells*, so 5,000 cells each holding a large
-/// output was bounded only in principle. Past this budget the oldest cells'
-/// outputs are released — oldest first, because both other consumers of this
-/// map (`context_inspector`, `file_picker_relevance`) already read only the
-/// most recent records, and the expand view degrades to "not retained" rather
-/// than lying about the content.
+/// The inspector and file picker read recent records. Older records keep
+/// their inputs when output is no longer available to expand.
 const TOOL_DETAIL_TOTAL_BUDGET_BYTES: usize = 8 * 1024 * 1024;
 
 /// Truncate to a whole-character boundary, naming what was dropped.
-fn bounded_tool_detail_output(mut text: String) -> String {
+fn bounded_tool_detail_output(text: &str) -> String {
     if text.len() <= TOOL_DETAIL_OUTPUT_MAX_BYTES {
-        return text;
+        return text.to_owned();
     }
     let original = text.len();
     let mut end = TOOL_DETAIL_OUTPUT_MAX_BYTES;
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    text.truncate(end);
+    let excerpt = &text[..end];
+    let mut text = String::with_capacity(end + 160);
+    text.push_str(excerpt);
     text.push_str(&format!(
         "\n\n[Tool output retained up to {TOOL_DETAIL_OUTPUT_MAX_BYTES} bytes of {original}; \
          the transcript keeps an excerpt, not the whole result.]"
@@ -601,22 +603,26 @@ fn store_tool_detail_output(
     cell_index: usize,
     result: &Result<ToolResult, ToolError>,
 ) {
-    let payload = bounded_tool_detail_output(match result {
-        Ok(tool_result) => tool_result.content.clone(),
-        Err(err) => err.to_string(),
-    });
-    if cell_index < app.history.len()
-        && let Some(detail) = app.tool_details_by_cell.get_mut(&cell_index)
-    {
-        detail.output = Some(payload.clone());
+    let stored = app
+        .tool_details_by_cell
+        .get_mut(&cell_index)
+        .filter(|_| cell_index < app.history.len());
+    let active = app.active_tool_details.get_mut(tool_id);
+    if stored.is_none() && active.is_none() {
+        return;
     }
-    // Also write to the active table while the entry might still live there;
-    // some callsites pre-rewrite cell_index but the active_tool_details map is
-    // the canonical source for in-flight outputs.
-    if let Some(detail) = app.active_tool_details.get_mut(tool_id) {
-        detail.output = Some(payload);
+    let payload = match result {
+        Ok(tool_result) => bounded_tool_detail_output(&tool_result.content),
+        Err(err) => bounded_tool_detail_output(&err.to_string()),
+    };
+    match (stored, active) {
+        (Some(history), Some(live)) => {
+            history.output = Some(payload.clone());
+            live.output = Some(payload);
+        }
+        (Some(detail), None) | (None, Some(detail)) => detail.output = Some(payload),
+        (None, None) => {}
     }
-    release_oldest_tool_detail_outputs(app);
 }
 
 /// Hold the retained-output total under [`TOOL_DETAIL_TOTAL_BUDGET_BYTES`] by
@@ -636,7 +642,14 @@ pub(super) fn release_oldest_tool_detail_outputs(app: &mut App) {
         .filter(|(_, detail)| detail.output.is_some())
         .map(|(index, _)| *index)
         .collect();
-    oldest_first.sort_unstable();
+    oldest_first.sort_unstable_by_key(|&index| {
+        let priority = match app.history.get(index) {
+            Some(HistoryCell::Tool(tool)) if tool.is_success() => 0,
+            Some(HistoryCell::Tool(tool)) if tool.is_failed() => 2,
+            _ => 1,
+        };
+        (priority, index)
+    });
     for index in oldest_first {
         if total <= TOOL_DETAIL_TOTAL_BUDGET_BYTES {
             break;
@@ -645,6 +658,7 @@ pub(super) fn release_oldest_tool_detail_outputs(app: &mut App) {
             let freed = detail.output.as_ref().map_or(0, String::len);
             detail.output = None;
             total = total.saturating_sub(freed);
+            app.release_command_output(index);
         }
     }
 }
@@ -998,6 +1012,9 @@ pub(super) fn handle_tool_call_complete(
             }
         }
         refresh_active_tool_completion_timestamp(app, cell_index);
+        if cell_index < app.history.len() {
+            release_oldest_tool_detail_outputs(app);
+        }
         return;
     }
 
@@ -1185,8 +1202,26 @@ pub(super) fn handle_tool_call_complete(
                 search.status = status;
                 match result.as_ref() {
                     Ok(tool_result) => {
-                        search.summary = Some(summarize_tool_output(&tool_result.content));
-                        let presentation = web_search_presentation(&tool_result.content);
+                        let mut presentation = web_search_presentation(&tool_result.content);
+                        if !presentation.images
+                            && let Some(recovery) = tool_result
+                                .metadata
+                                .as_ref()
+                                .and_then(|m| m.get("image_search_failure"))
+                        {
+                            image_activity::project(
+                                &serde_json::Value::Null,
+                                Some(recovery),
+                                &mut presentation,
+                            );
+                        }
+                        search.images |= presentation.images;
+                        if presentation.image_failed {
+                            search.status = ToolStatus::Failed;
+                        }
+                        search.summary = presentation
+                            .image_summary
+                            .or_else(|| Some(summarize_tool_output(&tool_result.content)));
                         search.source = presentation.source;
                         search.degraded = presentation.degraded;
                         search.ref_count = presentation.ref_count;
@@ -1244,6 +1279,11 @@ pub(super) fn handle_tool_call_complete(
             active.bump_revision();
         }
         refresh_active_tool_completion_timestamp(app, cell_index);
+    } else {
+        if cell_index < app.history.len().saturating_sub(App::COMMAND_OUTPUT_WINDOW) {
+            app.release_command_output(cell_index);
+        }
+        release_oldest_tool_detail_outputs(app);
     }
 
     if refreshes_workspace_context_on_completion(&semantic_name) && status != ToolStatus::Running {
@@ -1269,13 +1309,17 @@ pub(super) fn handle_tool_call_complete(
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct WebSearchPresentation {
+    images: bool,
+    image_failed: bool,
+    image_summary: Option<String>,
     source: Option<String>,
     degraded: Option<String>,
     ref_count: usize,
 }
 
 fn web_search_presentation(content: &str) -> WebSearchPresentation {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(content) else {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(without_terminal_feedback(content))
+    else {
         return WebSearchPresentation::default();
     };
     let surfaces = if value.get("receipt").is_some() {
@@ -1321,11 +1365,14 @@ fn web_search_presentation(content: &str) -> WebSearchPresentation {
             }
         }
     }
-    WebSearchPresentation {
+    let mut presentation = WebSearchPresentation {
         source,
         degraded: (!degraded.is_empty()).then(|| degraded.join("; ")),
         ref_count,
-    }
+        ..Default::default()
+    };
+    image_activity::project(&value, None, &mut presentation);
+    presentation
 }
 
 fn degraded_reason_label(reason: &serde_json::Value) -> Option<String> {
@@ -1691,7 +1738,7 @@ fn history_cell_has_running_tool(cell: &HistoryCell) -> bool {
         ToolCell::PatchSummary(patch) => patch.status.is_active(),
         ToolCell::Review(review) => review.status.is_active(),
         ToolCell::Mcp(mcp) => mcp.status.is_active(),
-        ToolCell::ViewImage(_) => false,
+        ToolCell::ViewImage(_) | ToolCell::TurnWork(_) => false,
         ToolCell::WebSearch(search) => search.status.is_active(),
         ToolCell::DataDisplay(data) => data.status.is_active(),
         ToolCell::Generic(generic) => generic.status.is_active(),
@@ -1939,6 +1986,12 @@ fn is_web_search_tool(name: &str) -> bool {
 }
 
 fn web_search_query(input: &serde_json::Value) -> String {
+    if let Some(images) = input.get("image_query").and_then(|v| v.as_array())
+        && let Some(first) = images.first()
+        && let Some(query) = first["q"].as_str().or_else(|| first["query"].as_str())
+    {
+        return query.to_owned();
+    }
     if let Some(searches) = input.get("search_query").and_then(|v| v.as_array())
         && let Some(first) = searches.first()
         && let Some(q) = first.get("q").and_then(|v| v.as_str())
@@ -2362,8 +2415,16 @@ pub(super) fn restored_tool_cell(
         let presentation = content.map(web_search_presentation).unwrap_or_default();
         return HistoryCell::Tool(ToolCell::WebSearch(WebSearchCell {
             query: web_search_query(input),
-            status,
-            summary: content.map(summarize_tool_output),
+            images: presentation.images
+                || codewhale_engine::tools::web::consent::has_image_query(input),
+            status: if presentation.image_failed {
+                ToolStatus::Failed
+            } else {
+                status
+            },
+            summary: presentation
+                .image_summary
+                .or_else(|| content.map(summarize_tool_output)),
             source: presentation.source,
             degraded: presentation.degraded,
             ref_count: presentation.ref_count,
@@ -2373,7 +2434,8 @@ pub(super) fn restored_tool_cell(
     HistoryCell::Tool(ToolCell::Generic(GenericToolCell {
         name: semantic_name.to_string(),
         status,
-        input_summary: summarize_tool_args(input),
+        input_summary: crate::tui::history::question_asked(input)
+            .or_else(|| summarize_tool_args(input)),
         output,
         prompts: None,
         spillover_path: None,
@@ -3287,10 +3349,11 @@ mod tests {
     #[test]
     fn tool_detail_output_is_capped_and_says_what_it_dropped() {
         let small = "short output".to_string();
-        assert_eq!(super::bounded_tool_detail_output(small.clone()), small);
+        assert_eq!(super::bounded_tool_detail_output(&small), small);
 
         let huge = "x".repeat(super::TOOL_DETAIL_OUTPUT_MAX_BYTES * 3);
-        let bounded = super::bounded_tool_detail_output(huge);
+        let bounded = super::bounded_tool_detail_output(&huge);
+        assert!(bounded.capacity() <= super::TOOL_DETAIL_OUTPUT_MAX_BYTES + 256);
         assert!(
             bounded.len() < super::TOOL_DETAIL_OUTPUT_MAX_BYTES + 200,
             "retained {} bytes",
@@ -3303,7 +3366,7 @@ mod tests {
     fn tool_detail_cap_never_splits_a_character() {
         // Every char is 3 bytes, so a byte-exact cut lands mid-character.
         let wide = "宽".repeat(super::TOOL_DETAIL_OUTPUT_MAX_BYTES);
-        let bounded = super::bounded_tool_detail_output(wide);
+        let bounded = super::bounded_tool_detail_output(&wide);
         assert!(bounded.starts_with('宽'));
         assert!(bounded.contains("excerpt"));
     }

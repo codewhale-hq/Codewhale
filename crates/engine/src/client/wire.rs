@@ -14,6 +14,61 @@ use std::time::Duration;
 /// Maximum `cache_control` breakpoints accepted by a request on the marker routes.
 pub(crate) const MAX_CACHE_BREAKPOINTS: usize = 4;
 
+pub(super) fn cache_route_url(base_url: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(base_url.trim()).ok()?;
+    (url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
+
+pub(super) fn mark_cache_boundary(block: &mut Value) -> bool {
+    let Some(fields) = block.as_object_mut() else {
+        return false;
+    };
+    fields
+        .entry("cache_control")
+        .or_insert_with(|| serde_json::json!({"type": "ephemeral"}));
+    true
+}
+
+pub(super) fn cap_cache_breakpoints(body: &mut Value, allow_ttl: bool) {
+    let mut longer_follows = false;
+    let mut remaining = MAX_CACHE_BREAKPOINTS;
+    let mut keep_latest = |blocks: &mut Value| {
+        if let Some(blocks) = blocks.as_array_mut() {
+            for block in blocks.iter_mut().rev().filter_map(Value::as_object_mut) {
+                let Some(marker) = block.get_mut("cache_control") else {
+                    continue;
+                };
+                if !allow_ttl && let Some(fields) = marker.as_object_mut() {
+                    fields.remove("ttl");
+                }
+                let long = marker.get("ttl").and_then(Value::as_str) == Some("1h");
+                if remaining == 0 || (longer_follows && !long) {
+                    block.remove("cache_control");
+                } else {
+                    longer_follows |= long;
+                    remaining -= 1;
+                }
+            }
+        }
+    };
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages.iter_mut().rev() {
+            if let Some(content) = message.get_mut("content") {
+                keep_latest(content);
+            }
+        }
+    }
+    for field in ["system", "tools"] {
+        if let Some(blocks) = body.get_mut(field) {
+            keep_latest(blocks);
+        }
+    }
+}
+
 pub fn saturating_u32(value: u64) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
@@ -323,7 +378,7 @@ pub fn to_api_tool_name(name: &str) -> String {
     crate::mcp::names::provider_alias(name).unwrap_or_else(|| encode_delimited_tool_name(name))
 }
 
-fn encode_delimited_tool_name(name: &str) -> String {
+pub(crate) fn encode_delimited_tool_name(name: &str) -> String {
     let mut out = String::new();
     for ch in name.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -339,7 +394,7 @@ fn encode_delimited_tool_name(name: &str) -> String {
     out
 }
 
-fn decode_delimited_tool_name(name: &str) -> String {
+pub(crate) fn decode_delimited_tool_name(name: &str) -> String {
     let mut out = String::new();
     let mut iter = name.chars().peekable();
     while let Some(ch) = iter.next() {

@@ -211,7 +211,8 @@ test("bundle helper creates reproducible archives from paths with spaces under a
       "bundle checksum manifest should be reproducible",
     );
 
-    const noticeFiles = ["LICENSE", "THIRD_PARTY_NOTICES.md", "docs/THIRD_PARTY_NOTICES.md"];
+    const noticeFiles = ["LICENSE", "THIRD_PARTY_NOTICES.md", "docs/THIRD_PARTY_NOTICES.md", "PROVIDER_NOTICES.md"];
+    const noticeSource = (file) => path.join(repoRoot, file === "PROVIDER_NOTICES.md" ? "crates/tui/assets" : "", file);
     const noticeEntries = (stem) => ["", "docs/", ...noticeFiles].map((entry) => stem + "/codewhale-notices/" + entry);
     const linuxEntries = execFileSync(
       "tar",
@@ -242,7 +243,7 @@ test("bundle helper creates reproducible archives from paths with spaces under a
       );
     }
     for (const file of noticeFiles) {
-      assert.deepEqual(fs.readFileSync(path.join(extracted, "codewhale-linux-x64/codewhale-notices", file)), fs.readFileSync(path.join(repoRoot, file)));
+      assert.deepEqual(fs.readFileSync(path.join(extracted, "codewhale-linux-x64/codewhale-notices", file)), fs.readFileSync(noticeSource(file)));
     }
     const expectedLauncher = toCrlf(
       fs.readFileSync(path.join(repoRoot, "scripts/installer/codewhale.bat"), "utf8"),
@@ -299,7 +300,7 @@ test("bundle helper creates reproducible archives from paths with spaces under a
       ["codewhale-windows-arm64-portable.zip", "codewhale-windows-arm64-portable", false],
     ]) {
       for (const file of noticeFiles) {
-        assert.deepEqual(zipFile(archive, prefix + "/codewhale-notices/" + file), fs.readFileSync(path.join(repoRoot, file)));
+        assert.deepEqual(zipFile(archive, prefix + "/codewhale-notices/" + file), fs.readFileSync(noticeSource(file)));
       }
       const launcher = zipFile(archive, `${prefix}/codewhale.bat`);
       assert.deepEqual(

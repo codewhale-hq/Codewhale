@@ -8,6 +8,8 @@ pub(crate) struct ModelListWatch {
     picker_revision: Option<(u64, u64)>,
     refresh: Option<oneshot::Receiver<ModelListRefresh>>,
     report_in_transcript: bool,
+    migration_offered: std::collections::HashSet<std::path::PathBuf>,
+    migration_check: Option<oneshot::Receiver<(std::path::PathBuf, bool)>>,
 }
 
 impl ModelListWatch {
@@ -138,6 +140,7 @@ pub(super) fn model_list_refresh_message(
 pub(super) fn poll_open_model_picker(app: &mut App, config: &Config) -> bool {
     if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
         app.model_list.picker_revision = None;
+        app.model_list.migration_check = None;
         return false;
     }
     let checking = app.model_list.is_checking();
@@ -146,14 +149,136 @@ pub(super) fn poll_open_model_picker(app: &mut App, config: &Config) -> bool {
         .top_model_picker()
         .is_some_and(|picker| picker.show_list_check(checking));
     let revision = codewhale_engine::provider_lake::catalog_revision();
-    match app.model_list.picker_revision.replace(revision) {
+    let changed = match app.model_list.picker_revision.replace(revision) {
         None => {
             models_dev_live::spawn_picker_refresh(config.catalog_auto_refresh_enabled());
             codewhale_engine::client::CodewhaleClient::spawn_local_provider_catalog_refresh(config);
             check_changed
         }
-        Some(previous) if previous == revision => check_changed,
+        Some(previous) if previous == revision => return poll_migration(app) || check_changed,
         Some(_) => refresh_open_model_picker(app, config, None),
+    };
+    app.model_list.migration_check = None;
+    if let Some(path) = app
+        .view_stack
+        .top_model_picker()
+        .and_then(|picker| picker.migration_marker())
+        && !app.model_list.migration_offered.contains(&path)
+        && let Ok(runtime) = tokio::runtime::Handle::try_current()
+    {
+        let (tx, rx) = oneshot::channel();
+        app.model_list.migration_check = Some(rx);
+        runtime.spawn(async move {
+            let offered = tokio::fs::try_exists(&path).await.unwrap_or(false);
+            let _ = tx.send((path, offered));
+        });
+    }
+    changed
+}
+
+fn poll_migration(app: &mut App) -> bool {
+    let Some(check) = &mut app.model_list.migration_check else {
+        return false;
+    };
+    let result = match check.try_recv() {
+        Err(oneshot::error::TryRecvError::Empty) => return false,
+        result => result,
+    };
+    app.model_list.migration_check = None;
+    let Ok((path, false)) = result else {
+        return false;
+    };
+    if !app.view_stack.top_model_picker().is_some_and(|picker| {
+        picker.migration_marker().as_ref() == Some(&path) && picker.offer_migration()
+    }) {
+        return false;
+    }
+    app.model_list.migration_offered.insert(path.clone());
+    tokio::spawn(async move {
+        if let Err(error) = remember_offer(&path).await {
+            tracing::debug!(%error, "could not remember the model preference offer");
+        }
+    });
+    true
+}
+
+async fn remember_offer(path: &std::path::Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    match tokio::fs::File::create_new(path).await {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) async fn save_default(
+    app: &mut App,
+    config: &Config,
+    identity: codewhale_runtime::config::ProviderIdentity,
+    choice: codewhale_engine::model_preference::ModelPreference,
+    resolved: String,
+    route_selection: Option<codewhale_engine::model_inventory::RouteSelection>,
+) {
+    use codewhale_engine::model_preference::{
+        ModelPreference, resolve_preference, save_preference,
+    };
+    use codewhale_localization::MessageId;
+    use codewhale_runtime::safe_label::sanitize_persisted_route_label as safe;
+    if matches!(&choice, ModelPreference::Pinned(model) if config.project_model.as_ref() == Some(model))
+    {
+        app.finish_route_step(
+            app.tr(MessageId::ProjectModelNotSavedAsDefault)
+                .replace("{model}", &safe(&resolved)),
+            StatusToastLevel::Warning,
+        );
+        return;
+    }
+    let mut next = config.clone();
+    let shown = safe(&resolved);
+    let unavailable = app.tr(MessageId::ModelPreferenceUnavailable).into_owned();
+    #[cfg(test)]
+    let ticket = crate::test_support::env_scope_ticket();
+    let saved = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        if let Some(selection) = route_selection {
+            codewhale_engine::model_inventory::resolve_inventory_selection(
+                &next, &identity, &resolved, &selection,
+            )?;
+        }
+        if resolve_preference(&next, &identity, &choice)? != resolved {
+            return Err(unavailable);
+        }
+        save_preference(&mut next, &identity, choice)
+    })
+    .await
+    .map_err(|error| error.to_string())
+    .and_then(|value| value);
+    match saved {
+        Ok(()) => {
+            app.pending_route_save = None;
+            let mut message = app
+                .tr(MessageId::ModelPreferenceSaved)
+                .replace("{model}", &shown);
+            let level = if let Some(model) = config.project_model.as_deref() {
+                message.push_str(" · ");
+                message.push_str(
+                    &app.tr(MessageId::ProjectConfigStillPinsModel)
+                        .replace("{model}", &safe(model)),
+                );
+                StatusToastLevel::Warning
+            } else {
+                StatusToastLevel::Success
+            };
+            app.finish_route_step(message, level);
+        }
+        Err(error) => app.finish_route_step(
+            app.tr(MessageId::RouteSaveFailed)
+                .replace("{error}", &error),
+            StatusToastLevel::Error,
+        ),
     }
 }
 
@@ -179,6 +304,98 @@ mod tests {
                 &app, &config,
             ));
         (app, config)
+    }
+
+    #[tokio::test]
+    async fn migration_receipt_survives_reopening_and_keeps_legacy_choices_intact() {
+        let _lock = crate::test_support::lock_test_env();
+        let root = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        let path = codewhale_runtime::config::home_config_path().unwrap();
+        let body = "provider = 'deepseek'\n[providers.deepseek]\nmodel = 'deepseek-v4-pro'\n";
+        tokio::fs::write(&path, body).await.unwrap();
+        let (mut first, _) = open_picker(root.path());
+        let marker = first
+            .view_stack
+            .top_model_picker()
+            .unwrap()
+            .migration_marker()
+            .unwrap();
+        assert!(marker.starts_with(root.path()));
+        assert!(!marker.to_string_lossy().contains("deepseek"));
+        remember_offer(&marker).await.unwrap();
+        let (mut second, _) = open_picker(root.path());
+        let reopened = second
+            .view_stack
+            .top_model_picker()
+            .unwrap()
+            .migration_marker()
+            .unwrap();
+        assert!(tokio::fs::try_exists(reopened).await.unwrap());
+        assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), body);
+        tokio::fs::write(&path, body.replace("v4-pro", "v4-flash"))
+            .await
+            .unwrap();
+        let (mut third, _) = open_picker(root.path());
+        let another = third
+            .view_stack
+            .top_model_picker()
+            .unwrap()
+            .migration_marker()
+            .unwrap();
+        assert_ne!(marker, another);
+        assert!(!tokio::fs::try_exists(another).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn saving_a_policy_rechecks_the_preview_without_changing_the_live_conversation() {
+        use codewhale_engine::model_preference::{ModelPreference, preference, resolve_preference};
+        let _lock = crate::test_support::lock_test_env();
+        let root = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        let (mut app, config) = open_picker(root.path());
+        app.current_session_id = Some("open-thread".into());
+        app.model = "session-only".into();
+        let identity = config
+            .builtin_provider_identity(codewhale_config::ProviderKind::Deepseek)
+            .unwrap();
+        let path = codewhale_runtime::config::home_config_path().unwrap();
+        let original = std::fs::read(&path).ok();
+        let choice = ModelPreference::Recommended;
+        save_default(
+            &mut app,
+            &config,
+            identity.clone(),
+            choice.clone(),
+            "outdated-preview".into(),
+            None,
+        )
+        .await;
+        assert_eq!(std::fs::read(&path).ok(), original);
+        for choice in [ModelPreference::Pinned("deepseek-v4-pro".into()), choice] {
+            let resolved = resolve_preference(&config, &identity, &choice).unwrap();
+            save_default(
+                &mut app,
+                &config,
+                identity.clone(),
+                choice.clone(),
+                resolved,
+                None,
+            )
+            .await;
+            let store = codewhale_config::ConfigStore::load(Some(path.clone())).unwrap();
+            let saved = codewhale_engine::route_preferences::saved_config(&store).unwrap();
+            assert!(
+                saved
+                    .provider_config_for(&identity)
+                    .unwrap()
+                    .model_policy
+                    .is_some()
+            );
+            assert_eq!(preference(&saved, &identity), choice);
+            assert_eq!(app.model, "session-only");
+            assert_eq!(app.current_session_id.as_deref(), Some("open-thread"));
+        }
     }
 
     #[tokio::test]

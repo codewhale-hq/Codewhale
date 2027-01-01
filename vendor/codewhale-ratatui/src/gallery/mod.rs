@@ -18,6 +18,8 @@
 //! | `workspace` | messages, composer, tool and agent cards, fleets |
 //! | `settings` | values, source, locks, apply timing and defaults |
 //! | `atmosphere` | one workspace scene in each of the five ombre palettes |
+//! | `pier` | one whole conversation, from the pier to the deep and back up |
+//! | `sea` | whole screens in the new look: the bar on each edge, glass, light, tables, logos |
 
 use crossterm::event::KeyCode;
 use ratatui::{buffer::Buffer, layout::Rect};
@@ -46,9 +48,11 @@ mod native_views;
 mod ocean;
 mod pending_input;
 mod picker;
+pub mod pier;
 mod posture;
 mod primitives;
 mod scenes;
+pub mod sea;
 mod settings;
 pub mod showcase;
 mod spinner;
@@ -88,6 +92,8 @@ pub fn entries() -> Vec<Entry> {
         posture::entries(),
         workbar::entries(),
         tui_palettes::entries(),
+        pier::entries(),
+        sea::entries(),
         scenes::entries(),
         showcase::entries(),
         workbench::entries(),
@@ -130,6 +136,9 @@ pub fn entries() -> Vec<Entry> {
 pub fn theme_for(entry: &Entry, theme: &Theme) -> Theme {
     if let Some(palette) = tui_palettes::palette_for_name(entry.name) {
         return tui_palettes::theme_for(palette, theme);
+    }
+    if entry.name.starts_with("pier-") || sea::entries().iter().any(|own| own.name == entry.name) {
+        return theme.sea();
     }
     if entry.name.starts_with("view-")
         || entry.name == "instrument-surface"

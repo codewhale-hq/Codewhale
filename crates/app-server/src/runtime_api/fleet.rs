@@ -724,7 +724,7 @@ pub(super) async fn list_fleet_builds(
         return Err(ApiError::forbidden("Fleet history is local only"));
     }
     require_fleet_trust(&state).await?;
-    let builds = crate::fleet_preview::list_builds(state.workspace, Some(run_id))
+    let builds = crate::fleet_preview::list_builds(state.workspace.clone(), Some(run_id))
         .await
         .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
     Ok(Json(json!({"builds":builds})))
@@ -740,10 +740,13 @@ pub(super) async fn compare_fleet_builds(
         return Err(ApiError::forbidden("Fleet history is local only"));
     }
     require_fleet_trust(&state).await?;
-    let comparison =
-        crate::fleet_preview::compare_builds(state.workspace, request.before, request.after)
-            .await
-            .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
+    let comparison = crate::fleet_preview::compare_builds(
+        state.workspace.clone(),
+        request.before,
+        request.after,
+    )
+    .await
+    .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
     if comparison.before.run_id != run_id || comparison.after.run_id != run_id {
         return Err(ApiError::conflict("Choose two builds from this mission"));
     }
@@ -763,7 +766,7 @@ pub(super) async fn restore_fleet_build(
     let id = request
         .expected_id
         .ok_or_else(|| ApiError::bad_request("Enter a full build ID"))?;
-    crate::fleet_preview::restore_for_run(state.workspace, id, Some(run_id))
+    crate::fleet_preview::restore_for_run(state.workspace.clone(), id, Some(run_id))
         .await
         .map(Json)
         .map_err(|err| ApiError::conflict(format!("{err:#}")))
@@ -780,7 +783,7 @@ pub(super) async fn build_fleet_run(
     }
     require_fleet_trust(&state).await?;
     let serve = request.expected_id.is_some();
-    crate::fleet_preview::prepare(state.workspace, run_id, request.expected_id, serve)
+    crate::fleet_preview::prepare(state.workspace.clone(), run_id, request.expected_id, serve)
         .await
         .map(Json)
         .map_err(|err| ApiError::conflict(format!("{err:#}")))
@@ -1065,12 +1068,12 @@ pub(super) async fn load_fleet_event_replay_incremental(
     after: Option<String>,
     limit: usize,
 ) -> std::result::Result<(FleetEventReplay, FleetEventReplayTail), FleetEventReplayError> {
+    let workspace = state.workspace.clone();
     tokio::task::spawn_blocking(move || {
-        let ledger = FleetLedger::open(&state.workspace).map_err(|error| {
-            FleetEventReplayError::Storage {
+        let ledger =
+            FleetLedger::open(&workspace).map_err(|error| FleetEventReplayError::Storage {
                 message: format!("Failed to open Fleet ledger: {error}"),
-            }
-        })?;
+            })?;
         let replay =
             ledger.replay_events_incremental(&mut tail, &run_id, after.as_deref(), limit)?;
         Ok((replay, tail))

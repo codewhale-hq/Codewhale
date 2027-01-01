@@ -233,7 +233,7 @@ impl App {
         // Provider and model come from the same resolved config, even on the
         // first run. An options default must not replace a configured model.
         let model = if selected || startup_route_configured {
-            config.default_model()
+            crate::launch_resume::interactive_launch_model(config).unwrap_or_default()
         } else {
             model
         };
@@ -837,6 +837,7 @@ impl App {
             },
             pet_watch: crate::tui::pet_watch::PetWatch::default(),
             attachment_preview: Box::new(crate::tui::image_preview::ThumbnailCache::new()),
+            shore: Default::default(),
             work_surface: {
                 let mut state = crate::tui::work_surface::WorkSurfaceState::with_layout(
                     work_surface_placement,
@@ -862,7 +863,7 @@ impl App {
             history_revisions: Vec::new(),
             tool_run_cache: ToolRunCache::default(),
             next_history_revision: 1,
-            api_messages: Arc::new(Vec::new()),
+            api_messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(Vec::new()),
             api_message_stamps: Vec::new(),
             window_reroot_cause: None,
             session_journal: codewhale_runtime::session_tree::SessionJournal::new(),
@@ -1133,6 +1134,7 @@ impl App {
             backtrack: crate::tui::backtrack::BacktrackState::new(),
             undo_selection: false,
             current_session_id: None,
+            session_search_provider: None,
             conversation_mode: None,
             conversation_mode_unavailable: None,
             session_role: None,
@@ -1284,6 +1286,7 @@ impl App {
             is_compacting: false,
             active_compaction: None,
             manual_compaction_queued: false,
+            settled_compaction: None,
             manual_compaction_id: None,
             deferred_manual_compaction: None,
             is_purging: false,

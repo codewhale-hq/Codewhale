@@ -59,7 +59,6 @@ impl RowNeed {
 pub(super) struct PaneRow {
     pub(super) primary: String,
     pub(super) route: String,
-    pub(super) maker: String,
     pub(super) agent: bool,
     pub(super) context: String,
     pub(super) price: String,
@@ -95,12 +94,7 @@ pub(super) fn table_of(rows: &[PaneRow]) -> Table {
                 } else {
                     Tone::Normal
                 },
-                cells: vec![
-                    row.route.clone(),
-                    row.maker.clone(),
-                    row.context.clone(),
-                    row.price.clone(),
-                ],
+                cells: vec![row.route.clone(), row.context.clone(), row.price.clone()],
                 cell_is_name: !row.agent,
                 wide: row.wide.clone(),
                 note: row.note.clone(),
@@ -253,11 +247,7 @@ impl ModelPickerView {
         if let Some(sort) = self.sort {
             return match sort.column {
                 ModelSortColumn::Provider => Some(route.to_string()),
-                ModelSortColumn::Maker => row
-                    .metadata
-                    .maker
-                    .as_ref()
-                    .map(|maker| maker.name.to_owned()),
+                ModelSortColumn::Maker => super::row_maker(row).map(|maker| maker.name.to_owned()),
                 _ => None,
             };
         }
@@ -286,7 +276,9 @@ impl ModelPickerView {
                 }
                 Some(_) => words(MessageId::ModelPickerSectionExternalAgents),
                 None if pinned || row.provider.is_none() => words(MessageId::ModelPickerYourModels),
-                None => Some(route.to_string()),
+                // End the Agents section explicitly. Each model already has
+                // its provider and maker in the two interactive columns.
+                None => words(MessageId::ModelPickerSectionMore),
             },
             _ => None,
         }

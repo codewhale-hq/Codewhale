@@ -58,6 +58,7 @@ pub use codewhale_tui_support::gate_receipts;
 pub use codewhale_tui_support::git_mention;
 #[cfg(test)]
 pub(crate) mod golden_harness;
+pub(crate) mod graphics;
 pub mod guidance;
 pub mod herdr;
 pub mod history;
@@ -105,6 +106,7 @@ pub mod settings_picker;
 pub mod setup;
 mod shell_job_routing;
 pub mod shell_key_routing;
+pub(crate) mod shore;
 pub mod sidebar;
 pub mod slash_menu;
 pub mod startup_defaults;

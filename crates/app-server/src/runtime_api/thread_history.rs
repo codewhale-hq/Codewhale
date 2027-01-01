@@ -857,13 +857,17 @@ pub(super) async fn mutate_thread_history_as(
     request: CanonicalThreadMutationRequest,
 ) -> Result<Json<CanonicalThreadReceipt>, ApiError> {
     let automations = admit_history_resume(&state, &authority, &request).await?;
+    let runtime_threads = Arc::clone(&state.runtime_threads);
+    let sessions_dir = state.sessions_dir.clone();
+    let config_path = state.config_path.clone();
+    let config_profile = state.config_profile.clone();
     tokio::spawn(async move {
         let _automations = automations;
         mutate_thread_history_in_runtime(
-            &state.runtime_threads,
-            &state.sessions_dir,
-            state.config_path.as_deref(),
-            state.config_profile.as_deref(),
+            &runtime_threads,
+            &sessions_dir,
+            config_path.as_deref(),
+            config_profile.as_deref(),
             request,
         )
         .await
@@ -1340,7 +1344,7 @@ async fn mutate_in_owner(
                 session,
                 expected_document_digest,
             } => {
-                let mut proposed: SavedSession = serde_json::from_value(session.clone())?;
+                let mut proposed: SavedSession = serde::Deserialize::deserialize(session)?;
                 ensure!(
                     serde_json::to_value(&proposed)? == *session,
                     "saved history contains unsupported fields; source retained"
@@ -1381,7 +1385,7 @@ async fn mutate_in_owner(
                 })
                 .await?;
                 ensure!(
-                    saved_document_digest(&proposed)? == saved_document_digest(&observed)?,
+                    saved_document_digest(&proposed)? == *expected_document_digest,
                     "proposed history differs from protected saved document"
                 );
                 source_goal = goal;

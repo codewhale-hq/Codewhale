@@ -5,8 +5,7 @@ use codewhale_engine::core::ops::{Op, TurnSpec};
 use codewhale_engine::runtime_threads::RuntimeEventRecord;
 use codewhale_engine::runtime_threads::manager::install_mock_engine;
 use codewhale_engine::test_support::{EnvVarGuard, lock_test_env};
-use codewhale_models::Role;
-use codewhale_models::Usage;
+use codewhale_models::{Role, Usage};
 use futures_util::StreamExt;
 use std::fs;
 use std::path::Path;
@@ -28,6 +27,7 @@ mod external_agent_options;
 #[cfg(unix)]
 mod external_agent_quota;
 mod fleet_mail;
+mod fleet_selected_models;
 mod fleet_stream;
 mod fleet_worker_expectation;
 mod goal_token_budget;
@@ -54,6 +54,7 @@ mod runtime_store_convergence;
 mod session_key_revisions;
 mod session_roles;
 mod targets;
+mod web_search_config;
 mod workspace_instructions;
 
 /// Scale a wait budget for shared CI runners.
@@ -504,6 +505,7 @@ fn saved_session_with_blocks(blocks: Vec<codewhale_models::ContentBlock>) -> Sav
         fleet_coordination_mode: false,
         last_auto_route: None,
         turn_outcomes: Vec::new(),
+        context_depths: Vec::new(),
         delegated_writes: std::collections::BTreeMap::new(),
         agent_preset: None,
         session_role: None,
@@ -1619,7 +1621,7 @@ async fn build_test_server(
     if let Some(manager) = overrides.lsp_manager {
         let _ = workspace_scope.lsp.set(manager);
     }
-    let state = RuntimeApiState {
+    let state = RuntimeApiState(Arc::new(RuntimeApiContext {
         config,
         workspace,
         plugin_discovery: overrides
@@ -1660,7 +1662,7 @@ async fn build_test_server(
         remote_computer: Default::default(),
         compat_stream_test_hook: overrides.compat_stream_test_hook,
         automation_admission_test_hook: Default::default(),
-    };
+    }));
     if let Some(sender) = overrides.state_handle {
         let _ = sender.send(state.clone());
     }
@@ -3413,18 +3415,15 @@ async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
         objective: Some("Inspect fleet status through Runtime API".to_string()),
         instructions: "Stay running for inspection.".to_string(),
         worker: Some(codewhale_protocol::fleet::FleetTaskWorkerProfile {
-            provider: None,
             agent_profile: None,
-            expected_revision: None,
             role: Some("reviewer".to_string()),
             loadout: None,
             model_class: None,
             model: None,
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: Some("read-only".to_string()),
             tools: vec!["rg".to_string()],
             capabilities: vec!["fleet".to_string()],
+            ..Default::default()
         }),
         workspace: None,
         input_files: Vec::new(),
@@ -14359,101 +14358,25 @@ async fn set_config_with_config_path_writes_to_specified_file() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-#[allow(clippy::await_holding_lock)]
-async fn get_config_search_provider_reports_runtime_source() -> Result<()> {
-    let _lock = lock_test_env();
-    let _code = EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
-    let _legacy = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
-    let _tavily = EnvVarGuard::remove("TAVILY_API_KEY");
-
-    let root = std::env::temp_dir().join(format!("codewhale-search-source-{}", Uuid::new_v4()));
-    fs::create_dir_all(&root)?;
-    let config_file = root.join("config.toml");
-    fs::write(&config_file, "[search]\napi_key = \"tvly-autodetected\"\n")?;
-
-    let Some((addr, _runtime_threads, handle)) =
-        spawn_test_server_with_config_path(config_file).await?
-    else {
-        return Ok(());
-    };
-    let client = codewhale_release::tls::reqwest_client();
-    let body: serde_json::Value = client
-        .get(format!("http://{addr}/v1/config"))
-        .send()
-        .await
-        .expect("GET /v1/config should not fail at transport level")
-        .json()
-        .await
-        .expect("GET /v1/config should be JSON");
-    handle.abort();
-
-    assert_eq!(body["search_provider"], "tavily", "body: {body}");
-    assert_eq!(
-        body["search_provider_source"], "tavily key",
-        "GET must publish the same source token doctor prints: {body}"
-    );
-    assert!(
-        body.get("missing_key").is_none(),
-        "missing-key is stdout-only: {body}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-#[allow(clippy::await_holding_lock)]
-async fn set_config_search_provider_persist_skips_firecrawl_default_round_trip() -> Result<()> {
-    let _lock = lock_test_env();
-    let _code = EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
-    let _legacy = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
-    let _tavily = EnvVarGuard::remove("TAVILY_API_KEY");
-
-    let root = std::env::temp_dir().join(format!("codewhale-search-persist-{}", Uuid::new_v4()));
-    fs::create_dir_all(&root)?;
-    let config_file = root.join("config.toml");
-    fs::write(&config_file, "# initial\n")?;
-
-    let Some((addr, _runtime_threads, handle)) =
-        spawn_test_server_with_config_path(config_file.clone()).await?
-    else {
-        return Ok(());
-    };
-    let client = codewhale_release::tls::reqwest_client();
-
-    // GET returns `firecrawl`; saving it back must NOT write a pin, because
-    // `provider = "firecrawl"` would flip source Default -> Config and then
-    // block a later Tavily key.
-    let (status, body) =
-        post_set_config(&client, &addr, "search_provider", "firecrawl", true).await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(body["persisted"], false, "body: {body}");
-    let contents = fs::read_to_string(&config_file)?;
-    assert!(
-        !contents.contains("provider"),
-        "round-tripping the resolved default must not pin it: {contents}"
-    );
-
-    // An explicit *change* still persists.
-    let (status, body) = post_set_config(&client, &addr, "search_provider", "bocha", true).await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(body["persisted"], true, "body: {body}");
-    let contents = fs::read_to_string(&config_file)?;
-    assert!(
-        contents.contains("provider = \"bocha\""),
-        "an explicit provider change must persist: {contents}"
-    );
-
-    handle.abort();
-    Ok(())
-}
-
-const SEARCH_CONSENT_ENV: [&str; 6] = [
+const SEARCH_CONSENT_ENV: [&str; 18] = [
+    "EXA_API_KEY",
+    "TINYFISH_API_KEY",
+    "SPECSTREAM_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "METASO_API_KEY",
+    "BAIDU_SEARCH_API_KEY",
+    "VOLCENGINE_API_KEY",
+    "VOLCENGINE_ARK_API_KEY",
+    "ARK_API_KEY",
+    "SOFYA_API_KEY",
+    "SEARCHAPI_API_KEY",
     "CODEWHALE_SEARCH_PROVIDER",
     "DEEPSEEK_SEARCH_PROVIDER",
     "CODEWHALE_SEARCH_API_KEY",
     "TAVILY_API_KEY",
     "FIRECRAWL_API_KEY",
     "SERPLY_API_KEY",
+    "SERPAPI_API_KEY",
 ];
 
 async fn get_config_json(client: &reqwest::Client, addr: &SocketAddr) -> Value {
@@ -14472,7 +14395,6 @@ async fn get_config_json(client: &reqwest::Client, addr: &SocketAddr) -> Value {
 async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Result<()> {
     let _lock = lock_test_env();
     let _env: Vec<EnvVarGuard> = SEARCH_CONSENT_ENV.map(EnvVarGuard::remove).into();
-
     let root = std::env::temp_dir().join(format!("codewhale-search-consent-{}", Uuid::new_v4()));
     fs::create_dir_all(&root)?;
     let config_file = root.join("config.toml");
@@ -14493,7 +14415,18 @@ async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Resu
         .iter()
         .filter_map(|option| option["id"].as_str())
         .collect();
-    assert_eq!(ids, ["any", "firecrawl", "duckduckgo", "bing"], "{body}");
+    assert_eq!(
+        ids,
+        [
+            "any",
+            "firecrawl",
+            "duckduckgo",
+            "bing",
+            "exa",
+            "baidu_html"
+        ],
+        "{body}"
+    );
     assert_eq!(body["search_providers"][0]["keyless"], true, "{body}");
 
     let (status, body) = post_set_config(&client, &addr, "search_third_party", "off", true).await;
@@ -14517,17 +14450,17 @@ async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Resu
 
     let (status, body) = post_set_config(&client, &addr, "search_third_party", "ask", true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(!fs::read_to_string(&config_file)?.contains("third_party"));
+    assert!(fs::read_to_string(&config_file)?.contains("third_party = \"ask\""));
     let body = get_config_json(&client, &addr).await;
     assert_eq!(body["search_third_party"], "ask", "{body}");
-    assert_eq!(body["search_third_party_source"], "default", "{body}");
+    assert_eq!(body["search_third_party_source"], "config", "{body}");
 
     let (status, body) = post_set_config(&client, &addr, "search_provider", "bing", true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
     let body = get_config_json(&client, &addr).await;
-    assert_eq!(body["search_third_party"], "on", "{body}");
-    assert_eq!(body["search_third_party_source"], "implied", "{body}");
+    assert_eq!(body["search_third_party"], "ask", "{body}");
+    assert_eq!(body["search_third_party_source"], "config", "{body}");
     assert_eq!(body["search_provider"], "bing", "{body}");
     assert_eq!(body["search_provider_source"], "config", "{body}");
     let (status, body) =
@@ -14575,7 +14508,7 @@ async fn consent_answer_pins_only_an_offered_provider_on_a_consent_approval() ->
         "third_party_search": {
             "version": 1,
             "selected": "any",
-            "providers": [{"id": "any", "label": "Any", "keyless": true}]
+            "providers": [{"id": "any", "label": "Any", "keyless": true}, {"id":"bing","label":"Bing","keyless":true}]
         }
     });
 
@@ -14647,7 +14580,7 @@ async fn consent_answer_pins_only_an_offered_provider_on_a_consent_approval() ->
     .await?;
     assert_eq!(resp.status(), StatusCode::OK);
     tokio::time::timeout(ci_scaled(Duration::from_secs(1)), any_rx).await??;
-    assert!(fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
+    assert!(!fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
 
     let (deny_id, deny_rx) = runtime_threads.register_pending_search_consent_approval_for_test(
         "test-thread",
@@ -14691,7 +14624,10 @@ async fn refused_consent_answers_persist_no_provider_pin() -> Result<()> {
         "third_party_search": {
             "version": 1,
             "selected": "any",
-            "providers": [{"id": "any", "label": "Any", "keyless": true}]
+            "providers": [
+                {"id": "any", "label": "Any", "keyless": true},
+                {"id": "bing", "label": "Bing", "keyless": true}
+            ]
         }
     });
 
@@ -14770,7 +14706,7 @@ async fn a_consent_answer_dropped_after_its_pin_still_settles() -> Result<()> {
         .runtime_threads
         .register_pending_search_consent_approval_for_test(
             "test-thread",
-            json!({"action": "search", "query": "rust"}),
+            json!({"action": "search", "query": "rust", "third_party_search":{"providers":[{"id":"any"},{"id":"bing"}]}}),
             false,
         );
 
@@ -14848,6 +14784,18 @@ async fn set_config_search_provider_persist_skips_tavily_autodetect() -> Result<
         !contents.contains("provider"),
         "GET -> POST round-trip must not pin autodetect: {contents}"
     );
+
+    let explicit: Value = client
+        .post(format!("http://{addr}/v1/config"))
+        .json(&json!({"key":"search_provider","value":"tavily","pin":true,"persist":true}))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(explicit["persisted"], true);
+    let saved = get_config_json(&client, &addr).await;
+    assert_eq!(saved["saved_search_provider"], "tavily");
+    assert_eq!(saved["search_third_party"], "ask");
 
     handle.abort();
     Ok(())
@@ -15550,6 +15498,8 @@ fn provider_model_catalog_paginates_all_six_hundred_rows_without_truncation() {
     let models = (0..600)
         .rev()
         .map(|index| ProviderModelEntry {
+            model_family: None,
+            release_date: None,
             model_type: None,
             capabilities: None,
             route: None,
@@ -15610,6 +15560,8 @@ fn provider_model_catalog_applies_filter_before_cursor_and_rejects_cross_scope_r
     let models = ["Alpha-One", "alpha-two", "beta"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_family: None,
+            release_date: None,
             model_type: None,
             capabilities: None,
             route: None,
@@ -15672,6 +15624,8 @@ fn provider_model_cursor_rejects_catalog_change_between_pages() {
     let models = ["bravo", "charlie"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_family: None,
+            release_date: None,
             model_type: None,
             capabilities: None,
             route: None,
@@ -15699,6 +15653,8 @@ fn provider_model_cursor_rejects_catalog_change_between_pages() {
     let cursor = first.next_cursor.expect("second page remains");
     let mut changed = models.clone();
     changed.push(ProviderModelEntry {
+        model_family: None,
+        release_date: None,
         model_type: None,
         capabilities: None,
         route: None,
@@ -15750,6 +15706,8 @@ fn provider_model_cursor_round_trips_multibyte_filter_at_the_allowed_limit() {
     let models = ["a", "b"]
         .into_iter()
         .map(|suffix| ProviderModelEntry {
+            model_family: None,
+            release_date: None,
             model_type: None,
             capabilities: None,
             route: None,
@@ -16645,20 +16603,9 @@ model = "local-model"
         );
         assert_eq!(custom["credentialState"], expected_state);
 
-        // An allow-list, not a snapshot: a new field here has to be argued for
-        // in this test before it can reach the wire. `credentialSource` and
-        // `credentialWritable` (#6179) are admissible because they are a
-        // *class* and a boolean — the source is one of four fixed enum
-        // spellings and can never interpolate a value, a path, or an
-        // environment variable name. `credentialWritableReason` is
-        // `skip_serializing_if = Option::is_none`, so it is absent for every
-        // writable route and is asserted separately below when present.
-        // `browserConnect` is the same kind of fact as `credentialWritable`: a
-        // boolean that says the route has a sign-in flow the client can drive.
-        // `billingRoutes` is `skip_serializing_if = Option::is_none` and holds
-        // only closed built-in billing-surface ids plus a boolean selection
-        // marker — never endpoint URLs, env-var names, or credentials.
-        // `modelListRefresh` is one of three fixed spellings.
+        // The allow-list admits credential classes and closed billing route ids,
+        // never endpoint URLs, env-var names, paths, or credentials. Model
+        // preferences carry only a selection mode and optional model or family.
         let allowed_fields: std::collections::BTreeSet<_> = [
             "billingRoutes",
             "browserConnect",
@@ -16670,8 +16617,12 @@ model = "local-model"
             "display_name",
             "has_model_catalog",
             "id",
+            "legacy_model",
             "modelListRefresh",
+            "model_preference",
             "model_provider_id",
+            "recommended_model",
+            "resolved_model",
         ]
         .into_iter()
         .collect();
@@ -16688,6 +16639,11 @@ model = "local-model"
                 actual_fields.is_subset(&allowed_fields),
                 "provider catalog must remain a non-secret projection: {actual_fields:?}"
             );
+            for field in ["legacy_model", "recommended_model", "resolved_model"] {
+                assert!(object[field].is_null() || object[field].is_string());
+            }
+            let _: Option<codewhale_account_cli::settings_sync::PortablePreference> =
+                serde_json::from_value(object["model_preference"].clone())?;
             let refresh = object["modelListRefresh"].as_str();
             assert!(matches!(refresh, Some("automatic" | "on_open" | "manual")));
             // The source is a closed vocabulary. If it ever stops being one,
@@ -23255,6 +23211,8 @@ fn runtime_image_named_catalog_cursor_binds_identity_endpoint_and_catalog() -> R
     let models = ["one", "two"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_family: None,
+            release_date: None,
             model_type: None,
             capabilities: None,
             route: None,
@@ -32090,6 +32048,8 @@ fn exact_inventory_query_keeps_wire_case_and_snapshot_cursor() {
     let rows = ["aaaSame", "Same", "same", "wire-id"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_family: None,
+            release_date: None,
             model_type: None,
             capabilities: None,
             route: None,

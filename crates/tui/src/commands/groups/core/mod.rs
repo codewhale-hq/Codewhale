@@ -32,7 +32,7 @@ use codewhale_commands::constitution::ConstitutionCmd;
 use codewhale_commands::fleet_lane::{FleetCmd, LaneCmd};
 use codewhale_commands::hooks::HooksCmd;
 use codewhale_commands::model_setup::{
-    HfCmd, ModelCmd, ModelDbCmd, ModelsCmd, ProfileCmd, ProviderCmd, SetupCmd,
+    HfCmd, ModelCmd, ModelDbCmd, ModelsCmd, ProfileCmd, ProviderCmd, SearchProviderCmd, SetupCmd,
 };
 
 use codewhale_commands::workflow::{AutoCmd, WorkflowCmd, WorkflowsCmd};
@@ -64,6 +64,10 @@ impl CommandGroup for CoreCommands {
             Box::new(ContextualCommand::from_contract::<ModelsCmd>().expect("models registration")),
             Box::new(
                 ContextualCommand::from_contract::<ModelDbCmd>().expect("modeldb registration")
+            ),
+            Box::new(
+                ContextualCommand::from_contract::<SearchProviderCmd>()
+                    .expect("search-provider registration")
             ),
             Box::new(
                 ContextualCommand::from_contract::<ProviderCmd>().expect("provider registration")

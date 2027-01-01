@@ -76,6 +76,39 @@ impl WorkRuntime {
     }
 
     #[must_use]
+    pub fn try_plan_progress(&self, session_id: Option<&str>) -> Option<(usize, usize)> {
+        let active = self.graph.try_lock().ok()?;
+        if let (Some(expected), Some(actual)) = (session_id, active.session_id.as_deref())
+            && expected != actual
+        {
+            return None;
+        }
+        let graph = active.snapshot.as_ref()?;
+        let bindings = &graph.compat;
+        if bindings.plan_order.is_empty() && bindings.todos.is_empty() {
+            return Some((0, 0));
+        }
+        let projected: std::collections::HashSet<_> = bindings
+            .plan_order
+            .iter()
+            .chain(bindings.todos.iter().map(|binding| &binding.node))
+            .collect();
+        let mut total = 0;
+        let mut done = 0;
+        for node in &graph.nodes {
+            if node.kind == NodeKind::PlanStep && projected.contains(&node.id) {
+                total += 1;
+                if node.state == NodeState::Verified
+                    || (node.state == NodeState::Completed && node.acceptance.is_empty())
+                {
+                    done += 1;
+                }
+            }
+        }
+        Some((done, total))
+    }
+
+    #[must_use]
     pub fn has_operation_binding(&self, session_id: Option<&str>, external: &str) -> bool {
         let active = lock_unpoisoned(&self.graph);
         if let (Some(expected), Some(actual)) = (session_id, active.session_id.as_deref())
@@ -1564,6 +1597,36 @@ mod tests {
     use super::*;
     use crate::tools::plan::PlanItemArg;
     use crate::work_graph::{EvidenceKind, EvidenceRef, OwnerState};
+
+    #[tokio::test]
+    async fn progress_reads_current_steps_without_publishing_or_waiting() {
+        let runtime = new_shared_work_runtime(
+            crate::tools::todo::new_shared_todo_list(),
+            crate::tools::plan::new_shared_plan_state(),
+        );
+        assert_eq!(runtime.try_plan_progress(Some("session")), None);
+        let mut list = TodoList::new();
+        list.add("ready".into(), TodoStatus::Completed);
+        list.add("next".into(), TodoStatus::Pending);
+        list.add("removed".into(), TodoStatus::Cancelled);
+        runtime
+            .apply_todo_update("session", "todo_write", &list.snapshot())
+            .await
+            .unwrap();
+        let revision = runtime.pending_revision().unwrap();
+        assert_eq!(runtime.try_plan_progress(Some("session")), Some((1, 3)));
+        assert_eq!(runtime.try_plan_progress(Some("another")), None);
+        assert_eq!(runtime.pending_revision(), Some(revision));
+        {
+            let _busy = runtime.graph.lock().unwrap();
+            assert_eq!(runtime.try_plan_progress(Some("session")), None);
+        }
+        runtime
+            .apply_todo_update("session", "todo_write", &TodoListSnapshot::default())
+            .await
+            .unwrap();
+        assert_eq!(runtime.try_plan_progress(Some("session")), Some((0, 0)));
+    }
 
     #[test]
     fn operation_lifecycle_is_registered_idempotent_and_receipt_only() {

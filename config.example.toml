@@ -1073,14 +1073,14 @@ base_url = "https://api.deepseek.com/beta"
 # Choose which backend the Web tool's search uses. Default is keyless Firecrawl
 # (bounded per-IP quota; `[search] api_key` or FIRECRAWL_API_KEY raises it).
 # Bing, DuckDuckGo, and opt-in Baidu HTML scraping need no API key. Tavily, Bocha, Metaso,
-# Baidu, Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream and TinyFish
+# Baidu, Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream, TinyFish and SerpApi
 # need an api_key; SearXNG needs base_url.
 # API runtime failures and empty responses visibly degrade through DuckDuckGo
 # then Bing. Baidu HTML is opt-in only via provider = "baidu_html".
 # Missing configuration and network-policy denials fail closed.
 #
 # [search]
-# provider = "firecrawl"   # firecrawl | bing | duckduckgo | tavily | bocha | metaso | searxng | baidu | baidu_html | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish
+# provider = "firecrawl"   # firecrawl | bing | duckduckgo | tavily | bocha | metaso | searxng | baidu | baidu_html | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish | serpapi
 #                            # firecrawl:  Firecrawl Cloud search, keyless with a bounded per-IP quota
 #                            # duckduckgo: HTML scrape with Bing fallback
 #                            # bing:       HTML scrape, no API key
@@ -1120,9 +1120,12 @@ base_url = "https://api.deepseek.com/beta"
 #                            #             also falls back to the TINYFISH_API_KEY env var.
 #                            #             Its terms allow training AI models on what you send,
 #                            #             including queries: https://www.tinyfish.ai/terms
+#                            # serpapi:    https://serpapi.com/search-api — Google organic
+#                            #             results. Prefer SERPAPI_API_KEY. The HTTPS request
+#                            #             includes the key and query in its URL.
 # base_url = "https://search.example/" # optional DuckDuckGo-compatible HTML endpoint;
 #                                      # required SearXNG root or /search endpoint
-# api_key = "YOUR_SEARCH_KEY" # required for tavily, bocha, metaso, baidu, volcengine, sofya, serply, deepseek, searchapi, specstream and tinyfish; optional for firecrawl (raises the keyless quota); unused by searxng
+# api_key = "YOUR_SEARCH_KEY" # required for tavily, bocha, metaso, baidu, volcengine, sofya, serply, deepseek, searchapi, specstream, tinyfish and serpapi; optional for firecrawl (raises the keyless quota); unused by searxng
 #                             # WARNING: treat config.toml like a secret file when
 #                             # storing API keys. Prefer env vars for local smoke tests.
 #
@@ -1142,6 +1145,7 @@ base_url = "https://api.deepseek.com/beta"
 #   SEARCHAPI_API_KEY        → searchapi key fallback
 #   SPECSTREAM_API_KEY       → specstream key fallback
 #   TINYFISH_API_KEY         → tinyfish key fallback
+#   SERPAPI_API_KEY          → serpapi key fallback
 #   TAVILY_API_KEY           → tavily autodetect when provider is unset (explicit
 #                              provider = "..." or CODEWHALE_SEARCH_PROVIDER still
 #                              wins; the autodetect is never persisted)
@@ -1265,11 +1269,8 @@ selection_copy_markdown = true # true: copy transcript drag selections as Markdo
 # turn_wall_clock_secs = 7200  # cumulative wall clock for one turn, excluding
                                # time blocked on a human approval (30-86400)
 osc8_links = true            # emit OSC 8 escapes around URLs (Cmd+click in iTerm2/Ghostty/Kitty/WezTerm/Terminal.app 13+); set false for terminals that misrender
-# What the bottom chrome shows. Each key is one thing on screen: `mode` is the
-# posture bar's plan/act/operate chip, everything else is a segment of the
-# metrics line under it. Omit the key to use the built-in default; set [] to
-# strip the metrics line down to the help hint. You can also edit this
-# interactively with `/statusline`.
+# Choose the status readings here or with `/statusline`. Omit the key for
+# the default selection. Set [] to clear it.
 # Supported keys: mode, model, context_percent, cost,
 # balance (prepaid providers only: DeepSeek, DeepSeekCN, OpenRouter,
 # SiliconFlow), cache, tokens, ttft, output_rate, workspace, git_branch.
@@ -1278,17 +1279,10 @@ osc8_links = true            # emit OSC 8 escapes around URLs (Cmd+click in iTer
 # last_tool_elapsed, rate_limit — they drove nothing. Old files
 # keep loading; the retired keys are ignored.
 # status_items = ["mode", "model", "context_percent", "cost", "tokens"]
-# Size presets for the two rows themselves (#5950) — composition stays in
-# status_items; these only decide how much of a row paints:
+# Size presets preserve your status_items selection.
 # posture_bar = "full"          # full | compact | hidden (default full)
-#                               # compact keeps the posture chips (and the cap
-#                               # warning) and drops the clocks, counts and hint;
-#                               # hidden gives the row to the transcript.
 # metrics_line = "compact"      # full | compact | hidden (default compact)
-#                               # compact keeps the route, context reading, cost
-#                               # and balance plus selected TTFT/rate when they fit.
-#                               # It drops secondary counts and help; hidden gives the row to the transcript.
-#                               # Also settable at runtime: /config posture_bar compact
+# Adjust them while running with /config posture_bar compact or /config metrics_line hidden.
 # notification_condition = "unfocused" # unfocused | always | never
 #                                    "unfocused" = notify only after this terminal has been
 #                                    in the background for two seconds (default);

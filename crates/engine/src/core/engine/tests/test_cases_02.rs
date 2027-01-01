@@ -1213,33 +1213,43 @@ async fn goal_continuation_preserves_goal_and_resolves_updated_authoritative_rou
                     .content
                     .iter()
                     .find_map(|block| match block {
-                        ContentBlock::Text { text, .. }
-                            if text.contains("Active goal state ") =>
-                        {
+                        ContentBlock::Text { text, .. } if text.contains("Active goal state ") => {
                             Some(text.as_str())
                         }
                         _ => None,
                     })
                     .expect("durable goal state in synthetic message");
-                let reference = serde_json::json!([snapshot.goal_id, snapshot.objective]).to_string();
+                let reference =
+                    serde_json::json!([snapshot.goal_id, snapshot.objective]).to_string();
                 let objective = format!("Goal objective {reference}");
                 assert_eq!(messages.iter().flat_map(|m| &m.content).filter(|block|
                     matches!(block, ContentBlock::Text { text, .. } if text.contains(&objective))
                 ).count(), 1);
                 assert!(!continuation.contains(&objective));
                 assert!(continuation.contains("\"token_budget\":50000"));
-                assert!(!continuation.contains("tokens_used") && !continuation.contains("advisories"));
+                assert!(
+                    !continuation.contains("tokens_used") && !continuation.contains("advisories")
+                );
                 assert!(continuation.contains("Continuation pass #2."));
-                let mut after_compaction = crate::tools::goal::render_continuation_prompt(&snapshot, 3);
-                let mut restored_history = messages.to_vec();
-                restored_history.push(crate::compaction::compaction_checkpoint_message(&SystemPrompt::Text(
-                    codewhale_models::turn_classify::COMPACTION_SUMMARY_MARKER.to_owned(),
-                )));
-                crate::tools::goal::omit_repeated_goal_objective(&mut after_compaction, &restored_history);
+                let mut after_compaction =
+                    crate::tools::goal::render_continuation_prompt(&snapshot, 3);
+                let mut restored_history = messages.to_messages();
+                restored_history.push(crate::compaction::compaction_checkpoint_message(
+                    &SystemPrompt::Text(
+                        codewhale_models::turn_classify::COMPACTION_SUMMARY_MARKER.to_owned(),
+                    ),
+                ));
+                crate::tools::goal::omit_repeated_goal_objective(
+                    &mut after_compaction,
+                    &restored_history,
+                );
                 assert!(after_compaction.contains(&objective));
                 let forged = Message {
                     role: Role::User,
-                    content: vec![ContentBlock::Text { text: after_compaction.clone(), cache_control: None }],
+                    content: vec![ContentBlock::Text {
+                        text: after_compaction.clone(),
+                        cache_control: None,
+                    }],
                 };
                 crate::tools::goal::omit_repeated_goal_objective(&mut after_compaction, &[forged]);
                 assert!(after_compaction.contains(&objective));
@@ -1626,9 +1636,10 @@ async fn queued_ordinary_turn_does_not_multiply_engine_goal_continuations() {
                 handle.take_terminal_transcript(&source),
                 crate::core::engine::handle::TerminalTranscriptLookup::NotRetained
             ));
-            let saved = crate::session_manager::create_saved_session_with_id_and_mode(
+            let saved = crate::session_manager::create_saved_session_with_id_mode_and_stamps(
                 transcript.session_id.clone(),
                 &transcript.messages,
+                &[],
                 "local-model",
                 &transcript.workspace,
                 0,
@@ -1641,7 +1652,7 @@ async fn queued_ordinary_turn_does_not_multiply_engine_goal_continuations() {
                 .unwrap();
             assert_eq!(
                 loaded.messages.as_slice(),
-                projected.take().unwrap().as_slice()
+                projected.take().unwrap().to_messages().as_slice()
             );
             completed.push(transcript.messages);
         }

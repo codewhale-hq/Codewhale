@@ -125,13 +125,6 @@ pub(crate) fn open_from_app(app: &mut crate::tui::app::App) {
     app.view_stack.push(view);
 }
 
-pub(super) fn stale_worktrees(locale: Locale, error: &str) -> String {
-    format!(
-        "/worktree · {} — {error}",
-        tr(locale, MessageId::ModelPickerListStale)
-    )
-}
-
 impl WorktreeManagerView {
     #[must_use]
     pub fn new(workspace: impl Into<PathBuf>) -> Self {
@@ -771,7 +764,10 @@ impl WorktreeManagerView {
             }
             KeyCode::Char('m' | 'x') if self.last_snapshot.worktrees_error.is_some() => {
                 if let Some(error) = &self.last_snapshot.worktrees_error {
-                    self.set_status(stale_worktrees(self.locale, error), true);
+                    self.set_status(
+                        tr(self.locale, MessageId::WorktreeListStale).replace("{error}", error),
+                        true,
+                    );
                 }
                 ViewAction::None
             }
@@ -1027,7 +1023,7 @@ impl WorktreeManagerView {
         if let Some(error) = self.last_snapshot.worktrees_error.as_deref() {
             lines.push(Line::from(Span::styled(
                 truncate_line_to_width(
-                    &stale_worktrees(self.locale, error),
+                    &tr(self.locale, MessageId::WorktreeListStale).replace("{error}", error),
                     usize::from(area.width),
                 ),
                 Style::default().fg(palette::STATUS_WARNING),
@@ -1405,7 +1401,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(text.contains("/worktree · may be out of date — timed out"));
+        assert!(text.contains("Worktree list may be out of date: timed out"));
         assert!(!text.contains(tr(Locale::En, MessageId::WorktreeNoneListed).as_ref()));
     }
 

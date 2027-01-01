@@ -27,6 +27,8 @@ pub enum ThemeId {
     Matrix,
     SolarizedLight,
     Uwu,
+    Deep,
+    Shallows,
 }
 
 impl ThemeId {
@@ -53,6 +55,8 @@ impl ThemeId {
             "matrix" => Some(Self::Matrix),
             "solarized-light" => Some(Self::SolarizedLight),
             "uwu" => Some(Self::Uwu),
+            "deep" => Some(Self::Deep),
+            "shallows" => Some(Self::Shallows),
             _ => None,
         }
     }
@@ -79,6 +83,8 @@ impl ThemeId {
             Self::Matrix => "matrix",
             Self::SolarizedLight => "solarized-light",
             Self::Uwu => "uwu",
+            Self::Deep => "deep",
+            Self::Shallows => "shallows",
         }
     }
 
@@ -103,6 +109,8 @@ impl ThemeId {
             Self::Matrix => "Matrix",
             Self::SolarizedLight => "Solarized Light",
             Self::Uwu => "Uwu",
+            Self::Deep => "Deep",
+            Self::Shallows => "Shallows",
         }
     }
 
@@ -129,6 +137,8 @@ impl ThemeId {
                 "Solarized light — Light, calming palette on warm ivory — easy on the eyes"
             }
             Self::Uwu => "Soft kawaii night — sakura, mint, and peach",
+            Self::Deep => "Midnight blue with sky and seafoam accents",
+            Self::Shallows => "Pale blue with cobalt and teal accents",
         }
     }
 }
@@ -152,6 +162,8 @@ pub const SELECTABLE_THEMES: &[ThemeId] = &[
     ThemeId::Matrix,
     ThemeId::SolarizedLight,
     ThemeId::Uwu,
+    ThemeId::Deep,
+    ThemeId::Shallows,
 ];
 
 #[must_use]
@@ -175,6 +187,8 @@ pub fn normalize_theme_name(value: &str) -> Option<&'static str> {
         "matrix" | "hacker" => Some("matrix"),
         "solarized-light" | "solarized" => Some("solarized-light"),
         "uwu" | "owo" | "kawaii" => Some("uwu"),
+        "deep" => Some("deep"),
+        "shallows" => Some("shallows"),
         _ => None,
     }
 }

@@ -1,12 +1,4 @@
-//! The shell's metrics line — one row of session numbers, painted under the
-//! posture bar at the bottom of the screen.
-//!
-//! It used to be a top bar. The founder's call (SHELL-DESIGN-20260901 §2.0):
-//! *"Putting the info at the bottom is a better idea, because then you scroll
-//! up and it feels intentional. Move the top/side bar to the bottom."* Then
-//! (2026-09-02): *less always-on information* — the repository and branch
-//! moved to the launch header and the git bottom view, and the DeepSeek
-//! harness session metrics came back on screen in their place.
+//! Session metrics selected for display in the current layout.
 //!
 //! Session state leads the row. A divider groups the measurements when space allows.
 //!
@@ -21,10 +13,6 @@
 //! price widget print), time to first token, output rate and output tokens —
 //! measured latency/rate averages persist between receipts; the output count
 //! updates during streaming. Missing measurements remain absent.
-//!
-//! The context reading is painted here and only here — the posture bar above
-//! used to print the same percentage a second time from the same snapshot —
-//! and at every fullness from 1% up (#5950).
 //!
 //! Shed order as width drops: cache, output count and billing tier, the help
 //! hint, then rate and TTFT, then cost and balance, followed by goal and update

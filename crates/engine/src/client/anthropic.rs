@@ -98,7 +98,7 @@ impl CodewhaleClient {
                                 "text": block.text,
                             });
                             if let Some(cache) = block.cache_control.as_ref() {
-                                value["cache_control"] = json!({ "type": cache.cache_type });
+                                value["cache_control"] = json!(cache);
                             }
                             value
                         })
@@ -169,7 +169,7 @@ impl CodewhaleClient {
                         "name": kind,
                     });
                     if let Some(cache) = tool.cache_control.as_ref() {
-                        value["cache_control"] = json!({ "type": cache.cache_type });
+                        value["cache_control"] = json!(cache);
                     }
                     wire_tools.push(value);
                     continue;
@@ -202,7 +202,7 @@ impl CodewhaleClient {
                             value["strict"] = json!(strict);
                         }
                         if let Some(cache) = tool.cache_control.as_ref() {
-                            value["cache_control"] = json!({ "type": cache.cache_type });
+                            value["cache_control"] = json!(cache);
                         }
                         wire_tools.push(value);
                     }
@@ -436,7 +436,7 @@ impl CodewhaleClient {
             }
         }
 
-        apply_anthropic_cache_breakpoints(&mut body, is_native_anthropic_base_url(&self.base_url));
+        apply_anthropic_cache_breakpoints(&mut body, &self.base_url);
         Ok((body, omitted_tool_names))
     }
 
@@ -1091,7 +1091,7 @@ fn content_block_to_anthropic(block: &ContentBlock) -> Option<Value> {
         } => {
             let mut value = json!({ "type": "text", "text": text });
             if let Some(cache) = cache_control {
-                value["cache_control"] = json!({ "type": cache.cache_type });
+                value["cache_control"] = json!(cache);
             }
             Some(value)
         }
@@ -1399,6 +1399,7 @@ fn anthropic_error_fields(error: &Value) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    mod cache_lifetimes;
     use super::*;
     use codewhale_models::Role;
     use codewhale_models::{CacheControl, Message, SystemBlock, SystemPrompt, Tool};
@@ -1772,9 +1773,7 @@ mod tests {
             system: Some(SystemPrompt::Blocks(vec![SystemBlock {
                 block_type: "text".to_string(),
                 text: "be helpful".to_string(),
-                cache_control: Some(CacheControl {
-                    cache_type: "ephemeral".to_string(),
-                }),
+                cache_control: Some(CacheControl::ephemeral()),
             }])),
             tools: None,
             tool_choice: None,
@@ -3056,9 +3055,7 @@ mod tests {
                 role: Role::User,
                 content: vec![ContentBlock::Text {
                     text: format!("turn {i}"),
-                    cache_control: Some(CacheControl {
-                        cache_type: "ephemeral".to_string(),
-                    }),
+                    cache_control: Some(CacheControl::ephemeral()),
                 }],
             })
             .collect();
