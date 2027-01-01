@@ -86,7 +86,7 @@ impl ToolSpec for GitLogTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(GitLogTool, self, input, context, {
         let git_ctx = resolve_git_context(context, optional_str(&input, "path")?)?;
         let max_count =
             optional_u64(&input, "max_count", DEFAULT_LOG_MAX_COUNT)?.clamp(1, MAX_LOG_MAX_COUNT);
@@ -141,7 +141,7 @@ impl ToolSpec for GitLogTool {
             "since": since,
             "until": until,
         })))
-    }
+    });
 }
 
 /// Tool for showing a specific commit with optional patch/stat output.
@@ -208,7 +208,7 @@ impl ToolSpec for GitShowTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(GitShowTool, self, input, context, {
         let rev = required_str(&input, "rev")?;
         validate_git_rev(rev)?;
         let git_ctx = resolve_git_context(context, optional_str(&input, "path")?)?;
@@ -258,7 +258,7 @@ impl ToolSpec for GitShowTool {
             "stat": stat,
             "unified": if patch { Some(unified) } else { None },
         })))
-    }
+    });
 }
 
 /// Tool for attributing lines in a file to commits and authors.
@@ -326,7 +326,7 @@ impl ToolSpec for GitBlameTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(GitBlameTool, self, input, context, {
         let path_str = required_str(&input, "path")?;
         let resolved_path = context.resolve_path(path_str)?;
         let metadata = tokio::fs::metadata(&resolved_path).await.map_err(|e| {
@@ -393,7 +393,7 @@ impl ToolSpec for GitBlameTool {
             "max_lines": max_lines,
             "porcelain": porcelain,
         })))
-    }
+    });
 }
 
 /// Tool for fetching remote refs: `git fetch <remote> [<refspec>...]`.
@@ -469,7 +469,7 @@ impl ToolSpec for GitFetchTool {
         false
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(GitFetchTool, self, input, context, {
         let remote = optional_str(&input, "remote")?.unwrap_or("origin");
         validate_git_remote_name(remote)?;
         let refspecs = parse_git_refspecs(&input)?;
@@ -537,7 +537,7 @@ impl ToolSpec for GitFetchTool {
             "remote": remote,
             "refspecs": refspecs,
         })))
-    }
+    });
 }
 
 /// Tool for computing a merge result without touching the working tree.
@@ -603,7 +603,7 @@ impl ToolSpec for GitMergeTreeTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(GitMergeTreeTool, self, input, context, {
         let ours = required_str(&input, "ours")?;
         let theirs = required_str(&input, "theirs")?;
         validate_git_rev(ours)?;
@@ -652,7 +652,7 @@ impl ToolSpec for GitMergeTreeTool {
             "base": base,
             "conflicts": conflicts,
         })))
-    }
+    });
 }
 
 struct GitContext {

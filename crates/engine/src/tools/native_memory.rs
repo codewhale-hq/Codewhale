@@ -65,7 +65,7 @@ impl ToolSpec for MemorySearchTool {
     fn supports_parallel(&self) -> bool {
         true
     }
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(MemorySearchTool, self, input, context, {
         let id = match input.get("id") {
             None | Some(Value::Null) => None,
             Some(value) => Some(
@@ -110,7 +110,7 @@ impl ToolSpec for MemorySearchTool {
                 .map_err(|_| ToolError::execution_failed("memory worker stopped"))?
                 .map_err(|_| ToolError::execution_failed("memory search failed"))?;
         Ok(output(hits, limit))
-    }
+    });
 }
 #[cfg(test)]
 mod tests {

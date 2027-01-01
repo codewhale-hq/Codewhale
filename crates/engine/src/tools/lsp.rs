@@ -81,7 +81,7 @@ impl ToolSpec for LspTool {
         true
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(LspTool, self, input, context, {
         let operation = required_str(&input, "operation")?;
         let path_raw = optional_str(&input, "path")?.filter(|path| !path.trim().is_empty());
         let include_warnings = optional_bool_opt(&input, "include_warnings")?;
@@ -137,7 +137,7 @@ impl ToolSpec for LspTool {
         Ok(ToolResult::success(
             serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()),
         ))
-    }
+    });
 }
 
 const MAX_LINT_PATHS: usize = 16;

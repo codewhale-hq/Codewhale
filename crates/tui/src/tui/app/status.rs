@@ -86,6 +86,7 @@ pub(crate) enum StatusToastKind {
     DeferredInitialPrompt,
     /// An explicit command result stays visible over a completed turn.
     CommandReceipt,
+    TurnReceipt,
     ActionRequired,
     RedactionGate(RedactionGateNotice),
     PluginSuggestion,
@@ -434,6 +435,19 @@ impl App {
         self.push_status_toast_record(receipt);
     }
 
+    pub(crate) fn show_turn_receipt(&mut self, text: String) {
+        self.set_receipt_text(text.clone());
+        self.retire_progress_notice(StatusToastKind::TurnReceipt);
+        let mut notice = StatusToast::new(text, StatusToastLevel::Info, Some(10_000));
+        notice.kind = StatusToastKind::TurnReceipt;
+        self.push_status_toast_record(notice);
+    }
+
+    pub(crate) fn retire_turn_receipt(&mut self) {
+        self.clear_receipt();
+        self.retire_progress_notice(StatusToastKind::TurnReceipt);
+    }
+
     pub fn push_status_toast(
         &mut self,
         text: impl Into<String>,
@@ -758,7 +772,9 @@ impl App {
         self.prune_expired_status_toasts(now);
 
         let eligible = |toast: &&StatusToast| {
-            if toast.is_expired(now) {
+            if toast.is_expired(now)
+                || (self.is_loading && toast.kind == StatusToastKind::TurnReceipt)
+            {
                 return false;
             }
             phase != crate::tui::underwater::ShellPhase::Done
@@ -808,6 +824,51 @@ mod tests {
             crate::tui::test_support::test_tui_options(std::path::PathBuf::from(".")),
             &codewhale_runtime::config::Config::default(),
         )
+    }
+
+    #[test]
+    fn turn_receipt_hides_during_dispatch_and_only_retires_on_a_new_turn() {
+        use crate::tui::underwater::ShellPhase;
+        let mut app = app();
+        let text = "✓ turn completed";
+        app.push_status_toast_record(
+            StatusToast::new(text, StatusToastLevel::Info, None).for_command_receipt(),
+        );
+        app.show_turn_receipt(text.into());
+        assert_eq!(app.receipt_text.as_deref(), Some(text));
+        assert_eq!(
+            app.active_status_toast(ShellPhase::Typing).unwrap().kind,
+            StatusToastKind::TurnReceipt
+        );
+        app.is_loading = true;
+        assert_eq!(
+            app.active_status_toast(ShellPhase::Working).unwrap().kind,
+            StatusToastKind::CommandReceipt
+        );
+        app.is_loading = false;
+        assert_eq!(
+            app.active_status_toast(ShellPhase::Typing).unwrap().kind,
+            StatusToastKind::TurnReceipt
+        );
+        app.push_status_toast_record(
+            StatusToast::new("Approval needed", StatusToastLevel::Warning, None).for_action("a"),
+        );
+        app.retire_turn_receipt();
+        assert!(app.receipt_text.is_none() && app.receipt_started_at.is_none());
+        assert_eq!(
+            app.active_status_toast(ShellPhase::Approval).unwrap().kind,
+            StatusToastKind::ActionRequired
+        );
+        assert_eq!(
+            app.status_toasts
+                .iter()
+                .map(|toast| toast.kind)
+                .collect::<Vec<_>>(),
+            [
+                StatusToastKind::CommandReceipt,
+                StatusToastKind::ActionRequired
+            ]
+        );
     }
 
     #[test]

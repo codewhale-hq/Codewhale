@@ -176,7 +176,7 @@ impl ToolSpec for GithubTool {
         }
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(GithubTool, self, input, context, {
         let action = self.resolve_action(&input)?;
         if context
             .features
@@ -216,7 +216,7 @@ impl ToolSpec for GithubTool {
                 "github: invalid action `{action}`"
             ))),
         }
-    }
+    });
 }
 
 fn validate_evidence(input: &Value, closing: bool) -> Result<(), ToolError> {

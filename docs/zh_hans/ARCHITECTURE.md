@@ -16,8 +16,6 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
 - `crates/dependencies` 负责外部工具解析与受限子进程探测（git、python、node、bun）；`crates/snapshot` 负责回合前后的侧仓库快照；`crates/lsp` 负责语言服务器客户端；`crates/repl` 负责 Python REPL 运行时及其 stdin 协议。
 - `crates/plugins` 拥有插件清单、发现、信任审查、安装与市场解析。其仅用于测试的构造函数与策略守卫位于仅限开发依赖的 `test-support` 特性之后；DSH 组合审查器由 TUI 在启动时注册。
 - `crates/skill-install` 拥有社区技能安装器（GitHub 与压缩包来源、精选注册表、受限解压、安装与信任标记）、包内容摘要以及共享的 `SKILL.md` 前置元数据读取器。其 SSRF DNS 固定与缩短的超时仅在仅限开发依赖的 `test-support` 特性下放宽。
-
-架构图将 Runtime API 与任务管理器画作独立方框：Runtime API 位于 `crates/app-server`，任务管理器位于 `crates/engine`。桌面应用与 VS Code 扩展位于本仓库之外。引擎指向会话日志的箭头表示“模型可见即记录”的契约，而非具体的写入路径。
 - `crates/tui` 正按照 `docs/design/TUI_DECONSTRUCTION.md` 记录的顺序拆分为以智能体
   工作分区为单位的 crate：契约、工具库、服务、提供商、运行时、叶子功能 crate、TUI 视图
   与宿主。TUI 始终是唯一写终端的 crate。在某个模块迁走之前，
@@ -29,6 +27,10 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
   现行代码库中不再保留任何模型可见的 swarm 工具。
 
 ## 高层概览
+
+<img src="../assets/architecture.webp" alt="Codewhale 架构图。客户端通过 CLI 或 Runtime API 进入统一的回合循环 Engine::run_turn。引擎通过 crates/core 构建请求，按照审批和沙箱策略运行工具，通过 crates/config 将请求路由到提供商，并把模型可见的内容写入会话日志。" width="1000">
+
+架构图将 Runtime API 与任务管理器画作独立方框：Runtime API 位于 `crates/app-server`，任务管理器位于 `crates/engine`。桌面应用与 VS Code 扩展位于本仓库之外。引擎指向会话日志的箭头表示“模型可见即记录”的契约，而非具体的写入路径。
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐

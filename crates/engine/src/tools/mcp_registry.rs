@@ -1142,7 +1142,7 @@ impl ToolSpec for StartRegistryMcpServer {
         ApprovalRequirement::Required
     }
 
-    async fn execute(&self, input: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(StartRegistryMcpServer, self, input, ctx, {
         let registry_name = input
             .get("registry_name")
             .and_then(Value::as_str)
@@ -1228,7 +1228,7 @@ impl ToolSpec for StartRegistryMcpServer {
         crate::tools::runtime_mcp::StartRuntimeMcpServer::new(Arc::clone(&self.pool))
             .execute(delegated, ctx)
             .await
-    }
+    });
 }
 
 #[cfg(test)]
