@@ -51,7 +51,7 @@
     "autoprefixer": "^10.6.1",
     "cf": "1.2.0",
     "eslint": "^9.39.4",
-    "eslint-config-next": "16.4.6",
+    "eslint-config-next": "16.5.3",
     "github-slugger": "^2.0.0",
     "gt": "2.28.5",
     "marked": "^18.0.14",
