@@ -53,10 +53,9 @@ fn every_size_starts_answers_and_quits() {
             problems.push(format!("{size:?}: a short draft is not visible"));
         }
         app.press(keys::key::ctrl('u'));
-        app.submit("fixture:answer ok");
-        app.await_turn("fixture:answer ok");
-        app.settle();
-        app.expect("the end of the reply", |frame| frame.contains("ok"));
+        app.submit("fixture:short");
+        app.await_turn("fixture:short");
+        app.expect_text("ZX9");
         inspect(&mut app, &format!("{size:?} after a reply"), &mut problems);
         app.quit();
     }
@@ -69,6 +68,9 @@ fn every_size_shows_the_trust_question_without_artwork() {
     for size in SIZES {
         let mut app = Sandbox::new().open(size);
         inspect(&mut app, &format!("{size:?} trust question"), &mut problems);
+        app.expect("the trust question", |frame| {
+            frame.text().to_lowercase().contains("trust")
+        });
         app.choose_trust("2");
     }
     report(&problems);
@@ -82,7 +84,11 @@ fn every_size_opens_and_closes_help() {
         app.paste("kept");
         app.press(keys::key::f1());
         inspect(&mut app, &format!("{size:?} help"), &mut problems);
+        app.resize((100, 28));
+        app.expect_text("Type to filter");
+        app.resize(size);
         app.press(keys::key::esc());
+        app.expect_gone("Type to filter");
         app.type_slowly("X");
         if !app.shows("keptX") {
             problems.push(format!("{size:?}: the draft was lost behind Help"));
@@ -171,6 +177,7 @@ fn light_and_dark_themes_keep_the_draft_and_reply_readable() {
                 continue;
             };
             let Some((fg, bg)) = frame.colors_at(row, col) else {
+                problems.push(format!("{theme}: no colors at {text:?}"));
                 continue;
             };
             if let (Some(fg), Some(bg)) = (luminance(fg), luminance(bg)) {
@@ -178,6 +185,8 @@ fn light_and_dark_themes_keep_the_draft_and_reply_readable() {
                 if ratio < 4.5 {
                     problems.push(format!("{theme}: {text:?} contrast {ratio:.1}"));
                 }
+            } else {
+                problems.push(format!("{theme}: cannot measure contrast at {text:?}"));
             }
         }
     }

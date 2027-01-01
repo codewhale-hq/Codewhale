@@ -34,25 +34,36 @@ fn every_shell_completion_generates() {
     }
 }
 
-#[test]
-fn bash_and_zsh_completions_parse() {
+fn parse_completion(shell: &str) {
     let sandbox = Sandbox::new();
-    for shell in ["bash", "zsh"] {
-        let Some(interpreter) = ["/bin", "/usr/bin"]
-            .map(|directory| format!("{directory}/{shell}"))
-            .into_iter()
-            .find(|path| std::path::Path::new(path).exists())
-        else {
-            eprintln!("SKIP {shell} syntax: {shell} is not installed");
-            continue;
-        };
-        let script = sandbox.sealed.home().join(shell);
-        std::fs::write(&script, sandbox.cli(&["completion", shell]).stdout).expect("write script");
-        let mut command = std::process::Command::new(interpreter);
-        command.arg("-n").arg(&script);
-        let output = run(command, None, WAIT);
-        assert_eq!(output.code, Some(0), "{shell} -n\n{}", output.dump());
-    }
+    let interpreter = ["/bin", "/usr/bin"]
+        .map(|directory| format!("{directory}/{shell}"))
+        .into_iter()
+        .find(|path| std::path::Path::new(path).is_file())
+        .unwrap_or_else(|| panic!("{shell} is required for completion tests"));
+    let script = sandbox.sealed.home().join(shell);
+    let completion = sandbox.cli(&["completion", shell]);
+    assert_eq!(completion.code, Some(0), "{}", completion.dump());
+    assert!(!completion.stdout.trim().is_empty());
+    std::fs::write(&script, completion.stdout).expect("write script");
+    let mut command = std::process::Command::new(interpreter);
+    command
+        .env_clear()
+        .env("HOME", sandbox.sealed.home())
+        .arg("-n")
+        .arg(&script);
+    let output = run(command, None, WAIT);
+    assert_eq!(output.code, Some(0), "{shell} -n\n{}", output.dump());
+}
+
+#[test]
+fn bash_completions_parse() {
+    parse_completion("bash");
+}
+
+#[test]
+fn zsh_completions_parse() {
+    parse_completion("zsh");
 }
 
 #[test]
@@ -195,8 +206,9 @@ fn an_impossible_subagent_limit_is_rejected() {
         ] {
             let mut args = vec![flag.as_str()];
             args.extend_from_slice(command);
-            if sandbox.cli(&args).code == Some(0) {
-                accepted.push(args.join(" "));
+            let output = sandbox.cli(&args);
+            if output.code == Some(0) || !output.stderr.contains("max-subagents") {
+                accepted.push(format!("{}: {}", args.join(" "), output.dump()));
             }
         }
     }

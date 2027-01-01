@@ -95,7 +95,7 @@ fn escape_stops_a_reply_and_the_next_message_works() {
 #[test]
 fn a_reply_survives_resizing_and_losing_focus() {
     let mut app = Sandbox::trusted().open((100, 28));
-    app.submit("fixture:stream 150");
+    app.submit("fixture:resize 150");
     app.expect_text("streamed line 5 of 150");
     for (index, size) in [(40, 12), (24, 7), (140, 40), (60, 16), (100, 28)]
         .into_iter()
@@ -108,8 +108,12 @@ fn a_reply_survives_resizing_and_losing_focus() {
                 keys::focus::gained()
             })
             .expect("focus event");
-        app.resize(size);
+        app.tui
+            .resize(size.1, size.0)
+            .expect("resize during a reply");
+        app.tui.pump();
     }
+    app.sandbox.provider.open_gate();
     app.expect_within("the last streamed line", LONG_WAIT, |frame| {
         frame.contains("streamed line 150 of 150")
     });

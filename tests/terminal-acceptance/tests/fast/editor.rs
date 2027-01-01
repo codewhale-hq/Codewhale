@@ -187,3 +187,51 @@ fn a_draft_survives_focus_changes() {
     app.type_slowly(" continued");
     app.expect_text("steady draft continued");
 }
+
+fn predicted_reply() -> App {
+    let sandbox = Sandbox::new();
+    sandbox.write_config("prompt_suggestion = true");
+    sandbox.sealed.trust_workspace().expect("trust workspace");
+    let mut app = sandbox.open((100, 28));
+    app.submit("fixture:answer predict");
+    app.expect_text("fixture answer predict");
+    app.expect_text(provider::FOLLOW_UP);
+    assert_eq!(app.sandbox.provider.suggestion_count(), 1);
+    app
+}
+
+#[test]
+fn follow_up_predictions_are_opt_in() {
+    let mut app = ready((100, 28));
+    app.submit("fixture:answer predict");
+    app.expect_text("fixture answer predict");
+    app.settle();
+    app.submit("fixture:answer second");
+    app.expect_text("fixture answer second");
+    assert_eq!(app.sandbox.provider.suggestion_count(), 0);
+    assert!(!app.shows(provider::FOLLOW_UP));
+}
+
+#[test]
+fn tab_accepts_a_prediction_for_editing_without_sending_it() {
+    let mut app = predicted_reply();
+    app.press(keys::key::tab());
+    app.type_slowly(" please");
+    let edited = format!("{} please", provider::FOLLOW_UP);
+    app.expect_text(&edited);
+    assert_eq!(app.sandbox.provider.turns().len(), 1);
+    let prompt = submit_draft(&mut app, "fixture:answer followup");
+    assert!(prompt.contains(&edited), "{prompt:?}");
+    assert_eq!(app.sandbox.provider.turns().len(), 2);
+}
+
+#[test]
+fn escape_dismisses_a_prediction_without_sending_it() {
+    let mut app = predicted_reply();
+    app.press(keys::key::esc());
+    app.expect_gone(provider::FOLLOW_UP);
+    app.type_slowly("fixture:answer instead");
+    let prompt = submit_draft(&mut app, "fixture:answer instead");
+    assert!(!prompt.contains(provider::FOLLOW_UP));
+    assert_eq!(app.sandbox.provider.turns().len(), 2);
+}

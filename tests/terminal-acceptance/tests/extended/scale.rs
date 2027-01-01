@@ -114,7 +114,20 @@ fn a_large_paste_arrives_whole_and_is_sent_once() {
     app.expect_within("the reply", LONG_WAIT, |frame| {
         frame.contains("fixture answer big")
     });
-    let request = app.sandbox.provider.turns()[0].to_string();
+    let request = app.sandbox.provider.last_prompt();
     assert_eq!(app.sandbox.provider.turns_with("fixture:answer big"), 1);
-    assert!(request.contains("value_0 ") || request.contains(".codewhale"));
+    if !request.contains(&paste) {
+        let dir = app.sandbox.workspace().join(".codewhale/pastes");
+        let files: Vec<_> = std::fs::read_dir(dir)
+            .expect("paste directory")
+            .map(|f| f.expect("paste entry").path())
+            .collect();
+        assert_eq!(files.len(), 1);
+        let file = &files[0];
+        assert!(request.contains(file.file_name().unwrap().to_str().unwrap()));
+        assert_eq!(
+            std::fs::read_to_string(file).expect("read full paste"),
+            paste
+        );
+    }
 }

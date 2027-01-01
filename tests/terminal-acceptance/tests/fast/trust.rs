@@ -37,17 +37,22 @@ fn every_choice_works_in_a_small_window() {
         app.type_slowly("ready");
         app.expect_text("ready");
 
-        let sandbox = Sandbox::new();
-        let mut tui = sandbox.open(size);
-        tui.press("3");
-        let deadline = std::time::Instant::now() + WAIT;
-        let mut code = None;
-        while code.is_none() && std::time::Instant::now() < deadline {
-            code = tui.tui.wait_for_exit(std::time::Duration::from_millis(700));
-            if code.is_none() {
-                tui.press("3");
-            }
-        }
+        app.quit();
+        let App { sandbox, tui } = app;
+        drop(tui);
+        let saved =
+            std::fs::read_to_string(sandbox.state().join("config.toml")).expect("read config");
+        assert!(
+            !saved.contains("trusted"),
+            "continuing saved trust: {saved}"
+        );
+        let mut again = sandbox.open((80, 24));
+        again.expect_text("Trust this folder");
+        drop(again);
+
+        let mut tui = Sandbox::new().open(size);
+        tui.choose_trust("3");
+        let code = tui.tui.wait_for_exit(WAIT);
         assert_eq!(code, Some(0), "Quit did not exit at {size:?}");
         let config =
             std::fs::read_to_string(tui.sandbox.state().join("config.toml")).expect("read config");

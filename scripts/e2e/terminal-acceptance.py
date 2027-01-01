@@ -53,7 +53,9 @@ def main():
     parser.add_argument("--diagnostics", type=Path)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("filters", nargs="*")
-    options = parser.parse_args()
+    options = parser.parse_intermixed_args()
+    if options.threads < 1:
+        parser.error("--threads must be positive")
     if not options.bin:
         parser.error("name the codewhale binary with --bin or QA_TUI_BIN")
     binary = Path(options.bin).resolve()
@@ -69,7 +71,10 @@ def main():
         environment.setdefault("QA_PTY_DIAGNOSTICS_DIR",
                                os.path.join(tempfile.gettempdir(), "codewhale-pty-failures"))
     version = subprocess.run([binary, "--version"], text=True, capture_output=True,
-                             env={**environment, "HOME": scratch}).stdout.strip()
+                             env={"HOME": scratch, "USERPROFILE": scratch, "TMPDIR": scratch,
+                                  "PATH": os.defpath, "DO_NOT_TRACK": "1",
+                                  "CODEWHALE_NO_UPDATE_CHECK": "1"},
+                             timeout=30, check=True).stdout.strip()
     command = [suite, f"--test-threads={options.threads}", "--skip", "binary::tests",
                "--skip", "qa_harness::", *options.filters]
     print(f"{options.tier} against {binary} ({version})", flush=True)

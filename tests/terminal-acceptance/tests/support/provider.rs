@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 pub const MODEL: &str = "deepseek-v4-pro";
 pub const OTHER_MODEL: &str = "deepseek-v4-flash";
+pub const FOLLOW_UP: &str = "Check the fixture:answer followup";
 pub const PROMPT_TOKENS: u64 = 250_000;
 
 #[derive(Default)]
@@ -56,6 +57,26 @@ impl Provider {
         self.shared.gate_open.store(true, Ordering::Release);
     }
 
+    pub fn suggestion_count(&self) -> usize {
+        self.shared
+            .requests
+            .lock()
+            .expect("fixture request log")
+            .iter()
+            .filter(|request| is_suggestion(request))
+            .count()
+    }
+
+    pub fn summary_requests(&self) -> usize {
+        self.shared
+            .requests
+            .lock()
+            .expect("fixture request log")
+            .iter()
+            .filter(|request| summarizes_history(request))
+            .count()
+    }
+
     pub fn turns(&self) -> Vec<Value> {
         self.shared
             .requests
@@ -96,6 +117,19 @@ impl Drop for Provider {
             let _ = acceptor.join();
         }
     }
+}
+
+fn is_suggestion(request: &Value) -> bool {
+    !offers_tools(request)
+        && request["stream"] == false
+        && request["max_tokens"] == 64
+        && last_user_text(request).contains("fixture:answer predict")
+}
+
+fn summarizes_history(request: &Value) -> bool {
+    request["messages"]
+        .to_string()
+        .contains("retired-fixture-paragraph")
 }
 
 fn offers_tools(request: &Value) -> bool {
@@ -187,12 +221,17 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         .expect("fixture request log")
         .push(request.clone());
     if !request["stream"].as_bool().unwrap_or(false) {
+        let content = if is_suggestion(&request) {
+            FOLLOW_UP
+        } else {
+            "Fixture summary"
+        };
         return respond(
             &mut stream,
             "200 OK",
             &json!({
                 "id": "fixture", "object": "chat.completion", "model": MODEL,
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": "Fixture summary"},
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": content},
                              "finish_reason": "stop"}],
                 "usage": usage(100)
             }),
@@ -202,6 +241,10 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
     )?;
     stream.flush()?;
+    if summarizes_history(&request) {
+        delta(&mut stream, &json!({"content": "Fixture summary"}))?;
+        return finish(&mut stream, "stop", 100);
+    }
     if !offers_tools(&request) {
         delta(&mut stream, &json!({"content": "Fixture side answer"}))?;
         return finish(&mut stream, "stop", 100);
@@ -232,9 +275,19 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
                 ],
             )
         }
-        "stream" => {
+        "short" => {
+            delta(&mut stream, &json!({"content": "ZX9"}))?;
+            finish(&mut stream, "stop", PROMPT_TOKENS)
+        }
+        "stream" | "resize" => {
             let lines: usize = argument.parse().unwrap_or(40);
             for line in 1..=lines {
+                while verb == "resize" && line == 10 && !shared.gate_open.load(Ordering::Acquire) {
+                    if shared.stop.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
                 if shared.stop.load(Ordering::Acquire) {
                     return Ok(());
                 }

@@ -82,8 +82,10 @@ fn the_overflow_control_lists_the_other_conversations() {
     let mut app = answered(with_saved_chats(), (100, 28));
     let target = overflow_control(app.tui.frame());
     app.check(target.is_some(), "no +N control beside the tabs");
+    let titles = ["Amber plan", "Birch plan", "Cedar plan"];
+    assert!(titles.iter().any(|title| !app.shows(title)));
     app.click(target.expect("+N control"));
-    for title in ["Amber plan", "Birch plan", "Cedar plan"] {
+    for title in titles {
         app.expect_text(title);
     }
     app.press(keys::key::esc());
@@ -121,14 +123,21 @@ fn a_model_change_applies_to_the_next_message() {
 #[test]
 fn the_model_picker_opens_and_escape_keeps_the_draft() {
     let mut app = answered(Sandbox::trusted(), (100, 28));
-    app.type_slowly("/model");
-    app.press(keys::key::enter());
+    app.type_slowly("keep my draft");
+    app.expect_text("keep my draft");
+    let model = app
+        .tui
+        .frame()
+        .find_text(provider::MODEL)
+        .expect("visible model control");
+    app.click(model);
     app.expect("another available model in the picker", |frame| {
         frame.text().to_lowercase().contains("flash")
     });
     app.press(keys::key::esc());
-    app.type_slowly("draft after");
-    app.expect_text("draft after");
+    app.expect_text("keep my draft");
+    app.type_slowly(" now");
+    app.expect_text("keep my draft now");
 }
 
 #[test]

@@ -3,7 +3,9 @@
 pub mod completion;
 pub mod provider;
 
+use crate::qa_harness::harness::ci_scaled;
 use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -90,6 +92,7 @@ impl Sandbox {
         vec![
             ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".to_string()),
             ("SHELL", "/bin/sh".to_string()),
+            ("TMPDIR", self.sealed.home().display().to_string()),
             ("LANG", "en_US.UTF-8".to_string()),
             ("CODEWHALE_SECRET_BACKEND", "file".to_string()),
             ("CODEWHALE_CLOUD_API_BASE", self.provider.origin()),
@@ -272,18 +275,21 @@ pub fn run(mut command: Command, stdin: Option<&str>, limit: Duration) -> Output
         })
         .stdout(std::fs::File::create(&out).expect("capture stdout"))
         .stderr(std::fs::File::create(&err).expect("capture stderr"));
-    let mut child = command.spawn().expect("start command");
+    let mut child = command.process_group(0).spawn().expect("start command");
     if let Some(text) = stdin {
         let mut pipe = child.stdin.take().expect("stdin pipe");
         let _ = pipe.write_all(text.as_bytes());
     }
-    let deadline = Instant::now() + limit;
+    let deadline = Instant::now() + ci_scaled(limit);
     let code = loop {
         crate::qa_harness::watchdog::progress("command");
         if let Some(status) = child.try_wait().expect("wait for command") {
             break status.code();
         }
         if Instant::now() >= deadline {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{}", child.id())])
+                .status();
             let _ = child.kill();
             let _ = child.wait();
             panic!(
@@ -351,10 +357,14 @@ pub fn overflow_control(frame: &Frame) -> Option<(u16, u16)> {
 
 fn plus_control(frame: &Frame, accept: impl Fn(char) -> bool) -> Option<(u16, u16)> {
     (0..frame.rows().min(3)).find_map(|row| {
-        let cells: Vec<char> = frame.row(row).chars().collect();
-        cells.iter().enumerate().find_map(|(col, ch)| {
-            let next = cells.get(col + 1).copied().unwrap_or(' ');
-            (*ch == '+' && accept(next)).then_some((row, u16::try_from(col).ok()?))
+        let line = frame.row(row);
+        line.match_indices('+').find_map(|(index, _)| {
+            let next = line[index + 1..].chars().next().unwrap_or(' ');
+            if !accept(next) {
+                return None;
+            }
+            let col = unicode_width::UnicodeWidthStr::width(&line[..index]);
+            Some((row, u16::try_from(col).ok()?))
         })
     })
 }
@@ -470,18 +480,18 @@ impl App {
     }
 
     pub fn choose_trust(&mut self, key: &str) {
-        for _ in 0..8 {
-            self.press(key);
-            let gone = |frame: &Frame| !squash(&frame.text()).contains("Trustthis");
-            if self.tui.wait_for(gone, Duration::from_millis(500)).is_ok() {
-                self.settle();
-                return;
-            }
+        self.expect("the trust question before a choice", |frame| {
+            frame.text().to_lowercase().contains("trust")
+        });
+        std::thread::sleep(Duration::from_millis(650));
+        self.press(key);
+        if key == "3" {
+            return;
         }
-        panic!(
-            "the trust question ignored {key:?}\n{}",
-            self.tui.debug_dump()
-        );
+        self.expect("the trust question to close", |frame| {
+            !squash(&frame.text()).contains("Trustthis") && trust_choice(frame, '1').is_none()
+        });
+        self.settle();
     }
 
     pub fn submit(&mut self, text: &str) {
@@ -491,7 +501,7 @@ impl App {
     }
 
     pub fn await_turn(&mut self, marker: &str) -> String {
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + ci_scaled(WAIT);
         while self.sandbox.provider.turns_with(marker) == 0 {
             assert!(
                 Instant::now() < deadline,
