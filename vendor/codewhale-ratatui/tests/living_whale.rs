@@ -50,6 +50,31 @@ fn shape(buf: &Buffer) -> (usize, (u16, u16)) {
 }
 
 #[test]
+fn equivalent_head_angles_keep_the_same_scale_and_direction() {
+    let theme = dark();
+    for (w, h) in [(12, 6), (40, 20)] {
+        let area = Rect::new(0, 0, w, h);
+        for angle in [-135.0, -90.0, -45.0] {
+            let pose = WhalePose::swimming(0.2);
+            let reference = draw(pose.head_up(angle), area, &theme);
+            let wrapped = draw(pose.head_up(angle + 360.0), area, &theme);
+            let mut painted = 0;
+            let mut different = 0;
+            for at in area.positions() {
+                let symbol = reference[at].symbol();
+                painted += usize::from(symbol != " ");
+                different += usize::from(symbol != wrapped[at].symbol());
+            }
+            // Equivalent rotations can round to opposite sides of a dot.
+            assert!(
+                painted > 0 && different <= painted / 20 + 1,
+                "{w}x{h} at {angle}: {different} changed cells of {painted}"
+            );
+        }
+    }
+}
+
+#[test]
 fn it_never_lets_go_so_far_that_it_is_a_thin_fish() {
     let area = Rect::new(0, 0, 48, 20);
     for asked in [0.6, 0.9, 1.0, 40.0, f32::INFINITY] {
