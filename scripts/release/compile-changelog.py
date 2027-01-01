@@ -21,6 +21,10 @@ optional comma-separated lists of `#N` and `@handle`. The body is one entry,
 written for users; it may wrap across lines. Fragments land in each section
 in file-name order.
 
+`highlight: One short line` puts the change in the nightly highlights, and
+`highlight.<locale>: ...` (for example `highlight.zh-Hans`) translates that
+line. scripts/release/nightly.py reads them; a stable release ignores them.
+
 At release time this script folds every fragment, plus anything still written
 directly under `## [Unreleased]`, into `## [X.Y.Z] - YYYY-MM-DD` (creating the
 section and its compare link when missing, merging into it when present),
@@ -29,7 +33,7 @@ scripts/sync-changelog.sh.
 
 Usage:
     compile-changelog.py X.Y.Z [--date YYYY-MM-DD] [--dry-run] [--no-sync]
-    compile-changelog.py --check     # validate fragments only (CI Lint gate)
+    compile-changelog.py --check     # validate fragments only (CI fast gate)
 """
 
 from __future__ import annotations
@@ -49,6 +53,8 @@ FRAGMENT_DIR = "changes"
 IGNORED = {"README.md"}
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*\.md$")
 REF_RE = re.compile(r"^#[1-9][0-9]*$")
+HIGHLIGHT_RE = re.compile(r"^highlight(?:\.([a-z]{2}(?:-[A-Za-z0-9]{2,8})?))?$")
+LOCALE_DIR = Path("crates/localization/locales")
 HANDLE_RE = re.compile(r"^@[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$")
 HEADING_RE = re.compile(r"^## \[([^\]]+)\]")
@@ -68,6 +74,7 @@ class Fragment:
     issues: list[str] = field(default_factory=list)
     prs: list[str] = field(default_factory=list)
     credit: list[str] = field(default_factory=list)
+    highlights: dict[str, str] = field(default_factory=dict)
 
     def render(self) -> str:
         refs = [f"[{r}]({REPO_URL}/issues/{r[1:]})" for r in self.issues]
@@ -114,8 +121,8 @@ def parse_fragment(path: Path) -> Fragment:
             continue
         key, sep, value = raw.partition(":")
         key = key.strip()
-        if not sep or key not in KEYS:
-            raise FragmentError(f"{rel}: unknown front-matter line {raw.strip()!r}; keys are {', '.join(KEYS)}")
+        if not sep or (key not in KEYS and not HIGHLIGHT_RE.match(key)):
+            raise FragmentError(f"{rel}: unknown front-matter line {raw.strip()!r}; keys are {', '.join(KEYS)}, highlight and highlight.<locale>")
         if key in meta:
             raise FragmentError(f"{rel}: duplicate key {key!r}")
         meta[key] = value.strip()
@@ -131,6 +138,20 @@ def parse_fragment(path: Path) -> Fragment:
     for handle in credit:
         if not HANDLE_RE.match(handle):
             raise FragmentError(f"{rel}: credit {handle!r} must be a GitHub @handle")
+    highlights: dict[str, str] = {}
+    locales = path.parent.parent / LOCALE_DIR
+    for key, value in meta.items():
+        match = HIGHLIGHT_RE.match(key)
+        if not match:
+            continue
+        locale = match.group(1) or "en"
+        if not value:
+            raise FragmentError(f"{rel}: {key!r} is empty")
+        if locales.is_dir() and not (locales / f"{locale}.json").is_file():
+            raise FragmentError(f"{rel}: {key!r} names no locale pack in {LOCALE_DIR}")
+        highlights[locale] = value
+    if highlights and "highlight" not in meta:
+        raise FragmentError(f"{rel}: a translated highlight needs the English `highlight:` line too")
     body_lines = [line.rstrip() for line in lines[end + 1 :]]
     while body_lines and not body_lines[0].strip():
         body_lines.pop(0)
@@ -147,7 +168,7 @@ def parse_fragment(path: Path) -> Fragment:
     body = " ".join(line.strip() for line in body_lines if line.strip())
     if not body:
         raise FragmentError(f"{rel}: body is empty")
-    return Fragment(path, section, body, issues, prs, credit)
+    return Fragment(path, section, body, issues, prs, credit, highlights)
 
 
 def fragment_paths(root: Path) -> list[Path]:

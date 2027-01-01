@@ -1801,6 +1801,21 @@ fn version_comparison_names_install_upgrade_and_downgrade() {
     assert!(!crate::version_is_older("0.9.5", "0.9.4"));
     // A pre-release suffix is not part of the ordering question being asked.
     assert!(!crate::version_is_older("0.9.4-rc.1", "0.9.4"));
+    for (previous, current, older) in [
+        ("0.10.7-nightly.20270101", "0.10.7-nightly.20270102", true),
+        ("0.10.7-nightly.20270102", "0.10.7-nightly.20270101", false),
+        ("0.10.6", "0.10.7-nightly.20270101", true),
+        ("0.10.7-nightly.20270101", "0.10.7", true),
+        ("0.10.7", "0.10.7-nightly.20270101", false),
+    ] {
+        assert_eq!(crate::version_is_older(previous, current), older);
+        assert!(crate::event::is_release_version_string(current));
+        assert!(crate::local::schema::is_local_app_version(current));
+    }
+    assert_eq!(
+        crate::APP_VERSION,
+        option_env!("CODEWHALE_NIGHTLY_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+    );
     // Unparseable segments read as zero, so an unknown version never invents an
     // upgrade that did not happen.
     assert!(!crate::version_is_older("nightly", "0.0.0"));

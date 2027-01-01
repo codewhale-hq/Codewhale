@@ -23,7 +23,7 @@ use std::process::{Command, Stdio};
 /// Environment variable that overrides install-method detection.
 ///
 /// Accepts `npm`, `homebrew` (or `brew`), `cargo`, `omarchy`, `scoop`,
-/// `winget`, and `binary`.
+/// `winget`, `nightly`, and `binary`.
 /// Anything else is ignored and detection falls back to automatic detection.
 /// Packagers who relocate the binary somewhere the heuristics cannot read —
 /// and users debugging a wrong guess — set this. Recognized managed paths
@@ -75,6 +75,7 @@ pub enum InstallMethod {
     WindowsInstaller,
     /// A self-updating layout in a folder this account cannot write.
     ReadOnly,
+    Nightly,
     /// A release binary the user placed on disk themselves. The default.
     Binary,
 }
@@ -105,7 +106,16 @@ impl InstallMethod {
             }
             _ => detected,
         }
+        .for_build(option_env!("CODEWHALE_NIGHTLY_VERSION"))
         .unless_unwritable(exe)
+    }
+
+    fn for_build(self, nightly_version: Option<&str>) -> Self {
+        if nightly_version.is_some() && self.supports_self_update() {
+            Self::Nightly
+        } else {
+            self
+        }
     }
 
     /// A copy that would update itself, but whose folder this account cannot
@@ -191,6 +201,10 @@ impl InstallMethod {
             return Self::DesktopApp;
         }
 
+        if has(".codewhale-nightly") {
+            return Self::Nightly;
+        }
+
         // npm is checked first: a `node_modules` install *inside* a Homebrew
         // or Termux prefix is still npm's to update.
         if has("node_modules") {
@@ -249,6 +263,7 @@ impl InstallMethod {
             "winget" => Some(Self::WinGet),
             "desktop" | "app" => Some(Self::DesktopApp),
             "system" => Some(Self::System),
+            "nightly" => Some(Self::Nightly),
             "binary" | "release" => Some(Self::Binary),
             _ => None,
         }
@@ -272,6 +287,7 @@ impl InstallMethod {
             Self::DesktopApp => DESKTOP_APP_UPDATE,
             Self::System => "the package manager that installed it",
             Self::ReadOnly => "the installer, into a folder you own",
+            Self::Nightly => "codewhale-nightly update",
             Self::WindowsInstaller | Self::Binary => "codewhale update",
         }
     }
@@ -292,6 +308,7 @@ impl InstallMethod {
             Self::DesktopApp => "remove the Codewhale app; this Engine is part of it",
             Self::System => "remove it with the package manager that installed it",
             Self::ReadOnly => "remove it as the account that owns its folder",
+            Self::Nightly => "codewhale-nightly uninstall",
             Self::WindowsInstaller => "Settings > Apps > CodeWhale > Uninstall",
             Self::Binary => "codewhale uninstall --yes",
         }
@@ -319,6 +336,7 @@ impl InstallMethod {
             Self::DesktopApp => "the Codewhale app",
             Self::System => "a system package manager",
             Self::ReadOnly => "a folder this account cannot write",
+            Self::Nightly => "the nightly channel",
             Self::WindowsInstaller => "the Codewhale Windows installer",
             Self::Binary => "release binary",
         }
@@ -440,6 +458,30 @@ mod tests {
         let plain = bin.join("codew");
         std::fs::write(&plain, b"binary").unwrap();
         assert!(InstallMethod::detect(&plain).supports_self_update());
+    }
+
+    #[test]
+    fn the_stable_updater_never_owns_a_nightly_build() {
+        let nightly = "/home/u/.codewhale-nightly/versions/0.10.7-nightly.20270101/codewhale";
+        assert_eq!(
+            InstallMethod::from_path(Path::new(nightly)),
+            InstallMethod::Nightly
+        );
+        assert!(!InstallMethod::Nightly.supports_self_update());
+        assert!(
+            crate::installs::update_answer(InstallMethod::Nightly, Path::new(nightly))
+                .contains("`codewhale-nightly update`")
+        );
+        let stamped = Some("0.10.7-nightly.20270101");
+        assert_eq!(
+            InstallMethod::Binary.for_build(stamped),
+            InstallMethod::Nightly
+        );
+        assert_eq!(
+            InstallMethod::Homebrew.for_build(stamped),
+            InstallMethod::Homebrew
+        );
+        assert_eq!(InstallMethod::Binary.for_build(None), InstallMethod::Binary);
     }
 
     #[test]
