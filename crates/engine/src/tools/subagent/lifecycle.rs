@@ -340,11 +340,7 @@ pub(super) fn reasoning_override_note(route: &ChildRouteReceipt) -> Option<Strin
     if effective.is_some_and(|effort| effort.eq_ignore_ascii_case(requested)) {
         return None;
     }
-    let route_context = match route.resolved_profile_id.as_deref() {
-        Some(profile) => format!(" (route ceiling; profile '{profile}')"),
-        None => " (route ceiling)".to_string(),
-    };
-    let no_tier_context = match route.resolved_profile_id.as_deref() {
+    let profile_context = match route.resolved_profile_id.as_deref() {
         Some(profile) => format!(" (profile '{profile}')"),
         None => String::new(),
     };
@@ -352,13 +348,13 @@ pub(super) fn reasoning_override_note(route: &ChildRouteReceipt) -> Option<Strin
         &match effective {
             Some(effort) => {
                 format!(
-                    "requested thinking '{requested}' runs as '{effort}' on {}/{}{route_context}",
+                    "{}/{} maps requested thinking '{requested}' to '{effort}'{profile_context}",
                     route.provider_id, route.model_id
                 )
             }
             None => {
                 format!(
-                    "requested thinking '{requested}' is not sent; {}/{}{no_tier_context} has no reasoning tier",
+                    "requested thinking '{requested}' is not sent; {}/{}{profile_context} has no reasoning tier",
                     route.provider_id, route.model_id
                 )
             }
