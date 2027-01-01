@@ -1001,6 +1001,7 @@
   "SubagentsHeaderColumns": "稼働中ワーカーの状態 · 役割 · 目的 · モデル · 経過時間",
   "SubagentsActionRefresh": "更新",
   "SubagentsActionRosterSetup": "ロスター/セットアップ",
+  "SubagentsActionSaveInRole": "ロールに保存",
   "SubagentsLabelReason": "    理由: ",
   "SubagentsLabelRole": "    役割: ",
   "SubagentsLabelPosture": "    実行設定: ",

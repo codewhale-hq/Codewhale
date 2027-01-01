@@ -1001,6 +1001,7 @@
   "SubagentsHeaderColumns": "实时智能体状态 · 角色 · 目标 · 模型 · 已用时间",
   "SubagentsActionRefresh": "刷新",
   "SubagentsActionRosterSetup": "fleet/setup",
+  "SubagentsActionSaveInRole": "保存到角色",
   "SubagentsLabelReason": "    原因： ",
   "SubagentsLabelRole": "    角色： ",
   "SubagentsLabelPosture": "    访问级别： ",

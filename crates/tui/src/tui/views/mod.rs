@@ -7690,12 +7690,10 @@ impl ModalView for SubAgentsView {
             ActionHint::new("R", tr(self.locale, MessageId::SubagentsActionRefresh)),
             ActionHint::new("F", tr(self.locale, MessageId::SubagentsActionRosterSetup)),
         ];
-        if self
-            .selected_agent()
-            .is_some_and(|agent| sub_agents_save::save_target(agent).is_some())
-        {
-            footer_hints.push(ActionHint::new("S", "save in role"));
-        }
+        footer_hints.extend(sub_agents_save::save_hint(
+            self.selected_agent(),
+            self.locale,
+        ));
         let content = render_modal_footer(area, buf, &footer_hints);
         let (running_count, completed_count, attention_count) = self.live_status_counts();
         let shell = ratatui::layout::Layout::default()

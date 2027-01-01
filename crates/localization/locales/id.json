@@ -986,6 +986,7 @@
   "SubagentsHeaderColumns": "status worker langsung · peran · tujuan · model · waktu berlalu",
   "SubagentsActionRefresh": "segarkan",
   "SubagentsActionRosterSetup": "roster/setup",
+  "SubagentsActionSaveInRole": "simpan ke peran",
   "SubagentsLabelReason": "    alasan: ",
   "SubagentsLabelRole": "    peran: ",
   "SubagentsLabelPosture": "    postur: ",

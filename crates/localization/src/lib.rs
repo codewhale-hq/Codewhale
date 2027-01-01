@@ -1422,6 +1422,7 @@ pub enum MessageId {
     SubagentsHeaderColumns,
     SubagentsActionRefresh,
     SubagentsActionRosterSetup,
+    SubagentsActionSaveInRole,
     SubagentsLabelReason,
     SubagentsLabelRole,
     SubagentsLabelPosture,

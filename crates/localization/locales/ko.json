@@ -1001,6 +1001,7 @@
   "SubagentsHeaderColumns": "실시간 워커 상태 · 역할 · 목표 · 모델 · 경과 시간",
   "SubagentsActionRefresh": "새로 고침",
   "SubagentsActionRosterSetup": "로스터/설정",
+  "SubagentsActionSaveInRole": "역할에 저장",
   "SubagentsLabelReason": "    사유: ",
   "SubagentsLabelRole": "    역할: ",
   "SubagentsLabelPosture": "    권한: ",

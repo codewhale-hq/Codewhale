@@ -1001,6 +1001,7 @@
   "SubagentsHeaderColumns": "live agent status · role · objective · model · elapsed",
   "SubagentsActionRefresh": "refresh",
   "SubagentsActionRosterSetup": "fleet/setup",
+  "SubagentsActionSaveInRole": "save in role",
   "SubagentsLabelReason": "    reason: ",
   "SubagentsLabelRole": "    role: ",
   "SubagentsLabelPosture": "    access: ",

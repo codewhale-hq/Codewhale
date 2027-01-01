@@ -1001,6 +1001,7 @@
   "SubagentsHeaderColumns": "status do worker ao vivo · função · objetivo · modelo · tempo decorrido",
   "SubagentsActionRefresh": "atualizar",
   "SubagentsActionRosterSetup": "equipe/configuração",
+  "SubagentsActionSaveInRole": "salvar na função",
   "SubagentsLabelReason": "    motivo: ",
   "SubagentsLabelRole": "    função: ",
   "SubagentsLabelPosture": "    postura: ",
