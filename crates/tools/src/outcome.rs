@@ -186,6 +186,42 @@ mod tests {
     }
 
     #[test]
+    fn replay_distinguishes_failed_commands_from_unstarted_calls() {
+        let not_started = serde_json::json!({"side_effect_status":"not_started"});
+        for legacy in [
+            Err(ToolError::permission_denied("denied")),
+            Err(ToolError::invalid_input("bad arguments")),
+            Err(ToolError::not_available("unregistered")),
+            Err(ToolError::execution_failed_with_metadata(
+                "skipped",
+                not_started.clone(),
+            )),
+            Ok(ToolResult::error("skipped").with_metadata(not_started.clone())),
+        ] {
+            assert!(!ToolExecutionOutcome::from_legacy(legacy).may_have_run());
+        }
+        assert!(
+            !ToolExecutionOutcome::cancelled(
+                ToolResult::error("queued").with_metadata(not_started)
+            )
+            .may_have_run()
+        );
+
+        for legacy in [
+            Ok(ToolResult::success("ok")),
+            Ok(ToolResult::error("exit 1")),
+            Err(ToolError::execution_failed_with_metadata(
+                "exit 1",
+                serde_json::json!({"exit_code":1}),
+            )),
+            Err(ToolError::Timeout { seconds: 5 }),
+            Err(ToolError::cancelled("interrupted")),
+        ] {
+            assert!(ToolExecutionOutcome::from_legacy(legacy).may_have_run());
+        }
+    }
+
+    #[test]
     fn cancelled_result_keeps_legacy_pair_but_not_failure_status() {
         let legacy = ToolResult::error("not executed");
         let outcome = ToolExecutionOutcome::cancelled(legacy.clone());
