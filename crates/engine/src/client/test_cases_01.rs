@@ -1676,6 +1676,7 @@ async fn provider_stream_does_not_certify_damaged_content_at_a_later_stop() {
             };
             let mut request = minimal_zen_request(model);
             request.model = model.into();
+            request.reasoning_effort = None;
             let stream = client.create_message_stream(request).await.unwrap();
             let events: Vec<_> = tokio::time::timeout(Duration::from_secs(5), stream.collect())
                 .await
