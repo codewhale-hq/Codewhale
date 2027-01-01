@@ -1359,6 +1359,7 @@ mod tests {
         run_git(dir, &["init", "-b", "main"]);
         run_git(dir, &["config", "user.email", "wt@test"]);
         run_git(dir, &["config", "user.name", "wt"]);
+        run_git(dir, &["config", "core.autocrlf", "false"]);
         std::fs::write(dir.join("base.txt"), "base\n").unwrap();
         run_git(dir, &["add", "base.txt"]);
         run_git(dir, &["commit", "-m", "init"]);
