@@ -2925,11 +2925,17 @@ pub async fn drive_child_actor(
     while let Ok(input) = input_rx.try_recv() {
         input.mark_taken();
     }
-    let pending = runtime
-        .manager
-        .read()
-        .await
-        .pending_requests_for_agent(&agent_id);
+    let pending = {
+        let mut manager = runtime.manager.write().await;
+        if manager
+            .agents
+            .get(&agent_id)
+            .is_some_and(|agent| agent.started_at == job.started_at)
+        {
+            manager.touch(&agent_id);
+        }
+        manager.pending_requests_for_agent(&agent_id)
+    };
     for pending in pending {
         runtime
             .manager

@@ -199,6 +199,9 @@ impl TurnHeartbeat {
     pub fn begin_turn(&self, turn_id: &str) {
         let started = self.with_state(|state| {
             let started = state.turn_id.as_deref() != Some(turn_id);
+            if started {
+                state.provider_retry = None;
+            }
             state.turn_id = Some(turn_id.to_string());
             state.provider_request = None;
             state.answered &= !started;
@@ -228,9 +231,6 @@ impl TurnHeartbeat {
                 (state.phase != phase || state.detail != detail || state.declared != declared)
                     .then(|| state.turn_id.clone());
             state.phase = phase;
-            if phase == TurnPhase::Idle {
-                state.provider_retry = None;
-            }
             state.detail = detail.clone();
             state.bound = bound;
             state.declared = declared;
@@ -259,11 +259,9 @@ impl TurnHeartbeat {
 
     pub(crate) fn recent_provider_retry(&self, timeout: Duration) -> bool {
         self.with_state(|state| {
-            state.phase != TurnPhase::Idle
-                && state.stall.is_none()
-                && state.provider_retry.is_some_and(|(_, last)| {
-                    Instant::now().saturating_duration_since(last) < timeout
-                })
+            state
+                .provider_retry
+                .is_some_and(|(_, last)| Instant::now().saturating_duration_since(last) < timeout)
         })
     }
 
