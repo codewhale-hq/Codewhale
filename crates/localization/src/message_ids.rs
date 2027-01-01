@@ -1221,6 +1221,7 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::ComposerStashSaved,
     MessageId::ComposerStashFull,
     MessageId::ComposerStashFailed,
+    MessageId::ComposerStashDamaged,
     MessageId::KbSearchHistory,
     MessageId::KbInsertNewline,
     MessageId::KbSendDraft,

@@ -1232,6 +1232,7 @@ pub enum MessageId {
     ComposerStashSaved,
     ComposerStashFull,
     ComposerStashFailed,
+    ComposerStashDamaged,
     KbSearchHistory,
     KbInsertNewline,
     KbSendDraft,

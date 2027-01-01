@@ -13,9 +13,9 @@
 //! {"ts":"2026-05-04T01:23:45Z","text":"draft here"}
 //! ```
 //!
-//! Listing skips malformed lines. Push and pop refuse to rewrite them. The
-//! parser doesn't require any specific field order; only `text` is
-//! mandatory.
+//! Listing skips malformed lines. Before a push or pop they move to
+//! `composer_stash.damaged.jsonl` and the readable lines stay. The parser doesn't
+//! require any specific field order; only `text` is mandatory.
 //!
 //! ## Why JSONL and not a plain text file?
 //!
@@ -26,7 +26,7 @@
 
 use std::fs;
 use std::io;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use crate::tui::app::{App, StatusToastLevel};
@@ -35,6 +35,7 @@ use codewhale_localization::{MessageId, tr};
 use serde::{Deserialize, Serialize};
 
 const STASH_FILE_NAME: &str = "composer_stash.jsonl";
+const DAMAGED_FILE_NAME: &str = "composer_stash.damaged.jsonl";
 
 /// Read-only stash facts for diagnostic output.
 ///
@@ -71,10 +72,18 @@ pub struct StashedDraft {
 }
 
 fn default_stash_path() -> io::Result<PathBuf> {
-    codewhale_paths::codewhale_home()
+    let path = codewhale_paths::codewhale_home()
         .map_err(io::Error::other)?
         .map(|home| home.join(STASH_FILE_NAME))
-        .ok_or_else(|| io::Error::other("stash path unavailable"))
+        .ok_or_else(|| io::Error::other("stash path unavailable"))?;
+    follow_stash_link(path)
+}
+
+fn follow_stash_link(path: PathBuf) -> io::Result<PathBuf> {
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_symlink() => fs::canonicalize(&path),
+        _ => Ok(path),
+    }
 }
 
 /// Inspect the composer stash for `doctor` without changing product state.
@@ -165,12 +174,9 @@ fn read_valid_drafts(path: &Path) -> Result<Vec<StashedDraft>, String> {
     let file = file.map_err(|error| format!("could not open composer stash read-only: {error}"))?;
 
     let mut entries = Vec::new();
-    for line in BufReader::new(file).lines() {
+    for line in BufReader::new(file).split(b'\n') {
         let line = line.map_err(|error| format!("could not read composer stash: {error}"))?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Ok(draft) = serde_json::from_str::<StashedDraft>(&line)
+        if let Ok(draft) = serde_json::from_slice::<StashedDraft>(&line)
             && !draft.text.trim().is_empty()
         {
             entries.push(draft);
@@ -243,6 +249,53 @@ fn read_for_update(path: &Path) -> io::Result<Vec<StashedDraft>> {
     Ok(entries)
 }
 
+pub(crate) fn set_damaged_aside() -> io::Result<Option<PathBuf>> {
+    set_damaged_aside_at(&default_stash_path()?)
+}
+
+fn set_damaged_aside_at(path: &Path) -> io::Result<Option<PathBuf>> {
+    if !stash_exists(path)? {
+        return Ok(None);
+    }
+    let _lock = stash_lock(path)?;
+    let content = fs::read(path)?;
+    let (mut kept, mut damaged) = (Vec::new(), Vec::new());
+    for line in content.split(|byte| *byte == b'\n') {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        let target = if serde_json::from_slice::<StashedDraft>(line).is_ok() {
+            &mut kept
+        } else {
+            &mut damaged
+        };
+        target.extend_from_slice(line);
+        target.push(b'\n');
+    }
+    if damaged.is_empty() {
+        return Ok(None);
+    }
+    let aside = path.with_file_name(DAMAGED_FILE_NAME);
+    let mut options = fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(&aside)?;
+    file.write_all(&damaged)?;
+    file.sync_all()?;
+    codewhale_util::utils::write_atomic(path, &kept)?;
+    Ok(Some(aside))
+}
+
+pub(crate) fn report_damaged(app: &mut App, aside: &Path) {
+    let notice = tr(app.ui_locale, MessageId::ComposerStashDamaged)
+        .replace("{path}", &aside.display().to_string());
+    app.push_status_toast(notice, StatusToastLevel::Warning, Some(12_000));
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum PushOutcome {
     Empty,
@@ -278,12 +331,20 @@ pub(crate) async fn stash_input(app: &mut App) {
     };
     let result = tokio::task::spawn_blocking(move || {
         let path = default_stash_path()?;
-        push_stash_to(&path, &text)
+        let aside = set_damaged_aside_at(&path)?;
+        Ok((aside, push_stash_to(&path, &text)))
     })
     .await
     .map_err(io::Error::other)
     .flatten();
+    let (aside, result) = match result {
+        Ok((aside, result)) => (aside, result),
+        Err(error) => (None, Err(error)),
+    };
     finish_stash(app, result);
+    if let Some(aside) = aside {
+        report_damaged(app, &aside);
+    }
 }
 
 fn finish_stash(app: &mut App, result: io::Result<PushOutcome>) {
@@ -592,6 +653,59 @@ this is not json
             assert!(pop_stash_from(&path).is_err());
             assert_eq!(fs::read(&path).unwrap(), data);
         }
+    }
+
+    #[test]
+    fn damaged_lines_move_aside_and_readable_drafts_keep_working() {
+        let (tmp, path) = temp_stash_path();
+        let bad: &[&[u8]] = &[b"\xff\xfe", b"{\"text\":\"cut", b"{\"ts\":\"later\"}"];
+        let mut raw = b"{\"text\":\"one\",\"kept\":1}\n".to_vec();
+        for line in bad {
+            raw.extend_from_slice(line);
+            raw.push(b'\n');
+        }
+        raw.extend_from_slice(b"{\"text\":\"two\"}");
+        fs::write(&path, &raw).unwrap();
+        assert_eq!(load_stash_from(&path).unwrap().len(), 2);
+
+        let aside = set_damaged_aside_at(&path).unwrap().unwrap();
+        let mut expected = bad.join(&b'\n');
+        expected.push(b'\n');
+        assert_eq!(fs::read(&aside).unwrap(), expected);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\"text\":\"one\",\"kept\":1}\n{\"text\":\"two\"}\n"
+        );
+        assert!(set_damaged_aside_at(&path).unwrap().is_none());
+        assert_eq!(fs::read(&aside).unwrap(), expected);
+
+        assert_eq!(push_stash_to(&path, "three").unwrap(), PushOutcome::Saved);
+        for text in ["three", "two", "one"] {
+            assert_eq!(pop_stash_from(&path).unwrap().unwrap().0.text, text);
+        }
+
+        fs::write(&path, b"again\n").unwrap();
+        assert_eq!(set_damaged_aside_at(&path).unwrap().unwrap(), aside);
+        expected.extend_from_slice(b"again\n");
+        assert_eq!(fs::read(&aside).unwrap(), expected);
+        let mut app = test_app(tmp.path());
+        report_damaged(&mut app, &aside);
+        let toast = app.status_toasts.back().unwrap();
+        assert_eq!(toast.level, StatusToastLevel::Warning);
+        assert!(toast.text.contains(DAMAGED_FILE_NAME));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_stash_is_updated_at_its_target() {
+        let (tmp, link) = temp_stash_path();
+        let target = tmp.path().join("dotfiles.jsonl");
+        fs::write(&target, "{\"text\":\"old\"}\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let path = follow_stash_link(link.clone()).unwrap();
+        assert_eq!(push_stash_to(&path, "new").unwrap(), PushOutcome::Saved);
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(load_stash_from(&target).unwrap().len(), 2);
     }
 
     #[test]

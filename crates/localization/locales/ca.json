@@ -819,6 +819,7 @@
   "ComposerStashSaved": "Esborrany desat. Recupera’l amb `/stash pop`.",
   "ComposerStashFull": "L’espai d’esborranys és ple. Copia l’esborrany abans de fer servir `/stash pop` per alliberar espai.",
   "ComposerStashFailed": "No s’ha pogut desar l’esborrany. El text continua a l’editor.",
+  "ComposerStashDamaged": "Les entrades il·legibles s’han mogut a {path}. La resta d’esborranys no han canviat.",
   "KbStashDraft": "Aparca l'esborrany actual (`/stash pop` per restaurar)",
   "KbSearchHistory": "Cerca a l'historial de prompts i recupera esborranys locals",
   "KbInsertNewline": "Insereix una línia nova al redactor",

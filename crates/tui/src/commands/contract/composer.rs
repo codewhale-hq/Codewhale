@@ -88,6 +88,10 @@ impl CommandComposerContext for ComposerAdapter<'_> {
     }
 
     fn try_restore_parked(&mut self) -> Result<Option<(String, usize)>, String> {
+        let aside = composer_stash::set_damaged_aside().map_err(|err| err.to_string())?;
+        if let Some(aside) = aside {
+            composer_stash::report_damaged(&mut self.host.app.borrow_mut(), &aside);
+        }
         let Some((entry, remaining)) =
             composer_stash::pop_stash().map_err(|err| err.to_string())?
         else {

@@ -834,6 +834,7 @@
   "ComposerStashSaved": "Borrador guardado. Recupéralo con `/stash pop`.",
   "ComposerStashFull": "No hay espacio. Copia tu borrador antes de usar `/stash pop` para liberar espacio.",
   "ComposerStashFailed": "No se pudo guardar el borrador. Tu texto sigue en el editor.",
+  "ComposerStashDamaged": "Las entradas ilegibles se movieron a {path}. Tus demás borradores no cambiaron.",
   "KbStashDraft": "Estacionar el borrador actual (`/stash pop` restaura)",
   "KbSearchHistory": "Buscar historial de prompts y recuperar borradores locales",
   "KbInsertNewline": "Insertar nueva línea en el compositor",
