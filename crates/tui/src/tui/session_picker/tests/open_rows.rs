@@ -118,6 +118,24 @@ fn open_sessions_from_other_workspaces_stay_reachable() {
 }
 
 #[test]
+fn expanding_the_switcher_keeps_open_sessions_in_other_folders_and_adds_closed_ones() {
+    let home = tempfile::tempdir().expect("home");
+    let mut view = switcher(home.path(), &[0, 1], Some(0));
+    view.workspace_scope = Some(view.sessions[0].workspace.clone());
+    view.sessions[1].workspace = PathBuf::from("/tmp/elsewhere");
+    view.sessions[2].workspace = view.sessions[1].workspace.clone();
+    view.begin_switching();
+    assert_eq!(selected(&view), id(1));
+    assert!(!view.visible_session_ids().contains(&id(2)));
+
+    press(&mut view, KeyCode::F(7));
+    assert_eq!(selected(&view), id(1));
+    assert!(view.visible_session_ids().contains(&id(2)));
+    press(&mut view, KeyCode::Char('a'));
+    assert!(!view.visible_session_ids().contains(&id(1)));
+}
+
+#[test]
 fn pin_and_reorder_keep_the_selected_session() {
     let home = tempfile::tempdir().expect("home");
     let mut view = switcher(home.path(), &[0, 1, 2], None);

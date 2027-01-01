@@ -108,6 +108,7 @@ impl SessionPickerView {
     }
 
     pub(super) fn begin_switching(&mut self) {
+        self.show_all_workspaces = true;
         self.open_rows.switching = true;
         if self.pending_list.is_none() {
             self.finish_switching();
