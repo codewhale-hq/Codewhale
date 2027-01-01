@@ -23,6 +23,13 @@ fn file(name: &'static str, packed: &[u8]) -> RemoteFile {
     }
 }
 
+fn detector(packed: &[u8]) -> Detector {
+    Detector {
+        file: file(VAD.file.name, packed),
+        unpacked_sha256: leaked(hex_bytes(Sha256::digest(PLAIN))),
+    }
+}
+
 fn pack(packed: &[u8]) -> Pack {
     Pack {
         name: "xx",
@@ -36,11 +43,16 @@ enum Reply {
     Unsized(Vec<u8>),
     CutAfter(Vec<u8>, usize),
     Status(&'static str),
+    Redirect(String),
 }
 
 fn serve(replies: Vec<Reply>) -> Source {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    serve_on("127.0.0.1", replies)
+}
+
+fn serve_on(host: &str, replies: Vec<Reply>) -> Source {
+    let listener = TcpListener::bind((host, 0)).unwrap();
+    let base = format!("http://{host}:{}", listener.local_addr().unwrap().port());
     std::thread::spawn(move || {
         for reply in replies {
             let Ok((stream, _)) = listener.accept() else {
@@ -49,18 +61,25 @@ fn serve(replies: Vec<Reply>) -> Source {
             answer(stream, reply);
         }
     });
+    local_source(base)
+}
+
+fn local_source(base: String) -> Source {
     Source {
-        client: client(),
         base,
+        network: allowing(DecisionToml::Deny, &["127.0.0.1"]),
+        private: PrivateTargets::TypedLocalHosts,
+        redirect: |_| Ok(()),
     }
 }
 
-fn client() -> reqwest::blocking::Client {
-    codewhale_release::tls::reqwest_blocking_client_builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .unwrap()
+fn allowing(default: DecisionToml, hosts: &[&str]) -> NetworkPolicy {
+    NetworkPolicy {
+        default,
+        allow: hosts.iter().map(|host| host.to_string()).collect(),
+        audit: false,
+        ..NetworkPolicy::default()
+    }
 }
 
 fn answer(mut stream: TcpStream, reply: Reply) {
@@ -83,12 +102,18 @@ fn answer(mut stream: TcpStream, reply: Reply) {
             format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
             Vec::new(),
         ),
+        Reply::Redirect(location) => (
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+            Vec::new(),
+        ),
     };
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(&body);
 }
 
-fn install(source: &Source, root: &Path, pack: &Pack, vad: &RemoteFile) -> Result<InstalledPack> {
+fn install(source: &Source, root: &Path, pack: &Pack, vad: &Detector) -> Result<InstalledPack> {
     install_from(source, root, pack, vad, &mut |_, _| {}, &|_, _, _| Ok(()))
 }
 
@@ -100,12 +125,11 @@ fn leftovers(root: &Path) -> Vec<String> {
 }
 
 #[test]
-fn a_verified_pack_is_unpacked_and_an_installed_detector_is_not_fetched_again() {
+fn a_verified_pack_is_unpacked_and_intact_files_are_not_fetched_again() {
     let root = tempfile::tempdir().unwrap();
     let packed = gz(PLAIN);
-    let vad = file(VAD.name, &packed);
+    let vad = detector(&packed);
     let source = serve(vec![
-        Reply::Whole(packed.clone()),
         Reply::Whole(packed.clone()),
         Reply::Whole(packed.clone()),
     ]);
@@ -162,7 +186,7 @@ fn a_failed_download_installs_nothing() {
     for (expected, pack, reply) in cases {
         let root = tempfile::tempdir().unwrap();
         let source = serve(vec![Reply::Whole(good.clone()), reply]);
-        let error = install(&source, root.path(), &pack, &file(VAD.name, &good)).unwrap_err();
+        let error = install(&source, root.path(), &pack, &detector(&good)).unwrap_err();
         assert!(format!("{error:#}").contains(expected), "{error:#}");
         assert!(leftovers(root.path()).is_empty(), "{expected}");
         assert!(installed_in(root.path()).is_empty());
@@ -172,19 +196,16 @@ fn a_failed_download_installs_nothing() {
 #[test]
 fn an_unreachable_server_or_a_pack_that_does_not_load_installs_nothing() {
     let good = gz(PLAIN);
-    let vad = file(VAD.name, &good);
+    let vad = detector(&good);
     let root = tempfile::tempdir().unwrap();
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap();
-    let offline = Source {
-        client: client(),
-        base: format!("http://{port}"),
-    };
+    let offline = local_source(format!("http://{port}"));
     let error = install(&offline, root.path(), &pack(&good), &vad).unwrap_err();
     assert!(
-        format!("{error:#}").contains("could not reach"),
+        format!("{error:#}").contains("could not download"),
         "{error:#}"
     );
     assert!(leftovers(root.path()).is_empty());
@@ -204,6 +225,163 @@ fn an_unreachable_server_or_a_pack_that_does_not_load_installs_nothing() {
 }
 
 #[test]
+fn only_the_damaged_file_is_replaced() {
+    let packed = gz(PLAIN);
+    let (pack, vad) = (pack(&packed), detector(&packed));
+    let sound = |_: &Pack, path: &Path, vad: &Path| {
+        ensure!(std::fs::read(path)? == PLAIN && std::fs::read(vad)? == PLAIN);
+        Ok(())
+    };
+    for damaged in [vad.file.name, pack.file.name] {
+        for contents in [Some(&b"fixture speech pack CONTENTS"[..]), Some(b""), None] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = revision_dir(root.path());
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in [vad.file.name, pack.file.name] {
+                std::fs::write(dir.join(name), PLAIN).unwrap();
+            }
+            match contents {
+                Some(contents) => std::fs::write(dir.join(damaged), contents).unwrap(),
+                None => std::fs::remove_file(dir.join(damaged)).unwrap(),
+            }
+            let source = serve(vec![Reply::Whole(packed.clone())]);
+            let installed =
+                install_from(&source, root.path(), &pack, &vad, &mut |_, _| {}, &sound).unwrap();
+            assert_eq!(std::fs::read(installed.path).unwrap(), PLAIN);
+            assert_eq!(std::fs::read(installed.vad).unwrap(), PLAIN);
+        }
+    }
+}
+
+#[test]
+fn a_failed_repair_keeps_the_files_that_were_there() {
+    let packed = gz(PLAIN);
+    let root = tempfile::tempdir().unwrap();
+    let dir = revision_dir(root.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in [VAD.file.name, "xx.tzf"] {
+        std::fs::write(dir.join(name), b"damaged").unwrap();
+    }
+    let source = serve(vec![
+        Reply::Whole(packed.clone()),
+        Reply::Status("503 Service Unavailable"),
+    ]);
+    let error = install_from(
+        &source,
+        root.path(),
+        &pack(&packed),
+        &detector(&packed),
+        &mut |_, _| {},
+        &|_, path, _| {
+            ensure!(std::fs::read(path)? == PLAIN);
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("503"), "{error:#}");
+    for name in [VAD.file.name, "xx.tzf"] {
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"damaged");
+    }
+}
+
+#[test]
+fn a_second_install_or_a_removal_is_refused_while_an_install_runs() {
+    let packed = gz(PLAIN);
+    let root = tempfile::tempdir().unwrap();
+    let source = serve(vec![
+        Reply::Whole(packed.clone()),
+        Reply::Whole(packed.clone()),
+    ]);
+    let (pack, vad) = (pack(&packed), detector(&packed));
+    let mut refused = 0;
+    install_from(
+        &source,
+        root.path(),
+        &pack,
+        &vad,
+        &mut |_, _| {
+            let second = install(&source, root.path(), &pack, &vad).unwrap_err();
+            let removal = remove_from(root.path(), &pack).unwrap_err();
+            for error in [second, removal] {
+                assert!(
+                    error
+                        .to_string()
+                        .contains("another codewhale voice command")
+                );
+                refused += 1;
+            }
+        },
+        &|_, _, _| Ok(()),
+    )
+    .unwrap();
+    assert!(refused >= 4);
+    assert_eq!(leftovers(root.path()).len(), 2);
+    assert!(remove_from(root.path(), &pack).unwrap());
+}
+
+#[test]
+fn the_network_policy_applies_to_every_download_host() {
+    let packed = gz(PLAIN);
+    let (pack, vad) = (pack(&packed), detector(&packed));
+    let through_redirect = |network: NetworkPolicy| {
+        let root = tempfile::tempdir().unwrap();
+        let file = || Reply::Whole(packed.clone());
+        let target = serve_on("localhost", vec![file(), file()]).base;
+        let hop = || Reply::Redirect(format!("{target}/file?signature=secret"));
+        let source = Source {
+            network,
+            ..serve(vec![hop(), hop()])
+        };
+        install(&source, root.path(), &pack, &vad)
+            .map(drop)
+            .map_err(|error| format!("{error:#}"))
+    };
+    let entry = ["127.0.0.1"];
+    let denied = through_redirect(allowing(DecisionToml::Deny, &entry)).unwrap_err();
+    assert!(
+        denied.contains("network policy denies localhost"),
+        "{denied}"
+    );
+    assert!(!denied.contains("secret"), "{denied}");
+    let prompt = through_redirect(allowing(DecisionToml::Prompt, &entry)).unwrap_err();
+    assert!(
+        prompt.contains("requires approval for redirect host localhost"),
+        "{prompt}"
+    );
+    let listed = NetworkPolicy {
+        deny: vec!["localhost".into()],
+        ..allowing(DecisionToml::Allow, &entry)
+    };
+    let listed = through_redirect(listed).unwrap_err();
+    assert!(
+        listed.contains("network policy denies localhost"),
+        "{listed}"
+    );
+    let first = through_redirect(allowing(DecisionToml::Deny, &[])).unwrap_err();
+    assert!(first.contains("network policy denies 127.0.0.1"), "{first}");
+    through_redirect(allowing(DecisionToml::Deny, &["127.0.0.1", "localhost"])).unwrap();
+}
+
+#[test]
+fn the_documented_policy_covers_the_real_hosts_and_no_policy_allows_them() {
+    use codewhale_net::network_policy::Decision;
+    let hosts = [SOURCE_HOST, "us.aws.cdn.hf.co"];
+    let decisions = |config: &str| {
+        let policy = download_policy(&toml::from_str(config).unwrap());
+        hosts.map(|host| policy.decide(host))
+    };
+    assert_eq!(decisions(""), [Decision::Allow; 2]);
+    assert_eq!(
+        decisions("[network]\ndefault = 'deny'\nallow = ['huggingface.co']"),
+        [Decision::Allow, Decision::Deny]
+    );
+    assert_eq!(
+        decisions("[network]\ndefault = 'deny'\nallow = ['huggingface.co', '.hf.co']"),
+        [Decision::Allow; 2]
+    );
+}
+
+#[test]
 fn unpacking_stops_at_the_size_limit() {
     let root = tempfile::tempdir().unwrap();
     let bomb = gz(&vec![0u8; 1 << 20]);
@@ -217,6 +395,9 @@ fn redirects_stay_on_the_model_host_over_https() {
     let trusted = |url: &str| trusted_redirect(&url.parse().unwrap());
     assert!(trusted("https://us.aws.cdn.hf.co/xet-bridge-us/file"));
     assert!(trusted("https://huggingface.co/other"));
+    let source = Source::pinned(NetworkPolicy::default());
+    let error = (source.redirect)(&"https://example.org/file".parse().unwrap()).unwrap_err();
+    assert!(error.to_string().contains("example.org"));
     for url in [
         "http://us.aws.cdn.hf.co/file",
         "https://hf.co.example.org/file",
@@ -242,7 +423,7 @@ fn every_interface_language_but_catalan_has_a_pinned_pack() {
     assert_eq!(pack_for_language("fa").unwrap().name, "fa");
     assert_eq!(pack_for_language("zh-tw").unwrap().name, "zh");
     assert_eq!(REVISION.len(), 40);
-    for file in PACKS.iter().map(|pack| pack.file).chain([VAD]) {
+    for file in PACKS.iter().map(|pack| pack.file).chain([VAD.file]) {
         assert!(file.sha256.len() == 64 && (1..UNPACKED_PACK_MAX).contains(&file.bytes));
     }
 }
@@ -253,7 +434,7 @@ fn removing_the_last_pack_also_removes_the_detector() {
     let dir = revision_dir(root.path());
     std::fs::create_dir_all(&dir).unwrap();
     let (first, second) = (&PACKS[0], &PACKS[1]);
-    for name in [VAD.name, first.file.name, second.file.name] {
+    for name in [VAD.file.name, first.file.name, second.file.name] {
         std::fs::write(dir.join(name), PLAIN).unwrap();
     }
     assert_eq!(installed_in(root.path()).len(), 2);

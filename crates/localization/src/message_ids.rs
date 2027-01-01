@@ -1828,6 +1828,8 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::VoiceErrNoAuth,
     MessageId::VoiceErrUnsupported,
     MessageId::VoiceErrLocalPackMissing,
+    MessageId::VoiceErrLocalPackDamaged,
+    MessageId::VoiceErrLocalProcessor,
     MessageId::VoiceErrLocalLanguage,
     MessageId::VoiceErrWhisperMissing,
     MessageId::VoiceErrNoRecorder,

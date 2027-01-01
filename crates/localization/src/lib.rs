@@ -1894,6 +1894,8 @@ pub enum MessageId {
     VoiceErrNoAuth,
     VoiceErrUnsupported,
     VoiceErrLocalPackMissing,
+    VoiceErrLocalPackDamaged,
+    VoiceErrLocalProcessor,
     VoiceErrLocalLanguage,
     VoiceErrWhisperMissing,
     VoiceErrNoRecorder,

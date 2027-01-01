@@ -242,12 +242,23 @@ fn offer_local_pack(
     let Some(pack) = packs::pack_for_language(&language) else {
         return Ok(false);
     };
-    if !wants_local_pack(config) || packs::installed_pack_for(&language).is_some() {
+    if !voice_core::LOCAL_SPEECH_SUPPORTED || !wants_local_pack(config) {
         return Ok(false);
     }
+    let installed = packs::installed_pack_for(&language);
+    if let Some(installed) = &installed {
+        if voice_core::check_pack(installed).is_ok() {
+            return Ok(false);
+        }
+        println!(
+            "Speech pack {} is damaged or incomplete. Setup can download the missing or damaged files again.",
+            installed.pack.name
+        );
+    }
     println!(
-        "Local speech recognition for {language}: pack {} plus the Silero voice detector, {} from {} (revision {}). Recordings stay on this machine.",
+        "Local speech recognition for {language}: pack {} plus the Silero voice detector, {}{} from {} (revision {}). Recordings stay on this machine.",
         pack.name,
+        if installed.is_some() { "at most " } else { "" },
         mebibytes(packs::download_bytes(pack)),
         packs::PACK_SOURCE,
         &packs::pack_revision()[..12],
@@ -263,7 +274,9 @@ fn offer_local_pack(
             return Ok(false);
         }
         Consent::Missing => {
-            println!("To download it: codewhale voice setup --asr local-tiny --yes");
+            println!(
+                "To download it: codewhale voice setup --asr local-tiny --language {language} --yes"
+            );
             return Ok(false);
         }
     }
@@ -291,10 +304,10 @@ fn mebibytes(bytes: u64) -> String {
 fn list_packs() {
     let installed = packs::installed_packs();
     for pack in packs::all_packs() {
-        let state = if installed.iter().any(|entry| entry.pack.name == pack.name) {
-            "installed"
-        } else {
-            ""
+        let state = match installed.iter().find(|entry| entry.pack.name == pack.name) {
+            Some(entry) if voice_core::check_pack(entry).is_ok() => "installed",
+            Some(_) if voice_core::LOCAL_SPEECH_SUPPORTED => "damaged",
+            _ => "",
         };
         println!(
             "{:<20} {:>9}  {state}",

@@ -3,8 +3,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
-use codewhale_net::network_policy::{Decision, NetworkPolicy};
+use anyhow::{Context, Result, ensure};
+use codewhale_net::guard::{GuardedGet, PrivateTargets};
+use codewhale_net::network_policy::{DecisionToml, NetworkPolicy};
 use codewhale_runtime::config::Config;
 use codewhale_runtime::hashing::hex_bytes;
 use sha2::{Digest, Sha256};
@@ -25,6 +26,22 @@ pub struct RemoteFile {
     pub name: &'static str,
     pub bytes: u64,
     pub sha256: &'static str,
+}
+
+pub(super) struct Detector {
+    pub(super) file: RemoteFile,
+    pub(super) unpacked_sha256: &'static str,
+}
+
+impl Detector {
+    fn intact_at(&self, path: &Path) -> bool {
+        let mut bytes = Vec::new();
+        path.is_file()
+            && File::open(path)
+                .and_then(|file| file.take(UNPACKED_VAD_MAX).read_to_end(&mut bytes))
+                .is_ok()
+            && hex_bytes(Sha256::digest(&bytes)) == self.unpacked_sha256
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,22 +107,14 @@ fn revision_dir(root: &Path) -> PathBuf {
     root.join(&REVISION[..12])
 }
 
-fn usable_file(path: &Path, max: u64) -> bool {
-    path.metadata()
-        .is_ok_and(|meta| meta.is_file() && (1..=max).contains(&meta.len()))
-}
-
 fn installed_in(root: &Path) -> Vec<InstalledPack> {
     let dir = revision_dir(root);
-    let vad = dir.join(VAD.name);
-    if !usable_file(&vad, UNPACKED_VAD_MAX) {
-        return Vec::new();
-    }
+    let vad = dir.join(VAD.file.name);
     PACKS
         .iter()
         .filter_map(|pack| {
             let path = dir.join(pack.file.name);
-            usable_file(&path, UNPACKED_PACK_MAX).then(|| InstalledPack {
+            path.is_file().then(|| InstalledPack {
                 pack: *pack,
                 path,
                 vad: vad.clone(),
@@ -133,9 +142,13 @@ pub fn installed_pack_for(language: &str) -> Option<InstalledPack> {
 }
 
 pub fn download_bytes(pack: &Pack) -> u64 {
-    let vad_installed = packs_root()
-        .is_some_and(|root| usable_file(&revision_dir(&root).join(VAD.name), UNPACKED_VAD_MAX));
-    pack.file.bytes + if vad_installed { 0 } else { VAD.bytes }
+    let detector_intact =
+        packs_root().is_some_and(|root| detector_intact(&revision_dir(&root).join(VAD.file.name)));
+    pack.file.bytes + if detector_intact { 0 } else { VAD.file.bytes }
+}
+
+pub(super) fn detector_intact(path: &Path) -> bool {
+    VAD.intact_at(path)
 }
 
 pub fn install_pack(
@@ -143,13 +156,8 @@ pub fn install_pack(
     pack: &Pack,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<InstalledPack> {
-    if let Some(network) = config.network.clone()
-        && NetworkPolicy::from(network).decide(SOURCE_HOST) == Decision::Deny
-    {
-        bail!("the [network] policy denies {SOURCE_HOST}, so nothing was downloaded");
-    }
     let root = packs_root().context("the Codewhale home directory could not be found")?;
-    let source = Source::pinned()?;
+    let source = Source::pinned(download_policy(config));
     install_from(&source, &root, pack, &VAD, progress, &|pack, path, vad| {
         super::tiny::verify_loads(pack, path, vad)
     })
@@ -163,29 +171,39 @@ pub fn remove_pack(pack: &Pack) -> Result<bool> {
     remove_from(&root, pack)
 }
 
+fn download_policy(config: &Config) -> NetworkPolicy {
+    config.network.clone().map_or_else(
+        || NetworkPolicy {
+            default: DecisionToml::Allow,
+            audit: false,
+            ..NetworkPolicy::default()
+        },
+        NetworkPolicy::from,
+    )
+}
+
 struct Source {
-    client: reqwest::blocking::Client,
     base: String,
+    network: NetworkPolicy,
+    private: PrivateTargets,
+    redirect: fn(&reqwest::Url) -> Result<()>,
 }
 
 impl Source {
-    fn pinned() -> Result<Self> {
-        let client = codewhale_release::tls::reqwest_blocking_client_builder()
-            .https_only(true)
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(DOWNLOAD_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() > 5 || !trusted_redirect(attempt.url()) {
-                    attempt.error("unexpected redirect for a speech pack")
-                } else {
-                    attempt.follow()
-                }
-            }))
-            .build()?;
-        Ok(Self {
-            client,
+    fn pinned(network: NetworkPolicy) -> Self {
+        Self {
             base: format!("https://{PACK_SOURCE}/resolve/{REVISION}/models"),
-        })
+            network,
+            private: PrivateTargets::Refuse,
+            redirect: |url| {
+                ensure!(
+                    trusted_redirect(url),
+                    "unexpected redirect to {} for a speech pack",
+                    url.host_str().unwrap_or("an address without a host")
+                );
+                Ok(())
+            },
+        }
     }
 }
 
@@ -201,60 +219,72 @@ fn trusted_redirect(url: &reqwest::Url) -> bool {
 
 type Verify<'a> = &'a dyn Fn(&Pack, &Path, &Path) -> Result<()>;
 
-fn install_from(
-    source: &Source,
-    root: &Path,
-    pack: &Pack,
-    vad: &RemoteFile,
-    progress: &mut dyn FnMut(u64, u64),
-    verify: Verify<'_>,
-) -> Result<InstalledPack> {
-    let dir = revision_dir(root);
-    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+fn with_packs_locked<T>(root: &Path, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let path = root.join(".lock");
     let mut lock = fd_lock::RwLock::new(
         File::options()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(root.join(".lock"))?,
+            .open(&path)
+            .with_context(|| format!("cannot open {}", path.display()))?,
     );
-    let _guard = lock
-        .try_write()
-        .context("another speech pack download is running")?;
-    sweep_partials(&dir);
-
-    let vad_path = dir.join(vad.name);
-    let pack_path = dir.join(pack.file.name);
-    let need_vad = !usable_file(&vad_path, UNPACKED_VAD_MAX);
-    let total = pack.file.bytes + if need_vad { vad.bytes } else { 0 };
-    let mut done = 0;
-    let new_vad = need_vad
-        .then(|| {
-            fetch(source, vad, &dir, UNPACKED_VAD_MAX, &mut |bytes| {
-                done += bytes;
-                progress(done, total);
-            })
-        })
-        .transpose()?;
-    let new_pack = fetch(source, &pack.file, &dir, UNPACKED_PACK_MAX, &mut |bytes| {
-        done += bytes;
-        progress(done, total);
-    })?;
-    verify(
-        pack,
-        new_pack.path(),
-        new_vad
-            .as_ref()
-            .map_or(vad_path.as_path(), |file| file.path()),
+    let _guard = lock.try_write().context(
+        "another codewhale voice command is changing the speech packs; try again when it finishes",
     )?;
-    if let Some(file) = new_vad {
-        file.persist(&vad_path)?;
-    }
-    new_pack.persist(&pack_path)?;
-    Ok(InstalledPack {
-        pack: *pack,
-        path: pack_path,
-        vad: vad_path,
+    work()
+}
+
+fn install_from(
+    source: &Source,
+    root: &Path,
+    pack: &Pack,
+    vad: &Detector,
+    progress: &mut dyn FnMut(u64, u64),
+    verify: Verify<'_>,
+) -> Result<InstalledPack> {
+    let dir = revision_dir(root);
+    std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    with_packs_locked(root, || {
+        sweep_partials(&dir);
+        let vad_path = dir.join(vad.file.name);
+        let pack_path = dir.join(pack.file.name);
+        let need_vad = !vad.intact_at(&vad_path);
+        let total = pack.file.bytes + if need_vad { vad.file.bytes } else { 0 };
+        let mut done = 0;
+        let new_vad = need_vad
+            .then(|| {
+                fetch(source, &vad.file, &dir, UNPACKED_VAD_MAX, &mut |bytes| {
+                    done += bytes;
+                    progress(done, total);
+                })
+            })
+            .transpose()?;
+        let vad_in_use = new_vad
+            .as_ref()
+            .map_or(vad_path.as_path(), |file| file.path());
+        let pack_works = pack_path.is_file() && verify(pack, &pack_path, vad_in_use).is_ok();
+        let new_pack = (!pack_works)
+            .then(|| {
+                let file = fetch(source, &pack.file, &dir, UNPACKED_PACK_MAX, &mut |bytes| {
+                    done += bytes;
+                    progress(done, total);
+                })?;
+                verify(pack, file.path(), vad_in_use)?;
+                anyhow::Ok(file)
+            })
+            .transpose()?;
+        if let Some(file) = new_vad {
+            file.persist(&vad_path)?;
+        }
+        if let Some(file) = new_pack {
+            file.persist(&pack_path)?;
+        }
+        Ok(InstalledPack {
+            pack: *pack,
+            path: pack_path,
+            vad: vad_path,
+        })
     })
 }
 
@@ -287,14 +317,29 @@ fn fetch(
     unpacked_max: u64,
     progress: &mut dyn FnMut(u64),
 ) -> Result<tempfile::NamedTempFile> {
+    let mut packed = partial_file(dir)?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(download(source, file, packed.as_file_mut(), progress))
+        .with_context(|| format!("could not download {}", file.name))?;
+    packed.seek(SeekFrom::Start(0))?;
+    unpack(&mut packed, file.name, dir, unpacked_max)
+}
+
+async fn download(
+    source: &Source,
+    file: &RemoteFile,
+    packed: &mut File,
+    progress: &mut dyn FnMut(u64),
+) -> Result<()> {
     let name = file.name;
-    let mut response = source
-        .client
-        .get(format!("{}/{name}.gz", source.base))
-        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+    let url = format!("{}/{name}.gz", source.base);
+    let mut response = GuardedGet::new(&url, &source.network, "speech pack", source.private)
+        .timeouts(CONNECT_TIMEOUT, DOWNLOAD_TIMEOUT)
+        .redirect_check(&source.redirect)
         .send()
-        .map_err(reqwest::Error::without_url)
-        .with_context(|| format!("could not reach the download server for {name}"))?;
+        .await?;
     ensure!(
         response.status().is_success(),
         "the download server answered {} for {name}",
@@ -307,26 +352,23 @@ fn fetch(
             file.bytes
         );
     }
-    let mut packed = partial_file(dir)?;
     let mut hash = Sha256::new();
     let mut received = 0u64;
-    let mut buffer = vec![0u8; 64 * 1024];
-    loop {
-        let read = response
-            .read(&mut buffer)
-            .with_context(|| format!("the download of {name} was interrupted"))?;
-        if read == 0 {
-            break;
-        }
-        received += read as u64;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .with_context(|| format!("the download of {name} was interrupted"))?
+    {
+        received += chunk.len() as u64;
         ensure!(
             received <= file.bytes,
             "{name} is larger than the expected {} bytes",
             file.bytes
         );
-        hash.update(&buffer[..read]);
-        packed.write_all(&buffer[..read])?;
-        progress(read as u64);
+        hash.update(&chunk);
+        packed.write_all(&chunk)?;
+        progress(chunk.len() as u64);
     }
     ensure!(
         received == file.bytes,
@@ -337,8 +379,7 @@ fn fetch(
         hex_bytes(hash.finalize()) == file.sha256,
         "{name} does not match its pinned SHA-256"
     );
-    packed.seek(SeekFrom::Start(0))?;
-    unpack(&mut packed, name, dir, unpacked_max)
+    Ok(())
 }
 
 fn unpack(
@@ -360,24 +401,27 @@ fn unpack(
 }
 
 fn remove_from(root: &Path, pack: &Pack) -> Result<bool> {
-    let Ok(entries) = std::fs::read_dir(root) else {
+    if !root.is_dir() {
         return Ok(false);
-    };
-    let mut removed = false;
-    for dir in entries.flatten().map(|entry| entry.path()) {
-        let path = dir.join(pack.file.name);
-        if !path.is_file() {
-            continue;
-        }
-        std::fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
-        removed = true;
-        let last = !PACKS.iter().any(|other| dir.join(other.file.name).exists());
-        if last {
-            let _ = std::fs::remove_file(dir.join(VAD.name));
-            let _ = std::fs::remove_dir(&dir);
-        }
     }
-    Ok(removed)
+    with_packs_locked(root, || {
+        let mut removed = false;
+        for dir in std::fs::read_dir(root)?.flatten().map(|entry| entry.path()) {
+            let path = dir.join(pack.file.name);
+            if !path.is_file() {
+                continue;
+            }
+            std::fs::remove_file(&path)
+                .with_context(|| format!("cannot remove {}", path.display()))?;
+            removed = true;
+            let last = !PACKS.iter().any(|other| dir.join(other.file.name).exists());
+            if last {
+                let _ = std::fs::remove_file(dir.join(VAD.file.name));
+                let _ = std::fs::remove_dir(&dir);
+            }
+        }
+        Ok(removed)
+    })
 }
 
 #[cfg(test)]

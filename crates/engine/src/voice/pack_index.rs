@@ -1,11 +1,14 @@
-use super::packs::{Pack, RemoteFile};
+use super::packs::{Detector, Pack, RemoteFile};
 
 pub(super) const REVISION: &str = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239";
 
-pub(super) static VAD: RemoteFile = RemoteFile {
-    name: "silero_vad.onnx",
-    bytes: 1_936_861,
-    sha256: "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+pub(super) static VAD: Detector = Detector {
+    file: RemoteFile {
+        name: "silero_vad.onnx",
+        bytes: 1_936_861,
+        sha256: "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+    },
+    unpacked_sha256: "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
 };
 
 const fn pack(

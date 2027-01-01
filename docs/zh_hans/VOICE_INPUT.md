@@ -25,6 +25,9 @@ codewhale voice setup --tts os --asr local-tiny --yes
 - 只有同时传入 `--asr local-tiny` 时，`--yes` 才表示同意下载。
 - 每个文件都会与 Codewhale 中固定的大小和 SHA-256 核对。下载中断或核对不符时，不会安装任何内容。
 - 语言包存放在 Codewhale 主目录下的 `models/tinyasr`。`codewhale voice packs` 列出语言包，`codewhale voice remove <pack>` 删除一个语言包。
+- 语言包或语音检测模型损坏或缺失时，口述会停止并说明原因，不会改用云端服务。请再次运行 `codewhale voice setup --asr local-tiny`，它只会下载需要替换的文件。
+- `[network]` 策略适用于下载用到的每个主机。`huggingface.co` 会重定向到 `hf.co` 下的主机。如果策略的 `default` 是 `deny` 或 `prompt`，请同时允许两者：`allow = ["huggingface.co", ".hf.co"]`。
+- 本地识别无法在 32 位 ARM 处理器上运行。
 
 每次录音只按一种语言识别，默认使用界面语言。要用其他语言口述，请运行 `codewhale voice setup --asr local-tiny --language es`，或在 `[voice]` 中设置 `language`。目前没有加泰罗尼亚语的语言包。我们只试用过英语、西班牙语、意大利语和葡萄牙语共用的那个语言包，且只测试了英语和西班牙语；下载其他语言包前，setup 会说明这一点。这个模型很小，发送前请检查名称、命令和代码用语。
 
@@ -79,7 +82,7 @@ codewhale voice setup --tts os --asr local-tiny --yes
 6. 当前激活提供商（即你的聊天提供商）运行在本机或使用自定义端点时，录音发送到该端点，使用 `mimo-v2.5-asr` 或 `[voice].asr_model` 指定的模型。DeepSeek 提供商或位于 `api.deepseek.com` 的端点改用 DeepSeek 语音识别。录音不会发送给任何其他服务。
 7. 否则依次尝试：已认证且当前激活的 Xiaomi MiMo、DeepSeek、官方路由上的 Xiaomi MiMo。即使该提供商不是你的聊天提供商，也会使用你已保存的密钥。没有可用的选择时，Codewhale 会提示你运行 `codewhale voice setup`。
 
-如果已安装的 TinyASR 语言包属于其他语言，或者 `PATH` 中有 `whisper`、`faster-whisper`、`whisper-cli`、`whisper.cpp` 或 `whisper-cpp` 程序，但第 4 步无法运行（没有模型文件；程序是 `whisper` 或 `faster-whisper`，而 Codewhale 只运行 whisper.cpp；或 whisper.cpp 不在系统目录中），则跳过第 5 至 7 步。此时 Codewhale 会停止并说明缺少什么，既不上传录音，也不会运行该程序来探测。如仍要使用云端后端，请在 `CODEWHALE_ASR_MODEL` 或 `[voice].asr` 中指定。
+如果已安装的 TinyASR 语言包属于其他语言，或者 `PATH` 中有 `whisper`、`faster-whisper`、`whisper-cli`、`whisper.cpp` 或 `whisper-cpp` 程序，但第 4 步无法运行（没有模型文件；程序是 `whisper` 或 `faster-whisper`，而 Codewhale 只运行 whisper.cpp；或 whisper.cpp 不在系统目录中），则跳过第 5 至 7 步。此时 Codewhale 会停止并说明缺少什么，既不上传录音，也不会运行该程序来探测。TinyASR 语言包损坏时，口述同样会停止。如仍要使用云端后端，请在 `CODEWHALE_ASR_MODEL` 或 `[voice].asr` 中指定。
 
 `CODEWHALE_ASR_MODEL` 接受的值如下：
 
@@ -111,7 +114,9 @@ codewhale voice setup --tts os --asr local-tiny --yes
 | --- | --- |
 | `Voice: no recording tool found. Install sox, arecord, or rec.` | `PATH` 中未找到录音工具，或麦克风已被禁用。 |
 | `Voice: no API key configured for the active provider` | 即将运行的后端需要尚未设置的密钥。请配置对应密钥，或通过 `CODEWHALE_ASR_MODEL` 选择其他后端。 |
-| `Voice: run codewhale voice setup in a shell to download local speech recognition` | 选择了本地识别，或本机有本地语音程序，但没有安装与口述语言对应的语言包。请运行 setup，或通过 `CODEWHALE_ASR_MODEL` 或 `[voice].asr` 指定云端后端。 |
+| `Voice: run codewhale voice setup --asr local-tiny --language ... in a shell to download local speech recognition` | 选择了本地识别，或本机有本地语音程序，但没有安装与口述语言对应的语言包。请运行 setup，或通过 `CODEWHALE_ASR_MODEL` 或 `[voice].asr` 指定云端后端。 |
+| `Voice: the local speech pack is damaged or incomplete. ...` | 语言包或语音检测模型无法使用。运行提示中的命令，即可重新下载需要替换的文件。 |
+| `Voice: local speech recognition does not run on this processor. ...` | 当前是 32 位 ARM 处理器。请在 `[voice]` 中用 `asr` 选择其他后端。 |
 | `Voice: no local speech recognition for ...` | TinyASR 没有该语言的语言包。请在 `[voice]` 中设置 `language` 或 `asr`。 |
 | `Voice: whisper.cpp or its model is missing. ...` | 选择了 `local-whisper`，但它无法运行。请补齐缺少的部分，或改用 `local-tiny`。 |
 | `Voice: no speech detected, recording too short` | 录音工具未检测到高于语音阈值的声音。 |

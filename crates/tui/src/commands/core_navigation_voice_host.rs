@@ -75,6 +75,8 @@ fn asr_refusal(error: &DictateError) -> MessageId {
         DictateError::InvalidInput(_) => MessageId::VoiceErrUnsupported,
         DictateError::MissingDependency(_) => MessageId::VoiceErrWhisperMissing,
         DictateError::LocalPackMissing(_) => MessageId::VoiceErrLocalPackMissing,
+        DictateError::LocalPackDamaged { .. } => MessageId::VoiceErrLocalPackDamaged,
+        DictateError::LocalProcessorUnsupported => MessageId::VoiceErrLocalProcessor,
         DictateError::LocalLanguageUnavailable(_) => MessageId::VoiceErrLocalLanguage,
         _ => MessageId::VoiceErrNetwork,
     }
@@ -83,7 +85,11 @@ fn asr_refusal(error: &DictateError) -> MessageId {
 fn refusal_message(locale: codewhale_localization::Locale, error: &DictateError) -> String {
     let message = tr(locale, asr_refusal(error));
     match error {
-        DictateError::LocalLanguageUnavailable(language) => message.replace("{language}", language),
+        DictateError::LocalPackMissing(language)
+        | DictateError::LocalPackDamaged { language, .. }
+        | DictateError::LocalLanguageUnavailable(language) => {
+            message.replace("{language}", language)
+        }
         _ => message.into_owned(),
     }
 }
@@ -135,6 +141,8 @@ pub async fn capture_and_transcribe(
     .map_err(|error| match error {
         DictateError::MissingDependency(_)
         | DictateError::LocalPackMissing(_)
+        | DictateError::LocalPackDamaged { .. }
+        | DictateError::LocalProcessorUnsupported
         | DictateError::LocalLanguageUnavailable(_) => refusal_message(locale, &error),
         _ => format!("{}: {error}", tr(locale, MessageId::VoiceErrNetwork)),
     })?;
@@ -189,10 +197,22 @@ mod tests {
         use codewhale_localization::Locale;
 
         for locale in Locale::shipped_complete() {
-            let pack = refusal_message(*locale, &DictateError::LocalPackMissing("en".into()));
-            assert!(pack.contains("codewhale voice setup"), "{pack}");
+            let damaged = DictateError::LocalPackDamaged {
+                pack: "fr-de",
+                language: "fr".into(),
+            };
+            for error in [DictateError::LocalPackMissing("fr".into()), damaged] {
+                let pack = refusal_message(*locale, &error);
+                assert!(
+                    pack.contains("`codewhale voice setup --asr local-tiny --language fr`"),
+                    "{pack}"
+                );
+            }
+            let processor = refusal_message(*locale, &DictateError::LocalProcessorUnsupported);
+            assert!(processor.contains("[voice]"), "{processor}");
             let whisper = refusal_message(*locale, &DictateError::MissingDependency("whisper"));
             assert!(whisper.contains("--asr local-tiny"), "{whisper}");
+            assert!(whisper.contains("CODEWHALE_WHISPER_MODEL"), "{whisper}");
             let language = refusal_message(
                 *locale,
                 &DictateError::LocalLanguageUnavailable("ca".into()),

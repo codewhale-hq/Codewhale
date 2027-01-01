@@ -37,7 +37,7 @@ fn an_installed_pack_is_preferred_and_keeps_audio_local_for_other_languages() {
         asr_choice(&config),
         ("local-tiny".into(), "en-es-it-pt".into())
     );
-    assert!(upload_available(&config));
+    assert!(!upload_available(&config));
 
     let voice = config.voice.get_or_insert_with(Default::default);
     voice.language = Some("fr".into());
@@ -57,6 +57,79 @@ fn an_installed_pack_is_preferred_and_keeps_audio_local_for_other_languages() {
     assert_eq!(asr_choice(&config).0, "groq");
 }
 
+#[test]
+fn a_pack_without_its_detector_stops_auto_instead_of_using_a_cloud_service() {
+    let _lock = lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = isolated(home.path());
+    install_unreadable_pack(home.path());
+    let installed = installed(&Config::default()).unwrap();
+    std::fs::remove_file(&installed.vad).unwrap();
+    let config = Config::default();
+    assert_eq!(asr_choice(&config).0, "local-tiny");
+    let error = check_asr(&config, "local-tiny").unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            DictateError::LocalPackDamaged { pack: "en-es-it-pt", language } if language == "en"
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.reason(), "missing_dependency");
+    assert!(!upload_available(&config));
+    assert!(check_pack(&installed).is_err());
+}
+
+#[test]
+fn a_processor_without_support_is_named_before_a_missing_pack() {
+    let error = locate(false, "en").unwrap_err();
+    assert!(matches!(error, DictateError::LocalProcessorUnsupported));
+    assert!(error.to_string().contains("[voice]"));
+    let error = locate(true, "fr-x; ls").unwrap_err();
+    assert!(matches!(error, DictateError::LocalLanguageUnavailable(_)));
+}
+
+#[test]
+fn language_codes_inside_a_pack_match_by_region_then_by_base_language() {
+    for (codes, language, expected) in [
+        (&["nl", "nb", "nn"][..], "no", Some("nb")),
+        (&["nl", "nb", "nn"], "nn", Some("nn")),
+        (&["nl", "no"], "nb", Some("no")),
+        (&["nl", "no-Bokmål"], "no", Some("no-Bokmål")),
+        (&["zh-Hans", "zh-Hant"], "zh-tw", Some("zh-Hant")),
+        (&["en", "pt"], "pt-br", Some("pt")),
+        (&["en", "es"], "fr", None),
+    ] {
+        assert_eq!(engine_code(codes, language), expected, "{language}");
+    }
+}
+
+#[tokio::test]
+async fn dropping_a_dictation_stops_the_recognition_and_frees_the_next_one() {
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (stopped, finished) = tokio::sync::oneshot::channel();
+    let first = tokio::spawn(one_at_a_time(move |cancelled| {
+        started.send(()).unwrap();
+        while !cancelled.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        stopped.send(()).unwrap();
+        Ok(())
+    }));
+    running.await.unwrap();
+    first.abort();
+    let limit = Duration::from_secs(10);
+    tokio::time::timeout(limit, finished)
+        .await
+        .unwrap()
+        .unwrap();
+    let next = tokio::time::timeout(
+        limit,
+        one_at_a_time(|cancelled| Ok(cancelled.load(Ordering::Relaxed))),
+    );
+    assert!(!next.await.unwrap().unwrap());
+}
+
 #[tokio::test]
 async fn an_unreadable_pack_fails_locally_without_a_request() {
     let _lock = lock_test_env();
@@ -73,7 +146,9 @@ async fn an_unreadable_pack_fails_locally_without_a_request() {
         .await
         .unwrap_err();
     assert!(
-        error.to_string().contains("codewhale voice setup"),
+        error
+            .to_string()
+            .contains("codewhale voice setup --asr local-tiny --language en"),
         "{error}"
     );
     assert!(server.received_requests().await.unwrap().is_empty());

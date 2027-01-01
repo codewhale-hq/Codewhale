@@ -16,7 +16,9 @@ mod pack_index;
 pub mod packs;
 mod tiny;
 
-pub use tiny::{dictation_language, normalize_language};
+pub use tiny::{
+    SUPPORTED as LOCAL_SPEECH_SUPPORTED, check_pack, dictation_language, normalize_language,
+};
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -39,7 +41,7 @@ pub const UPLOAD_AUDIO_MAX_BYTES: usize = crate::deepseek_media::DEEPSEEK_ASR_MA
 const SAMPLE_RATE: usize = 16_000;
 const LOCAL_WHISPER_BINS: &[&str] = &["whisper-cli", "whisper.cpp", "whisper-cpp"];
 const DETECT_ONLY_WHISPER_BINS: &[&str] = &["whisper", "faster-whisper"];
-pub const LOCAL_ASR_DEPENDENCY: &str = "the selected whisper.cpp program or its model is missing: run codewhale voice setup --asr local-tiny in a shell to download local speech recognition instead";
+pub const LOCAL_ASR_DEPENDENCY: &str = "the whisper.cpp program or its model is missing: install whisper-cli and put the model at models/ggml-tiny.bin in the Codewhale home or set CODEWHALE_WHISPER_MODEL to its path, or run codewhale voice setup --asr local-tiny in a shell to download local speech recognition instead";
 /// Model used for the AI-assisted voice-control pipeline.
 const VOICE_CONTROL_MODEL: &str = "mimo-v2.5";
 
@@ -753,6 +755,11 @@ pub enum DictateError {
     NoProviderAuth,
     MissingDependency(&'static str),
     LocalPackMissing(String),
+    LocalPackDamaged {
+        pack: &'static str,
+        language: String,
+    },
+    LocalProcessorUnsupported,
     LocalLanguageUnavailable(String),
     InvalidInput(String),
     Transcription(String),
@@ -766,6 +773,8 @@ impl DictateError {
             Self::NoProviderAuth => "no_provider_auth",
             Self::MissingDependency(_)
             | Self::LocalPackMissing(_)
+            | Self::LocalPackDamaged { .. }
+            | Self::LocalProcessorUnsupported
             | Self::LocalLanguageUnavailable(_) => "missing_dependency",
             Self::InvalidInput(_) => "invalid_input",
             Self::Transcription(_) => "transcription_failed",
@@ -784,7 +793,15 @@ impl std::fmt::Display for DictateError {
             Self::MissingDependency(message) => write!(f, "{message}"),
             Self::LocalPackMissing(language) => write!(
                 f,
-                "local speech recognition for {language} is not installed: run codewhale voice setup in a shell to download it, or set asr under [voice] to a cloud service"
+                "local speech recognition for {language} is not installed: run codewhale voice setup --asr local-tiny --language {language} in a shell to download it, or set asr under [voice] to a cloud service"
+            ),
+            Self::LocalPackDamaged { pack, language } => write!(
+                f,
+                "the local speech pack {pack} is damaged or incomplete: run codewhale voice setup --asr local-tiny --language {language} in a shell to repair it"
+            ),
+            Self::LocalProcessorUnsupported => write!(
+                f,
+                "local speech recognition does not run on this processor: set asr under [voice] to another backend"
             ),
             Self::LocalLanguageUnavailable(language) => write!(
                 f,
@@ -896,7 +913,7 @@ pub fn composer_assisted(kind: &str) -> bool {
 
 pub fn check_asr(config: &Config, kind: &str) -> Result<(), DictateError> {
     match kind {
-        "local-tiny" => tiny::ready(config).map(|_| ()),
+        "local-tiny" => tiny::ready(config),
         "local-whisper" if local_whisper(config).is_some() => Ok(()),
         "local-whisper" => Err(DictateError::MissingDependency(LOCAL_ASR_DEPENDENCY)),
         "groq" if groq_key().is_some() => Ok(()),

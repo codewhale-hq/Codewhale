@@ -45,6 +45,13 @@ Nothing is downloaded at startup or while you dictate.
   that is interrupted or does not match installs nothing.
 - Packs are stored under `models/tinyasr` in the Codewhale home.
   `codewhale voice packs` lists them, and `codewhale voice remove <pack>` deletes one.
+- If a pack or the voice detector is damaged or missing, dictation stops and says so
+  instead of using a cloud service. Run `codewhale voice setup --asr local-tiny` again:
+  it downloads only the files that need replacing.
+- A `[network]` policy applies to every host the download uses. `huggingface.co`
+  redirects to a host under `hf.co`. When your policy's `default` is `deny` or `prompt`,
+  add both with `allow = ["huggingface.co", ".hf.co"]`.
+- Local recognition does not run on 32-bit ARM processors.
 
 Each recording is recognized in one language. By default that is your interface
 language. To dictate in another, run `codewhale voice setup --asr local-tiny
@@ -142,6 +149,7 @@ runs only whisper.cpp), or whisper.cpp is outside the system locations.
 Codewhale then stops and says what is missing. It does not upload the recording,
 and it does not run the program to find out. To use a cloud backend anyway, name
 it in `CODEWHALE_ASR_MODEL` or `[voice].asr`.
+A damaged TinyASR pack stops dictation in the same way.
 
 `CODEWHALE_ASR_MODEL` accepts:
 
@@ -192,7 +200,9 @@ uploads through the Runtime API is not affected; see
 | --- | --- |
 | `Voice: no recording tool found. Install sox, arecord, or rec.` | No recorder on `PATH`, or the microphone is disabled. |
 | `Voice: no API key configured for the active provider` | The backend that would run needs a key you have not set. Set the key, or choose another backend with `CODEWHALE_ASR_MODEL`. |
-| `Voice: run codewhale voice setup in a shell to download local speech recognition` | Local recognition was selected, or a local speech program is present, but no pack is installed for your dictation language. Run setup, or name a cloud backend with `CODEWHALE_ASR_MODEL` or `[voice].asr`. |
+| `Voice: run codewhale voice setup --asr local-tiny --language ... in a shell to download local speech recognition` | Local recognition was selected, or a local speech program is present, but no pack is installed for your dictation language. Run setup, or name a cloud backend with `CODEWHALE_ASR_MODEL` or `[voice].asr`. |
+| `Voice: the local speech pack is damaged or incomplete. ...` | The pack or the voice detector cannot be used. The command in the message downloads the files that need replacing. |
+| `Voice: local speech recognition does not run on this processor. ...` | This is a 32-bit ARM processor. Choose another backend with `asr` under `[voice]`. |
 | `Voice: no local speech recognition for ...` | TinyASR has no pack for that language. Set `language` or `asr` under `[voice]`. |
 | `Voice: whisper.cpp or its model is missing. ...` | `local-whisper` was selected but cannot run. Add the missing part, or switch to `local-tiny`. |
 | `Voice: no speech detected, recording too short` | The recorder heard nothing above the speech threshold. |
