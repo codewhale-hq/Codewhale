@@ -48,7 +48,7 @@ mod snapshot;
 #[cfg(test)]
 mod store_tests;
 pub use catalog::{IndexBackfillReport, stored_documents};
-pub(crate) use cold_store::{COLD_GUARD_ID, is_cold_guard};
+pub(crate) use cold_store::is_cold_guard;
 pub use cold_store::{
     COLD_SESSIONS_DIR, DocumentReader, StoredDocument, cold_document_id, document_exists,
     open_document, unshadowed_cold_documents,
@@ -2936,10 +2936,7 @@ impl SessionManager {
                 format!("Invalid session id '{id}'"),
             ));
         }
-        if matches!(
-            trimmed,
-            SESSION_BOOT_OWNERS_STEM | COLD_SESSIONS_DIR | COLD_GUARD_ID
-        ) {
+        if trimmed == SESSION_BOOT_OWNERS_STEM {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!("Session id '{trimmed}' collides with a reserved sessions file"),

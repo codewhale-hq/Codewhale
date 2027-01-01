@@ -4872,7 +4872,7 @@ codewhale sessions compact --restore --apply  # back to plain files
 ```
 
 `--apply` moves each archived session that has been idle for at least seven
-days to `sessions/archived/YYYY/MM/DD/<id>.json.xz`, by creation date. The
+days to `sessions/.archived/YYYY/MM/DD/<id>.json.xz`, by creation date. The
 compressed copy is read back and compared with the original before the original
 is removed. Sessions that are open, in use by a running Codewhale server or
 waiting for crash recovery are left alone, and so are attachments and saved
