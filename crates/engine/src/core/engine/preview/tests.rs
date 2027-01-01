@@ -238,11 +238,9 @@ async fn terminal_undelivered_child_fails_closed_without_claiming_delivery() {
 }
 
 #[test]
-fn turn_metadata_uses_planned_cross_route_limits_not_installed_limits() {
+fn planned_and_installed_route_limits_do_not_leak_into_turn_metadata() {
     let config = deepseek_config();
     let (mut engine, _handle, _tmp) = preview_engine(&config);
-    // Pressure advice is only surfaced when the user opts out of automatic
-    // maintenance. The route-budget assertion still applies in that mode.
     engine.config.compaction.enabled = false;
     engine.api_provider = ProviderKind::Deepseek;
     let installed_limits = codewhale_config::route::RouteLimits {
@@ -278,17 +276,24 @@ fn turn_metadata_uses_planned_cross_route_limits_not_installed_limits() {
         None,
     );
     let system_prompt = engine.compose_stable_system_prompt(&prompt_context);
-    let planned_pressure = engine
-        .context_pressure_line(
-            "cross-route budget",
-            &prompt_context,
-            system_prompt.as_ref(),
-            &engine.session.messages,
-            None,
+    let request_tokens = crate::compaction::estimate_request_input_tokens(
+        &engine.session.messages,
+        system_prompt.as_ref(),
+        None,
+    );
+    let budget_for = |context: &NextTurnPromptContext| {
+        crate::route_budget::route_context_budget_with_window(
+            context.provider,
+            &context.model,
+            context.route_limits,
+            context.context_window.map(|w| w.tokens),
+            request_tokens,
         )
-        .unwrap();
-    assert!(planned_pressure.contains("/ 123456 context tokens"));
-    assert!(!planned_pressure.contains("Context pressure:"));
+        .unwrap()
+    };
+    let planned = budget_for(&prompt_context);
+    assert_eq!(planned.window_tokens, 123_456);
+    assert!(planned.available_input_tokens > 0);
     let installed_context = NextTurnPromptContext::for_planned_turn(
         ProviderKind::Deepseek,
         "deepseek-v4-flash".to_string(),
@@ -300,18 +305,9 @@ fn turn_metadata_uses_planned_cross_route_limits_not_installed_limits() {
         false,
         None,
     );
-    let pressure = engine
-        .context_pressure_line(
-            "cross-route budget",
-            &installed_context,
-            None,
-            &engine.session.messages,
-            None,
-        )
-        .unwrap();
-    assert!(pressure.contains("Context pressure: critical"));
-    assert!(pressure.contains("/ 4096 context tokens"));
-    assert!(pressure.contains("Making room automatically is off"));
+    let installed = budget_for(&installed_context);
+    assert_eq!(installed.window_tokens, 4_096);
+    assert_eq!(installed.available_input_tokens, 0);
     let message = engine.user_text_message_from_snapshot(
         "cross-route budget".to_string(),
         &prompt_context.model,
@@ -342,19 +338,14 @@ fn turn_metadata_uses_planned_cross_route_limits_not_installed_limits() {
         !metadata.contains("Context pressure:"),
         "planned route metadata must remain below warning: {metadata}"
     );
-    assert!(metadata.contains("/ 123456 context tokens"), "{metadata}");
+    assert!(!metadata.contains("/ 123456 context tokens"), "{metadata}");
+    assert!(
+        !metadata.contains("Estimated conversation input:"),
+        "{metadata}"
+    );
     assert!(!metadata.contains("/ 4096 context tokens"), "{metadata}");
 }
 
-/// #perf-r5: the pressure-line helper must estimate the history IN PLACE and
-/// add the composer text arithmetically. Guards two things at once:
-///
-/// 1. Equivalence — the arithmetic form must equal the naive
-///    "clone + push + estimate" reference for non-trivial inputs (Unicode
-///    multi-byte content included, since Text blocks count *chars* for the
-///    conservative estimator but the delta path counts... the same rule as
-///    `estimate_tokens_for_message`: bytes/4).
-/// 2. The contract that empty/no-op composer text costs nothing extra.
 #[test]
 fn context_pressure_delta_matches_clone_and_push_reference() {
     let config = deepseek_config();
@@ -465,14 +456,13 @@ fn context_pressure_delta_matches_clone_and_push_reference() {
         "a much longer composer draft with punctuation…",
         "中文のかな한글",
     ] {
-        let via_pressure_line_input =
-            crate::compaction::estimate_input_tokens_conservative_with_text(
-                &engine.session.messages,
-                None,
-                text,
-            );
+        let with_current_text = crate::compaction::estimate_input_tokens_conservative_with_text(
+            &engine.session.messages,
+            None,
+            text,
+        );
         assert_eq!(
-            via_pressure_line_input,
+            with_current_text,
             reference(&engine, text),
             "delta arithmetic diverged from clone+push+estimate for {text:?}"
         );

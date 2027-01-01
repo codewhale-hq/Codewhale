@@ -7802,7 +7802,7 @@ impl Engine {
     }
 
     pub(super) fn messages_with_turn_metadata(&self) -> Vec<Message> {
-        self.session.messages.clone().into()
+        crate::pressure_history::for_request(self.session.messages.to_messages())
     }
 
     /// This session's authoritative To-do state (#3983).

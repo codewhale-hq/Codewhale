@@ -4201,7 +4201,7 @@ model from rewriting history, disable it:
 ```
 
 The tool then leaves the catalog for direct calls, Python programs and tool
-search, and the notice that suggests it at half the context window is not sent.
+search. New context advisories omit the pruning suggestion.
 Automatic compaction and `/purge` still work.
 
 ### `request_user_input` limits

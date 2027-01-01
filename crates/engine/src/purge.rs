@@ -998,7 +998,7 @@ pub async fn plan_purge(
     let prompt = build_purge_prompt(messages);
 
     // 2. Clone messages and inject the prompt as a user message.
-    let mut request_messages = messages.to_vec();
+    let mut request_messages = crate::pressure_history::for_request(messages.to_vec());
     request_messages.push(Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -1785,6 +1785,44 @@ mod tests {
             assert_eq!(result.removed_count, 1);
             assert_eq!(result.messages.len(), 2);
         }
+    }
+
+    #[tokio::test]
+    async fn planning_omits_the_legacy_count_without_renumbering_edits() {
+        let _cost_guard = crate::cost_status::test_scope();
+        let mock = MockLlmClient::new(vec![]);
+        mock.push_message_response(msg_response_with_tool_call(json!([
+            {"op": "remove", "msg": 3}
+        ])));
+        let old = crate::runtime_handoff::harness_notice_runtime_message(
+            "Context is 51% full (67647 / 131072 tokens). Automatic compaction may summarize earlier messages. Preserve key decisions and unfinished work.",
+        );
+        let messages = vec![
+            msg_text("user", "keep this"),
+            old,
+            msg_text("assistant", "remove this"),
+        ];
+        let plan = plan_purge(
+            &mock,
+            ProviderKind::Deepseek,
+            &messages,
+            "mock",
+            None,
+            4096,
+            None,
+        )
+        .await
+        .unwrap();
+        let request = mock.last_request().unwrap();
+        assert_eq!(
+            request.messages[..2],
+            [messages[0].clone(), messages[2].clone()]
+        );
+        let wire = serde_json::to_string(&request.messages).unwrap();
+        assert!(!wire.contains("51% full"));
+        assert!(wire.contains("[3] assistant"));
+        let result = apply_purge(&messages, &plan, "purge-legacy").unwrap();
+        assert_eq!(result.messages, messages[..2]);
     }
 
     #[tokio::test]

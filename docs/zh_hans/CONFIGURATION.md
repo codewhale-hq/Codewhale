@@ -2027,7 +2027,7 @@ always_load = ["Git", "notify"]
 "prune_context" = { type = "disabled" }
 ```
 
-该工具会退出直接调用、Python 程序和工具搜索的工具目录，那条在上下文达到一半窗口时建议它的提示也不再发送。自动压缩和 `/purge` 仍可工作。
+直接调用、Python 程序和工具搜索所用的工具目录将不再列出该工具。新发出的上下文提示也不再建议修剪。自动压缩和 `/purge` 仍可工作。
 
 ### `request_user_input` 限制
 

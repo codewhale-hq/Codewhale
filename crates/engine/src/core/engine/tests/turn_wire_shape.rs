@@ -240,6 +240,7 @@ async fn tool_steps_end_on_the_tool_result_and_extend_the_previous_request() {
 struct NoticeTurns {
     mode: AppMode,
     half_full: bool,
+    early_trigger: bool,
     disable_prune: bool,
     isolated: bool,
     toolless: bool,
@@ -254,6 +255,7 @@ impl Default for NoticeTurns {
         Self {
             mode: AppMode::Agent,
             half_full: false,
+            early_trigger: false,
             disable_prune: false,
             isolated: false,
             toolless: false,
@@ -368,6 +370,11 @@ async fn notice_turns(options: NoticeTurns) -> NoticeRun {
                 .unwrap();
         }
         let mut op = external_user_message_op(prompt, options.mode, &config);
+        if options.early_trigger
+            && let Op::SendMessage(spec) = &mut op
+        {
+            spec.compaction.token_threshold = 84_000;
+        }
         if options.toolless
             && let Op::SendMessage(TurnSpec { allowed_tools, .. }) = &mut op
         {
@@ -445,7 +452,7 @@ fn context_notices(messages: &[Message]) -> usize {
 }
 
 #[tokio::test]
-async fn passing_half_the_window_keeps_the_pinned_tools_and_sends_one_notice() {
+async fn passing_half_the_window_keeps_the_pinned_tools_without_pressure() {
     codewhale_runtime::retry_status::clear_rate_limit();
     let run = notice_turns(NoticeTurns {
         half_full: true,
@@ -455,7 +462,7 @@ async fn passing_half_the_window_keeps_the_pinned_tools_and_sends_one_notice() {
     .await;
     assert_eq!(run.requests.len(), 6);
     assert!(run.catalog.iter().any(|name| name == "prune_context"));
-    assert_eq!(context_notices(&run.history), 1);
+    assert_eq!(context_notices(&run.history), 0);
     for request in &run.requests {
         assert_eq!(
             serde_json::to_string(&request.tools).unwrap(),
@@ -469,7 +476,10 @@ async fn passing_half_the_window_keeps_the_pinned_tools_and_sends_one_notice() {
                 .flatten()
                 .all(|tool| tool.name != "prune_context")
         );
-        assert_eq!(context_notices(&request.messages), 1);
+        assert_eq!(context_notices(&request.messages), 0);
+        let wire = serde_json::to_string(&request.messages).unwrap();
+        assert!(!wire.contains("Estimated conversation input:"));
+        assert!(!wire.contains("finish the current task"));
     }
 }
 
@@ -646,6 +656,7 @@ async fn resumed_and_forked_sessions_replay_notices_without_repeating_them() {
     codewhale_runtime::retry_status::note_rate_limit(&active_scope(), Duration::from_secs(3_600));
     let first = notice_turns(NoticeTurns {
         half_full: true,
+        early_trigger: true,
         ..Default::default()
     })
     .await;
@@ -660,6 +671,7 @@ async fn resumed_and_forked_sessions_replay_notices_without_repeating_them() {
 
     let resumed = notice_turns(NoticeTurns {
         history: restored.clone(),
+        early_trigger: true,
         ..Default::default()
     })
     .await;
@@ -677,6 +689,7 @@ async fn resumed_and_forked_sessions_replay_notices_without_repeating_them() {
 
     let forked = notice_turns(NoticeTurns {
         half_full: true,
+        early_trigger: true,
         fork_after_first_turn: true,
         prompts: &["Read both notes.", "Continue in the fork."],
         ..Default::default()
@@ -689,6 +702,33 @@ async fn resumed_and_forked_sessions_replay_notices_without_repeating_them() {
     assert_eq!(rate_limit_notices(&forked.history).len(), 1);
     for request in &forked.requests[3..] {
         assert_eq!(harness_notices(&request.messages), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_restored_numeric_notice_is_replaced_only_when_actionable() {
+    let old = crate::runtime_handoff::harness_notice_runtime_message(
+        "Context is 51% full (67647 / 131072 tokens). Automatic compaction may summarize earlier messages. Preserve key decisions and unfinished work.",
+    );
+    for early_trigger in [false, true] {
+        let run = notice_turns(NoticeTurns {
+            history: vec![old.clone()],
+            half_full: true,
+            early_trigger,
+            fork_after_first_turn: true,
+            prompts: &["Read both notes.", "Continue in the fork."],
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(run.requests.len(), 6);
+        assert!(run.history.contains(&old));
+        for request in run.requests {
+            assert!(!request.messages.contains(&old));
+            assert_eq!(
+                context_notices(&request.messages),
+                usize::from(early_trigger)
+            );
+        }
     }
 }
 

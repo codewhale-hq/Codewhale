@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "212bd8d73b6e849034236823892390ad9d71578fa09035671894bf90ae718679"
+    "sha256": "83e1716721f178983cc0a1732dc3f6bcc9c878ade919141c98c7a9f0ab25ca3f"
   },
   "features": [
     {
@@ -264,7 +264,7 @@
     {
       "id": "context-pruning",
       "name": "Context pruning",
-      "summary": "prune_context can offload older root messages. Cache reuse stops at the first change. Disable it in [tools.overrides].",
+      "summary": "Context warnings omit live percentages in model requests. Use prune_context to offload older root messages.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
