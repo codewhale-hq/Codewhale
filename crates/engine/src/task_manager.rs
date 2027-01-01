@@ -1243,7 +1243,7 @@ pub struct TaskManager {
     default_workspace: Mutex<PathBuf>,
     executor: Arc<dyn TaskExecutor>,
     /// The runtime thread store this manager drives, when it owns one.
-    runtime_threads: Option<SharedRuntimeThreadManager>,
+    runtime_threads: Option<crate::shared_service::SharedService<RuntimeThreadManager>>,
     tasks_dir: PathBuf,
     artifacts_dir: PathBuf,
     queue_path: PathBuf,
@@ -1543,7 +1543,7 @@ impl TaskManager {
             cfg,
             default_workspace: Mutex::new(default_workspace),
             executor,
-            runtime_threads,
+            runtime_threads: runtime_threads.map(Into::into),
             tasks_dir,
             artifacts_dir,
             queue_path,
@@ -2821,7 +2821,7 @@ impl TaskManager {
             }
         };
         let (status, error, result_text) =
-            reconcile_terminal_turn(runtime.as_ref(), &thread_id, &turn_id, 0, None).await?;
+            reconcile_terminal_turn(runtime, &thread_id, &turn_id, 0, None).await?;
         match status {
             RuntimeTurnStatus::Completed | RuntimeTurnStatus::Failed => {
                 Some(task_result_from_turn_outcome(status, error, result_text))
