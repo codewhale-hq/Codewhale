@@ -6721,6 +6721,8 @@ impl SubAgentManager {
             self.worker_origin_schema = 2;
         }
         self.resume_targets = image.state.resume_targets.clone();
+        self.queued_mail
+            .retain(|id, _| !self.resume_targets.contains_key(id));
         self.persist_sequence.fetch_max(
             image
                 .writer_sequences
@@ -9369,6 +9371,24 @@ impl SubAgentManager {
             ));
         }
         let agent_id = self.resolve_agent_ref(agent_ref)?;
+        if self.state_path.is_some()
+            && !self
+                .store_authority
+                .as_ref()
+                .is_some_and(|store| store.is_current_transaction())
+            && self
+                .agents
+                .get(&agent_id)
+                .is_some_and(|agent| agent.status != SubAgentStatus::Running)
+        {
+            return self
+                .with_store_transaction(|held| held.queue_parent_message(&agent_id, text, wake));
+        }
+        if let Some(target) = self.resume_targets.get(&agent_id) {
+            return Err(anyhow!(
+                "Agent {agent_id} continued as {target}. Send the message to its continuation."
+            ));
+        }
         self.refuse_foreign_live_worker(&agent_id, "message")?;
         let status = self
             .agents

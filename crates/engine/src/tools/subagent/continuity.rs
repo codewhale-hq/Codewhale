@@ -229,7 +229,10 @@ impl SubAgentManager {
     }
 
     pub(super) fn restore_parent_mail(&mut self, persisted: &PersistedSubAgent) {
-        if self.foreign_live_owners.contains(&persisted.id) || persisted.queued_mail.is_empty() {
+        if self.foreign_live_owners.contains(&persisted.id)
+            || self.resume_targets.contains_key(&persisted.id)
+            || persisted.queued_mail.is_empty()
+        {
             self.queued_mail.remove(&persisted.id);
         } else {
             self.queued_mail

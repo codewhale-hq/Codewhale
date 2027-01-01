@@ -962,7 +962,6 @@ async fn resuming_a_compacted_worker_recovers_tool_output_and_late_queued_mail()
     owner
         .followup_child(&id, "late queued note".into())
         .unwrap();
-    drop(owner);
     let manager = Arc::new(RwLock::new(other));
     let (runtime, _, bodies) =
         runtime_with_delay(&manager, &workspace, Duration::ZERO, "done").await;
@@ -980,6 +979,11 @@ async fn resuming_a_compacted_worker_recovers_tool_output_and_late_queued_mail()
     assert!(request.contains("retained tool output 5041"), "{request}");
     assert!(request.contains("late queued note"), "{request}");
     assert!(!request.contains("No result was recorded for these tool calls"));
+    owner.persist_state().unwrap().join().unwrap();
+    let stale = owner.followup_child(&id, "new note".into()).unwrap_err();
+    assert!(stale.to_string().contains(&successor), "{stale}");
+    assert_eq!(owner.queued_mail_depth(&id), None);
+    drop(owner);
     let mut reloaded = SubAgentManager::new(workspace.clone(), 4)
         .with_state_path(default_state_path(&workspace).unwrap());
     reloaded.load_state().unwrap();
