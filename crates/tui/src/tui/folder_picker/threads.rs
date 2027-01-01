@@ -1,10 +1,11 @@
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-use codewhale_util::files::{WorkspaceFile, read_confined_dir};
+use codewhale_util::files::{WorkspaceFile, read_confined_dir_bounded};
 use codewhale_util::workspace_dir::open_pinned_workspace_directory;
 use serde_json::Value;
 
@@ -14,6 +15,7 @@ use super::projects::{
 };
 
 const MAX_THREADS: usize = 200;
+const MAX_HISTORY_ENTRIES: usize = MAX_TRANSCRIPTS * 2;
 const MAX_THREAD_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MESSAGES: usize = 200;
 const MAX_MESSAGE_CHARS: usize = 8_000;
@@ -43,6 +45,7 @@ pub(super) struct Thread {
     pub(super) modified: SystemTime,
     base: PathBuf,
     relative: PathBuf,
+    folder: Arc<FolderMatch>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -77,6 +80,13 @@ struct Recorded {
     text: String,
 }
 
+struct Scan<'a> {
+    cancel: &'a AtomicBool,
+    entries_left: usize,
+    files_left: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct FolderMatch {
     folder: PathBuf,
     canonical: Option<PathBuf>,
@@ -104,13 +114,24 @@ impl HistorySources {
             unreadable: self.invalid,
             ..FoundThreads::default()
         };
-        let folder = FolderMatch::new(folder);
+        if cancel.load(Ordering::Relaxed) {
+            return found;
+        }
+        let folder = Arc::new(FolderMatch::new(folder));
+        let mut scan = Scan {
+            cancel,
+            entries_left: MAX_HISTORY_ENTRIES,
+            files_left: MAX_TRANSCRIPTS,
+        };
         let roots = [
             (Tool::Codex, &self.codex, "sessions", CODEX_DEPTH),
             (Tool::Codex, &self.codex, "archived_sessions", CODEX_DEPTH),
             (Tool::Claude, &self.claude, "projects", CLAUDE_DEPTH),
         ];
         for (tool, root, name, depth) in roots {
+            if cancel.load(Ordering::Relaxed) {
+                return found;
+            }
             let Some(root) = root else {
                 continue;
             };
@@ -132,7 +153,7 @@ impl HistorySources {
                 &base,
                 &Path::new(root).join(name),
                 depth,
-                cancel,
+                &mut scan,
                 &mut files,
                 &mut found,
             );
@@ -140,13 +161,16 @@ impl HistorySources {
                 if cancel.load(Ordering::Relaxed) {
                     return found;
                 }
-                match summary(tool, &base, &relative, &folder) {
+                let listed = open(&base, &relative)
+                    .and_then(|file| summary(tool, &file, &relative, &folder, cancel));
+                match listed {
                     Ok(Some((title, modified))) => found.threads.push(Thread {
                         tool,
                         title,
                         modified,
                         base: base.clone(),
                         relative,
+                        folder: Arc::clone(&folder),
                     }),
                     Ok(None) => {}
                     Err(error) => found.unreadable |= error.kind() != ErrorKind::NotFound,
@@ -176,13 +200,32 @@ impl Thread {
     }
 
     fn load(&self, cancel: &AtomicBool) -> io::Result<ThreadText> {
-        let mut file = open(&self.base, &self.relative)?;
-        let start = file.metadata()?.len().saturating_sub(MAX_THREAD_BYTES);
-        if start > 0 {
-            file.seek(SeekFrom::Start(start))?;
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(ThreadText::default());
         }
+        let mut file = open(&self.base, &self.relative)?;
+        let selected = summary(self.tool, &file, &self.relative, &self.folder, cancel)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(ThreadText::default());
+        }
+        if selected.is_none_or(|(title, _)| title != self.title) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let start = file.metadata()?.len().saturating_sub(MAX_THREAD_BYTES);
+        file.seek(SeekFrom::Start(start))?;
         let mut bytes = Vec::new();
-        file.take(MAX_THREAD_BYTES).read_to_end(&mut bytes)?;
+        let mut input = file.take(MAX_THREAD_BYTES);
+        let mut chunk = [0; 16 * 1024];
+        while !cancel.load(Ordering::Relaxed) {
+            let length = input.read(&mut chunk)?;
+            if length == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..length]);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(ThreadText::default());
+        }
         let mut text = ThreadText {
             shortened: start > 0,
             ..ThreadText::default()
@@ -235,34 +278,45 @@ fn list(
     base: &Path,
     relative: &Path,
     depth: usize,
-    cancel: &AtomicBool,
+    scan: &mut Scan<'_>,
     files: &mut Vec<PathBuf>,
     found: &mut FoundThreads,
 ) {
-    let listing = match read_confined_dir(base, Some(relative), MAX_TRANSCRIPTS) {
+    if scan.files_left == 0 || scan.entries_left == 0 {
+        found.partial = true;
+        return;
+    }
+    let cancelled = || scan.cancel.load(Ordering::Relaxed);
+    let (mut entries, partial) = match read_confined_dir_bounded(
+        base,
+        Some(relative),
+        scan.entries_left.min(MAX_TRANSCRIPTS),
+        cancelled,
+    ) {
         Ok(listing) => listing,
         Err(error) => {
-            found.unreadable |= error.kind() != ErrorKind::NotFound;
+            found.unreadable |= !cancelled() && error.kind() != ErrorKind::NotFound;
             return;
         }
     };
-    found.partial |= listing.total_entries > listing.entries.len();
-    let mut entries = listing.entries;
+    scan.entries_left -= entries.len();
+    found.partial |= partial;
     entries.sort_by(|a, b| b.name.cmp(&a.name));
     for entry in entries {
-        if cancel.load(Ordering::Relaxed) {
+        if scan.cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        if scan.files_left == 0 {
+            found.partial = true;
             return;
         }
         let path = relative.join(&entry.name);
         if entry.is_dir {
             if depth > 0 {
-                list(base, &path, depth - 1, cancel, files, found);
+                list(base, &path, depth - 1, scan, files, found);
             }
         } else if path.extension().is_some_and(|ext| ext == "jsonl") {
-            if files.len() >= MAX_TRANSCRIPTS {
-                found.partial = true;
-                return;
-            }
+            scan.files_left -= 1;
             files.push(path);
         }
     }
@@ -270,17 +324,20 @@ fn list(
 
 fn summary(
     tool: Tool,
-    base: &Path,
+    file: &File,
     relative: &Path,
     folder: &FolderMatch,
+    cancel: &AtomicBool,
 ) -> io::Result<Option<(String, SystemTime)>> {
-    let file = open(base, relative)?;
     let modified = file.metadata()?.modified()?;
     let mut reader = BufReader::new(file.take(MAX_HEAD_BYTES));
     let mut line = Vec::new();
     let mut matched = false;
     let mut title = None;
     for _ in 0..MAX_HEAD_LINES {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
             break;
