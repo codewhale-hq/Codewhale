@@ -65,12 +65,7 @@ pub(super) fn alternate_owner_endpoints_with(
     let mut homes = vec![inputs.codewhale_home_override.clone()];
     match (inputs.codewhale_home_override.as_ref(), default_home) {
         (None, Some(default)) => homes.push(Some(default)),
-        (Some(home), Some(default))
-            if *home == default
-                || home
-                    .canonicalize()
-                    .is_ok_and(|home| default.canonicalize().is_ok_and(|other| home == other)) =>
-        {
+        (Some(home), Some(default)) if codewhale_util::files::same_directory(home, &default) => {
             homes.push(None);
         }
         _ => {}
