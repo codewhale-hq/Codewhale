@@ -7922,6 +7922,8 @@ pub(crate) async fn run_event_loop(
                 {
                     app.show_draft_hint("Restored cleared draft");
                 }
+                KeyCode::Char('z')
+                    if key.modifiers == KeyModifiers::CONTROL && app.undo_composer_edit() => {}
                 KeyCode::Char('w') | KeyCode::Char('W')
                     if key.modifiers.contains(KeyModifiers::CONTROL) =>
                 {

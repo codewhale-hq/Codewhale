@@ -10,6 +10,9 @@
 
 use super::*;
 
+mod edit_undo;
+pub(super) use edit_undo::EditUndo;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposerHistorySearch {
     pre_search_input: String,
@@ -742,6 +745,10 @@ impl App {
         if text.is_empty() {
             return;
         }
+        self.record_replacement(|app| app.insert_str_inner(text, recover_raw_mouse));
+    }
+
+    fn insert_str_inner(&mut self, text: &str, recover_raw_mouse: bool) {
         // Any edit detaches a recalled history entry (mirrors insert_char):
         // without this a paste typed while navigating stays on a stale index
         // and the next Up/Down silently discards the pasted text.
@@ -799,9 +806,11 @@ impl App {
         let Some(paths) = codewhale_engine::image_attach::pasted_image_paths(text) else {
             return false;
         };
-        for path in &paths {
-            self.insert_media_attachment("image", path, None);
-        }
+        self.record_replacement(|app| {
+            for path in &paths {
+                app.insert_media_attachment("image", path, None);
+            }
+        });
         self.show_input_hint(match paths.as_slice() {
             [path] => format!("Attached image: {}", path.display()),
             paths => format!("Attached {} images", paths.len()),
@@ -892,6 +901,7 @@ impl App {
             self.selected_attachment_index = None;
             return false;
         };
+        self.edit_undo.forget();
         self.clear_input_history_navigation();
         let reference = references[index].clone();
         let cursor_byte = byte_index_at_char(&self.input, self.cursor_position);
@@ -966,6 +976,10 @@ impl App {
     }
 
     pub fn insert_char(&mut self, c: char) {
+        self.record_replacement(|app| app.insert_char_inner(c));
+    }
+
+    fn insert_char_inner(&mut self, c: char) {
         self.acknowledge_sticky_on_composer_activity();
         self.clear_input_history_navigation();
         self.auto_expand_oversized_paste();
@@ -992,6 +1006,10 @@ impl App {
     }
 
     pub fn delete_char(&mut self) {
+        self.record_edit(Self::delete_char_inner);
+    }
+
+    fn delete_char_inner(&mut self) {
         self.clear_input_history_navigation();
         self.auto_expand_oversized_paste();
         if self.delete_selection() {
@@ -1018,6 +1036,10 @@ impl App {
     }
 
     pub fn delete_char_forward(&mut self) {
+        self.record_edit(Self::delete_char_forward_inner);
+    }
+
+    fn delete_char_forward_inner(&mut self) {
         self.clear_input_history_navigation();
         self.auto_expand_oversized_paste();
         if self.delete_selection() {
@@ -1044,6 +1066,10 @@ impl App {
 
     /// Delete the word before the cursor.
     pub fn delete_word_backward(&mut self) {
+        self.record_edit(Self::delete_word_backward_inner);
+    }
+
+    fn delete_word_backward_inner(&mut self) {
         self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         if self.delete_selection() {
@@ -1090,6 +1116,10 @@ impl App {
 
     /// Delete from the cursor to the start of the line.
     pub fn delete_to_start_of_line(&mut self) {
+        self.record_edit(Self::delete_to_start_of_line_inner);
+    }
+
+    fn delete_to_start_of_line_inner(&mut self) {
         self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         if self.delete_selection() {
@@ -1120,6 +1150,10 @@ impl App {
 
     /// Delete the word after the cursor.
     pub fn delete_word_forward(&mut self) {
+        self.record_edit(Self::delete_word_forward_inner);
+    }
+
+    fn delete_word_forward_inner(&mut self) {
         self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         if self.delete_selection() {
@@ -1169,6 +1203,10 @@ impl App {
     ///
     /// Returns `true` when bytes were moved into the kill buffer.
     pub fn kill_to_end_of_line(&mut self) -> bool {
+        self.record_edit(Self::kill_to_end_of_line_inner)
+    }
+
+    fn kill_to_end_of_line_inner(&mut self) -> bool {
         self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         if let Some((start, end)) = self.selection_range() {
@@ -1224,6 +1262,10 @@ impl App {
         if self.kill_buffer.is_empty() {
             return false;
         }
+        self.record_replacement(Self::yank_inner)
+    }
+
+    fn yank_inner(&mut self) -> bool {
         self.auto_expand_oversized_paste();
         self.delete_selection();
         self.clear_input_history_navigation();
@@ -1389,6 +1431,10 @@ impl App {
     /// Backspace), the outgoing text is stashed exactly like `Ctrl+U` so the
     /// destruction is recoverable with `Ctrl+Z` / the draft history.
     pub fn delete_selection(&mut self) -> bool {
+        self.record_edit(Self::delete_selection_inner)
+    }
+
+    fn delete_selection_inner(&mut self) -> bool {
         self.auto_expand_oversized_paste();
         let Some((start, end)) = self.selection_range() else {
             self.selection_anchor = None;
@@ -1464,6 +1510,10 @@ impl App {
 
     /// Delete the character under the cursor (vim `x`).
     pub fn vim_delete_char_under_cursor(&mut self) {
+        self.record_edit(Self::vim_delete_char_under_cursor_inner);
+    }
+
+    fn vim_delete_char_under_cursor_inner(&mut self) {
         self.clear_input_history_navigation();
         self.auto_expand_oversized_paste();
         let total = char_count(&self.input);
@@ -1485,6 +1535,10 @@ impl App {
 
     /// Delete the entire current logical line (vim `dd`).
     pub fn vim_delete_line(&mut self) {
+        self.record_edit(Self::vim_delete_line_inner);
+    }
+
+    fn vim_delete_line_inner(&mut self) {
         self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         let text = self.input.clone();
@@ -1608,6 +1662,7 @@ impl App {
     }
 
     pub fn clear_input(&mut self) {
+        self.edit_undo.forget();
         self.clear_input_history_navigation();
         self.input.clear();
         self.resync_command_line_claim();
@@ -1952,6 +2007,7 @@ impl App {
             return false;
         };
 
+        self.edit_undo.forget();
         self.input = saved;
         self.resync_command_line_claim();
         self.cursor_position = char_count(&self.input);

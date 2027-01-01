@@ -840,6 +840,7 @@ impl App {
                 input_history,
                 draft_history: VecDeque::new(),
                 clear_undo_buffer: None,
+                edit_undo: Default::default(),
                 history_index: None,
                 history_navigation_draft: None,
                 preferred_column: None,
