@@ -84,6 +84,8 @@ pub struct SessionPickerView {
     /// The store could not be listed. Shown instead of "no saved sessions",
     /// which would claim an empty store nobody observed.
     load_error: Option<String>,
+    order: Vec<usize>,
+    page_start: usize,
     filtered: Vec<SessionMetadata>,
     selected: usize,
     list_scroll: Cell<usize>,
@@ -241,6 +243,8 @@ impl SessionPickerView {
             workspace_branches: HashMap::new(),
             pending_list: None,
             load_error: None,
+            order: Vec::new(),
+            page_start: 0,
             filtered: Vec::new(),
             selected: 0,
             list_scroll: Cell::new(0),
@@ -336,18 +340,20 @@ impl SessionPickerView {
 
     /// Move the selection onto `session_id` if it is in the filtered list.
     fn select_session_id(&mut self, session_id: &str) -> bool {
-        let Some(index) = self.filtered.iter().position(|s| s.id == session_id) else {
+        let Some(index) = self
+            .order
+            .iter()
+            .position(|&i| self.sessions[i].id == session_id)
+        else {
             return false;
         };
-        self.selected = index;
-        self.ensure_selected_visible();
-        self.refresh_preview();
+        self.move_to(index);
         true
     }
 
     /// The query this picker's current view represents.
     ///
-    /// Built here and handed to [`codewhale_engine::session_projection::select_sessions`]
+    /// Built here and handed to [`codewhale_engine::session_projection::ordered_session_indices`]
     /// so the picker's list is literally the same selection the rail and
     /// `/v1/sessions` compute — filter, workspace scope, fuzzy search, sort,
     /// and tie-breaks included. The picker used to own private copies of all
@@ -450,7 +456,7 @@ impl SessionPickerView {
         let branches = &mut self.workspace_branches;
         let normalized = search.trim().to_lowercase();
         let tokens: Vec<_> = normalized.split_whitespace().collect();
-        self.filtered = codewhale_engine::session_projection::select_sessions_where(
+        self.order = codewhale_engine::session_projection::ordered_session_indices(
             &self.sessions,
             &query,
             |session| {
@@ -468,19 +474,38 @@ impl SessionPickerView {
                 }
                 session_matches_multitoken_query(&tokens, session, branches)
             },
-        )
-        .into_iter()
-        .cloned()
-        .collect();
-        self.open_rows.order(&mut self.filtered);
-
-        if let Some(index) = keep.and_then(|id| self.filtered.iter().position(|row| row.id == id)) {
-            self.selected = index;
-        } else if self.selected >= self.filtered.len() {
-            self.selected = 0;
+        );
+        self.open_rows.order(&self.sessions, &mut self.order);
+        let index = keep.map_or(0, |id| {
+            self.order
+                .iter()
+                .position(|&i| self.sessions[i].id == id)
+                .unwrap_or(self.page_start + self.selected)
+                .min(self.order.len().saturating_sub(1))
+        });
+        let (page, scroll) = (self.page_start, self.list_scroll.get());
+        self.filtered.clear();
+        self.move_to(index);
+        if keep.is_some() && page == self.page_start {
+            self.list_scroll.set(scroll);
+            self.ensure_selected_visible();
         }
-        self.ensure_selected_visible();
+    }
 
+    fn move_to(&mut self, index: usize) {
+        let start = index / MAX_PROJECTED_SESSIONS * MAX_PROJECTED_SESSIONS;
+        if self.filtered.is_empty() || start != self.page_start {
+            self.page_start = start;
+            self.filtered = self.order[start..]
+                .iter()
+                .take(MAX_PROJECTED_SESSIONS)
+                .map(|&i| self.sessions[i].clone())
+                .collect();
+            self.last_row_hitboxes.get_mut().clear();
+            self.list_scroll.set(0);
+        }
+        self.selected = index - start;
+        self.ensure_selected_visible();
         self.refresh_preview();
     }
 
@@ -493,14 +518,15 @@ impl SessionPickerView {
             return false;
         }
         let page = self.list_visible_rows.get().max(1);
-        let Some(next) =
-            codewhale_tui_kit::list_nav::apply(self.selected, self.filtered.len(), page, motion)
-        else {
+        let Some(next) = codewhale_tui_kit::list_nav::apply(
+            self.page_start + self.selected,
+            self.order.len(),
+            page,
+            motion,
+        ) else {
             return false;
         };
-        self.selected = next;
-        self.ensure_selected_visible();
-        self.refresh_preview();
+        self.move_to(next);
         true
     }
 
@@ -623,12 +649,12 @@ impl SessionPickerView {
     fn enter_search(&mut self) {
         self.search_mode = true;
         self.search_input.clear();
+        self.apply_sort_and_filter();
         self.status = Some(tr(self.locale, MessageId::SessionsSearchPrompt).into_owned());
     }
 
     fn exit_search(&mut self) {
         self.search_mode = false;
-        self.apply_sort_and_filter();
         self.status = None;
     }
 
@@ -666,7 +692,7 @@ impl SessionPickerView {
         self.sessions.retain(|s| s.id != session.id);
         self.recovery_sessions.remove(&session.id);
         self.hydrated_sessions.remove(&session.id);
-        self.apply_sort_and_filter();
+        self.rebuild_list(Some(&session.id));
         self.status = Some(tr(self.locale, MessageId::SessionsDeleted).replace(
             "{id}",
             codewhale_engine::session_manager::truncate_id(&session.id),
@@ -967,13 +993,13 @@ impl SessionPickerView {
             }
         }
         if self.hide_empty_sessions
+            && !self.rename_mode
             && codewhale_engine::session_manager::is_empty_auto_created_session(&metadata)
             && !self.recovery_sessions.contains(&session_id)
         {
             self.sessions.retain(|session| session.id != session_id);
-            self.filtered.retain(|session| session.id != session_id);
-            self.selected = self.selected.min(self.filtered.len().saturating_sub(1));
-            self.refresh_preview();
+            let keep = self.selected_session().map(|row| row.id.clone());
+            self.rebuild_list(keep.as_deref());
             return;
         }
         if self
@@ -1280,16 +1306,23 @@ impl ModalView for SessionPickerView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        let mut count_meta = if self.filtered.len() == self.sessions.len() {
-            format!("{} · {}", self.filtered.len(), self.sort_label())
+        let mut count_meta = if self.order.len() == self.sessions.len() {
+            format!("{} · {}", self.order.len(), self.sort_label())
         } else {
             format!(
                 "{}/{} · {}",
-                self.filtered.len(),
+                self.order.len(),
                 self.sessions.len(),
                 self.sort_label()
             )
         };
+        if self.order.len() > MAX_PROJECTED_SESSIONS {
+            count_meta = format!(
+                "{}–{} · {count_meta}",
+                self.page_start + 1,
+                self.page_start + self.filtered.len()
+            );
+        }
         if self.recovery_only {
             count_meta.push_str(&format!(" · {}", recovery_badge()));
         }
@@ -2307,6 +2340,8 @@ mod tests {
             workspace_branches: HashMap::new(),
             pending_list: None,
             load_error: None,
+            order: (0..sessions.len()).collect(),
+            page_start: 0,
             filtered: sessions,
             selected: 0,
             list_scroll: Cell::new(0),
@@ -3534,6 +3569,8 @@ mod tests {
             workspace_branches: HashMap::new(),
             pending_list: None,
             load_error: None,
+            order: (0..sessions.len()).collect(),
+            page_start: 0,
             filtered: sessions,
             selected: 0,
             list_scroll: Cell::new(0),
@@ -3978,5 +4015,6 @@ mod tests {
     }
 
     mod open_rows;
+    mod pagination;
     mod search;
 }

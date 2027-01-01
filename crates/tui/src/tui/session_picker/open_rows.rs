@@ -57,9 +57,10 @@ impl OpenRows {
         !self.only || self.is_open(session)
     }
 
-    pub(super) fn order(&self, rows: &mut [SessionMetadata]) {
+    pub(super) fn order(&self, sessions: &[SessionMetadata], rows: &mut [usize]) {
         if self.sessions.is_active() {
-            rows.sort_by_cached_key(|session| {
+            rows.sort_by_cached_key(|&index| {
+                let session = &sessions[index];
                 let rank = self
                     .sessions
                     .rank(&session.id)
@@ -136,7 +137,7 @@ impl SessionPickerView {
             .open_rows
             .sessions
             .previous()
-            .filter(|id| self.filtered.iter().any(|session| session.id == *id))
+            .filter(|id| self.order.iter().any(|&i| self.sessions[i].id == *id))
             .map(str::to_string)
             .or_else(|| {
                 self.filtered
