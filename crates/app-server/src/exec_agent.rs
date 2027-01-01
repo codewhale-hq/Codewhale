@@ -4,6 +4,8 @@
 //!
 
 mod export;
+mod failure;
+pub use failure::{exec_failure_category, input_error, write_exec_failure_receipt};
 
 use anyhow::Context;
 use anyhow::Result;
@@ -3457,6 +3459,12 @@ pub enum ExecStreamEvent {
     Done,
     #[serde(rename = "error")]
     Error { error: String },
+    #[serde(rename = "error")]
+    StartError {
+        error: String,
+        error_category: String,
+        termination_reason: String,
+    },
 }
 
 pub fn exec_sandbox_elevation_authorized(
@@ -3476,36 +3484,6 @@ pub fn emit_exec_stream_event(event: &ExecStreamEvent) -> Result<()> {
 pub fn write_exec_json_receipt(summary: &ExecSummary, receipt_written: &AtomicBool) -> Result<()> {
     receipt_written.store(true, Ordering::SeqCst);
     write_exec_stdout(&format!("{}\n", serde_json::to_string_pretty(summary)?))
-}
-
-pub fn write_exec_failure_receipt(
-    receipt_written: &AtomicBool,
-    json_output: bool,
-    output_format: ExecOutputFormat,
-    mode: &str,
-    provider: &str,
-    error: &str,
-) -> Result<()> {
-    if receipt_written.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-    if json_output {
-        let mut summary =
-            ExecSummary::new(mode, provider.to_string(), String::new(), String::new());
-        summary.record_turn_outcome(
-            codewhale_engine::core::events::TurnOutcomeStatus::Failed,
-            Some(error.to_string()),
-        );
-        summary.settle(None, 0, false);
-        return write_exec_json_receipt(&summary, receipt_written);
-    }
-    if output_format == ExecOutputFormat::StreamJson {
-        receipt_written.store(true, Ordering::SeqCst);
-        return emit_exec_stream_event(&ExecStreamEvent::Error {
-            error: error.to_string(),
-        });
-    }
-    Ok(())
 }
 
 /// Headless `exec` ignores SIGPIPE while it runs, because it writes to pipes

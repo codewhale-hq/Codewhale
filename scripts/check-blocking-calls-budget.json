@@ -619,8 +619,11 @@
   },
   "crates/tui/src/lib.rs": {
     "path_canonicalize": 2,
-    "std_fs": 20,
+    "std_fs": 19,
     "thread_sleep": 1
+  },
+  "crates/tui/src/lib/exec_input.rs": {
+    "std_fs": 1
   },
   "crates/tui/src/tui/app/init.rs": {
     "std_fs": 1

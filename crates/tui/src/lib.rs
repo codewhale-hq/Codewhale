@@ -49,8 +49,13 @@ mod exec;
 use exec::{exec_receipt_mode, run_exec_command};
 #[path = "lib/exec_export_args.rs"]
 mod exec_export_args;
+#[path = "lib/exec_input.rs"]
+mod exec_input;
 #[path = "lib/exec_posture.rs"]
 mod exec_posture;
+#[path = "lib/session_archives.rs"]
+mod session_archives;
+use exec_input::{ExecOrigin, load_exec_resume_session, resolve_exec_prompt};
 mod fleet_results;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod launch_resume;
@@ -200,7 +205,7 @@ enum Commands {
     Setup(SetupArgs),
     /// Generate a remote Codewhale agent deploy bundle (cloud + chat bridge)
     RemoteSetup(codewhale_app_server::remote_setup::RemoteSetupArgs),
-    /// List saved sessions, or export one as a full-fidelity archive
+    /// List saved sessions, or export and restore one as a full-fidelity archive
     Sessions {
         /// Maximum number of sessions to display
         #[arg(short, long, default_value = "20")]
@@ -463,6 +468,21 @@ enum SessionsCommand {
         force: bool,
     },
     #[command(
+        about = "Restore a session from an archive made by `sessions export` (never overwrites a saved session)"
+    )]
+    Import {
+        #[arg(value_name = "ARCHIVE", help = "Path to the .tar.xz archive")]
+        archive: PathBuf,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Import as a new session with a new id"
+        )]
+        copy: bool,
+        #[arg(long, default_value_t = false, help = "Print the result as JSON")]
+        json: bool,
+    },
+    #[command(
         about = "Update saved sessions and Runtime stores after a workspace directory was renamed or moved"
     )]
     Migrate {
@@ -697,6 +717,10 @@ struct ExecArgs {
         )
     )]
     prompt: Vec<String>,
+    #[arg(skip)]
+    origin: ExecOrigin,
+    #[arg(skip)]
+    resolved_prompt: Option<String>,
 }
 
 fn parse_cli_args(args: &[impl AsRef<str>]) -> Result<Cli, clap::Error> {
@@ -753,31 +777,6 @@ fn ascii_flag_spelling(word: &str) -> String {
     } else {
         folded
     }
-}
-
-fn headless_exec_args(
-    resume: Option<String>,
-    continue_session: bool,
-    prompt: &[String],
-) -> Result<ExecArgs> {
-    use clap::{Args as _, FromArgMatches as _};
-    let mut argv: Vec<String> = vec!["exec".to_string()];
-    if let Some(id) = &resume {
-        argv.push("--resume".to_string());
-        argv.push(id.clone());
-    }
-    if continue_session {
-        argv.push("--continue".to_string());
-    }
-    if !prompt.is_empty() {
-        argv.push("--".to_string());
-        argv.extend(prompt.iter().cloned());
-    }
-    let command = ExecArgs::augment_args(clap::Command::new("exec"));
-    let matches = command
-        .try_get_matches_from(argv)
-        .map_err(|error| anyhow!(error.to_string()))?;
-    ExecArgs::from_arg_matches(&matches).map_err(|error| anyhow!(error.to_string()))
 }
 
 #[derive(Args, Debug, Clone)]
@@ -1191,41 +1190,6 @@ fn join_prompt_parts(parts: &[String]) -> String {
 /// stays the real limit (#6688).
 const MAX_EXEC_PROMPT_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The effective exec prompt: argv words, a `--prompt-file`, or piped stdin.
-/// A positional `-` stays literal text. When stdin is not a terminal and no
-/// `--prompt-file` is set, piped stdin is the prompt, or is appended to the
-/// argv prompt when it delivers data within `EXEC_STDIN_GRACE`.
-/// `--parent-death-watch` owns stdin and does not read it as a prompt.
-fn resolve_exec_prompt(args: &ExecArgs) -> Result<String> {
-    let Some(path) = &args.prompt_file else {
-        return resolve_argv_or_piped_prompt(args);
-    };
-    let prompt = if path.as_os_str() == "-" {
-        if args.parent_death_watch {
-            bail!("--parent-death-watch owns stdin; pass the prompt with --prompt-file <PATH>");
-        }
-        let stdin = io::stdin();
-        if stdin.is_terminal() {
-            bail!("--prompt-file - reads stdin, but stdin is a terminal; pipe the prompt in.");
-        }
-        read_capped_text(stdin.lock(), MAX_EXEC_PROMPT_BYTES, "exec prompt on stdin")?
-    } else {
-        let file = std::fs::File::open(path)
-            .with_context(|| format!("failed to open --prompt-file {}", path.display()))?;
-        read_capped_text(file, MAX_EXEC_PROMPT_BYTES, "--prompt-file")
-            .with_context(|| format!("failed to read --prompt-file {}", path.display()))?
-    };
-    if prompt.trim().is_empty() {
-        let source = if path.as_os_str() == "-" {
-            "stdin".to_string()
-        } else {
-            path.display().to_string()
-        };
-        bail!("exec prompt from {source} is empty");
-    }
-    Ok(prompt)
-}
-
 const EXEC_STDIN_GRACE: Duration = Duration::from_secs(2);
 const NO_MODEL_CONNECTED: &str = "No model is connected. Run `codewhale` and type /connect, or save a key with `codewhale auth set --provider <provider>` and then run `codewhale --provider <provider> exec`.";
 
@@ -1383,44 +1347,6 @@ fn read_stdin_context_threaded(grace: Duration) -> Result<Option<String>> {
     }
 }
 
-fn resolve_argv_or_piped_prompt(args: &ExecArgs) -> Result<String> {
-    let argv = join_prompt_parts(&args.prompt);
-    if args.parent_death_watch || io::stdin().is_terminal() {
-        if argv.trim().is_empty() {
-            bail!("missing exec prompt; pass it as arguments, --prompt-file, or a pipe");
-        }
-        return Ok(argv);
-    }
-    let piped = if argv.trim().is_empty() {
-        read_capped_text(
-            io::stdin().lock(),
-            MAX_EXEC_PROMPT_BYTES,
-            "exec prompt on stdin",
-        )?
-    } else {
-        match read_stdin_context(EXEC_STDIN_GRACE)? {
-            Some(piped) => piped,
-            None => {
-                eprintln!(
-                    "note: stdin produced no data within {}s; running with the prompt argument alone. To wait for a slow producer, pipe the prompt too: {{ echo \"<prompt>\"; cmd; }} | codewhale exec.",
-                    EXEC_STDIN_GRACE.as_secs()
-                );
-                String::new()
-            }
-        }
-    };
-    if argv.trim().is_empty() {
-        if piped.trim().is_empty() {
-            bail!("exec prompt from stdin is empty");
-        }
-        return Ok(piped);
-    }
-    if piped.trim().is_empty() {
-        return Ok(argv);
-    }
-    Ok(format!("{argv}\n\n{piped}"))
-}
-
 fn resolve_exec_model(config: &Config, explicit_model: Option<&str>) -> String {
     explicit_model
         .map(str::trim)
@@ -1496,25 +1422,6 @@ fn resolve_exec_resume_session_id(args: &ExecArgs, workspace: &Path) -> Result<O
         },
         |id| Ok(Some(id)),
     )
-}
-
-fn load_exec_resume_session(session_id: &str) -> Result<session_manager::SavedSession> {
-    match SessionManager::default_location()
-        .context("could not open session manager for resume")?
-        .attach_session_by_prefix(session_id)
-    {
-        Ok((recovery, lease)) => {
-            // This exec run owns the session until it exits.
-            lease.commit();
-            Ok(recovery.session)
-        }
-        // Resuming a session a TUI has open would give its document two
-        // writers; the TUI's next autosave would drop this run's turns.
-        Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
-            bail!(exec_resume_busy_error(session_id))
-        }
-        Err(error) => Err(error).with_context(|| exec_resume_load_error(session_id)),
-    }
 }
 
 fn exec_resume_busy_error(session_id: &str) -> String {
@@ -2352,6 +2259,7 @@ fn run_with_args(options: RuntimeOptions, args: Vec<String>) -> Result<()> {
             cli
         }
         Err(e) => {
+            exec_input::write_usage_failure(&args, &e);
             e.exit();
         }
     };
@@ -2816,12 +2724,13 @@ async fn run_async_main_inner(
         && matches!(command, Some(Commands::Resume { .. }))
         && let Some(Commands::Resume { session_id, last }) = command.take()
     {
-        let exec = if last || session_id.is_none() {
-            headless_exec_args(None, true, &cli.prompt)?
-        } else {
-            headless_exec_args(session_id, false, &cli.prompt)?
-        };
-        command = Some(Commands::Exec(exec));
+        let selector = session_id.filter(|_| !last);
+        command = Some(Commands::Exec(exec_input::headless_exec_args(
+            ExecOrigin::Resume,
+            selector,
+            &cli.prompt,
+            None,
+        )?));
     }
 
     // A due interactive disclosure belongs to the native TUI. Presentation
@@ -2897,6 +2806,7 @@ async fn run_async_main_dispatch(
         let registry = policy_current_registry(std::sync::Arc::clone(&plugin_registry));
         let prepared = prepare_interactive_config(&cli, &config, true)?;
         let source_id = resolve_session_id(session_id, last, &prepared.workspace)?;
+        let prompt = exec_input::read_fork_prompt(&source_id, &cli.prompt).await?;
         let (_, new_session_id) = prepare_mounted_session(
             &cli,
             prepared,
@@ -2905,10 +2815,11 @@ async fn run_async_main_dispatch(
             registry,
         )
         .await?;
-        command = Some(Commands::Exec(headless_exec_args(
+        command = Some(Commands::Exec(exec_input::headless_exec_args(
+            ExecOrigin::Fork,
             Some(new_session_id),
-            false,
-            &cli.prompt,
+            &[],
+            Some(prompt),
         )?));
     }
 
@@ -3074,10 +2985,25 @@ async fn run_async_main_dispatch(
                     compression,
                     force,
                 }) => tokio::task::spawn_blocking(move || {
-                    run_sessions_export(&id, output.as_deref(), skip_artifacts, compression, force)
+                    session_archives::export(
+                        &id,
+                        output.as_deref(),
+                        skip_artifacts,
+                        compression,
+                        force,
+                    )
                 })
                 .await
                 .context("Session export failed to finish")?,
+                Some(SessionsCommand::Import {
+                    archive,
+                    copy,
+                    json,
+                }) => tokio::task::spawn_blocking(move || {
+                    session_archives::import(&archive, copy, json)
+                })
+                .await
+                .context("Session import failed to finish")?,
                 Some(SessionsCommand::Migrate {
                     old_path,
                     new_path,
@@ -3178,6 +3104,7 @@ async fn run_async_main_dispatch(
                         mode,
                         "",
                         &format!("{error:#}"),
+                        codewhale_app_server::exec_agent::exec_failure_category(error),
                     )
                 {
                     tracing::warn!(error = %write_error, "exec failure receipt could not be written");
@@ -5990,65 +5917,6 @@ fn list_sessions(limit: usize, search: Option<String>) -> Result<()> {
         "codewhale --continue".truecolor(action_r, action_g, action_b)
     );
 
-    Ok(())
-}
-
-/// Export one saved session as a full-fidelity `tar.xz` archive
-/// (`session_export`). Prefers an exact session id; falls back to an
-/// unambiguous id prefix like the resume flow.
-fn run_sessions_export(
-    id: &str,
-    output: Option<&Path>,
-    skip_artifacts: bool,
-    compression: u32,
-    force: bool,
-) -> Result<()> {
-    use session_export::{SessionArchiveOptions, default_archive_file_name, write_session_archive};
-
-    let manager = SessionManager::default_location()?;
-    let session = match manager.load_session_snapshot(id) {
-        Ok(session) => session,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            manager.load_session_snapshot(&manager.resolve_session_id_prefix(id)?)?
-        }
-        Err(error) => return Err(error.into()),
-    };
-
-    let output_path = output.map_or_else(
-        || PathBuf::from(default_archive_file_name(&session.metadata)),
-        Path::to_path_buf,
-    );
-    let summary = write_session_archive(
-        &session,
-        Some(manager.sessions_dir()),
-        &output_path,
-        SessionArchiveOptions {
-            include_artifacts: !skip_artifacts,
-            compression_level: compression,
-            overwrite: force,
-        },
-    )?;
-
-    use codewhale_localization::{MessageId, resolve_locale, tr};
-    let settings = codewhale_runtime::settings::Settings::load_read_only().unwrap_or_default();
-    let locale = resolve_locale(&settings.locale);
-    println!(
-        "{} {} → {}",
-        tr(locale, MessageId::SessionArchiveExported),
-        truncate_id(&session.metadata.id),
-        summary.output.display()
-    );
-    println!(
-        "  {}: {} / {} / {}",
-        tr(locale, MessageId::SessionArchiveSizes),
-        summary.members.len(),
-        format_bytes(summary.total_member_bytes()),
-        format_bytes(summary.compressed_bytes())
-    );
-    if !summary.includes_artifacts && !skip_artifacts {
-        println!("  {}", tr(locale, MessageId::SessionArchiveNoArtifacts));
-    }
-    println!("  {}", tr(locale, MessageId::SessionArchiveRestoreHint));
     Ok(())
 }
 
