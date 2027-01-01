@@ -10449,11 +10449,9 @@ fn apply_loaded_session_updates_current_workspace_display() {
     apply_loaded_session(&mut app, &mut config, &session).expect("restore session");
     let result = commands::execute("/workspace", &mut app);
 
-    assert_eq!(
-        result.message,
-        Some(format!("Current workspace: {}", workspace.path().display()))
-    );
-    assert!(result.action.is_none());
+    assert_eq!(app.workspace, workspace.path());
+    assert_eq!(result.action, Some(AppAction::OpenFolderPicker));
+    assert!(result.message.is_none());
 }
 
 #[test]
@@ -25948,12 +25946,12 @@ fn stale_cached_placeholder_title_does_not_override_generated_title() {
 
     let snapshot = build_session_snapshot(&mut app, &manager).expect("snapshot");
 
-    assert_eq!(snapshot.metadata.title, "Please fix the login bug");
+    assert_eq!(snapshot.metadata.title, "Fix the login bug");
     assert_eq!(
         app.current_session_metadata
             .as_ref()
             .map(|metadata| metadata.title.as_str()),
-        Some("Please fix the login bug")
+        Some("Fix the login bug")
     );
 }
 
@@ -25988,12 +25986,12 @@ fn persisted_placeholder_title_yields_to_computed_title_when_conversation_has_co
 
     let snapshot = build_session_snapshot(&mut app, &manager).expect("snapshot");
 
-    assert_eq!(snapshot.metadata.title, "fix me");
+    assert_eq!(snapshot.metadata.title, "Fix me");
     assert_eq!(
         app.current_session_metadata
             .as_ref()
             .map(|metadata| metadata.title.as_str()),
-        Some("fix me")
+        Some("Fix me")
     );
 }
 
