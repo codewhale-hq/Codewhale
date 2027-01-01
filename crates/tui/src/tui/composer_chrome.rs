@@ -14,6 +14,16 @@ fn bare(app: &App) -> bool {
     !super::widgets::composer_enclosure_enabled(app)
 }
 
+fn inset_rows(app: &App) -> u16 {
+    if bare(app)
+        || app.shore.cramped
+        || app.composer_density == super::app::ComposerDensity::Compact
+    {
+        return 0;
+    }
+    app.shore.inset_rows()
+}
+
 pub(super) fn water(app: &App, area: Rect) -> Water {
     let foot = u16::from(area.height > 1 && area.width > 0);
     let shore = if bare(app) || app.shore.cramped || area.height < foot + 2 {
@@ -27,7 +37,7 @@ pub(super) fn water(app: &App, area: Rect) -> Water {
         ..area
     };
     let rest = pool.height - foot;
-    let air = u16::from(rest > 1 && app.shore.roomy() && !bare(app));
+    let air = inset_rows(app).min(rest.saturating_sub(1));
     let inset = if area.width > 16 { 2 } else { 0 };
     let inside = |y, height| Rect::new(area.x + inset, y, area.width - 2 * inset, height);
     Water {
@@ -36,7 +46,7 @@ pub(super) fn water(app: &App, area: Rect) -> Water {
             ..area
         },
         pool,
-        text: inside(pool.y, rest - air),
+        text: inside(pool.y + air / 2, rest - air),
         foot: (foot > 0).then(|| inside(pool.bottom() - 1, 1)),
     }
 }
@@ -83,7 +93,7 @@ pub(super) fn minimum_height(app: &App, height: u16) -> u16 {
     } else {
         0
     };
-    height.min(shore + lines + u16::from(app.shore.roomy()) + 1)
+    height.min(shore + lines + inset_rows(app) + 1)
 }
 
 pub(super) fn foot(app: &App, area: Rect) -> Option<Rect> {

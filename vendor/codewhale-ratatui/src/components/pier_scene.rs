@@ -62,7 +62,9 @@ pub(super) fn finish(
         scene.plain_surface(buf);
     }
     scene.glints(buf);
-    scene.deck(buf);
+    if view.deck_visible {
+        scene.deck(buf);
+    }
     scene.ledge(buf);
     let water = Rect {
         height: view.over(),
@@ -434,7 +436,11 @@ impl Scene<'_> {
             0.0
         };
         let lit = stage.mix(ground, stage.light, 0.09 * (1.0 - 0.6 * deep));
-        let board = stage.mix(ground, stage.light, 0.5);
+        let board = stage.mix(
+            ground,
+            stage.light,
+            if self.view.deck_visible { 0.5 } else { 0.16 },
+        );
         let most = f32::from(self.view.over()) * 0.9;
         for x in 0..i32::from(self.view.area.width) {
             let Some(cell) = self.cell(buf, x, edge) else {
@@ -475,7 +481,7 @@ impl Scene<'_> {
         // The posts at the near corners, unless words need the room.
         let pier = 1.0 - smooth(0.12, 0.5, self.sight.under);
         let room = !self.state.beside || self.view.is_roomy();
-        if pier > 0.02 && stage.mixes && edge > 8 && room {
+        if self.view.deck_visible && pier > 0.02 && stage.mixes && edge > 8 && room {
             let down = ((1.0 - pier) * 6.0).round() as i32;
             for x in [2, i32::from(self.view.area.width) - 5] {
                 if edge - 3 + down < edge {

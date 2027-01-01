@@ -84,6 +84,14 @@ impl ShoreView {
         }
     }
 
+    pub(crate) fn inset_rows(&self) -> u16 {
+        match self.size.height {
+            22.. if self.size.width >= 40 => 2,
+            17.. => 1,
+            _ => 0,
+        }
+    }
+
     pub(crate) fn roomy(&self) -> bool {
         PierView::new(Rect::new(0, 0, self.size.width, self.size.height), 6)
             .seat()
@@ -215,7 +223,7 @@ impl ShoreView {
                     Some(doing.kind),
                     Some(
                         LiveLine::new(verb)
-                            .took(clock.unwrap_or_default())
+                            .took(doing.elapsed.or(clock).unwrap_or_default())
                             .waits(waits),
                     ),
                 )
@@ -365,12 +373,20 @@ struct Doing {
     kind: WorkKind,
     verb: Cow<'static, str>,
     target: String,
+    elapsed: Option<String>,
 }
 
 impl Doing {
     fn now(app: &App, phase: ShellPhase) -> Option<Self> {
         let pod = super::subagent_routing::running_agent_count(app);
-        let say = |kind, verb, target: String| Some(Self { kind, verb, target });
+        let say = |kind, verb, target: String| {
+            Some(Self {
+                kind,
+                verb,
+                target,
+                elapsed: None,
+            })
+        };
         match phase {
             ShellPhase::Waiting | ShellPhase::Approval => {
                 let (kind, id) = match app.view_stack.top_kind() {
@@ -395,11 +411,10 @@ impl Doing {
         } {
             return say(WorkKind::Compacting, app.tr(id), String::new());
         }
-        if let Some((kind, words, target)) = running_tool(app)
-            && kind != WorkKind::Delegating
+        if let Some(tool) = running_tool(app)
+            && tool.kind != WorkKind::Delegating
         {
-            let words = words.map_or_else(|| verb(app, kind), Cow::Owned);
-            return say(kind, words, target);
+            return Some(tool);
         }
         if live_thinking(app) {
             return say(
@@ -468,7 +483,21 @@ fn shows_thinking(app: &App) -> bool {
     app.show_thinking && live_thinking(app)
 }
 
-fn running_tool(app: &App) -> Option<(WorkKind, Option<String>, String)> {
+fn leading_sleep(command: &str) -> Option<String> {
+    let rest = command.trim_start().strip_prefix("sleep")?;
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let seconds = rest
+        .trim_start_matches([' ', '\t'])
+        .split([' ', '\t', '\r', '\n', ';', '&', '|'])
+        .next()?;
+    let seconds = seconds.strip_suffix('s').unwrap_or(seconds);
+    let seconds: u32 = seconds.parse().ok()?;
+    Some(format!("sleep {seconds}s"))
+}
+
+fn running_tool(app: &App) -> Option<Doing> {
     let active = |status: ToolStatus| status.is_active();
     let entries = app.active_cell.as_ref()?.entries();
     entries.iter().rev().find_map(|cell| {
@@ -489,10 +518,26 @@ fn running_tool(app: &App) -> Option<(WorkKind, Option<String>, String)> {
                     let line = text.lines().map(str::trim).find(|line| !line.is_empty());
                     line.map(str::to_owned)
                 };
-                return match cell.description.as_deref().and_then(first) {
-                    Some(words) => Some((kind, Some(words), String::new())),
-                    None => Some((kind, None, first(&cell.command).unwrap_or_default())),
+                let sleep = leading_sleep(&cell.command);
+                let kind = if sleep.is_some() {
+                    WorkKind::Running
+                } else {
+                    kind
                 };
+                let target = sleep
+                    .or_else(|| cell.description.as_deref().and_then(first))
+                    .or_else(|| first(&cell.command))
+                    .unwrap_or_default();
+                let elapsed = cell
+                    .started_at
+                    .map(|start| format_elapsed_secs(start.elapsed().as_secs()))
+                    .unwrap_or_default();
+                return Some(Doing {
+                    kind,
+                    verb: verb(app, kind),
+                    target,
+                    elapsed: Some(elapsed),
+                });
             }
             ToolCell::Exploring(cell) => {
                 let entry = cell.entries.iter().rev().find(|e| active(e.status))?;
@@ -542,7 +587,12 @@ fn running_tool(app: &App) -> Option<(WorkKind, Option<String>, String)> {
             _ => return None,
         };
         let (kind, target) = found;
-        Some((kind, None, target))
+        Some(Doing {
+            kind,
+            verb: verb(app, kind),
+            target,
+            elapsed: None,
+        })
     })
 }
 

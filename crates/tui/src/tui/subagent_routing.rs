@@ -30,17 +30,22 @@ use codewhale_engine::tools::subagent::{
 const SUBAGENT_TERMINAL_CARD_TTL: Duration = Duration::from_secs(45);
 const SUBAGENT_TERMINAL_CARD_MAX_RETAINED: usize = 24;
 
-pub(super) fn running_agent_count(app: &App) -> usize {
-    let mut ids: std::collections::HashSet<&str> =
+pub(super) fn running_agent_ids(app: &App) -> std::collections::BTreeSet<&str> {
+    let mut ids: std::collections::BTreeSet<_> =
         app.agent_progress.keys().map(String::as_str).collect();
-    for agent in app
-        .subagent_cache
-        .iter()
-        .filter(|agent| matches!(agent.status, SubAgentStatus::Running))
-    {
-        ids.insert(agent.agent_id.as_str());
+    for agent in &app.subagent_cache {
+        let id = agent.agent_id.as_str();
+        if matches!(agent.status, SubAgentStatus::Running) {
+            ids.insert(id);
+        } else {
+            ids.remove(id);
+        }
     }
-    ids.len()
+    ids
+}
+
+pub(super) fn running_agent_count(app: &App) -> usize {
+    running_agent_ids(app).len()
 }
 
 /// Describe detached workers that deliberately survive a parent-turn stop.
@@ -50,14 +55,7 @@ pub(super) fn running_agent_count(app: &App) -> usize {
 /// Use stable UI labels where available and raw ids as a lossless fallback;
 /// sorting keeps the receipt deterministic across HashMap iteration order.
 pub(super) fn parent_stop_status(app: &App, base: &str) -> String {
-    let mut ids = std::collections::BTreeSet::new();
-    ids.extend(app.agent_progress.keys().cloned());
-    ids.extend(
-        app.subagent_cache
-            .iter()
-            .filter(|agent| matches!(agent.status, SubAgentStatus::Running))
-            .map(|agent| agent.agent_id.clone()),
-    );
+    let ids = running_agent_ids(app);
     if ids.is_empty() {
         return base.to_string();
     }
@@ -66,10 +64,9 @@ pub(super) fn parent_stop_status(app: &App, base: &str) -> String {
         .into_iter()
         .map(|id| {
             app.agent_label_map
-                .get(&id)
+                .get(id)
                 .filter(|label| !label.trim().is_empty())
-                .cloned()
-                .unwrap_or(id)
+                .map_or(id, String::as_str)
         })
         .collect::<Vec<_>>();
     format!(
