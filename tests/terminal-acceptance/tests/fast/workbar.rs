@@ -122,7 +122,12 @@ fn a_model_change_applies_to_the_next_message() {
 
 #[test]
 fn the_model_picker_opens_and_escape_keeps_the_draft() {
-    let mut app = answered(Sandbox::trusted(), (100, 28));
+    let sandbox = Sandbox::trusted();
+    sandbox.write_settings(&format!(
+        "[[pinned_models]]\nprovider = \"deepseek\"\nmodel = \"{}\"\n",
+        provider::OTHER_MODEL
+    ));
+    let mut app = answered(sandbox, (100, 28));
     app.type_slowly("keep my draft");
     app.expect_text("keep my draft");
     let model = app
