@@ -10643,13 +10643,8 @@ api_key = "fixture-moonshot-key"
         let _lock = crate::test_support::lock_test_env();
         let state = |picker: &ProviderPickerView, action: ViewAction| {
             format!(
-                "{action:?} {:?} {:?} {:?} {:?} {} {}",
-                picker.stage,
-                picker.view,
-                picker.selected_idx,
-                picker.search_mode,
-                picker.query,
-                picker.show_all_providers
+                "{action:?} {:?} {:?} {:?} {}",
+                picker.stage, picker.view, picker.selected_idx, picker.show_all_providers
             )
         };
         let fresh = |view, searching: bool| {
@@ -10673,17 +10668,19 @@ api_key = "fixture-moonshot-key"
                 .collect();
             assert!(keys.len() >= 9, "{keys:?}");
             assert!(keys.iter().any(|key| key.code == KeyCode::Char('/')));
-            assert!(
-                fresh(view, true)
-                    .list_key_rows()
-                    .iter()
-                    .all(|row| row.key.code != KeyCode::Char('/'))
+            let filtered: Vec<_> = fresh(view, true)
+                .list_key_rows()
+                .into_iter()
+                .map(|row| row.key)
+                .collect();
+            assert_eq!(
+                filtered,
+                keys.into_iter()
+                    .filter(|key| !matches!(key.code, KeyCode::Char('/') | KeyCode::Tab))
+                    .collect::<Vec<_>>(),
+                "{view:?}"
             );
-            for pressed in keys {
-                if pressed.code == KeyCode::Char('/') || pressed.modifiers == KeyModifiers::CONTROL
-                {
-                    continue;
-                }
+            for pressed in filtered {
                 let mut direct = fresh(view, false);
                 let action = direct.handle_key(pressed);
                 let expected = state(&direct, action);
@@ -10695,7 +10692,13 @@ api_key = "fixture-moonshot-key"
                     expected,
                     "{pressed:?} in {view:?} while searching"
                 );
-                assert_eq!(searching.query, "deep", "{pressed:?} edited the query");
+                if pressed == KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT) {
+                    assert_eq!(searching.view, ProviderListView::Local);
+                    assert!(searching.query.is_empty());
+                } else {
+                    assert!(searching.search_mode, "{pressed:?} ended the search");
+                    assert_eq!(searching.query, "deep", "{pressed:?} edited the query");
+                }
             }
         }
     }

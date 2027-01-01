@@ -282,3 +282,103 @@ async fn chatgpt_canceled_revoke_leaves_the_live_sign_in_intact() {
     assert!(credentials_valid(OAuthProvider::Chatgpt, &config));
     assert_eq!(std::fs::read_to_string(path).unwrap(), "");
 }
+
+#[test]
+fn advertised_provider_letters_dispatch_in_filtered_and_unfiltered_lists() {
+    signed_in(|_, config, _| {
+        for (provider, filter) in [
+            (ProviderKind::OpenaiCodex, "chatgpt"),
+            (ProviderKind::Xai, "xai"),
+            (ProviderKind::Deepseek, "deep"),
+        ] {
+            for query in ["", filter] {
+                let fresh = || {
+                    let mut picker = ProviderPickerView::new(provider, config);
+                    move_to_provider(&mut picker, provider);
+                    if !query.is_empty() {
+                        select(&mut picker, KeyCode::Char('/'));
+                        for ch in query.chars() {
+                            select(&mut picker, KeyCode::Char(ch));
+                        }
+                        move_to_provider(&mut picker, provider);
+                    }
+                    if provider == ProviderKind::Xai {
+                        picker.rows[picker.selected_idx].credential_state =
+                            CredentialState::ExternalConsent;
+                    }
+                    picker
+                };
+                let mut seen = String::new();
+                for row in fresh().list_key_rows() {
+                    let mut picker = fresh();
+                    let old = picker.view;
+                    let expanded = picker.show_all_providers;
+                    let action = picker.handle_key(row.key);
+                    let ch = match (row.key.modifiers, row.key.code) {
+                        (KeyModifiers::ALT, KeyCode::Char(c)) => c.to_ascii_uppercase(),
+                        (KeyModifiers::CONTROL, KeyCode::Char('t')) => {
+                            assert!(
+                                matches!(action, ViewAction::Emit(ViewEvent::ProviderPickerTestConnection { identity }) if identity.provider == provider)
+                            );
+                            assert_eq!(picker.query, query);
+                            continue;
+                        }
+                        (KeyModifiers::CONTROL, KeyCode::Char('u')) => {
+                            assert!(
+                                matches!(action, ViewAction::EmitAndClose(ViewEvent::ProviderPickerApplied { identity }) if identity.provider == provider)
+                            );
+                            assert_eq!(picker.query, query);
+                            continue;
+                        }
+                        (KeyModifiers::NONE, KeyCode::Char('/')) => {
+                            assert!(picker.search_mode && picker.query.is_empty());
+                            continue;
+                        }
+                        (KeyModifiers::NONE, KeyCode::Tab) => {
+                            assert_ne!(picker.show_all_providers, expanded);
+                            continue;
+                        }
+                        _ => panic!("unchecked provider shortcut {:?}", row.key),
+                    };
+                    seen.push(ch);
+                    assert!(picker.query == query || ch == 'L');
+                    match ch {
+                        'V' => assert!(matches!(
+                            action,
+                            ViewAction::Emit(ViewEvent::OpenTextPager { .. })
+                        )),
+                        'M' => assert!(
+                            matches!(action, ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels {identity}) if identity.provider == provider)
+                        ),
+                        'R' if provider == ProviderKind::OpenaiCodex => {
+                            assert_eq!(picker.stage, Stage::ChatgptAuthChoice)
+                        }
+                        'R' => assert_ne!(picker.stage, Stage::List),
+                        'E' => assert_eq!(picker.stage, Stage::ExternalConsentChoice),
+                        'X' => assert_eq!(picker.stage, Stage::ExternalConsentRevokeConfirm),
+                        'A' => assert_ne!(picker.view, old),
+                        'L' => assert_eq!(picker.view, ProviderListView::Local),
+                        'C' | 'I' | 'D' => {
+                            assert_eq!(picker.stage, Stage::CustomForm);
+                            assert_eq!(
+                                picker.custom_provider_id,
+                                match ch {
+                                    'D' => DS4_PROVIDER_ID,
+                                    'I' => LM_STUDIO_PROVIDER_ID,
+                                    _ => "",
+                                }
+                            );
+                        }
+                        _ => panic!("unverified shortcut {ch}"),
+                    }
+                }
+                for ch in "VMRALCID"
+                    .chars()
+                    .chain("EX".chars().filter(|_| provider == ProviderKind::Xai))
+                {
+                    assert!(seen.contains(ch), "{provider:?} {query} {seen}");
+                }
+            }
+        }
+    });
+}
