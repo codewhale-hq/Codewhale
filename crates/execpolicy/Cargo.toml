@@ -12,8 +12,8 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-codewhale-paths = { path = "../paths", version = "0.10.6" }
-codewhale-protocol = { path = "../protocol", version = "0.10.6" }
+codewhale-paths = { path = "../paths", version = "0.10.7" }
+codewhale-protocol = { path = "../protocol", version = "0.10.7" }
 regex = "1.11"
 serde.workspace = true
 serde_json.workspace = true

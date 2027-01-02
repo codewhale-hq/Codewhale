@@ -6,7 +6,7 @@ For upgrade and recovery steps, see [moving from DeepSeek TUI](REBRAND.md).
 
 ## v0.10.6 migration decision
 
-Codewhale was renamed from DeepSeek-TUI. Since 0.10.6, the first normal
+Codewhale was renamed from DeepSeek-TUI. After the 0.10.6 rename, the first normal
 startup relocates legacy `~/.deepseek/` state into the canonical
 `~/.codewhale/` tree once and tells the user what moved. Normal reads and
 writes use only `~/.codewhale/` (or an explicit `CODEWHALE_HOME`); the earlier

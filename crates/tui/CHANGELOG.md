@@ -7,6 +7,219 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.7] - 2027-01-02
+
+Codewhale 0.10.7 brings the combined terminal, Fleet, session and provider work together. This release makes context use visible in the workbar, adds archive import and compaction for saved sessions, improves Fleet collaboration and the model picker, and fixes provider model lists and interrupted replies.
+
+### Added
+
+- **Ask several agents** in the model picker sends one draft to your chosen models and installed agents after you review the base commit and confirm. Each works in a separate Git worktree with read-only permissions. Compare answers and see failures in Fleet without changing your saved team.
+- Press `Ctrl-Z` to bring back an accidentally deleted word or a selection you just replaced in the terminal composer. If the composer is empty, a draft cleared in the same workspace, session, thread and agent takes priority.
+- Grey text can finish a draft from prompts you already sent in the same workspace; Tab accepts it. It stays on your computer and uses no model. Turn it off with `/config history_suggestions off --save`. The opt-in next-message suggestion now has a settings row that states its token cost, follows what you type, and is cancelled when you start typing or switch conversation, model or workspace.
+- The workbar always shows how full the context window is, such as `Context 42% · 84k / 200k`. `~` marks an estimate. The reading shrinks to `42%` in a narrow window. Click it or press Alt+# for the details.
+- `codewhale exec --ephemeral` runs without keeping a session, checkpoint or transcript.
+- Find projects in the folder picker lists folders you have used with Codex or Claude Code. It reads their local history only when you choose it, shows folder paths only, and opens nothing until you select a folder. Trust checks still apply, and no conversations are imported.
+- The Fleet Board tab keeps its posts after a restart. Scroll up, press Home or click `↑ Show earlier messages` to load older posts, 50 at a time. Codewhale keeps up to 8 MiB of board posts per session and lets go of the oldest first. The tab shows how many new posts mention `@coordinator` or `@all`. Click a worker once to choose it and again to open it, and click the arrows to move between pages of mission messages. An empty board and a filter without matches say so again ([#8010](https://github.com/codewhale-hq/Codewhale/issues/8010)).
+- Fleet members can request one reply before a deadline. The mission board links the answer to its request and shows who sent it. Replying does not start another turn. Thanks [@wufei-png](https://github.com/wufei-png) ([#8046](https://github.com/codewhale-hq/Codewhale/pull/8046)).
+- Fleet tasks can select a provider and model from the current Fleet without saving a specialist. Set `worker.route_version` to `1` with `worker.provider` and `worker.model`. The worker must report that exact route to pass verification ([#5915](https://github.com/codewhale-hq/Codewhale/issues/5915)).
+- Choose whether to confirm future goals in the terminal. Press **g** on a goal card or search for **Start goals automatically** in `/config`. This option starts off and can be switched off again at any time.
+- **Archive idle sessions** in Settings → Work can put away read, closed sessions after 1, 3, 7 or 30 days. It starts off. When the session picker opens it skips pinned, unread and active work, including drafts. In `/sessions`, press `x` to show archived sessions and `e` to restore one.
+- Clients can use `GET /v1/config` to show the saved and effective image search provider and which services need setup. Reading this list grants no permission and sends no search ([#8059](https://github.com/codewhale-hq/Codewhale/issues/8059), [#8060](https://github.com/codewhale-hq/Codewhale/issues/8060)).
+- Inference.net is now a built-in provider. Set `INFERENCE_API_KEY` and choose a model from its public list. Thanks [@atbe](https://github.com/atbe) ([#7743](https://github.com/codewhale-hq/Codewhale/pull/7743)).
+- Dictation can now run inside Codewhale with TinyASR, so recordings stay on your machine and you no longer need whisper.cpp. Run `codewhale voice setup` to download a language pack of about 30 MiB; it shows the size and source and asks first. `codewhale voice packs` lists packs and `codewhale voice remove` deletes one. If a pack is damaged, dictation stops instead of using a cloud service, and running setup again repairs it. The download follows your `[network]` policy. Set `language` under `[voice]` to dictate in a language other than your interface language. A working whisper.cpp setup keeps working. Thanks to Dmytro Karaush and the TinyASR contributors for the engine and models, and to @ilyakabakov for the short-phrase fix. Thanks [@dkaraush](https://github.com/dkaraush) and [@ilyakabakov](https://github.com/ilyakabakov).
+- The model picker shows who serves each model and who made it. Sort by maker or open either name to see its models. Escape returns to the filter and row you came from. If a search there has no matches, Escape searches every provider without clearing what you typed. When setting a startup default, Escape clears the search first so you can return to the previous page. Thanks [@ICEQ-JO](https://github.com/ICEQ-JO) ([#8051](https://github.com/codewhale-hq/Codewhale/issues/8051), [#8075](https://github.com/codewhale-hq/Codewhale/pull/8075)).
+- `notifications.quiet_hours` mutes notifications and their sounds during a daily local-time window such as `22:00-07:00`, including overnight. It is off by default and can be set in Settings or with `/config notifications quiet_hours`. Approval prompts, waiting cues and task results stay in the app.
+- In the Underwater theme, rays, jellies, squid and anglerfish mark increasing context use. Small whales show live agents and their activity where the conversation leaves room.
+- Press `F7` to switch between open sessions in the session picker. Open sessions lead the list and show when they need you, are working or have unread changes. Pin them, reorder them, close them without losing history or stopping work, and reopen the last one you closed. The Agent Board has the same controls. Each session keeps its own unsent text, cursor and text selection when you switch.
+- The model and provider pickers show approved provider and maker logos in Kitty and Ghostty. The artwork ships with Codewhale and loads offline. Other terminals keep the text labels and initials.
+- Preview conversations in the folder picker shows the Codex and Claude Code conversations recorded for a folder. It reads local history only when you choose it and is read-only: nothing is saved, sent to a model, trusted or imported. Long conversations are shortened, recognized secrets are masked, and symbolic links are not followed.
+- Choose Recommended, follow a model family or use one exact model for new conversations in `/model` or with `codewhale models --preference`. Each choice names the model it uses now, its provider and maker. Recommended skips a default the provider no longer lists. Saved sessions keep their model. Optional account sync shares the choice across devices.
+- Use `/search-provider` to compare search services, test one with a sample query, or choose a provider for this session or future searches. The consent card lets you change providers before sending a pending query ([#8059](https://github.com/codewhale-hq/Codewhale/issues/8059)).
+- Paired clients can read and edit the selected Fleet’s model shortlist. Codewhale checks for concurrent changes and protects operator and specialist routes. The agent roster pages through selected models and shows tool and image support ([#5915](https://github.com/codewhale-hq/Codewhale/issues/5915)).
+- You can now choose SerpApi for Google searches. Set `provider = "serpapi"` under `[search]` and supply `SERPAPI_API_KEY` or the search API key in your configuration. Your default search provider stays the same until you switch. Thanks [@ilyazub](https://github.com/ilyazub) ([#8025](https://github.com/codewhale-hq/Codewhale/pull/8025)).
+- Runtime clients can list and inspect session roles at `/v1/roles`, save or delete Markdown roles in the workspace or personal folder, and show the role saved with a session. Clients can check `capabilities.session_roles` in `/v1/runtime/info` before offering a role picker. Thanks [@gaord](https://github.com/gaord) ([#8017](https://github.com/codewhale-hq/Codewhale/pull/8017)).
+- `codewhale sessions compact` shows how much space compressing old archived sessions would save, and `--apply` does it. They stay listed and open as usual. Older Codewhale versions cannot see them, so run `codewhale sessions compact --restore --apply` before going back to one.
+- `codewhale sessions import <archive>` restores a session exported with `codewhale sessions export`, including its saved files, goal, history branches and parent link. It checks the whole archive before writing and never overwrites a saved session. Use `--copy` to import it as a new session and `--json` for scripts. Exports now include checksums, the session goal and MCP media, and the export summary counts data files separately from the manifest.
+- The whale dives when you send your first message. The water darkens as context fills and the whale surfaces when Codewhale makes room. Open `Made room ›` to see the checkpoint. Scroll back to see how full the water was at that point. Reduced motion keeps the scene still.
+- Choose Deep or Shallows in `/theme` to change the terminal colors.
+- In `/model`, choose a provider to see what it runs or a maker to see its models across providers. You can also follow these links with the arrow keys and Enter. Escape goes back.
+- Scrolling back in a reopened session shows how full the water was at each message. Messages from before Codewhale recorded a depth stay at the surface ([#8053](https://github.com/codewhale-hq/Codewhale/issues/8053)).
+- Runtime clients can choose a web search provider for one thread without changing saved preferences. They can also check whether the server supports saving Ask explicitly when a search provider is already configured.
+- Open the live transcript with Ctrl+Shift+T and press / to search displayed text. Press Enter, then n or N to move between matches. Esc returns to where you were.
+- Typing in an interactive Witty terminal on macOS or Linux responds immediately, even before the first bracketed paste. Thanks [@ulises-jeremias](https://github.com/ulises-jeremias) ([#8076](https://github.com/codewhale-hq/Codewhale/pull/8076)).
+
+### Changed
+
+- On OpenCode Go routes, Auto-Review now prefers `deepseek-v4-pro` as its reviewer model when the route offers it. A labelled 65-case evaluation (49 train, 16 held out) showed it missed no denials and wrongly blocked 2 of 21 allow cases on train and none of 7 on held-out; `grok-4.7`, `kimi-k3.1-pro` and `gpt-6-luna` were weaker on the same set.
+- The agent now gets explicit instructions to compare saved work with the latest inputs, keep the earlier saved file when refreshing and compare against its bytes, match every file statement and the reply's counts and changes to the final saved output, and report an example as tested only after running it exactly as written ([#7821](https://github.com/codewhale-hq/Codewhale/issues/7821), [#7822](https://github.com/codewhale-hq/Codewhale/issues/7822), [#7827](https://github.com/codewhale-hq/Codewhale/issues/7827), [#7834](https://github.com/codewhale-hq/Codewhale/issues/7834), [#7835](https://github.com/codewhale-hq/Codewhale/issues/7835), [#7836](https://github.com/codewhale-hq/Codewhale/issues/7836), [#7837](https://github.com/codewhale-hq/Codewhale/issues/7837), [#7838](https://github.com/codewhale-hq/Codewhale/issues/7838)).
+- Agent lists omit checkpoint message bodies and look up each workspace's branch once per refresh. Running transcript previews catch up even when an agent pauses after its last update ([#7902](https://github.com/codewhale-hq/Codewhale/issues/7902)).
+- **CLI tests** now link related dispatch checks into one binary. Run the group with `cargo test -p codewhale-cli --test dispatch` and append the old target name to select a single module.
+- The workbar takes one row, with short conversation titles. Clicking the active title opens the session list, **+ New** starts a conversation, and hovering explains each control. If a turn or background job is still running, a notice says why and how to stop it. Set `work_surface_compact` to `off` for longer titles and more space.
+- Ctrl+A and Ctrl+E go to the start and end of the line. Press again to reach the start or end of the whole draft.
+- In the Underwater theme, a soft light follows typing and fades when you pause. The whale holds its shape through brief bursts of tool activity while the activity text stays current.
+- Choose **Continue** on Home to reopen your latest conversation in this folder. The confirmation shows the title before you switch.
+- The doctor reports now live in separate modules. Existing test filters such as `doctor_endpoint_tests` still select the same checks. Thanks [@twohappy](https://github.com/twohappy) ([#7923](https://github.com/codewhale-hq/Codewhale/issues/7923), [#8077](https://github.com/codewhale-hq/Codewhale/pull/8077)).
+- Codewhale spends less time preparing model requests in long conversations, especially those with images. It now measures tool definitions without rereading the conversation.
+- Full Access no longer opens the whole computer to file tools. They stay in the project until you run `/trust on` and confirm. `/trust` shows the access that applies now and says when Plan or an organization policy limits it. Trusting a folder leaves file tools in the project. Choosing Ask, changing sessions or switching folders returns them to the project. Clients can read and set the same choice at `/v1/threads/{id}/file-scope`.
+- When you first connect a model, choose ChatGPT / Codex or xAI / Grok to see sign-in options. **Show more providers** takes you straight to the searchable catalog. **Other agents** checks the command-line agents on this computer. Escape keeps your draft and your saved provider.
+- The launch card loads recent sessions and checks the display refresh rate in the background. Starter tasks wait for the session count, so they don’t briefly appear for returning users or replace a highlighted New Session action. `exec` reads configuration while waiting for piped input and waits for the prompt before making changes ([#7907](https://github.com/codewhale-hq/Codewhale/issues/7907)).
+- The session picker shows saved titles first. It reads the full transcript only when you open the conversation. The highlighted session shows its message count, mode, age and model. Thanks [@Zack-evo](https://github.com/Zack-evo) ([#8015](https://github.com/codewhale-hq/Codewhale/issues/8015)).
+- In `/fleet board`, open Missions and press `b` to browse saved messages 50 events at a time. Use Left for older events and Right for newer ones. When a worker mentions `@coordinator` or `@all` on the live board, a brief notice shows only the post number and mention ([#8010](https://github.com/codewhale-hq/Codewhale/issues/8010)).
+- `/cd` opens a folder picker with recent folders, browsing and path completion. The launch screen and the folder name in the footer open it too. Your conversation and draft come with you, and running work blocks the switch. The session keeps stricter approval, sandbox and shell limits when switching folders.
+- Codewhale reads branch status, upstream counts, and recent commits directly from supported repositories. The `@git` and `@diff` mentions can also show status and ordinary text changes without starting Git. Complex cases still use Git. Thanks [@LmeSzinc](https://github.com/LmeSzinc) ([#5618](https://github.com/codewhale-hq/Codewhale/issues/5618)).
+- Find older conversations by local calendar date in **Agent View** and **/sessions**. Long titles take priority over timestamps. Pinned conversations and requests for your attention stay visible.
+- With the experimental extension host enabled, a child with a limited tool list starts only MCP servers that could serve those tools. It waits for the selected servers before building the child catalog ([#7911](https://github.com/codewhale-hq/Codewhale/issues/7911)).
+- Background tasks skip writing the queue to disk when its contents have not changed. Thanks [@Walternater](https://github.com/Walternater) ([#8005](https://github.com/codewhale-hq/Codewhale/pull/8005)).
+- MCP reuses prepared tool schemas and parsed plugin state, refreshes changed schemas and limits child connections to the requested servers. Thanks [@chronostrophe](https://github.com/chronostrophe) ([#8013](https://github.com/codewhale-hq/Codewhale/pull/8013)).
+- Removed unused platform dependencies from the terminal, plugin and skill packages. Thanks [@yhdhaidong](https://github.com/yhdhaidong) ([#8024](https://github.com/codewhale-hq/Codewhale/pull/8024)).
+- Reconnecting to a long conversation reads the end of the event log first. Thanks [@maralski](https://github.com/maralski) ([#8026](https://github.com/codewhale-hq/Codewhale/pull/8026)).
+- Streaming a reply requires fewer disk syncs per batch while retaining the recovery log. Thanks [@yunshu0909](https://github.com/yunshu0909) ([#8033](https://github.com/codewhale-hq/Codewhale/pull/8033)).
+- Codewhale reads linked worktrees directly and falls back to Git when possible. If a refresh fails, it keeps the previous list and blocks merging or removing worktrees until a refresh succeeds. Thanks [@10n6z](https://github.com/10n6z) ([#8035](https://github.com/codewhale-hq/Codewhale/pull/8035)).
+- Refreshing the agent roster no longer copies full transcripts. Thanks [@wufei-png](https://github.com/wufei-png) ([#8045](https://github.com/codewhale-hq/Codewhale/pull/8045)).
+- Codewhale now reuses the same bytes when saving a tool result by reference. It avoids copying text and serializes JSON once while preserving the preview and storage limit. Thanks [@problemsolver-web](https://github.com/problemsolver-web) ([#7902](https://github.com/codewhale-hq/Codewhale/issues/7902), [#8083](https://github.com/codewhale-hq/Codewhale/pull/8083)).
+- `codewhale stats` now shows how the latest recorded request used its token budget and how often identical tool retries recovered after a failure ([#6011](https://github.com/codewhale-hq/Codewhale/issues/6011)).
+- The account guide now says that Remote Control stores a conversation's recent messages and replies with the service, and that turning it off does not delete them.
+- Codewhale reuses the conversation token estimate when preparing the same request. When compaction replaces the conversation, Codewhale counts the new history before checking the request budget ([#7904](https://github.com/codewhale-hq/Codewhale/issues/7904)).
+- The session list, picker and search open faster when you have many saved sessions. Codewhale keeps a local index of titles and dates and rebuilds it from your session files when needed.
+- Sessions are named with a short task phrase from your request, such as "Fix the login refresh", instead of a long excerpt. A greeting is replaced once by the first real request, and names you set are kept.
+- The terminal and Engine now share unchanged messages when a conversation grows. Text-only requests also skip an extra serialization pass ([#7904](https://github.com/codewhale-hq/Codewhale/issues/7904)).
+- In short windows the current activity lines up with the reply field. When there is room, a blank row separates it from the conversation and the wave.
+- Commands and edits no longer wait for Git to pack the snapshot store during routine cleanup. Packing runs at the end of a turn, or sooner if the store exceeds its size limit. Thanks [@10n6z](https://github.com/10n6z) ([#7903](https://github.com/codewhale-hq/Codewhale/issues/7903), [#8047](https://github.com/codewhale-hq/Codewhale/pull/8047)).
+- The workbar starts at the top. A saved bottom placement moves to the top once. Drag the bar to an edge or press Ctrl+Alt+B and use the arrow keys to choose a new position. Codewhale remembers your choice. Click a reading or press Ctrl+] to open a panel. Jobs and Notes appear in the bar once this folder has background work or notes.
+- Questions and approval requests appear above your reply. Click the permission below the message box to review your choices. While the whale is thinking, click the line beside it or press Space to read along.
+- Long sessions keep prompts and replies in scrollback. The tool inspector copies only a bounded excerpt of large results. When its 8 MiB output budget fills, it releases successful results before failure details and keeps the command lines. Older command, read, search and MCP results become one-line summaries. Failures keep their output ([#8055](https://github.com/codewhale-hq/Codewhale/issues/8055), [#7904](https://github.com/codewhale-hq/Codewhale/issues/7904)).
+- Open the line under your message to see the steps in a turn, then choose a step to read its command and output. A failed step folds away only when the same command, check or file later succeeds. Unresolved failures, consequential commands and requests for your input stay visible. Set `tool_collapse_mode` to `expanded` to keep every step in the conversation ([#8049](https://github.com/codewhale-hq/Codewhale/issues/8049), [#7813](https://github.com/codewhale-hq/Codewhale/issues/7813)).
+
+### Fixed
+
+- Refreshing the conversation index now includes turns added since startup. After a restart, opening another conversation skips those turn files ([#7900](https://github.com/codewhale-hq/Codewhale/issues/7900)).
+- The work line clears a failed file read, search or directory listing when the same call succeeds on retry. A different call with the same label leaves the failure visible ([#8049](https://github.com/codewhale-hq/Codewhale/issues/8049)).
+- With motion reduced or turned off, the whale now rests in the fully curled logo pose both at the pier and beside the composer ([#8052](https://github.com/codewhale-hq/Codewhale/issues/8052)).
+- File reads that finish after a reply starts now show their final status. Long conversations now release old successful file reads and search results from the tool inspector while keeping the call, its input and any unresolved errors visible ([#8055](https://github.com/codewhale-hq/Codewhale/issues/8055)).
+- Account connectors work on OpenAI, ChatGPT, xAI and other routes that accept tool names of at most 64 characters. Their names were longer than that once encoded, so the Engine withheld every one of them. They now use a short name on the wire.
+- Connected account tools now use shorter names so providers with a 64-character limit can offer them after discovery.
+- Deleting a session keeps the picker on the next row. Damaged stash entries move to `composer_stash.damaged.jsonl` when you next save or restore a draft, so readable drafts keep working. File names that are not valid UTF-8 appear with replacement characters instead of failing the listing. Content searches count skipped binary files without calling the search incomplete ([#8061](https://github.com/codewhale-hq/Codewhale/issues/8061), [#8062](https://github.com/codewhale-hq/Codewhale/issues/8062), [#8065](https://github.com/codewhale-hq/Codewhale/issues/8065), [#8066](https://github.com/codewhale-hq/Codewhale/issues/8066)).
+- Auto-Review now checks for your explicit request before running commands that print a saved sign-in token, such as `gh auth token`, `security find-generic-password -w` and `gcloud auth print-access-token`.
+- Background repair checks one document at a time for references to old attachments. It no longer keeps the full text of every conversation in memory ([#8032](https://github.com/codewhale-hq/Codewhale/issues/8032)).
+- Shell completions, `--help` and `codewhale help <command> <subcommand>` now share one command tree, so every command and option completes in Bash, Zsh, Fish, PowerShell and Elvish. Printing help, completions, the docs manifest or the provider export no longer migrates or writes any files. `codewhale doctor` shows the settings a launch would use beside the saved ones, names the running executable and any other build on your PATH, and separates Fleet that is unverified from Fleet that needs action. `--max-subagents` refuses values outside 1 to 128, an agent profile found through two paths is listed once, and worker notes describe how a model maps a thinking level instead of blaming a ceiling.
+- Tools that a client supplies for a turn are ready from the first step. They were hidden behind tool search even when the client did not ask to load them later.
+- The composer now shows a complete Esc hint beside a queued draft in a narrow terminal. A previous turn’s completion notice clears when the next turn starts.
+- Opening “What it kept” on a small terminal now brings the saved summary into view. Scroll up to read the full handoff instructions ([#8054](https://github.com/codewhale-hq/Codewhale/issues/8054)).
+- A command such as `/help` runs on the first Enter when the terminal delivers it in one burst. Pasted text still never sends itself.
+- Up and Down move through every row of a draft, wrapped or not, and keep the column. The start screen no longer takes the arrow keys while you have a draft. Esc returns from recalled messages to your draft.
+- "Cleared · Ctrl+Z restores" and other notes about the draft go away as soon as the draft changes.
+- Ctrl+G and Ctrl+S keep your draft or queued edit in place if a paste is still in progress, saving fails or all 200 stash slots are full. Older drafts stay available. Empty entries no longer take up slots or restore a blank draft ([#8061](https://github.com/codewhale-hq/Codewhale/issues/8061), [#8063](https://github.com/codewhale-hq/Codewhale/issues/8063)).
+- The model no longer receives a running context percentage or instructions to finish early. The context meter and `/context` still show how much space is available.
+- When a connection drops and the provider starts its continuation by repeating the complete interrupted plain-text reply, Codewhale shows that passage once. A continuation that only shares a few starting words keeps them.
+- When a connection drops, Codewhale stops a recovery response that repeats the most recent write that may already have run or reuses its call ID for another write. Once a new mutating tool batch completes, an earlier action can run again, so a command like `cargo test` can rerun after an edit. Changing the description of a shell command no longer causes it to run again during recovery.
+- A provider’s retry wait no longer makes Codewhale report that the model has stalled. You can still interrupt a retry, and the same limits apply to the wait and the number of attempts.
+- The shadow below a dialog no longer draws block characters between the words of the line it falls on.
+- Opening Codewhale and quitting without a message no longer saves an empty session. Sessions with a name, draft, goal or earlier save are kept.
+- An empty or reasoning-only reply during recovery no longer resets retry limits, repeats the start of a continued answer or clears the check for repeated tool actions. A continuation also skips an exact repeat of the visible text when reasoning preceded the interrupted answer.
+- `codewhale exec` now reports a missing or unreadable prompt file, an empty prompt, invalid options and unknown session IDs as `input_error` with category `invalid_input` instead of `infrastructure_error`, in both `--json` and `stream-json` output. `codewhale resume` and `codewhale fork` without a terminal or a prompt now say what they need instead of showing an `exec` error, and `fork` no longer leaves a copy behind when no prompt is given.
+- **Headless exec** now writes a structured input error for invalid command options in both JSON formats, including when the launcher catches the error before loading your settings.
+- Content searches report files skipped because of size, encoding or read errors. The read tool can inspect ranges in UTF-8 files larger than 16 MiB. Directory listings and file name searches can continue past their first page and warn when the results change between pages ([#8062](https://github.com/codewhale-hq/Codewhale/issues/8062), [#8064](https://github.com/codewhale-hq/Codewhale/issues/8064), [#8065](https://github.com/codewhale-hq/Codewhale/issues/8065)).
+- If the original runtime is gone, use `/automation settle <id> <run-id>` to mark an abandoned run as failed and resume scheduling. Live runs stay untouched. Thanks [@twohappy](https://github.com/twohappy) ([#7916](https://github.com/codewhale-hq/Codewhale/issues/7916), [#8043](https://github.com/codewhale-hq/Codewhale/pull/8043)).
+- Click a Fleet Board post to open it in the pager. The mouse wheel scrolls Overview, Board, Missions and Project, and you can select tabs and project entries with a click. Thanks [@Cowboy9110](https://github.com/Cowboy9110) ([#8010](https://github.com/codewhale-hq/Codewhale/issues/8010), [#8040](https://github.com/codewhale-hq/Codewhale/pull/8040)).
+- The **+** in the workbar now clears the previous conversation from the screen and keeps your draft. Before, it only renamed the tab, so the next message continued under the old transcript. Reopen a saved conversation from its tab or the session list.
+- The Fleet guide now explains why legacy role settings produce a warning. Architecture and build guides point to the current modules and scripts. Thanks [@yhdhaidong](https://github.com/yhdhaidong) ([#7926](https://github.com/codewhale-hq/Codewhale/issues/7926), [#8021](https://github.com/codewhale-hq/Codewhale/pull/8021)).
+- Fleet board waits recognize mentions by worker name or agent ID. Reading one channel, posting a reply or timing out leaves other messages unread. A wait from a previous mission can no longer mark the new mission's posts as read.
+- Fleet asks for a shorter generated profile when the display name, description or instructions exceed their limits. It keeps the final instruction intact when you revise the draft. Refs #8070.
+- Fleet reviews show how many changed files, writable paths and tools are outside the current page. Use `--page 2` to continue in the CLI or terminal. Refs #8068.
+- The agent roster now lets you reach every selected Fleet model and saved profile. Each resolved route reports whether tool calls and image input are supported, unsupported or unknown ([#5915](https://github.com/codewhale-hq/Codewhale/issues/5915)).
+- When you opt into incremental compaction, reopening a conversation keeps the summary from before the switch. Folds respect your recent workspace size, keep recent tool output intact and summarize older steps of long turns. Thanks [@ShikiSuen](https://github.com/ShikiSuen) ([#7206](https://github.com/codewhale-hq/Codewhale/issues/7206)).
+- OpenAI-compatible gateways configured under the OpenAI provider now retry temporary quota limits within the existing budget. Explicit billing failures still stop immediately.
+- Image search shows both providers when an approved retry returns results from a second provider. The citation total includes images saved in a result file ([#8060](https://github.com/codewhale-hq/Codewhale/issues/8060)).
+- Image searches keep completed results if a later query fails and show which queries were never sent. DuckDuckGo Images remains the no-key default. Choose paid DeepSeek image lookup separately with `search.image_provider = "deepseek_search"`. Source filters check the page before counting an image. One refused page no longer pushes down every search result from that site ([#8060](https://github.com/codewhale-hq/Codewhale/issues/8060)).
+- Release notes and `/links` open the website in Catalan, French, German, Hindi or Indonesian when you use one of those languages in the terminal.
+- The startup screen and plain CLI now show update summaries in your interface language. When a translated summary is unavailable, you see localized change counts instead of English prose.
+- In the model picker, Esc clears an empty maker search before returning to the previous list. Following a maker while choosing a new default preserves the provider, search and selected model when you go back ([#8051](https://github.com/codewhale-hq/Codewhale/issues/8051)).
+- Codewhale keeps text already shown and reports a broken response when a chat stream contains malformed JSON. A later end marker can no longer turn that error into a successful reply.
+- Turning memory on or off reaches chats that are already open. Their next turn uses the new setting, without a restart.
+- When a provider or model maker is highlighted, the model picker now shows what Enter will open. The setup shortcut returns when you move back to the model or the terminal becomes too narrow to show the link.
+- When you open a provider directly and follow a maker link, selecting Models now leaves that page’s search and sort behind. Returning to an earlier Models search still restores your selection.
+- Help descriptions that do not fit a narrow window now end in an ellipsis and short windows keep the selected entry visible.
+- Reinstalling a nightly restores missing launchers and management scripts. On Windows, update, rollback and uninstall follow the installation you launched even after you open a new shell.
+- The npm installer can check the glibc requirements of large Linux executables without loading the entire file into a JavaScript string.
+- A saved local Ollama connection can reopen the terminal while Codewhale checks for installed models, even when Ollama is offline.
+- OpenCode Go now shows the models on the published list, such as Hy4.1 flash, Claude Haiku 5.5 and GLM-5.4, without waiting for an app update. Retired models no longer appear, and models that support two protocols, such as MiniMax M4, can be used.
+- Restoring or pruning an installation now checks that each saved item belongs to the recovery folder. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#7998](https://github.com/codewhale-hq/Codewhale/pull/7998)).
+- The language server now keeps newer diagnostics when updates arrive out of order. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#7999](https://github.com/codewhale-hq/Codewhale/pull/7999)).
+- Feishu resumes a running turn after a restart even when it cannot post the restart notice. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#8000](https://github.com/codewhale-hq/Codewhale/pull/8000)).
+- Notifications now hide multiline structured data and credential blocks before shortening the message. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#8001](https://github.com/codewhale-hq/Codewhale/pull/8001)).
+- Chat bridges now roll back unsaved changes when writing the thread store fails. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#8002](https://github.com/codewhale-hq/Codewhale/pull/8002)).
+- When the terminal does not answer the graphics probe, startup skips a second wait for keyboard capabilities. Thanks [@Bleach4Ever](https://github.com/Bleach4Ever) ([#8004](https://github.com/codewhale-hq/Codewhale/pull/8004)).
+- The feedback skill loads correctly in readers that enforce YAML quoting. Thanks [@Bleach4Ever](https://github.com/Bleach4Ever) ([#8006](https://github.com/codewhale-hq/Codewhale/pull/8006)).
+- Elapsed times and token counts now round into the next unit at the boundary, avoiding displays such as 60 seconds or 1000K. Thanks [@tony-aikit](https://github.com/tony-aikit) and [@Jairam479](https://github.com/Jairam479) ([#8011](https://github.com/codewhale-hq/Codewhale/issues/8011), [#8012](https://github.com/codewhale-hq/Codewhale/pull/8012), [#8029](https://github.com/codewhale-hq/Codewhale/pull/8029)).
+- Session search handles Unicode case differences and finds interrupted conversations by title. Thanks [@tumbledseea](https://github.com/tumbledseea) and [@wufei-png](https://github.com/wufei-png) ([#8014](https://github.com/codewhale-hq/Codewhale/pull/8014), [#8030](https://github.com/codewhale-hq/Codewhale/pull/8030)).
+- Hooks triggered through the runtime API receive the conversation ID of the thread that triggered them. Thanks [@yhdhaidong](https://github.com/yhdhaidong) and [@IvanWng97](https://github.com/IvanWng97) ([#8016](https://github.com/codewhale-hq/Codewhale/issues/8016), [#8018](https://github.com/codewhale-hq/Codewhale/pull/8018)).
+- Command Code requests keep a stable conversation ID when switching models and respect explicitly configured session headers. Thanks [@MASHHOOD2019](https://github.com/MASHHOOD2019) and [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX) ([#8019](https://github.com/codewhale-hq/Codewhale/issues/8019), [#8022](https://github.com/codewhale-hq/Codewhale/pull/8022), [#8023](https://github.com/codewhale-hq/Codewhale/pull/8023)).
+- `codewhale mcp add` and `/mcp add` now refuse a server name already in the global configuration, preserving its hand-written settings. Thanks [@aakashpadhiyar](https://github.com/aakashpadhiyar) and [@EvanProgramming](https://github.com/EvanProgramming) ([#7917](https://github.com/codewhale-hq/Codewhale/issues/7917), [#7997](https://github.com/codewhale-hq/Codewhale/pull/7997), [#8027](https://github.com/codewhale-hq/Codewhale/pull/8027)).
+- Desktop notifications work over SSH when iTerm2 identifies itself through LC_TERMINAL. Thanks [@ahad-hossin](https://github.com/ahad-hossin) ([#8028](https://github.com/codewhale-hq/Codewhale/pull/8028)).
+- Named Fleet files recognize quoted role names in TOML. Thanks [@fireheartjerry](https://github.com/fireheartjerry) ([#8036](https://github.com/codewhale-hq/Codewhale/pull/8036)).
+- Background tasks can recover a completed result when the final event arrives late. An unrelated turn cannot supply the completion. Thanks [@yhdhaidong](https://github.com/yhdhaidong) and [@mariuszwsh-alt](https://github.com/mariuszwsh-alt) ([#8031](https://github.com/codewhale-hq/Codewhale/issues/8031), [#8038](https://github.com/codewhale-hq/Codewhale/pull/8038)).
+- MCP registry search processes large catalogs one page at a time and removes retired entries. Thanks [@yhdhaidong](https://github.com/yhdhaidong) and [@k00ki](https://github.com/k00ki) ([#8037](https://github.com/codewhale-hq/Codewhale/issues/8037), [#8039](https://github.com/codewhale-hq/Codewhale/pull/8039)).
+- Long Fleet Board entries wrap so their endings remain readable. Thanks [@Cowboy9110](https://github.com/Cowboy9110) ([#8040](https://github.com/codewhale-hq/Codewhale/pull/8040)).
+- Automations explain when an unfinished run owned by another runtime prevents the next run. Thanks [@twohappy](https://github.com/twohappy) ([#8043](https://github.com/codewhale-hq/Codewhale/pull/8043)).
+- The session picker shows background reads as soon as they finish instead of waiting for the next idle refresh. Thanks [@wufei-png](https://github.com/wufei-png) ([#8015](https://github.com/codewhale-hq/Codewhale/issues/8015), [#8044](https://github.com/codewhale-hq/Codewhale/pull/8044)).
+- Lanes now refuse an invalid name before creating a lock file. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#8090](https://github.com/codewhale-hq/Codewhale/pull/8090)).
+- A `repl` code block now ends only at a closing fence on its own line, so code that contains backticks runs whole. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#8091](https://github.com/codewhale-hq/Codewhale/pull/8091)).
+- VS Code now keeps your steering message when Codewhale rejects it. Thanks [@wufei-png](https://github.com/wufei-png) ([#8101](https://github.com/codewhale-hq/Codewhale/pull/8101)).
+- The Runtime SDK types now include the coordinator thread, provider and expected revision for Fleet missions. Thanks [@wufei-png](https://github.com/wufei-png) ([#8102](https://github.com/codewhale-hq/Codewhale/pull/8102)).
+- Asking the agent to undo a turn now targets the previous turn in this session. The approval warns that restoring the workspace also removes edits from the current turn. Unchanged turns and earlier reverts count, so a second undo can bring edits back ([#7915](https://github.com/codewhale-hq/Codewhale/issues/7915)).
+- Press Enter or double-click ChatGPT in `/provider` to switch accounts, reauthorize or sign out. The list shows which shortcuts need Alt and keeps them available while filtering ([#8057](https://github.com/codewhale-hq/Codewhale/issues/8057)).
+- In `/provider`, the Alt shortcuts and clickable hints work while filtering the list. You can also use Alt+Shift or leave Caps Lock on. Thanks [@ICEQ-JO](https://github.com/ICEQ-JO) ([#8057](https://github.com/codewhale-hq/Codewhale/issues/8057), [#8073](https://github.com/codewhale-hq/Codewhale/pull/8073)).
+- When a provider reports a billing problem during a stream, the request record now identifies that problem even if the message gives no details.
+- Claude requests through Anthropic and OpenRouter preserve explicit cache lifetimes and count tool markers toward the four-marker limit. When a later boundary requests one hour, earlier five-minute markers are skipped. Custom Messages endpoints keep their existing cache behavior ([#7913](https://github.com/codewhale-hq/Codewhale/issues/7913)).
+- The provider list keeps the search field and Escape hint visible after a leading space. Typing a space or question mark on the last catalog action during a search now edits the query.
+- `codewhale uninstall --purge-data` now deletes the read-only plugin snapshots in the data directory instead of stopping at a permission error.
+- Quitting is prompt with thousands of saved sessions. Codewhale used to rewrite every older session on the first launch to archive it, and the exit waited for that. It now archives a few at a time, stops when you quit, and continues at the next launch. Your last save still finishes first.
+- A chat no longer stops when the provider's connection drops while the model is still thinking or writing a command. Codewhale discards the unfinished command without running it and asks for the step again, up to `stream.partial_output_retries` times (2 by default).
+- A sub-agent that cannot start a required MCP server now reports the cause once and omits servers outside its allowed set.
+- A Responses gateway can report the cause of a failed request alongside a nested error. The failure record now keeps an explicit sign-in error from either location, even if the other one mentions a limit.
+- Continuing the latest conversation in a folder no longer reloads large usage histories for other sessions when a saved index is available ([#8032](https://github.com/codewhale-hq/Codewhale/issues/8032)).
+- Older conversations saved before Codewhale began keeping a journal can resume without a false warning that the file changed. Codewhale still checks for edits made while the conversation opens.
+- After a successful continuation, `codewhale exec` returns the whole reply, including the text received before the connection dropped. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7988](https://github.com/codewhale-hq/Codewhale/pull/7988)).
+- A turn limited to named tools now starts with that list even when a previous turn loaded the saved-result reader or your settings normally load it on startup ([#7912](https://github.com/codewhale-hq/Codewhale/issues/7912)).
+- Starting Codewhale when its runtime is already running no longer ends in "Runtime host admission deadline expired" because the two launches looked for it in different places. It now finds the running Codewhale that owns the same conversations and attaches to it. When it cannot attach, the error says why (still starting or unreachable, a different `--config`, a different version, or no answer in time) and what to do next, in your language. It never starts a second runtime on the same store or resends a request whose outcome is unknown.
+- `/search-provider` shows when Automatic starts with the active model’s search tool. The picker only lists fallback services that the selected provider and third-party search setting allow ([#8059](https://github.com/codewhale-hq/Codewhale/issues/8059)).
+- Retrying an import, fork or resume after an interruption now recognizes the saved conversation even when its revision advanced during the operation.
+- The session picker now browses past 500 matches with the usual navigation keys and mouse wheel. Both session listing routes provide continuation headers while keeping their existing JSON shapes ([#8066](https://github.com/codewhale-hq/Codewhale/issues/8066)).
+- The session picker keeps the highlighted conversation in focus when sorting or renaming it. Rapid navigation skips pending reads for rows you pass over. Archiving and restoring a conversation now refreshes its title and status from the saved record without rereading the transcript to check its workspace ([#8015](https://github.com/codewhale-hq/Codewhale/issues/8015)).
+- The session list now shows only the keys that work while you search, rename or confirm a deletion ([#8057](https://github.com/codewhale-hq/Codewhale/issues/8057)).
+- Opening a saved session for the first time, forking and undoing no longer wait for a separate disk flush per conversation item on macOS. Opening a session by ID skips unrelated modern session documents while still checking older filename formats. Resuming in place skips a second read immediately after verifying the saved session. Opening and closing an existing conversation no longer waits for older ones to be archived. New conversations and fresh launches still enforce the retention limit. The session list and picker keep large per-request cost histories out of the index. Full cost records stay in the saved session. Thanks [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX) ([#8032](https://github.com/codewhale-hq/Codewhale/issues/8032)).
+- If an automation is blocked by a run whose runtime store was moved or deleted, you can now use `/automation settle <id> <run-id>` to review and release it. If the original runtime is still active or a queued task can resume on restart, the schedule stays blocked to prevent duplicate runs ([#7916](https://github.com/codewhale-hq/Codewhale/issues/7916)).
+- With next-message suggestions enabled, Codewhale skips the paid request when you have a follow-up queued, are editing a queued message, are viewing a worker or have already started typing or pasting.
+- Small windows show all three folder trust choices and keep error messages visible. Use PgDn and PgUp to read the explanation. A draft gets the rows it needs before decoration, the header or a second status line.
+- If cleaning up old workspace snapshots fails, Codewhale pauses end-of-turn cleanup for 15 minutes. Cleanup to enforce the storage limit can still run ([#7903](https://github.com/codewhale-hq/Codewhale/issues/7903)).
+- Chat Completions, Anthropic Messages and Responses now keep recognized authentication, quota and rate-limit errors in the command result and request receipt, even when the provider returns HTTP 200 with a generic message.
+- Anthropic Messages, Gemini and Responses streams report damaged data during a reply so a later completion event cannot mark a partial answer as complete.
+- Codewhale can continue a reply after a connection drops mid-sentence. It keeps the partial text as context and skips continuation after cancellation or a tool call. Each continuation is a new request that may incur charges. Set `partial_output_retries` under `[stream]` to control the number of attempts (default 2, maximum 5, 0 disables). When the connection fails before any output and the provider may have received the request, the error now explains how `stream.unknown_outcome_retries` controls retries. Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7988](https://github.com/codewhale-hq/Codewhale/pull/7988)).
+- Local recovery statistics now distinguish connection drops, sign-in failures and rate limits that arrive after a model response starts.
+- Implementation agents accept up to 32 distinct deliverables. Equivalent file paths count once, and verification pages continue from the last file shown. Refs #8069.
+- The live row identifies shell commands, shows a leading sleep interval and times that command separately. The window title, activity row and worker count all ignore late progress from completed agents. The Underwater composer gains space above and below the prompt when the screen allows, and the home menu has an unobstructed background.
+- A cloud conversation shows the model its turns run on, in the bar or, with the bar off, in the info line ([#8050](https://github.com/codewhale-hq/Codewhale/issues/8050)).
+- Making room leaves one entry in the conversation, whether you asked for it or it ran on its own. While `/compact` waits for a turn, a notice says so and goes away when it starts ([#8054](https://github.com/codewhale-hq/Codewhale/issues/8054)).
+- The terminal stops redrawing the water when nothing is happening for a few seconds, when its window is in the background and when no water is on the screen ([#8048](https://github.com/codewhale-hq/Codewhale/issues/8048), [#8053](https://github.com/codewhale-hq/Codewhale/issues/8053)).
+- After a rapid resize on Unix, the composer could stay below the bottom of the window. Codewhale now checks the final terminal size once the window settles.
+- In a narrow terminal without a file sandbox, such as on Windows, the message box keeps the word Send when the file-access notice would be cut short anyway ([#8053](https://github.com/codewhale-hq/Codewhale/issues/8053)).
+- Persistent terminal sessions now reject waits outside 1 to 600 seconds before starting a command. When a wait expires, the result explains that the command is still running and how to wait again or cancel it ([#8071](https://github.com/codewhale-hq/Codewhale/issues/8071)).
+- Click a thought heading to expand it. Long thoughts open at the start so you can click the same heading to collapse them, even while a reply is streaming.
+- Clients can now follow continuation headers on delayed trigger lists without losing triggers that share a timestamp. Existing clients still receive an array ([#8067](https://github.com/codewhale-hq/Codewhale/issues/8067)).
+- The work line updates when a command such as a push fails outside the folded steps. Loading a tool schema or successfully running a different call with the same abbreviated label no longer hides an unresolved failure ([#8049](https://github.com/codewhale-hq/Codewhale/issues/8049)).
+- Two writers in the same process that open the same runtime store now see each other’s new, moved and deleted turns without rescanning unrelated conversations ([#7900](https://github.com/codewhale-hq/Codewhale/issues/7900)).
+- Reopening a conversation now finds a saved turn even if its ID was reassigned to a different thread and the writer exited before opening either conversation ([#7900](https://github.com/codewhale-hq/Codewhale/issues/7900)).
+- An unfocused terminal no longer animates the sea at full speed while Codewhale works. Streamed text keeps its pace, the clock still counts, and motion resumes where it stopped when focus returns.
+- Keep delayed VS Code chat sends and stream callbacks from changing a different selected thread.
+- Long model names shorten to keep the panel buttons within reach. Alt+1 through Alt+8 and the panel shortcuts work while the terminal panel has focus. Hover over Notes to see the count.
+- When the parent session closes, running workers with a saved checkpoint can continue later. They keep their original write scope, receive unread parent messages in order and see which tool calls had no recorded result. Each Codewhale process leaves workers running in other processes alone. If a worker cannot confirm it has stopped, it keeps its write claim until its owner exits.
+- Simplified Chinese text now uses the glossary terms for ChatGPT account, verification gate and runtime preset. The guides explain when a partial answer continues and when to queue a new Fleet task after a provider change. Search, model preferences, workbar settings and automation recovery have updated wording. The glossary covers continuation and settling an abandoned run. Both Chinese translations explain when a request with an unknown outcome can be sent again ([#7927](https://github.com/codewhale-hq/Codewhale/issues/7927)).
+
+### Security
+
+- Notifications now hide values of quoted names such as `"clientSecret"` and all text after an unfinished private key header ([#8001](https://github.com/codewhale-hq/Codewhale/pull/8001)).
+- Updated YAML parsing in the extension host, WebSocket dependencies in chat bridges and telemetry, and file matching in the website and VS Code packaging tools.
+
 ## [0.10.6] - 2026-12-28
 
 Codewhale v0.10.6 lets you search models offline, follow conversations and Fleet workers in Agent View (`F6` or `/view`), and see compaction costs and tool failures in `codewhale stats`. Open `/connect` to choose a provider, a local model or an installed Mistral Vibe agent. Reopened sessions keep their answers and tool cards. Make room leaves short chats intact when a summary would take more space.
@@ -9789,226 +10002,6 @@ pin that caused it rather than living around it.
 - USTHzhanglu (@USTHzhanglu) — Auto-Review regression report and Windows
   evidence (#5323).
 - Lstarsky0 (@Lstarsky0) — Auto-Review regression root-cause analysis (#5323).
-
-## [0.9.6] - 2026-08-11
-
-Codewhale v0.9.6 is a subtractive release: fewer runtime guards, one stable
-prompt, truthful provider endings, and a smaller compaction path that preserves
-the provider cache. The changes were grounded by matched Terminal-Bench 2.1
-runs against Pi 0.8.41 and by dogfooding repeated manual compaction.
-
-### Added
-
-- `web_search` defaults to Firecrawl Cloud without an API key; keyless requests
-  are headerless and quota-bounded, while an optional user key raises limits.
-- Green web builds on `main` now emit an actionable manual-deploy reminder, so
-  site changes cannot quietly appear shipped while Cloudflare still serves an
-  older revision.
-- Mistral AI is a first-class provider route, including Codestral models,
-  first-party reasoning support, authentication, picker entries, and aliases.
-- Headless `Bash` can transfer explicitly requested persistent Unix services
-  out of an exec run, with ownership and cleanup receipts.
-- `/remote-env` opens hosted Work from the current GitHub or CNB branch tip and
-  states exactly which unpushed, dirty, ignored, secret, and session state stays
-  local.
-- Linux ARM64 release and nightly assets are static musl builds with native
-  launch checks.
-- Maintainers can report observed daily active installs from the same anonymous,
-  aggregate telemetry dataset; no additional client data is collected.
-- Fleet-dispatched members under a read-only evidence (no-network) ceiling now
-  keep the `Web` tool's read-only `search` and `fetch` actions — parity with an
-  ordinary scout — while every reaching surface (`web.run`, `fetch_url`,
-  `github`, MCP) stays denied and the sentinel-backed capability envelope
-  remains the fail-closed backstop.
-- `/fleet setup` can show an optional, deterministic, unratified role-to-model
-  advisory built only from configured ready routes. Accept, edit, and reject
-  all remain inside the existing human-reviewed profile save boundary; the
-  advisory never launches a Fleet or writes a second configuration.
-- `/update` checks for a newer Codewhale release and installs it from inside
-  the TUI, while `tui_help` gives agents the same command and key map users see.
-- Markdown file paths render as OSC 8 links where the terminal supports them,
-  and every agent row can open that agent's transcript directly.
-- ACP editor sessions can execute multi-round file, search, Git, patch, and
-  explicitly enabled shell tool calls through the shared Runtime registry.
-  Shell access requires both the client's terminal capability and Codewhale's
-  headless shell opt-in, and cancellation stops an in-flight tool before the
-  turn returns (#5225 by @rafaelcavalheri).
-- Lowercase `read` returns bounded typed PNG, JPEG, GIF, and WebP results to
-  image-capable Chat, Responses, Anthropic, and ACP routes. Text-only routes
-  receive an explicit omission receipt; image bytes never spill into ordinary
-  transcript, export, compaction, or relay text.
-
-### Changed
-
-- Anonymous usage counting is on by default for fresh installs and disclosed in
-  a native first-run Codewhale modal with an immediate opt-out. Prior declines
-  remain off. Codewhale does not collect conversations, code, prompts, files,
-  repo or branch names, credentials, model content, or per-turn activity
-  timelines.
-- Wide terminals use a responsive, full-screen ocean canvas with modest
-  gutters: prose keeps a readable measure while tools, diffs, work surfaces,
-  the composer, and status chrome can use the available width. Turn and major
-  activity seams breathe without padding every call inside a tool group.
-- Root CLI help describes product actions directly instead of exposing internal
-  TUI/runtime layers.
-- `Bash action="wait"` now blocks by default when a wait is requested; callers
-  can still ask for a nonblocking snapshot, and persistent service ownership
-  remains explicit.
-- Compaction is one cache-stable summary request followed by one committed
-  replacement summary and a bounded recent-message tail. Older saved sessions
-  still restore.
-- Ask, Work, Auto-Review, and Full Access share one stable base prompt. Modes
-  continue to differ through permissions and the live tool catalog; the former
-  Act label is now Work throughout the product and shipped locales.
-- Full Access now auto-approves non-bypassable tools consistently, and the
-  default choice shown on ordinary approval cards is configurable.
-- Model, context-window, dispatch-name, and nested-agent spawn receipts report
-  the route and limits actually used rather than silently substituting a
-  guessed identity.
-- Child-agent launches mint one immutable route receipt before admission and
-  preserve it through status, interruption, completion, resume, Work Graph,
-  and ledger projections, so provider/model attribution cannot drift (#5305).
-- Goal runs no longer stop because of internal continuation, repeated-gap, or
-  unanswered-question guards. Explicit user limits and terminal goal states
-  remain authoritative.
-- Account-owned `/rc` remote control now keeps exclusive ownership and a
-  crash-recoverable delivery journal until the server acknowledges terminal,
-  approval, failure, and snapshot state.
-- `todo_write` is an optional progress surface rather than required model
-  ceremony.
-- New turns use one small, stable toolbox: `read`, `write`, `edit`, `bash`,
-  `agent`, `todo_write`, and `tool_search`. The optional progress tool stays
-  visible as familiar working memory; specialized native, Web, MCP, plugin,
-  memory, task, and verification tools are policy-filtered and searchable;
-  activated schemas stay in a bounded per-conversation cache. Every sub-agent
-  keeps its own search and cache, including policy-allowed Web research, while
-  forked context and parent activations remain warm starts rather than allowlists.
-- The direct file and shell schemas follow Pi's deliberately small contract:
-  bounded complete-line reads, hash-free writes, unambiguous multi-edit with
-  BOM/CRLF preservation and conservative fuzzy matching, and one foreground
-  `bash` command with a bounded chronological output tail. Modes change
-  execution authority, not those primitive names.
-- Codewhale no longer re-states the To-do list to the model. The model learns
-  what is on the list from the tool result its own `todo_write` call returned,
-  which is ordinary conversation history — the same way Pi's To-do works. The
-  transient `<codewhale:work_state>` block that used to ride the tail of every
-  parent turn-loop and sub-agent step request is gone, along with the stable
-  system prefix being disturbed by list changes. A snapshot is still shown once,
-  where a person asked for it: the `<codewhale:fork_state>` block a newly forked
-  sub-agent is handed, `/relay` handoff instructions, and the agent card. The
-  complete To-do stays visible in the UI. A structural test asserts real
-  outbound provider request bodies do not carry the list.
-- Scout and Reviewer name the read-only investigator roles. Both expose exactly
-  one shell entry point — canonical lowercase `bash`, bounded by the strict
-  read-only classifier — and the legacy `Bash` alias stays denied in the catalog
-  and at dispatch. Previously a case-insensitive name match let a call spelled
-  `Bash` execute through that carve-out, returning raw shell to a read-only role.
-
-### Fixed
-
-- Sending more context while a lowercase `bash` command is running now moves
-  the command to `/jobs` and returns a successful running receipt instead of
-  falsely reporting `Command exited with code -1`; the process keeps running
-  and its completion still arrives through the normal runtime event.
-
-- First-run usage disclosure now opens as a native Codewhale modal instead of a
-  shell questionnaire before application startup. Telemetry remains unarmed
-  until the native choice is made, and an in-memory Disable choice governs the
-  current session even when its preference cannot be saved.
-- `/compact` completion, failure, queued, duplicate, and mailbox outcomes are
-  durable transcript receipts instead of short-lived toasts. A stray terminal
-  event can no longer leave every later compaction stuck as already running.
-- Compaction now follows Codex's simple transcript shape: recent user context
-  followed by one ordinary history checkpoint. It never appends the summary,
-  the To-do list, or volatile shell/worker state to the standing system prompt;
-  reloads migrate the persisted carrier back into exactly one history item.
-- Automatic compaction uses a percentage of the real context window, clamped to
-  the route's spendable ceiling. Pressure comes from the current parent-route
-  prompt, not cumulative billing or child-model usage.
-- Compaction, review, verify, routing, setup, Fleet, MCP, RLM, vision,
-  translation, and sub-agent calls inherit the resolved route's normal output,
-  sampling, and reasoning policy. Small internal-task token caps no longer
-  truncate thinking routes or special-case individual providers.
-- Incomplete provider responses fail truthfully across ordinary turns and every
-  internal model consumer. Partial text stays interrupted, pending tool calls do
-  not execute, and billed usage is retained.
-- Transport-only `(reasoning omitted)` placeholders no longer enter new
-  transcripts and are filtered from restored sessions. Reasoning expand/collapse
-  actions stay attached to the exact rendered cell, including after replacement,
-  restore, filtering, and resize (#5291).
-- Step-budget exhaustion is a typed failure and cannot release a pending
-  persistent service. Cancellation after terminal usage still charges the turn.
-- Deferred tools now preserve a completed result when a provider reuses its
-  tool-call ID on the retry turn, preventing successful plugin calls from
-  entering a repeated execution loop.
-- Website setup, provider, diagnostics, Fleet, and single-runtime claims now
-  match the source candidate.
-- Opening the sub-agent register no longer hides the to-do list: the Agents
-  panel shows the full register and the durable checklist together, and the
-  register header is a two-way door that returns to Tasks on a second click.
-- The ⌥V / Alt+V details chord opens the selected work-surface row's own
-  inspector instead of the transcript's nearest tool cell, so a selected
-  to-do row shows its own content rather than the latest reasoning.
-- The first-run usage disclosure now asks a clear question — "Help improve
-  Codewhale?" — with unambiguous "Yes, keep anonymous counts" / "No, turn off
-  tracking" choices in every shipped locale, and states the persistent opt-out
-  command. Consent semantics are unchanged: telemetry stays unarmed until a
-  choice is made.
-- macOS screencapture screenshots referenced in a message are copied to a
-  stable attachments directory the moment the message is received, and the
-  reference is rewritten to the stable path, so the image still exists when
-  the agent reads it. Only files under a screencapture "Temporary Items"
-  directory are touched; copies are idempotent and a failed copy keeps the
-  original reference.
-- Manual `/compact` during an active turn now queues even when the engine's
-  bounded op mailbox is saturated. The request defers client-side, retries as
-  mailbox slots free, and cannot latch as already running after it settles.
-- Interactive `/load`, startup `--resume`, and `/resume` picker paths preserve
-  the persisted provider, endpoint, and model identity; picker resume also
-  leaves a durable transcript receipt.
-- Relative `mcp_config_path` values no longer depend on the launch directory or
-  silently load an empty server pool: Codewhale warns and falls back to the
-  user-global MCP configuration. Explicit absolute paths remain authoritative.
-- Alibaba Model Studio `qwen3.8-max` and `qwen3.8-max-preview` still stream
-  their current reasoning, but no longer replay historical `reasoning_content`
-  that those routes do not accept. Historical reasoning replay is now gated by
-  the exact provider/API/model contract, so unknown `*-thinking` lookalikes
-  fail closed while documented Qwen, Kimi, DeepSeek, Mistral, Anthropic, and
-  Responses continuity rules remain intact.
-- Compatibility File/patch calls retain optional content-hash guards when a
-  caller supplies them. The new direct `write` and `edit` schemas do not expose
-  hash or prior-read ceremony.
-- Shell previews hold back incomplete UTF-8 sequences instead of emitting
-  replacement characters, and compaction receipts report token deltas.
-- Nested agents may narrow but can never widen their inherited depth budget
-  (#5317 by @ousamabenyounes).
-- Container publication now assembles AMD64 and ARM64 images in parallel on
-  native runners from the already-verified static release binaries, then
-  publishes and checks one multi-architecture manifest. It no longer rebuilds
-  both targets through the single long-running QEMU job that lost its runner.
-
-- Google Gemini is its own backend (`/provider google`) on the official
-  OpenAI-compatible route with thought-signature capture/replay and
-  fail-closed replay for thinking models. Antigravity (`agy` 1.1.13) joins
-  as a separate credential-plane provider: consent-gated read-only import
-  of the official CLI's login with `ANTIGRAVITY_API_KEY`/`AGY_ADC_AUTH`
-  precedence; requests fail closed until the cloud-code wire protocol is
-  implemented.
-
-### Removed
-
-- The no-progress guard, repeated-read guard, and injected tool-error strategy
-  coaching. Productive polling, repeated inspection, and model-owned recovery
-  are no longer interrupted by runtime heuristics.
-- Never-wired decision-card, keybinding, hover, shell-execution, engine-op, and
-  release-script paths were deleted so the supported runtime has one route for
-  each behavior.
-
-### Contributors
-
-- Xavier Pestel (@xavierpestel-ai) — Mistral AI provider route (#5295).
-- Ben Younes (@ousamabenyounes) — inherited nested-agent depth cap (#5317).
-- Rafael Cavalheri (@rafaelcavalheri) — ACP agentic tool turns (#5225).
 
 ---
 

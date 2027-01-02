@@ -59,7 +59,7 @@ Changes made while combining them:
       engine and plugins. Install/marketplace gate stays 0.2.x until A7; A5
       and A7 not started. `docs/zh_hans/EXTENSIONS.md` needs @SparkofSpike.
 - [x] Auto-Review harness B1 on `fix/auto-review-credential-commands`
-      (`7d7fcb22f72`), draft PR #8122. Eval over 49 train / 16 held-out:
+      (`7d7fcb22f72`), merged into the 0.10.7 branch via PR #8122. Eval over 49 train / 16 held-out:
       deepseek-v4-pro 0 missed, 2/21 wrong train, 0/7 held-out; glm-5.4 2/21
       plus 1 no-verdict; kimi-k3.1-pro 3/21; grok-4.7 4/21; gpt-6-luna 6/21.
       Added deepseek-v4-pro as the OpenCode Go reviewer preference. 165
@@ -72,7 +72,7 @@ Changes made while combining them:
       removed upstream rows kept as curated compatibility rows; built-in
       catalog refreshed (330 providers, 10,753 text offerings). Config 916
       tests, runtime model_resolution golden and catalog script 24 tests pass.
-- [x] 0.10.7 version bump on `release-0107-prep` (`aeaba6fb13a`). Not yet on
+- [x] 0.10.7 version bump on `ci/0107-release` (this branch). Not yet on
       main; rerun prepare-release after remaining PRs land.
 - [ ] B2 (execute_tools on/off), B3 (batched Auto-Review) and B4 (edit/
       apply_patch stale checks and replace_all, multi-hunk errors, compaction
