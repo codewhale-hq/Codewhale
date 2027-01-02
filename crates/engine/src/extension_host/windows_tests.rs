@@ -1,6 +1,6 @@
 //! Real Windows kernel/host receipts. These are not source-only substitutes.
 use super::*;
-use crate::extension_host::supervisor::{HostSandbox, MemoryEnforcement};
+use crate::extension_host::supervisor::{HostSandbox, MemoryEnforcement, plugin_data_dir};
 use crate::extension_host::test_support::{FixturePlugins, host_tool};
 use crate::extension_host::{ExtensionHostManager, ExtensionHostOptions, HostStatus};
 use crate::tools::spec::ToolContext;
@@ -138,6 +138,7 @@ async fn owner_boundary(runtime: HostRuntime) {
     let source = plugin.base_path.join("index.mjs");
     let staged = plugin.staged_root.as_ref().unwrap().join("index.mjs");
     assert_ne!(source, staged);
+    let own_data = plugin_data_dir(&fixture.root, plugin.id.as_str(), "secret-probe");
     let manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions {
         runtime: choice,
         node_override: (choice == ExtensionHostRuntime::Node).then_some(runtime.path.clone()),
@@ -193,12 +194,29 @@ async fn owner_boundary(runtime: HostRuntime) {
             "must be an access denial, not a missing file"
         );
     }
-    let data = fixture.root.join("extension-host/data/positive-write.txt");
+    let data = own_data.join("positive-write.txt");
     let result = write.execute(json!({"path":data}), &context).await.unwrap();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&result.content).unwrap()["ok"],
-        true
+        true,
+        "a plugin must be able to write its own data directory: {}",
+        result.content
     );
+    // Each plugin has its own process, so the directory above its own and
+    // another plugin's directory are outside its grant.
+    let sibling = plugin_data_dir(&fixture.root, "another-plugin", "another");
+    std::fs::create_dir_all(&sibling).unwrap();
+    for outside in [fixture.root.join("extension-host/data"), sibling] {
+        let path = outside.join("forbidden-write.txt");
+        let result = write.execute(json!({"path":path}), &context).await.unwrap();
+        let result: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(result["ok"], false, "{}: {result}", path.display());
+        assert!(
+            matches!(result["code"].as_str(), Some("EACCES" | "EPERM")),
+            "must be an access denial, not a missing directory: {result}"
+        );
+        assert!(!path.exists(), "{} was written", path.display());
+    }
     let denied = staged.parent().unwrap().join("forbidden-write.txt");
     let result = write
         .execute(json!({"path":denied}), &context)
