@@ -68,9 +68,28 @@ pub const RESTORED_TOPOLOGY_HEADER: &str = "[Codewhale restored Agent topology c
 
 pub const SUBMIT_REWRITE_NOTE: &str = "[Runtime notice: a configured message_submit hook replaced the user's submitted message. The text above is the hook's output.]";
 
+pub const SUBMIT_ADDITION_NOTE: &str = "[Runtime notice: a plugin's hook added the plugin-context text to the user's message. The text before it is the user's own.]";
+
+pub const PLUGIN_CONTEXT_OPENING: &str = "<plugin-context";
+
+#[must_use]
+pub fn submit_note(written: &str, submitted: &str) -> &'static str {
+    let is_addition = submitted
+        .strip_prefix(written)
+        .is_some_and(|added| added.trim_start().starts_with(PLUGIN_CONTEXT_OPENING));
+    if is_addition {
+        SUBMIT_ADDITION_NOTE
+    } else {
+        SUBMIT_REWRITE_NOTE
+    }
+}
+
 #[must_use]
 pub fn submit_rewrite_text(text: &str) -> Option<&str> {
-    text.strip_suffix(SUBMIT_REWRITE_NOTE).map(str::trim_end)
+    [SUBMIT_REWRITE_NOTE, SUBMIT_ADDITION_NOTE]
+        .into_iter()
+        .find_map(|note| text.strip_suffix(note))
+        .map(str::trim_end)
 }
 
 /// Live Agent-topology sidecar envelope written by the runtime after
@@ -300,4 +319,25 @@ fn has_non_authoritative_turn_provenance(message: &Message) -> bool {
         legacy_non_authoritative |= line == "Input authority: non_authoritative";
     }
     condensed_non_authoritative || (has_provenance && legacy_non_authoritative)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_addition_and_a_rewrite_are_told_apart_and_both_read_back() {
+        for (submitted, note) in [
+            (
+                "hello\n\n<plugin-context plugin=\"demo\">\nx\n</plugin-context>",
+                SUBMIT_ADDITION_NOTE,
+            ),
+            ("hello there", SUBMIT_REWRITE_NOTE),
+            ("goodbye", SUBMIT_REWRITE_NOTE),
+        ] {
+            assert_eq!(submit_note("hello", submitted), note, "{submitted}");
+            let recorded = format!("{submitted}\n\n{note}");
+            assert_eq!(submit_rewrite_text(&recorded), Some(submitted));
+        }
+    }
 }

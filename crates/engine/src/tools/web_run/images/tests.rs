@@ -284,3 +284,37 @@ async fn transient_failures_retry_once_and_stop_the_batch() {
     assert_eq!(batch[0].status, "failed");
     assert_eq!(batch[1].status, "unsent");
 }
+
+#[tokio::test]
+async fn deepseek_credential_balance_and_malformed_replies_are_sent_once() {
+    let paid = paid_context();
+    for (response, status, reason) in [
+        (ResponseTemplate::new(401), Some(401), "credentials"),
+        (ResponseTemplate::new(402), Some(402), "balance"),
+        (
+            ResponseTemplate::new(200).set_body_string("test-image-key"),
+            None,
+            "invalid image search data",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let url = server.uri();
+        Mock::given(method("POST"))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let batch = run_batch(
+            vec![query("blue"), query("green")],
+            &transport(&paid, &url, Provider::DeepSeek),
+        )
+        .await;
+        let failure = batch[0].failure.as_ref().unwrap();
+        assert_eq!(failure.http_status, status);
+        assert!(!failure.retryable);
+        assert!(failure.reason.contains(reason), "{}", failure.reason);
+        assert!(!failure.reason.contains("test-image-key"));
+        assert_eq!((batch[0].attempts, batch[1].attempts), (1, 0));
+        assert_eq!(batch[1].status, "unsent");
+    }
+}

@@ -225,6 +225,8 @@ pub struct McpServerOAuthConfig {
     pub issuer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_metadata_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loopback_issuer_origins: Vec<String>,
 }
 
 const PACKAGE_RUNNER_CONNECT_TIMEOUT_SECS: u64 = 120;

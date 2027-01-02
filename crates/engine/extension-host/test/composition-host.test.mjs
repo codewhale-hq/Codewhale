@@ -107,10 +107,14 @@ test('a row that reads settings.describe() in a synchronous try/catch during app
 
 test('a failed composition row names its import error, and a waiting row names only the services it lacks',async t=>{
   const host=await startHost();t.after(()=>host.stop())
-  const peer=moduleClosureComposition(t,"import {setApprovalPolicy} from '@deepseek-ai/dsh-user-approval';export function apply(){return setApprovalPolicy}",{})
+  const peer=moduleClosureComposition(t,"import {x} from '@deepseek-ai/dsh-subprocess-local';export function apply(){return x}",{})
   const imported=(await activate(host,'row-peer',peer.entry)).result
   assert.equal(imported.status,'failed')
-  assert.match(imported.diagnostic,/composition row "row-0" failed activation: UnsupportedPeerError: requires `@deepseek-ai\/dsh-user-approval`/)
+  assert.match(imported.diagnostic,/composition row "row-0" failed activation: UnsupportedPeerError: requires `@deepseek-ai\/dsh-subprocess-local`/)
+  const approvalPolicy=moduleClosureComposition(t,"import {setApprovalPolicy} from '@deepseek-ai/dsh-user-approval';export function apply(){return setApprovalPolicy({}, {})}",{})
+  const refusedPolicy=(await activate(host,'row-approval-policy',approvalPolicy.entry)).result
+  assert.equal(refusedPolicy.status,'failed')
+  assert.match(refusedPolicy.diagnostic,/refused by the Codewhale plugin host/)
   const web=moduleClosureComposition(t,"export const inject=['tools','@deepseek-ai/dsh-client-panel'];export function apply(){}",{})
   const waiting=(await activate(host,'row-web',web.entry)).result
   assert.equal(waiting.status,'failed')
@@ -118,10 +122,13 @@ test('a failed composition row names its import error, and a waiting row names o
   assert.doesNotMatch(waiting.diagnostic,/`tools`/)
   const webOk=moduleClosureComposition(t,"export const inject=['tools','webServer','connection'];export function apply(){}",{})
   assert.equal((await activate(host,'row-web-ok',webOk.entry)).result.status,'ok')
-  const spawn=moduleClosureComposition(t,"export const inject=['subprocess'];export function apply(){}",{})
-  const owned=(await activate(host,'row-subprocess',spawn.entry)).result
-  assert.equal(owned.status,'failed')
-  assert.match(owned.diagnostic,/composition row "row-0" requires `subprocess`, not provided .*; `subprocess` belongs to the Codewhale core and no reviewed bridge exposes it yet/)
+  const execution=moduleClosureComposition(t,"export const inject=['subprocess','fs','workingDirectory','sandboxPolicy'];export function apply(ctx){if(ctx.sandboxPolicy.resolve().mode!=='read-only') throw new Error('unexpected policy')}",{})
+  const owned=(await activate(host,'row-execution',execution.entry)).result
+  assert.equal(owned.status,'ok',owned.diagnostic)
+  const approval=moduleClosureComposition(t,"export const inject=['approval'];export function apply(){}",{})
+  const rejected=(await activate(host,'row-approval',approval.entry)).result
+  assert.equal(rejected.status,'failed')
+  assert.match(rejected.diagnostic,/composition row "row-0" requires `approval`, not provided .*; `approval` belongs to the Codewhale core and no reviewed bridge exposes it yet/)
 })
 
 test('a transitive reviewed relative helper executes but an undeclared helper never does',async t=>{

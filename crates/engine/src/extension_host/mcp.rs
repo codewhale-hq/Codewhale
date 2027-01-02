@@ -77,7 +77,7 @@ struct Session {
     launch_ticket: Mutex<Option<Ticket>>,
     http: Option<http::HttpSession>,
 }
-fn modern_metadata() -> Value {
+pub(crate) fn modern_metadata() -> Value {
     json!({
         "io.modelcontextprotocol/protocolVersion": crate::mcp::MCP_MODERN_PROTOCOL_VERSION,
         "io.modelcontextprotocol/clientInfo": {"name": "codewhale-tui", "version": env!("CARGO_PKG_VERSION")},
@@ -965,14 +965,64 @@ impl SdkTransport {
             bail!("MCP semantic operation unavailable");
         }
         let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
-        let wire_id = value
+        let mut wire_id = value
             .get("id")
             .map(|id| {
                 id.as_str()
                     .context("Rust MCP facade request ID must be a string")
+                    .map(str::to_owned)
             })
             .transpose()?;
-        let grant = self.grant(method, params, timeout, decision, wire_id)?;
+        anyhow::ensure!(timeout <= MAX_DEADLINE, "MCP deadline exceeds bound");
+        let deadline = Instant::now() + timeout;
+        let mut remaining = timeout;
+        let mut next = params.clone();
+        let mut retries = 0;
+        loop {
+            let grant = self.grant(method, next, remaining, decision, wire_id.as_deref())?;
+            let mut reply = self.exchange_once(grant, remaining).await?;
+            if method != "tools/call"
+                || !self.session.modern()
+                || reply.get("error").is_some()
+                || reply["result"]["resultType"] != "input_required"
+            {
+                reply["id"] = value["id"].clone();
+                self.replies.push_back(serde_json::to_vec(&reply)?);
+                return Ok(());
+            }
+            anyhow::ensure!(
+                retries < input::MAX_INPUT_ROUNDS,
+                "MCP input round limit exceeded"
+            );
+            anyhow::ensure!(
+                decision.is_none()
+                    || self
+                        .session
+                        .decision_key
+                        .lock()
+                        .expect("MCP decision key lock")
+                        .is_none(),
+                "MCP input continuation cannot reuse an attested decision"
+            );
+            next = input::retry_params(&params, &reply["result"])?;
+            if next.get("inputResponses").is_none() {
+                tokio::select! {
+                    _ = self.session.cancel.cancelled() => bail!("MCP input continuation cancelled"),
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                }
+            }
+            remaining = deadline.saturating_duration_since(Instant::now());
+            anyhow::ensure!(remaining.as_millis() > 0, "MCP input continuation expired");
+            wire_id = Some(uuid::Uuid::new_v4().to_string());
+            retries += 1;
+        }
+    }
+    async fn exchange_once(
+        &mut self,
+        grant: McpOperationGrant,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let method = grant.method.clone();
         let operation_id = grant.operation_id.clone();
         let mut guard = ExchangeGuard {
             transport: self,
@@ -1108,7 +1158,9 @@ impl SdkTransport {
                     .cloned()
                     .context("modern MCP discovery reply absent")?;
                 anyhow::ensure!(
-                    result["resultType"] == "complete"
+                    result
+                        .get("resultType")
+                        .is_none_or(|kind| kind == "complete")
                         && result["capabilities"].is_object()
                         && result["supportedVersions"]
                             .as_array()
@@ -1128,11 +1180,8 @@ impl SdkTransport {
                     .protocol_version
                     .lock()
                     .expect("MCP protocol lock") = Some(version.to_string());
-                guard.transport.replies.push_back(serde_json::to_vec(
-                    &json!({"jsonrpc":"2.0", "id":value["id"], "result":result}),
-                )?);
                 guard.armed = false;
-                return Ok(());
+                return Ok(json!({"jsonrpc":"2.0", "result":result}));
             }
             anyhow::ensure!(
                 crate::mcp::MCP_CLIENT_ACCEPTED_PROTOCOL_VERSIONS.contains(&version),
@@ -1159,26 +1208,20 @@ impl SdkTransport {
             .load(std::sync::atomic::Ordering::SeqCst);
         let raw = raw
             .or_else(|| discovery.filter(|reply| reply.get("error").is_some() && !legacy_allowed));
-        if let Some(mut raw) = raw {
+        if let Some(raw) = raw {
             if guard.transport.session.modern()
                 && let Some(result) = raw.get("result")
             {
                 anyhow::ensure!(
-                    matches!(
-                        result["resultType"].as_str(),
-                        Some("complete" | "input_required")
-                    ),
-                    "MCP modern result type is missing or unsupported; request was not replayed"
+                    result.is_object()
+                        && result
+                            .get("resultType")
+                            .is_none_or(|kind| kind == "complete" || kind == "input_required"),
+                    "MCP modern result type is unsupported; request was not replayed"
                 );
             }
-            // Preserve the server's exact result/error (including extra MCP
-            // fields), changing only correlation back to the Rust facade id.
-            raw["id"] = value["id"].clone();
-            // Rust's existing initialize validation owns the diagnostic and
-            // accepted-revision contract, including when the SDK refused it.
-            guard.transport.replies.push_back(serde_json::to_vec(&raw)?);
             guard.armed = false;
-            return Ok(());
+            return Ok(raw);
         }
         if let Some(error) = guard
             .transport
@@ -1232,6 +1275,14 @@ impl crate::mcp::McpTransport for SdkTransport {
             .pop_front()
             .context("MCP SDK connection closed without a reply")
     }
+    async fn admit_tools(&mut self, tools: &mut Vec<crate::mcp::McpTool>) -> Result<()> {
+        if self.session.modern()
+            && let Some(http) = &self.session.http
+        {
+            http.admit_tools(tools);
+        }
+        Ok(())
+    }
     fn is_modern(&self) -> bool {
         self.session.modern()
     }
@@ -1277,3 +1328,6 @@ mod tests;
 
 #[path = "mcp_http.rs"]
 mod http;
+
+#[path = "mcp_input.rs"]
+mod input;

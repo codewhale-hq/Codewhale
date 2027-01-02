@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
 import { middleware } from "../middleware";
@@ -225,4 +227,34 @@ describe("install aliases (M2, UX-13)", () => {
     const res = middleware(request("https://codewhale.net/en/docs/pricing", "codewhale.net"));
     expect(res.headers.get("location")).toBeNull();
   });
+});
+
+describe("the MCP client documents", () => {
+  const root = fileURLToPath(new URL("../public/", import.meta.url));
+
+  for (const [name, type, callbacks] of [
+    ["mcp-client.json", "native", ["http://127.0.0.1/callback", "http://localhost/callback", "http://[::1]/callback"]],
+    ["mcp-web-client.json", "web", ["https://app.codewhale.net/plugins", "https://app.codewhale.net/plugins/app"]],
+  ] as const) {
+    const url = `https://codewhale.net/oauth/${name}`;
+
+    it(`${name} is served at its own client_id with no redirect or locale prefix`, () => {
+      const res = middleware(
+        request(url, "codewhale.net", { "accept-language": "pt-BR,pt;q=0.9", accept: "application/json" }),
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get("location")).toBeNull();
+    });
+
+    it(`${name} names its own address, its callbacks and files the site serves`, () => {
+      const document = JSON.parse(readFileSync(`${root}oauth/${name}`, "utf8"));
+      expect(document.client_id).toBe(url);
+      expect(document.application_type).toBe(type);
+      expect(document.token_endpoint_auth_method).toBe("none");
+      expect(document.redirect_uris).toEqual(callbacks);
+      const logo = new URL(document.logo_uri);
+      expect(logo.origin).toBe("https://codewhale.net");
+      expect(existsSync(`${root}${logo.pathname.slice(1)}`)).toBe(true);
+    });
+  }
 });

@@ -10,6 +10,78 @@ This walkthrough takes it from source files to a reviewed, enabled skill.
 For a custom AI provider with host-owned OAuth, see [Plugin providers](PLUGIN_PROVIDERS.md)
 and the [provider example](examples/plugins/oauth-provider/plugin.json).
 
+## Check a plugin from the terminal
+
+From a folder outside the installed plugin directories, create and check a
+local example in the shell.
+
+```sh
+codewhale plugins init handoff
+codewhale plugins validate handoff
+codewhale plugins test handoff
+codewhale plugins eval handoff
+codewhale plugins dev handoff --once
+codewhale plugins pack handoff
+codewhale plugins publish handoff --dry-run
+```
+
+`init` creates a new folder with a standard `plugin.json`, a `brief` skill
+and a [skill evaluation file](schemas/plugin-eval.schema.json). It leaves
+existing folders untouched. Other commands default to the current directory.
+Use `--json` for compact output.
+
+`validate` uses the Engine's manifest reader and reports the content and
+capability hashes. `test` builds a temporary archive, unpacks it through
+the installer, discovers the plugin in an isolated directory and checks
+that both hashes match. It runs any bundled evaluations. These checks stay
+offline and leave the plugin untrusted. They do not run hooks, launch a
+server or call a model.
+
+Edit `skills/brief/SKILL.md` while `codewhale plugins dev handoff` runs.
+The watcher checks for changes once per second, reloads the local bundle
+and prints the new result. Press Ctrl+C to stop. Use `--once` for one pass.
+An installed copy keeps its existing review until you update and review it.
+
+`eval` requires `plugin.eval.json`. Each case selects one loaded skill by
+name and checks its instruction text. Required and excluded phrases are
+case-sensitive. The file can contain up to 1,000 cases in 1 MiB.
+
+```json
+{
+  "version": 1,
+  "cases": [
+    {
+      "skill": "brief",
+      "contains": ["affected files", "tests you ran"],
+      "excludes": ["git push"]
+    }
+  ]
+}
+```
+
+`pack` repeats the checks and creates `handoff-0.1.0.tar.gz` beside the
+source. Use `--output` to choose a fresh filename outside the bundle.
+A standard name and semantic version are required. Keep the source folder
+free of empty directories, links, local credentials and repository metadata.
+The archive includes the evaluation file and every other regular file.
+Inspect the file list and SHA-256 digest in the publication preview before
+sharing it. The preview prepares no upload and accepts only `--dry-run`.
+
+To try the example in a session, use `/plugin install ./handoff`, then
+inspect `/plugin show handoff` before you trust and enable it. Step 2 below
+uses the separately checked-in greeting plugin.
+
+## Generate files from JavaScript
+
+The [Runtime SDK plugin guide](../npm/runtime-sdk/README.md#build-a-plugin)
+shows how to generate a standard bundle with explicit skills, evaluation
+cases and an optional native module. The experimental authoring export
+is available in this checkout. To try it locally, run
+`npm pack ./npm/runtime-sdk` at the repository root, then install the
+resulting archive in a separate project with `npm install --save-dev`
+and its local path. Keep the project dependencies outside the plugin.
+Use `import type` for the host context inside a TypeScript entry.
+
 ## 1. Create the bundle
 
 Use the checked-in example, or create this directory outside an installed

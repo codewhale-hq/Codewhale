@@ -845,6 +845,10 @@ pub(super) fn active_rlm_task_entries(app: &App) -> Vec<TaskPanelEntry> {
 }
 
 #[cfg(test)]
+#[path = "work_line_tests.rs"]
+mod work_line_tests;
+
+#[cfg(test)]
 mod automation_scan_gate_tests {
     use super::*;
     use std::time::Duration;

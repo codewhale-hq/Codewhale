@@ -5,19 +5,21 @@
 //! event handling, tool planning/execution, LSP post-edit hooks, capacity
 //! checkpoints, and loop termination.
 
+use super::account_calls::{AccountGate, asked_from};
 use super::compaction::AutoCompactionStep;
 use super::dispatch::{
     FLEET_FINAL_REPORT_NOTICE, FLEET_NO_PROGRESS_STOP, FLEET_STRATEGY_SWITCH_NOTICE,
     FleetDenialAction, FleetDenialBatch, FleetDenialGuard, normalize_schema_json_containers,
     tool_input_log_line,
 };
-use super::search_consent::SearchConsentStep;
+use super::search_consent::OwnCardStep;
 use super::*;
 use crate::core::authority::{ToolPermission, resolve_tool_permission};
 use crate::core::events::TurnErrorSource;
 use crate::core::ops::UserInputProvenance;
 use crate::core::turn::UnansweredUserMessage;
 use crate::llm_client::LlmError;
+use crate::mcp::account_connector::is_account_tool;
 use crate::mcp::names::SearchNames;
 use crate::runtime_handoff::{
     shell_completion_runtime_message, subagent_completion_runtime_message,
@@ -129,6 +131,7 @@ mod inline_repl;
 mod mcp_catalog;
 mod model_step;
 mod preparation;
+mod rlm_round;
 mod tool_batch;
 mod tool_replay;
 
@@ -173,6 +176,7 @@ struct NestedGateEnv<'a> {
     authority_changed: bool,
     prune_anchor: Option<&'a mut UnansweredUserMessage>,
     prune_applied: bool,
+    account_call: Option<crate::mcp::account_connector::AccountCall>,
 }
 
 struct StreamOutcome {
@@ -3047,7 +3051,7 @@ impl Engine {
                         let mut pending_pause_reason = None;
                         let decision = match decision {
                             AutoReviewPlanDecision::ConsultReviewer(_)
-                                if browser_read_confirmed =>
+                                if browser_read_confirmed || is_account_tool(&tool_name) =>
                             {
                                 AutoReviewPlanDecision::Allow
                             }
@@ -3466,6 +3470,21 @@ impl Engine {
                 }
             }
 
+            let account_ask = self
+                .gate_account_call(AccountGate {
+                    name: &tool_name,
+                    input: &mut tool_input,
+                    posture: batch_approval_mode,
+                    can_ask: owner_can_prompt,
+                    from_plugin: source == ToolCallSource::Extension,
+                    binding: &mut mcp_binding,
+                    required: &mut approval_required,
+                    forced: &mut approval_force_prompt,
+                    description: &mut approval_description,
+                    blocked: &mut blocked_error,
+                })
+                .await;
+
             // #5170: a call stopped by any admission gate above never
             // executes, so hand its debited budget slot back. Only the
             // budget gate's own rejection leaves nothing to refund —
@@ -3507,6 +3526,7 @@ impl Engine {
                 creator_gate,
                 search_consent,
                 goal_preference_eligible,
+                account_ask,
             });
         }
         let cache = &mut self.session.tool_activation_cache;
@@ -4108,7 +4128,7 @@ impl Engine {
                     let context_override =
                         tool_context_for_call(batch_tool_context.clone(), &plan.id).map(
                             |mut context| {
-                                context.mcp_binding = plan.mcp_binding;
+                                context.mcp_binding = plan.mcp_binding.clone();
                                 if stoppable {
                                     context.cancel_token = Some(call_cancel.clone());
                                 }
@@ -4339,7 +4359,7 @@ impl Engine {
                     }
                 }
             } else {
-                for plan in plans {
+                for mut plan in plans {
                     let tool_id = plan.id.clone();
                     let tool_name = plan.name.clone();
                     let tool_input = plan.input.clone();
@@ -4470,25 +4490,19 @@ impl Engine {
                     } else {
                         None
                     };
-                    let search_consent = if consent_due {
-                        Some(
-                            self.ask_search_consent(&tool_id, &tool_name, &tool_input, "", None)
-                                .await,
-                        )
-                    } else {
-                        None
-                    };
-                    let search_consent_given =
-                        matches!(search_consent, Some(SearchConsentStep::Enabled));
+                    let own_card = self
+                        .ask_own_card(&mut plan, consent_due, &tool_id, "", None)
+                        .await;
+                    let own_card_allowed = matches!(own_card, Some(OwnCardStep::Allowed));
                     let mut steer_withdrawn = false;
                     let (result_override, context_override, approval_stamp): (
                         Option<Result<ToolResult, ToolError>>,
                         Option<crate::tools::ToolContext>,
                         Option<ToolApprovalStamp>,
-                    ) = if let Some(SearchConsentStep::Answered(result)) = search_consent {
+                    ) = if let Some(OwnCardStep::Answered(result)) = own_card {
                         nested_gate_env.tool_call_budget.refund();
                         (Some(result), None, None)
-                    } else if matches!(search_consent, Some(SearchConsentStep::Steered)) {
+                    } else if matches!(own_card, Some(OwnCardStep::Steered)) {
                         steer_withdrawn = true;
                         (None, None, None)
                     } else if let Some(refusal) = refusal_before_approval {
@@ -4688,7 +4702,7 @@ impl Engine {
                         (None, None, None)
                     };
                     let (context_override, approval_stamp) =
-                        if search_consent_given && result_override.is_none() {
+                        if own_card_allowed && result_override.is_none() {
                             (
                                 context_override
                                     .or_else(|| batch_tool_context.clone())
@@ -4870,7 +4884,7 @@ impl Engine {
                     .map(|mut context| {
                         // The batch may have waited for a person. Rebase the
                         // absolute deadline from the same paused Engine clock.
-                        context.mcp_binding = plan.mcp_binding;
+                        context.mcp_binding = plan.mcp_binding.clone();
                         context.turn_deadline = self.nested_work_deadline();
                         context
                     });
@@ -5346,6 +5360,7 @@ impl Engine {
                         )
                         .await
                     };
+                    *request.account.lock() = nested_gate_env.account_call.take();
                     let _ = request.reply.send(verdict);
                 }
             }
@@ -5360,89 +5375,6 @@ impl Engine {
             .budget()
             .saturating_sub(self.turn_wall_clock.spent())
             .max(Duration::from_secs(1))
-    }
-
-    /// Decide one code round of an `rlm` call's recursive sub-turn. The round
-    /// is model-written Python, so it is admitted exactly like an inline
-    /// ```repl block carrying the same code; the admitted input is returned
-    /// unchanged and the sub-turn runs nothing else.
-    #[allow(clippy::too_many_arguments)]
-    async fn gate_rlm_round(
-        &mut self,
-        nested_gate_env: &mut NestedGateEnv<'_>,
-        parent_id: &str,
-        seq: usize,
-        name: String,
-        input: serde_json::Value,
-        tool_catalog: &[codewhale_models::Tool],
-        active_tool_names: &mut std::collections::HashSet<String>,
-        tool_registry: Option<&crate::tools::ToolRegistry>,
-        mode: AppMode,
-    ) -> crate::tools::codemode::NestedCallVerdict {
-        use crate::tools::codemode::{NestedCallVerdict, NestedDecision};
-        if self.has_pending_turn_steer() {
-            return NestedCallVerdict::Refused {
-                error: ToolError::cancelled(NESTED_STEER_REFUSAL),
-                decision: NestedDecision::Refused,
-            };
-        }
-        let refused = |reason: String| NestedCallVerdict::Refused {
-            error: ToolError::permission_denied(reason),
-            decision: NestedDecision::Refused,
-        };
-
-        // Same rule as a nested program call: once the posture the `rlm`
-        // call started under has changed, no later round runs on it.
-        if !nested_gate_env.authority_changed && self.apply_pending_runtime_authority().await {
-            nested_gate_env.authority_changed = true;
-        }
-        if nested_gate_env.authority_changed {
-            return refused(
-                "permissions changed while this rlm call was running; retry it with the current permissions".to_string(),
-            );
-        }
-        let code = match input.get("code").and_then(Value::as_str) {
-            Some(code) if name == super::tool_catalog::CODE_EXECUTION_TOOL_NAME => code.to_string(),
-            _ => return refused("an rlm call may only ask to run a code round".to_string()),
-        };
-        if !code_execution_offered(mode, tool_catalog, nested_gate_env.tool_policy) {
-            return refused("code execution is not available on this turn".to_string());
-        }
-        let block = codewhale_repl::ReplBlock {
-            code,
-            start_offset: 0,
-            end_offset: 0,
-        };
-        let posture_before = self.applied_runtime_authority();
-        let reason = self
-            .repl_fence_blocked_reason(
-                std::slice::from_ref(&block),
-                "a recursive RLM round's Python in a child kernel",
-                &format!("{parent_id}.{seq}"),
-                nested_gate_env.client,
-                nested_gate_env.turn,
-                nested_gate_env.tool_policy,
-                tool_catalog,
-                tool_registry,
-                active_tool_names,
-                nested_gate_env.tool_call_budget,
-                mode,
-                nested_gate_env.fleet_denial_guard,
-            )
-            .await;
-        if self.applied_runtime_authority() != posture_before {
-            nested_gate_env.authority_changed = true;
-        }
-        match reason {
-            Some(reason) => refused(reason),
-            None => NestedCallVerdict::Run {
-                name,
-                input,
-                supports_parallel: false,
-                decision: NestedDecision::Auto,
-                hook_context: None,
-            },
-        }
     }
 
     /// Decide one nested call through the direct-call gate: a call an
@@ -5570,7 +5502,7 @@ impl Engine {
                 extension,
             )
             .await;
-        let Some(plan) = plans.into_iter().next() else {
+        let Some(mut plan) = plans.into_iter().next() else {
             return NestedCallVerdict::Refused {
                 error: ToolError::not_available("the nested call could not be planned"),
                 decision: NestedDecision::Refused,
@@ -5657,48 +5589,40 @@ impl Engine {
                 hook_context,
             };
         }
-        let search_consent_given = if consent_due {
-            match self
-                .ask_search_consent(
-                    &nested_id,
-                    &plan.name,
-                    &plan.input,
-                    if recovery.is_some() {
-                        "Image recovery. "
-                    } else {
-                        "execute_tools program call: "
-                    },
-                    withdraw,
-                )
-                .await
-            {
-                SearchConsentStep::Enabled => true,
-                SearchConsentStep::Answered(result) => {
-                    nested_gate_env.tool_call_budget.refund();
-                    return match result {
-                        Ok(result) => NestedCallVerdict::Answered {
-                            result: Ok(result),
-                            decision: NestedDecision::Auto,
-                            hook_context,
-                        },
-                        Err(error) => NestedCallVerdict::Refused {
-                            error,
-                            decision: NestedDecision::Refused,
-                        },
-                    };
-                }
-                SearchConsentStep::Steered => {
-                    nested_gate_env.tool_call_budget.refund();
-                    return NestedCallVerdict::Refused {
-                        error: ToolError::cancelled(
-                            "The user steered this turn; approval was withdrawn before the nested call ran.",
-                        ),
-                        decision: NestedDecision::Refused,
-                    };
-                }
-            }
+        let asked_by = if recovery.is_some() {
+            "Image recovery. ".to_owned()
         } else {
-            false
+            asked_from(extension)
+        };
+        let own_card = self
+            .ask_own_card(&mut plan, consent_due, &nested_id, &asked_by, withdraw)
+            .await;
+        let own_card_allowed = match own_card {
+            None => false,
+            Some(OwnCardStep::Allowed) => true,
+            Some(OwnCardStep::Answered(result)) => {
+                nested_gate_env.tool_call_budget.refund();
+                return match result {
+                    Ok(result) => NestedCallVerdict::Answered {
+                        result: Ok(result),
+                        decision: NestedDecision::Auto,
+                        hook_context,
+                    },
+                    Err(error) => NestedCallVerdict::Refused {
+                        error,
+                        decision: NestedDecision::Refused,
+                    },
+                };
+            }
+            Some(OwnCardStep::Steered) => {
+                nested_gate_env.tool_call_budget.refund();
+                return NestedCallVerdict::Refused {
+                    error: ToolError::cancelled(
+                        "The user steered this turn; approval was withdrawn before the nested call ran.",
+                    ),
+                    decision: NestedDecision::Refused,
+                };
+            }
         };
 
         let decision = if plan.approval_required || recovery.is_some() {
@@ -5819,7 +5743,7 @@ impl Engine {
                 return NestedCallVerdict::Refused { error, decision };
             }
             decision
-        } else if search_consent_given {
+        } else if own_card_allowed {
             NestedDecision::Approved
         } else {
             NestedDecision::Auto
@@ -5962,6 +5886,7 @@ impl Engine {
             self.emit_pending_snapshot_notices().await;
         }
 
+        nested_gate_env.account_call = plan.mcp_binding.account;
         NestedCallVerdict::Run {
             name: plan.name,
             input: plan.input,
@@ -11676,6 +11601,7 @@ impl Engine {
             authority_changed: false,
             prune_anchor: None,
             prune_applied: false,
+            account_call: None,
         };
         let turn_id = gate.turn.id.clone();
         let (outcomes, _) = self

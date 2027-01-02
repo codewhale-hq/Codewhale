@@ -13,6 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 #[derive(Default)]
 struct FixtureState {
     extra_metadata: serde_json::Map<String, Value>,
+    custom_metadata_trace: Option<Vec<String>>,
     revocation_status: u16,
     revocations: Vec<HashMap<String, String>>,
     userinfo: Option<Value>,
@@ -21,6 +22,8 @@ struct FixtureState {
     default_tools: Vec<String>,
     calls: Vec<String>,
     resources: Vec<String>,
+    registrations: usize,
+    token_requests: Vec<HashMap<String, String>>,
 }
 
 struct MockServer {
@@ -147,6 +150,30 @@ async fn handle_connection(
     let path_only = path.split('?').next().unwrap_or("").to_string();
     let body = request.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
     let issuer = format!("http://{addr}");
+    let custom_metadata = {
+        let mut fixture = state.lock().unwrap();
+        if let Some(trace) = fixture.custom_metadata_trace.as_mut() {
+            trace.push(format!("{method} {path_only}"));
+            true
+        } else {
+            false
+        }
+    };
+    if custom_metadata && method == "POST" && path_only == "/mcp" {
+        let challenge = format!(
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer resource_metadata=\"{issuer}/tenant/protected.json\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+        );
+        socket.write_all(challenge.as_bytes()).await.unwrap();
+        return;
+    }
+    if custom_metadata && method == "GET" && path_only == "/tenant/protected.json" {
+        let metadata = json!({
+            "resource": format!("{issuer}/mcp"),
+            "authorization_servers": [issuer],
+        });
+        write_json(socket, "200 OK", &metadata.to_string()).await;
+        return;
+    }
     if method == "GET" && path_only == "/.well-known/oauth-authorization-server" {
         let metadata = {
             let state = state.lock().unwrap();
@@ -172,6 +199,7 @@ async fn handle_connection(
     } else if method == "GET" && path_only.starts_with("/.well-known/") {
         write_empty(socket, "404 Not Found").await;
     } else if method == "POST" && path_only == "/register" {
+        state.lock().unwrap().registrations += 1;
         write_json(
             socket,
             "200 OK",
@@ -180,6 +208,7 @@ async fn handle_connection(
         .await;
     } else if method == "POST" && path_only == "/token" {
         let form = form_map(&body);
+        state.lock().unwrap().token_requests.push(form.clone());
         let code = form.get("code").cloned().unwrap_or_default();
         let mut response = json!({
             "access_token": format!("access-{code}"),
@@ -878,6 +907,50 @@ async fn revocation_is_best_effort_for_supported_loopback_and_failed_endpoints()
 }
 
 #[tokio::test]
+async fn manual_login_presents_the_exact_link_and_only_finishes_after_the_callback() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mock = MockServer::spawn(FixtureState::default()).await;
+    let url = mock.url();
+    let server = server_config(&url);
+    let login = begin_oauth_login_for_server_tool_with_auth_context(
+        "manual",
+        &server,
+        None,
+        None,
+        None,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+    )
+    .await
+    .unwrap();
+    let (state, redirect) = flow_parts(&login);
+    let expected = login.authorization_url().to_owned();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let flow = tokio::spawn(login.finish_without_browser(move |url| {
+        tx.send(url.to_owned()).unwrap();
+    }));
+    assert_eq!(rx.recv().await.unwrap(), expected);
+    assert!(load_oauth_tokens("manual", &url).unwrap().is_none());
+    http()
+        .get(callback_url(
+            &redirect,
+            &[
+                ("code", "manual"),
+                ("state", &state),
+                ("iss", &mock.issuer()),
+            ],
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    flow.await.unwrap().unwrap();
+    assert!(rx.recv().await.is_none());
+    assert!(load_oauth_tokens("manual", &url).unwrap().is_some());
+}
+
+#[tokio::test]
 async fn account_identity_comes_from_id_token_claims_or_https_userinfo() {
     let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
     let mut state = FixtureState::default();
@@ -1206,6 +1279,67 @@ async fn sign_in(mock: &MockServer, server: &McpServerConfig, code: &str) {
     flow.await.unwrap().expect("sign-in completes");
 }
 
+#[tokio::test]
+async fn custom_metadata_is_read_again_without_mcp_posts_on_restore_and_revoke() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let mut fixture = FixtureState {
+        custom_metadata_trace: Some(Vec::new()),
+        ..FixtureState::default()
+    };
+    fixture.extra_metadata.insert(
+        "revocation_endpoint".to_string(),
+        json!("http://{addr}/revoke"),
+    );
+    let mock = MockServer::spawn(fixture).await;
+    let server = server_config(&mock.url());
+    sign_in(&mock, &server, "account-a").await;
+    let stored = load_oauth_tokens_for_server("books", &server)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.binding.unwrap().resource_metadata_path.as_deref(),
+        Some("/tenant/protected.json")
+    );
+    mock.state
+        .lock()
+        .unwrap()
+        .custom_metadata_trace
+        .as_mut()
+        .unwrap()
+        .clear();
+    assert!(
+        McpOAuthRuntime::from_server_config("books", &server, HeaderMap::new())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let revoked = revoke_stored_grant_for_server_with_auth_context(
+        "books",
+        &server,
+        Some(&allow_policy()),
+        process_mcp_auth_context(),
+    )
+    .await;
+    assert_eq!(revoked, McpOAuthRevocation::Revoked);
+    let fixture = mock.state.lock().unwrap();
+    let trace = fixture.custom_metadata_trace.as_ref().unwrap();
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|s| s.as_str() == "GET /tenant/protected.json")
+            .count(),
+        2
+    );
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|s| s.starts_with("POST "))
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["POST /revoke"]
+    );
+}
+
 async fn pool_signed_in_as_account_a() -> (MockServer, McpServerConfig, McpPool) {
     let mut state = FixtureState {
         resources: vec!["books://ledger".to_string()],
@@ -1288,8 +1422,8 @@ async fn an_approved_call_is_refused_after_another_account_signs_in() {
     let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
     let (mock, server, mut pool) = pool_signed_in_as_account_a().await;
     let binding = McpCallBinding {
-        always: None,
         sign_in: pool.sign_in_of("mcp_books_send", None),
+        ..Default::default()
     };
     assert!(binding.sign_in.is_some());
     assert_eq!(
@@ -1349,8 +1483,8 @@ async fn an_approved_resource_read_is_refused_when_its_reconnect_is_another_sign
     let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
     let (mock, server, mut pool) = pool_signed_in_as_account_a().await;
     let binding = McpCallBinding {
-        always: None,
         sign_in: pool.sign_in_of("mcp_read_resource", Some("books")),
+        ..Default::default()
     };
     assert!(binding.sign_in.is_some());
 
@@ -1375,3 +1509,210 @@ async fn an_approved_resource_read_is_refused_when_its_reconnect_is_another_sign
     assert!(error.to_string().contains("sign-in changed"), "{error}");
     assert!(accepted_calls(&mock).is_empty());
 }
+
+async fn try_books_login(
+    server: &McpServerConfig,
+    document: Option<String>,
+) -> Result<McpOAuthToolLogin> {
+    crate::mcp::oauth::client_identity::DOCUMENT_FIXTURE
+        .scope(
+            document,
+            begin_oauth_login_for_server_tool_with_auth_context(
+                "books",
+                server,
+                None,
+                None,
+                None,
+                Some(&allow_policy()),
+                process_mcp_auth_context(),
+            ),
+        )
+        .await
+}
+
+async fn begin_books_login(
+    server: &McpServerConfig,
+    document: Option<String>,
+) -> McpOAuthToolLogin {
+    try_books_login(server, document).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_hosted_client_signs_in_without_registering_and_requires_the_issuer() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let hosted = crate::mcp::oauth::client_identity::HOSTED_CLIENT_METADATA_URL;
+    let document = json!({"client_id": hosted, "redirect_uris": ["http://127.0.0.1/callback"]});
+    let mut fixture = FixtureState::default();
+    fixture.extra_metadata.insert(
+        "client_id_metadata_document_supported".to_string(),
+        json!(true),
+    );
+    let mock = MockServer::spawn(fixture).await;
+    let server = server_config(&mock.url());
+
+    let login = begin_books_login(&server, Some(document.to_string())).await;
+    let authorize = Url::parse(login.authorization_url()).unwrap();
+    assert!(
+        authorize
+            .query_pairs()
+            .any(|(key, value)| key == "client_id" && value == hosted)
+    );
+    let (state_value, redirect_uri) = flow_parts(&login);
+    assert_eq!(Url::parse(&redirect_uri).unwrap().path(), "/callback");
+    let flow = tokio::spawn(login.finish());
+    for issuer in [None, Some("https://another-server.example")] {
+        let mut params = vec![("code", "stolen"), ("state", state_value.as_str())];
+        params.extend(issuer.map(|issuer| ("iss", issuer)));
+        let refused = http()
+            .get(callback_url(&redirect_uri, &params))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 400, "iss={issuer:?}");
+    }
+    let issuer = mock.issuer();
+    let params = [("code", "own"), ("state", &state_value), ("iss", &issuer)];
+    http()
+        .get(callback_url(&redirect_uri, &params))
+        .send()
+        .await
+        .unwrap();
+    flow.await.unwrap().expect("sign-in completes");
+
+    {
+        let state = mock.state.lock().unwrap();
+        assert_eq!(state.registrations, 0);
+        assert_eq!(state.token_requests.len(), 1);
+        assert_eq!(state.token_requests[0]["client_id"], hosted);
+        assert_eq!(state.token_requests[0]["code"], "own");
+        assert_eq!(state.token_requests[0]["redirect_uri"], redirect_uri);
+    }
+    let stored = load_oauth_tokens("books", &mock.url()).unwrap().unwrap();
+    assert_eq!(stored.client_id, hosted);
+}
+
+#[tokio::test]
+async fn sign_in_registers_when_the_hosted_client_cannot_be_used() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    for (documents, issuer, served) in [
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
+        let hosted = crate::mcp::oauth::client_identity::HOSTED_CLIENT_METADATA_URL;
+        let document = json!({"client_id": hosted, "redirect_uris": ["http://127.0.0.1/callback"]});
+        let mut fixture = FixtureState::default();
+        for (key, value) in [
+            ("client_id_metadata_document_supported", documents),
+            ("authorization_response_iss_parameter_supported", issuer),
+        ] {
+            fixture.extra_metadata.insert(key.to_string(), json!(value));
+        }
+        let mock = MockServer::spawn(fixture).await;
+        let server = server_config(&mock.url());
+        let login = begin_books_login(&server, served.then(|| document.to_string())).await;
+        let (_, redirect_uri) = flow_parts(&login);
+        assert_eq!(mock.state.lock().unwrap().registrations, 1);
+        assert!(
+            Url::parse(&redirect_uri)
+                .unwrap()
+                .path()
+                .starts_with("/callback/")
+        );
+        assert!(
+            login
+                .authorization_url()
+                .contains("client_id=fixture-client")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_service_that_registers_nobody_signs_in_only_once_it_was_checked() {
+    let (_lock, _home, _home_guard, _backend, _proxy) = env_setup();
+    let hosted = crate::mcp::oauth::client_identity::HOSTED_CLIENT_METADATA_URL;
+    let document =
+        json!({"client_id": hosted, "redirect_uris": ["http://127.0.0.1/callback"]}).to_string();
+    let mut fixture = FixtureState::default();
+    for (key, value) in [
+        ("client_id_metadata_document_supported", json!(true)),
+        (
+            "authorization_response_iss_parameter_supported",
+            json!(false),
+        ),
+        ("registration_endpoint", Value::Null),
+    ] {
+        fixture.extra_metadata.insert(key.to_string(), value);
+    }
+    let mock = MockServer::spawn(fixture).await;
+    let server = server_config(&mock.url());
+
+    let books = json!([crate::mcp::connector_catalog::tests::connection(
+        "books",
+        &mock.url()
+    )]);
+    let checked = json!([{
+        "id": "books", "url": mock.url(), "issuer": mock.issuer()
+    }]);
+    let listed_only = crate::mcp::connector_catalog::tests::shipped_with(books.clone(), json!([]));
+    for case in ["listed", "downloaded"] {
+        let attempt = crate::mcp::connector_catalog::SHIPPED_FIXTURE
+            .scope(
+                listed_only,
+                try_books_login(&server, Some(document.clone())),
+            )
+            .await;
+        let Err(refused) = attempt else {
+            panic!("a {case} service may not use the shared document without the issuer");
+        };
+        let refused = refused.to_string();
+        for part in [
+            "cannot complete an OAuth login",
+            "has not checked this service",
+            "a response from another service could pass as its own",
+            "bearer_token_env_var",
+        ] {
+            assert!(refused.contains(part), "{case}: {part}: {refused}");
+        }
+        crate::mcp::connector_catalog::tests::hold_served_copy(books.clone(), checked.clone());
+    }
+    let login = crate::mcp::connector_catalog::SHIPPED_FIXTURE
+        .scope(
+            crate::mcp::connector_catalog::tests::shipped_with(books, checked),
+            begin_books_login(&server, Some(document)),
+        )
+        .await;
+    let (state_value, redirect_uri) = flow_parts(&login);
+    assert_eq!(Url::parse(&redirect_uri).unwrap().path(), "/callback");
+    let flow = tokio::spawn(login.finish());
+    let refused = http()
+        .get(callback_url(
+            &redirect_uri,
+            &[
+                ("code", "stolen"),
+                ("state", &state_value),
+                ("iss", "https://another-server.example"),
+            ],
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 400);
+    http()
+        .get(callback_url(
+            &redirect_uri,
+            &[("code", "own"), ("state", &state_value)],
+        ))
+        .send()
+        .await
+        .unwrap();
+    flow.await.unwrap().expect("sign-in completes");
+
+    let state = mock.state.lock().unwrap();
+    assert_eq!(state.registrations, 0);
+    assert_eq!(state.token_requests.len(), 1);
+    assert_eq!(state.token_requests[0]["client_id"], hosted);
+    assert_eq!(state.token_requests[0]["code"], "own");
+}
+
+mod plugin_signin;

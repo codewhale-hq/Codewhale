@@ -1,6 +1,6 @@
 //! `/plugin marketplace` — the #5311 user journey over the catalog parsers.
 //!
-//! `add` reads a LOCAL catalog document (no network here, ever), parses it
+//! `add` reads a local or explicitly requested remote catalog, parses it
 //! with the strict per-format parsers, and persists the parsed result next to
 //! the plugin registry state. `list`/`show` render candidates with their
 //! honest install plans and per-entry diagnostics. `install` routes a
@@ -28,7 +28,7 @@ use codewhale_command_contract::facets::{
 use crate::commands::CommandResult;
 
 const USAGE: &str = "Usage: /plugin marketplace add|list|show|remove|preview|install\n\
-     \x20 add <name> <path>    read a local catalog file (kimi/claude/codex/dsh/codewhale)\n\
+     \x20 add <name> <path>    add a catalog file, HTTPS URL, pinned Git path or signed index\n\
      \x20 list                 show catalogs and their candidates\n\
      \x20 show <name>          one catalog in detail\n\
      \x20 remove <name>        forget a catalog (installed plugins unaffected)\n\
@@ -58,7 +58,11 @@ fn add(
     raw_path: &str,
 ) -> CommandResult {
     let path = PathBuf::from(raw_path.trim());
-    let path = if path.is_absolute() {
+    let path = if path.is_absolute()
+        || ["https://", "git:", "signed:"]
+            .iter()
+            .any(|prefix| raw_path.trim().starts_with(prefix))
+    {
         path
     } else {
         PathBuf::from(".").join(path)
@@ -93,7 +97,7 @@ fn list(
     if state.official.is_none() && state.stored.is_empty() {
         return CommandResult::message(format!(
             "No marketplace catalogs are registered.\n{USAGE}\n\
-             Reads a LOCAL catalog file; nothing is fetched over the network."
+             Add a catalog from a file, HTTPS URL, pinned Git path or signed index."
         ));
     }
     let mut output = String::from("Marketplace catalogs:\n");

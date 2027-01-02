@@ -170,6 +170,11 @@ pub struct LoadedPlugin {
     pub review_history: Vec<PluginReviewEntry>,
     pub install_nonce: Option<String>,
     pub skill_snapshots: Vec<PluginSkillSnapshot>,
+    pub imported_hooks: Vec<codewhale_config::hooks::ImportedHook>,
+    pub reviewed_hooks: Vec<super::hook_review::ReviewedHook>,
+    pub settings: Vec<super::import::PluginSetting>,
+    pub import_notes: Vec<super::import::ImportNote>,
+    pub is_foreign: bool,
     pub diagnostics: Vec<PluginDiagnostic>,
 }
 
@@ -182,6 +187,15 @@ impl LoadedPlugin {
     #[must_use]
     pub fn trusted(&self) -> bool {
         self.trust_status == PluginTrustStatus::Trusted
+    }
+
+    #[must_use]
+    pub fn personally_reviewed(&self) -> bool {
+        self.trusted()
+            && matches!(
+                self.approved_by,
+                Some(super::host_services::PluginApprover::Person { .. })
+            )
     }
 
     #[must_use]
@@ -203,7 +217,16 @@ impl LoadedPlugin {
 
     #[must_use]
     pub fn compatibility(&self) -> PluginCompatibility {
-        self.inventory.compatibility()
+        match self.inventory.compatibility() {
+            PluginCompatibility::Full if self.left_out_parts().next().is_some() => {
+                PluginCompatibility::Partial
+            }
+            compatibility => compatibility,
+        }
+    }
+
+    pub fn left_out_parts(&self) -> impl Iterator<Item = &super::import::ImportNote> {
+        self.import_notes.iter().filter(|note| note.is_left_out())
     }
 
     #[must_use]

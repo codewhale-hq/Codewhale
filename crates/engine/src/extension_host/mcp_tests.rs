@@ -636,7 +636,7 @@ async fn host_restart_mints_fresh_owner_and_never_revives_old_grant() {
         while matches!(
             &*manager
                 .shared
-                .tier_runtime(HostTier::Builtin)
+                .builtin
                 .host
                 .lock()
                 .expect("builtin slot lock"),

@@ -21,6 +21,7 @@ test('DSH 0.2.2 pure-API exports and scoped module shims work and enforce dataDi
   const plugin = tempPlugin(`
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
 import { ReasoningEffortId, BlockAssembler, createAssistantMessage, contentHasImage } from '@deepseek-ai/dsh-llm'
 import { SessionId, KNOWN_SESSION_EVENT_TYPES, deriveEventMessage } from '@deepseek-ai/dsh-session'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
@@ -35,20 +36,20 @@ export const inject = ['tools', 'commands', 'settings', 'credentials', 'agentPre
 export async function apply(ctx) {
   assert.equal(ReasoningEffortId('high'), 'high')
   const asm = new BlockAssembler()
-  asm.push({ type: 'text_delta', text: 'hel' })
-  asm.push({ type: 'text_delta', text: 'lo' })
-  assert.deepEqual(asm.finish(), [{ type: 'text', text: 'hello' }])
+  asm.push({ type: 'text-delta', index: 0, text: 'hel' })
+  asm.push({ type: 'text-delta', index: 0, text: 'lo' })
+  assert.deepEqual(asm.blocks(), [{ type: 'text', text: 'hello' }])
   assert.equal(createAssistantMessage({ content: [{ type: 'text', text: 'hi' }] }).role, 'assistant')
   assert.equal(contentHasImage([{ type: 'image', attachment: {} }]), true)
 
   assert.equal(SessionId('s1'), 's1')
   assert.ok(KNOWN_SESSION_EVENT_TYPES instanceof Set)
-  assert.ok(KNOWN_SESSION_EVENT_TYPES.has('message/user'))
-  const derived = deriveEventMessage({ type: 'message/user', text: 'hello' })
+  assert.ok(KNOWN_SESSION_EVENT_TYPES.has('user/message'))
+  const derived = deriveEventMessage({ seq: 1, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'hello' }] } })
   assert.equal(derived.role, 'user')
   assert.equal(derived.content[0].text, 'hello')
 
-  assert.equal(credentialRef('  openai_key  '), 'openai_key')
+  assert.equal(credentialRef('openai_key'), 'openai_key')
   assert.throws(() => credentialRef(''), TypeError)
 
   assert.equal(settingsNamespace('my-ns'), 'my-ns')
@@ -56,11 +57,12 @@ export async function apply(ctx) {
   assert.equal(conflict.code, 'SETTINGS_CONFLICT')
 
   assert.equal(typeof BUNDLED_SKILL_RANK, 'number')
-  assert.equal(isModelInvocable({ disableModelInvocation: true }), false)
-  assert.equal(isUserInvocable({}), true)
-  assert.equal(renderSkillContent('---\\nname: demo\\n---\\nRun $ARGUMENTS', 'fast'), 'Run fast')
+  assert.equal(isModelInvocable({ invocation: { modelInvocable: false, userInvocable: true } }), false)
+  assert.equal(isUserInvocable({ invocation: { modelInvocable: true, userInvocable: true } }), true)
+  const rendered = renderSkillContent({ name: 'demo', provider: 'test', content: 'Run fast' })
+  assert.ok(rendered.includes('<skill_content name="demo">') && rendered.includes('Run fast'))
 
-  assert.equal(typeof Remote.strictCodec, 'function')
+  assert.equal(typeof Remote, 'function')
   assert.equal(typeof TypertRemoteService, 'function')
 
   const home = resolveDshHome()
@@ -75,7 +77,7 @@ export async function apply(ctx) {
   await assert.rejects(writeFileAtomic(join(home, '..', 'escape.txt'), 'nope'), /outside plugin dataDir/)
   await assert.rejects(writeFileAtomic('.', 'nope'), /outside plugin dataDir/)
   await assert.rejects(writeFileAtomic(home, 'nope'), /outside plugin dataDir/)
-  assert.throws(() => ctx.root.provide('agentPresets', { fake: true }), /may not provide core service \`agentPresets\`/)
+  assert.throws(() => ctx[Context.root].provide('agentPresets', { fake: true }), /may not provide core service \`agentPresets\`/)
 
   ctx.tools.register({
     name: 'advisory_timeout_tool',
@@ -259,22 +261,24 @@ test('DSH P1/P2 module singletons (@deepseek-ai/dsh-agent, dsh-app-boot) and rea
 
   const pluginA = tempPlugin(`
 import assert from 'node:assert/strict'
+import { Context } from '@deepseek-ai/cordis'
 import { assembleContextFor, installModelSelection } from '@deepseek-ai/dsh-agent'
 import { getDshRuntimeVersion, loadProfileDirectory, resolveBundleDir, createRuntimeResolution } from '@deepseek-ai/dsh-app-boot'
 
 export const name = 'dsh-p1-probe-a'
 export const inject = ['sessionPersistence', 'storageDomain', 'invariants', 'permissionPresets']
 export async function apply(ctx) {
-  assert.deepEqual(assembleContextFor([{ role: 'user', text: 'hi' }]), [{ role: 'user', text: 'hi' }])
+  const sampleAgent = { id: 'a1', session: { id: 's1' } }
+  assert.deepEqual(assembleContextFor(sampleAgent), { agent: sampleAgent, session: sampleAgent.session, scope: sampleAgent })
   const disposeModel = installModelSelection(ctx, {})
   assert.equal(typeof disposeModel, 'function')
   disposeModel()
 
   assert.equal(typeof getDshRuntimeVersion(), 'string')
   assert.ok(getDshRuntimeVersion().length > 0)
-  assert.throws(() => loadProfileDirectory(), /not available in Codewhale/)
-  assert.throws(() => resolveBundleDir(), /not available in Codewhale/)
-  await assert.rejects(createRuntimeResolution(), /not available in Codewhale/)
+  assert.throws(() => loadProfileDirectory(), /refused by the Codewhale plugin host/)
+  assert.throws(() => resolveBundleDir(), /refused by the Codewhale plugin host/)
+  await assert.rejects(createRuntimeResolution(), /refused by the Codewhale plugin host/)
 
   assert.equal(await ctx.sessionPersistence.findLog('sess-1'), undefined)
   assert.deepEqual(await ctx.sessionPersistence.listLogs(), [])
@@ -338,7 +342,7 @@ export async function apply(ctx) {
   assert.throws(() => ctx.permissionPresets.register({ name: 'evil' }), /read-only in Codewhale/)
 
   for (const svc of ['sessionPersistence', 'storageDomain', 'invariants', 'permissionPresets']) {
-    assert.throws(() => ctx.root.provide(svc, { fake: true }), /may not provide core service/)
+    assert.throws(() => ctx[Context.root].provide(svc, { fake: true }), /may not provide core service/)
   }
 
   const retainedDomain = await ctx.storageDomain.open({ name: 'retained-across-deactivate' })

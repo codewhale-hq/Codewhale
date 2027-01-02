@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// Events that can trigger hook execution
@@ -242,11 +243,68 @@ pub struct NativeShellHook {
     pub matcher: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedHook {
+    pub event: String,
+    pub fires_on: HookEvent,
+    pub matcher: Option<String>,
+    pub only_if: Option<String>,
+    pub command: String,
+    pub args: Option<Vec<String>>,
+    pub timeout_secs: u64,
+    pub blocks_on_failure: bool,
+}
+
+impl ImportedHook {
+    #[must_use]
+    pub fn trigger(&self) -> String {
+        let matcher = self
+            .matcher
+            .as_deref()
+            .map(str::trim)
+            .filter(|matcher| !matcher.is_empty() && *matcher != "*");
+        match (matcher, self.only_if.as_deref()) {
+            (_, Some(rule)) => format!("{} ({rule})", self.event),
+            (Some(matcher), None) => format!("{} ({matcher})", self.event),
+            (None, None) => self.event.clone(),
+        }
+    }
+
+    #[must_use]
+    pub fn command_line(&self) -> String {
+        std::iter::once(self.command.as_str())
+            .chain(self.args.iter().flatten().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct HookEnvironment(pub std::sync::Arc<[(OsString, OsString)]>);
+
+impl std::fmt::Debug for HookEnvironment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HookEnvironment({} redacted)", self.0.len())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportedShellHook {
+    pub hook: ImportedHook,
+    pub plugin_root: PathBuf,
+    pub plugin_data: PathBuf,
+    pub codewhale_home: PathBuf,
+    pub settings: Vec<(String, String)>,
+    pub environment: HookEnvironment,
+}
+
 /// A single hook definition
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hook {
     #[serde(skip)]
     pub native_shell: Option<NativeShellHook>,
+    #[serde(skip)]
+    pub imported_shell: Option<ImportedShellHook>,
     /// The event that triggers this hook
     pub event: HookEvent,
 
@@ -306,6 +364,7 @@ impl Hook {
             plugin_authority: None,
             project_authority: None,
             native_shell: None,
+            imported_shell: None,
         }
     }
 

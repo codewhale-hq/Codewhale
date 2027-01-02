@@ -14,7 +14,8 @@ pub(crate) async fn drain_remote_control_events(
     // the decision. Keep that card local; once it closes, bind the same
     // already-running typed turn on the next loop tick. If the turn ended in
     // the meantime this remains an ordinary idle attachment.
-    let mut changed = try_attach_active_local_turn_to_remote(app).await;
+    let mut changed = leave_changed_conversation(app).await;
+    changed |= try_attach_active_local_turn_to_remote(app).await;
     loop {
         let event = app
             .remote_control
@@ -39,6 +40,9 @@ pub(crate) async fn drain_remote_control_events(
                 links,
                 ..
             } => {
+                if app.remote_control.has_left_conversation() {
+                    continue;
+                }
                 app.remote_control
                     .upload_snapshot_async(&attachment.run_id, &app.api_messages)
                     .await;
@@ -102,10 +106,18 @@ pub(crate) async fn drain_remote_control_events(
             }
             codewhale_app_server::remote_control::RemoteEvent::Stopped => {
                 app.retire_progress_notice(StatusToastKind::RemoteMirror);
-                app.show_command_result("Web mirror stopped.".to_string(), StatusToastLevel::Info);
+                if !app.remote_control.has_left_conversation() {
+                    app.show_command_result(
+                        "Web mirror stopped.".to_string(),
+                        StatusToastLevel::Info,
+                    );
+                }
             }
             codewhale_app_server::remote_control::RemoteEvent::OwnershipRestored { approvals } => {
                 app.retire_progress_notice(StatusToastKind::RemoteMirror);
+                if app.remote_control.has_left_conversation() {
+                    continue;
+                }
                 app.show_command_result(
                     "The web mirror lease expired; pending approvals stay actionable here."
                         .to_string(),
@@ -121,6 +133,24 @@ pub(crate) async fn drain_remote_control_events(
                 seq,
                 command,
             } => {
+                if app.remote_control.has_left_conversation()
+                    && !matches!(
+                        &command,
+                        codewhale_app_server::remote_control::RemoteCommand::Control {
+                            runtime_chat: Some(_),
+                            ..
+                        }
+                    )
+                {
+                    app.remote_control.acknowledge(
+                        &run_id,
+                        seq,
+                        &command,
+                        "failed",
+                        Some(codewhale_app_server::remote_control::LEFT_CONVERSATION.to_string()),
+                    );
+                    continue;
+                }
                 match app.remote_control.claim_command(&run_id, seq, &command) {
                     Ok(true) => {}
                     Ok(false) => {
@@ -301,6 +331,19 @@ pub(crate) async fn drain_remote_control_events(
                             );
                             continue;
                         };
+                        if approved && !app.remote_control.may_approve_remotely(&gate) {
+                            app.remote_control.acknowledge(
+                                &run_id,
+                                seq,
+                                &command,
+                                "failed",
+                                Some(
+                                    "This request is too long to show in full here. Answer it on the computer it runs on."
+                                        .to_string(),
+                                ),
+                            );
+                            continue;
+                        }
                         let result = if approved {
                             engine_handle.approve_tool_call(tool_id.clone()).await
                         } else {
@@ -398,7 +441,29 @@ pub(crate) async fn drain_remote_control_events(
     // same UI iteration. Re-check after the event batch so the current turn is
     // attached without waiting for another key or frame.
     changed |= try_attach_active_local_turn_to_remote(app).await;
+    changed |= leave_changed_conversation(app).await;
     Ok(changed)
+}
+
+async fn leave_changed_conversation(app: &mut App) -> bool {
+    app.remote_control
+        .follow_conversation(app.current_session_id.as_deref());
+    let told = app.remote_control.take_left_notice();
+    if told {
+        app.retire_progress_notice(StatusToastKind::RemoteMirror);
+        let notice = app
+            .tr(MessageId::RemoteControlLeftConversation)
+            .replace("{command}", "/rc");
+        app.add_message(HistoryCell::System {
+            content: notice.clone(),
+        });
+        app.show_command_result(notice, StatusToastLevel::Warning);
+    }
+    let turn_running = local_turn_is_active(app);
+    app.remote_control
+        .settle_left_conversation(turn_running)
+        .await;
+    told
 }
 
 fn local_turn_is_active(app: &App) -> bool {
@@ -475,7 +540,83 @@ fn report_remote_control_start_failure(app: &mut App, error: String) {
     }
 }
 
+fn storage_notice_marker(session_id: &str) -> Option<std::path::PathBuf> {
+    let plain = !session_id.is_empty()
+        && session_id.len() <= 128
+        && session_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    let home = codewhale_config::codewhale_home().ok()?;
+    plain.then(|| home.join("remote-control/told").join(session_id))
+}
+
+async fn storage_notice_shown(app: &App) -> bool {
+    let Some(marker) = app
+        .current_session_id
+        .as_deref()
+        .and_then(storage_notice_marker)
+    else {
+        return false;
+    };
+    tokio::fs::try_exists(marker).await.unwrap_or(false)
+}
+
 pub(crate) async fn start_remote_control_session(app: &mut App, config: &Config) {
+    if matches!(
+        app.remote_control.status(),
+        codewhale_app_server::remote_control::Status::Connecting
+            | codewhale_app_server::remote_control::Status::Connected
+            | codewhale_app_server::remote_control::Status::Stopping
+    ) {
+        let status = if app.remote_control.has_left_conversation() {
+            app.tr(MessageId::RemoteControlStillStopping)
+                .replace("{command}", "/rc")
+        } else {
+            app.remote_control.status_line()
+        };
+        app.show_command_result(status, StatusToastLevel::Info);
+        return;
+    }
+    if storage_notice_shown(app).await {
+        connect_remote_control_session(app, config).await;
+        return;
+    }
+    app.view_stack.push(
+        crate::tui::launch_resume_confirm::LaunchResumeConfirmView::remote_control(
+            app.ui_locale,
+            app.current_session_id.clone(),
+        ),
+    );
+    app.needs_redraw = true;
+}
+
+pub(crate) async fn accept_remote_control(app: &mut App, config: &Config, asked: Option<String>) {
+    if asked != app.current_session_id {
+        start_remote_control_session(app, config).await;
+        return;
+    }
+    record_storage_notice(app).await;
+    connect_remote_control_session(app, config).await;
+}
+
+async fn record_storage_notice(app: &mut App) {
+    let session_id = app
+        .current_session_id
+        .get_or_insert_with(|| uuid::Uuid::new_v4().to_string());
+    if let Some(marker) = storage_notice_marker(session_id) {
+        let saved = async {
+            if let Some(folder) = marker.parent() {
+                tokio::fs::create_dir_all(folder).await?;
+            }
+            tokio::fs::write(&marker, b"").await
+        };
+        if let Err(error) = saved.await {
+            tracing::warn!(%error, "remote-control storage notice was not recorded");
+        }
+    }
+}
+
+async fn connect_remote_control_session(app: &mut App, config: &Config) {
     let session_id = app
         .current_session_id
         .clone()
@@ -555,5 +696,47 @@ pub(crate) async fn start_remote_control_session(app: &mut App, config: &Config)
         Err(error) => {
             report_remote_control_start_failure(app, error);
         }
+    }
+}
+
+#[cfg(test)]
+mod storage_notice_tests {
+    use super::*;
+    use codewhale_app_server::remote_control::Status;
+
+    #[tokio::test]
+    async fn remote_control_asks_before_it_connects_and_once_per_conversation() {
+        let _home = crate::test_support::SealedHome::new();
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options(std::path::PathBuf::from(".")),
+        );
+        app.current_session_id = Some("first-conversation".into());
+        start_remote_control_session(&mut app, &Config::default()).await;
+        assert_eq!(
+            app.view_stack.top_kind(),
+            Some(ModalKind::LaunchResumeConfirm)
+        );
+        assert_eq!(app.remote_control.status(), Status::Off);
+        assert!(!storage_notice_shown(&app).await);
+
+        let events = app.view_stack.handle_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert!(events.is_empty(), "{events:?}");
+        assert!(app.view_stack.top_kind().is_none());
+        assert_eq!(app.remote_control.status(), Status::Off);
+        assert!(!storage_notice_shown(&app).await);
+
+        record_storage_notice(&mut app).await;
+        assert!(storage_notice_shown(&app).await);
+        app.current_session_id = Some("second-conversation".into());
+        assert!(!storage_notice_shown(&app).await);
+        app.current_session_id = Some("../escape".into());
+        record_storage_notice(&mut app).await;
+        assert!(!storage_notice_shown(&app).await);
+        app.current_session_id = None;
+        record_storage_notice(&mut app).await;
+        assert!(app.current_session_id.is_some() && storage_notice_shown(&app).await);
     }
 }

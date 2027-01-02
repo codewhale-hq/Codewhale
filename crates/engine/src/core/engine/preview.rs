@@ -583,6 +583,7 @@ impl Engine {
             .goal_objective
             .as_deref()
             .is_some_and(|objective| !objective.trim().is_empty());
+        let fleet_models = self.guidance_fleet_models(&surface.catalog).await;
         if let Some(guidance) = super::recorded_guidance::tool_guidance_message_for_surface(
             self,
             surface,
@@ -591,6 +592,7 @@ impl Engine {
             surface.mode,
             &messages,
             Some(planned_goal_active),
+            fleet_models,
         ) {
             messages.push(guidance);
         }

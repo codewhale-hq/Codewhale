@@ -593,7 +593,13 @@
         return (name === "item.completed" ? "Completed: " : "Failed: ") + (item.summary || item.kind || "");
       }
       if (name === "approval.required") {
-        return "Approval required: " + (payload.tool_name || "") + "\n" + (payload.description || "");
+        const connector = payload.account_connector;
+        if (!connector) return "Approval required: " + (payload.tool_name || "") + "\n" + (payload.description || "");
+        const sent = Array.isArray(connector.sent)
+          ? connector.sent.join("\n") || "No details are sent with this action."
+          : JSON.stringify(payload.input ?? {}, null, 2).replace(/[^\x20-\x7e\n]/g,
+              (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
+        return "Approval required: \n" + (payload.description || "") + "\n" + sent;
       }
       if (name === "approval.decided") {
         return "Approval " + (payload.decision || "decided") + ": " + (payload.approval_id || "");
@@ -678,7 +684,7 @@
       const payload = eventPayload(data) || {};
       const approvalId = payload.approval_id || payload.id;
       if (!approvalId) return null;
-      return { id: approvalId };
+      return { id: approvalId, connector: payload.account_connector || null };
     }
 
     function retireApproval(name, data) {
@@ -702,13 +708,15 @@
       }
     }
 
-    async function decideApproval(approvalId, decision, container) {
+    async function decideApproval(approvalId, decision, container, connector, always) {
       for (const button of container.querySelectorAll("button")) button.disabled = true;
-      const remember = $("remember-approval").checked;
+      const remembered = connector
+        ? always ? { remember: true, remember_scope: "account" } : { remember: false }
+        : { remember: $("remember-approval").checked };
       try {
         const result = await api("/v1/approvals/" + encodeURIComponent(approvalId), {
           method: "POST",
-          body: JSON.stringify({ decision, remember, client: "phone" })
+          body: JSON.stringify({ decision, ...remembered, client: "phone" })
         });
         const decided = result?.decision ?? decision;
         container.innerHTML = "<span class='meta'>Decision sent: " + escapeHtml(decided) + "</span>";
@@ -740,14 +748,21 @@
         actions.dataset.approvalId = String(approval.id);
         const allow = document.createElement("button");
         allow.className = "primary";
-        allow.textContent = "Allow";
-        allow.onclick = () => decideApproval(approval.id, "allow", actions)
+        allow.textContent = approval.connector ? "Allow once" : "Allow";
+        allow.onclick = () => decideApproval(approval.id, "allow", actions, approval.connector)
           .catch((err) => setStatus(err.message, "bad"));
         const deny = document.createElement("button");
         deny.className = "danger";
         deny.textContent = "Deny";
-        deny.onclick = () => decideApproval(approval.id, "deny", actions)
+        deny.onclick = () => decideApproval(approval.id, "deny", actions, approval.connector)
           .catch((err) => setStatus(err.message, "bad"));
+        if (approval.connector && approval.connector.can_always_allow === true) {
+          const always = document.createElement("button");
+          always.textContent = "Always allow on my account";
+          always.onclick = () => decideApproval(approval.id, "allow", actions, approval.connector, true)
+            .catch((err) => setStatus(err.message, "bad"));
+          actions.appendChild(always);
+        }
         actions.appendChild(allow);
         actions.appendChild(deny);
         item.appendChild(actions);

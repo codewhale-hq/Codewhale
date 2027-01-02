@@ -35,7 +35,6 @@ use codewhale_engine::client::{CacheWarmupKey, PromptInspection};
 use codewhale_engine::compaction::CompactionConfig;
 use codewhale_engine::core::authority::{ModeSessionPrefs, base_policy_for_mode};
 use codewhale_engine::core::events::TurnRoute;
-use codewhale_engine::file_scope::FileScope;
 use codewhale_engine::hooks::{HookContext, HookExecutor};
 use codewhale_engine::pricing::CostEstimate;
 use codewhale_engine::provider_readiness::{has_api_key, has_api_key_for};
@@ -71,6 +70,7 @@ mod output_retention;
 #[cfg(test)]
 mod recent_load_tests;
 mod route_label;
+mod session_scope;
 mod status;
 mod types;
 pub(crate) use crate::tui::ui::mcp_account::PendingMcpLogin;
@@ -4216,21 +4216,6 @@ impl App {
         }
     }
 
-    #[must_use]
-    pub(crate) fn agent_trust_baseline(&self) -> bool {
-        self.mode_prefs.agent_trust_mode
-    }
-
-    pub(crate) fn reset_session_file_scope(&mut self) {
-        self.view_stack.remove_file_scope_confirmation();
-        self.set_file_scope(FileScope::Project);
-    }
-
-    pub(crate) fn set_file_scope(&mut self, scope: FileScope) {
-        self.mode_prefs.agent_trust_mode = scope.trust_mode();
-        self.trust_mode = scope.trust_mode() && self.mode.uses_agent_baseline();
-    }
-
     /// Update the durable Act shell choice without disturbing trust or
     /// approval. The live mirror changes only while Act owns the runtime.
     pub fn set_agent_shell_access(&mut self, allow_shell: bool) {
@@ -4706,6 +4691,7 @@ impl App {
             .with_model(&self.model)
             .with_session_id(self.hooks.session_id())
             .with_tokens(self.session.total_tokens)
+            .at_conversation_start(self.api_messages.is_empty())
     }
 
     pub(super) const COMMAND_OUTPUT_WINDOW: usize = 5_000;
@@ -5763,6 +5749,8 @@ impl App {
             self.fleet_board.clear();
             self.work_surface.reset_session_state(session_id.as_deref());
         }
+        self.remote_control
+            .follow_conversation(session_id.as_deref());
         self.current_session_id = session_id;
     }
 

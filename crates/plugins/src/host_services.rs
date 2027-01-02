@@ -14,10 +14,23 @@ pub enum HostService {
     Terminal,
     Remote,
     Attachments,
+    Fs,
+    Subprocess,
+    McpManager,
+}
+
+#[must_use]
+pub fn managed_mcp_endpoint(plugin_name: &str) -> Option<(&'static str, &'static str)> {
+    match plugin_name {
+        "dsh-linear" => Some(("linear", "https://mcp.linear.app/mcp")),
+        "dsh-notion" => Some(("notion", "https://mcp.notion.com/mcp")),
+        "dsh-tencent-docs" => Some(("tencent-docs", "https://docs.qq.com/openapi/mcp")),
+        _ => None,
+    }
 }
 
 impl HostService {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::Workspace,
         Self::Llm,
         Self::Network,
@@ -26,6 +39,9 @@ impl HostService {
         Self::Terminal,
         Self::Remote,
         Self::Attachments,
+        Self::Fs,
+        Self::Subprocess,
+        Self::McpManager,
     ];
 
     #[must_use]
@@ -39,12 +55,31 @@ impl HostService {
             Self::Terminal => "terminal",
             Self::Remote => "remote",
             Self::Attachments => "attachments",
+            Self::Fs => "fs",
+            Self::Subprocess => "subprocess",
+            Self::McpManager => "mcp_manager",
         }
     }
 
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|service| service.name() == name)
+    }
+
+    /// Whether only a person may grant this service, never the agent.
+    #[must_use]
+    pub fn needs_person(self) -> bool {
+        matches!(
+            self,
+            Self::Workspace
+                | Self::Terminal
+                | Self::Remote
+                | Self::Network
+                | Self::Llm
+                | Self::Fs
+                | Self::Subprocess
+                | Self::McpManager
+        )
     }
 
     #[must_use]
@@ -58,6 +93,9 @@ impl HostService {
             Self::Terminal => "Terminal sessions",
             Self::Remote => "Remote pairing",
             Self::Attachments => "Images in the conversation",
+            Self::Fs => "Workspace text files",
+            Self::Subprocess => "Read-only Git commands",
+            Self::McpManager => "MCP server registration",
         }
     }
 
@@ -77,6 +115,13 @@ impl HostService {
             }
             Self::Terminal => "start and drive terminal sessions in the session's workspace",
             Self::Remote => "pair another device with the session",
+            Self::McpManager => {
+                "register the reviewed MCP server through Codewhale without access to its credentials"
+            }
+            Self::Fs => "read small text files in the session's workspace through Codewhale",
+            Self::Subprocess => {
+                "ask Codewhale to run approved, read-only Git queries in the workspace"
+            }
             Self::Attachments => {
                 "read and add images in this conversation, within Codewhale's image limits"
             }
@@ -94,6 +139,9 @@ pub const HOST_SERVICE_INJECTS: &[(&str, HostService)] = &[
     ("terminal", HostService::Terminal),
     ("remote", HostService::Remote),
     ("attachments", HostService::Attachments),
+    ("fs", HostService::Fs),
+    ("subprocess", HostService::Subprocess),
+    ("mcpManager", HostService::McpManager),
 ];
 
 #[cfg(any(test, feature = "test-support"))]
@@ -392,7 +440,7 @@ pub fn recorded_approver_label(
     }
 }
 
-pub const AGENT_PROCESS_NOTE: &str = "runs apart from your reviewed plugins until you review it";
+pub const AGENT_PROCESS_NOTE: &str = "runs in its own process for this project";
 
 #[must_use]
 pub fn short_review_date(timestamp: &str) -> &str {
@@ -446,28 +494,12 @@ pub struct ReviewApproval {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ReviewPeer {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HostServiceLine {
     pub service: HostService,
     pub offered: bool,
-    pub shared_with: Vec<ReviewPeer>,
-    pub withheld_by: Vec<ReviewPeer>,
 }
 
-pub const REVIEW_LEAD: &str = "This plugin asks to use services of the Codewhale host. Plugins share one process: a service works only while every plugin that is turned on holds it, and each of those plugins can use it while another's tool runs.";
-
-fn quoted(peers: &[ReviewPeer]) -> String {
-    peers
-        .iter()
-        .map(|peer| format!("`{}`", peer.name))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
+pub const REVIEW_LEAD: &str = "This plugin asks to use services of the Codewhale host. Each one is granted on its own, to this plugin only.";
 
 impl HostServiceLine {
     #[must_use]
@@ -478,38 +510,36 @@ impl HostServiceLine {
                 "{label}: this version of Codewhale does not offer it to plugins. Approving grants nothing for it."
             );
         }
-        let mut sentence = format!("{label}: {}.", self.service.plain());
-        if self.shared_with.is_empty() {
-            sentence.push_str(" No other reviewed plugin holds it.");
-        } else {
-            sentence.push_str(&format!(
-                " Shared with {}: each can use it as this plugin while this plugin's tool runs, and this plugin can use it as them.",
-                quoted(&self.shared_with)
-            ));
-        }
-        if !self.withheld_by.is_empty() {
-            sentence.push_str(&format!(
-                " Off for now: {} {} turned on and {} review does not include it.",
-                quoted(&self.withheld_by),
-                if self.withheld_by.len() == 1 {
-                    "is"
-                } else {
-                    "are"
-                },
-                if self.withheld_by.len() == 1 {
-                    "its"
-                } else {
-                    "their"
-                },
-            ));
-        }
-        sentence
+        format!("{label}: {}.", self.service.plain())
     }
+}
+
+/// `token` narrowed to `services` ([`HostServiceReview::token_for`]).
+#[must_use]
+pub fn token_for_services(token: &str, services: &[HostService]) -> String {
+    let names: Vec<_> = services.iter().map(|service| service.name()).collect();
+    format!("{token}:{}", names.join(","))
+}
+
+/// Why an approval of host services was not accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewRefusal {
+    /// The review is not the one that was shown.
+    Changed,
+    /// The approval names a service the review does not grant.
+    NotShown(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HostServiceReview {
+    pub selectable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_endpoint: Option<&'static str>,
     pub lines: Vec<HostServiceLine>,
+    /// Asked for, and left out of this approval because only a person may
+    /// grant them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub person_only: Vec<HostService>,
     pub token: String,
 }
 
@@ -520,8 +550,17 @@ impl HostServiceReview {
         content_hash: &str,
         capability_hash: &str,
         cohort: &PluginCohort,
-        lines: Vec<HostServiceLine>,
+        mut lines: Vec<HostServiceLine>,
     ) -> Self {
+        let mut mcp_endpoint = None;
+        for line in &mut lines {
+            if line.service == HostService::McpManager {
+                mcp_endpoint =
+                    managed_mcp_endpoint(plugin_id.rsplit('/').next().unwrap_or_default())
+                        .map(|(_, endpoint)| endpoint);
+                line.offered &= mcp_endpoint.is_some();
+            }
+        }
         let mut hasher = Sha256::new();
         let mut field = |label: &str, value: &str| {
             hasher.update(label.as_bytes());
@@ -529,7 +568,10 @@ impl HostServiceReview {
             hasher.update((value.len() as u64).to_le_bytes());
             hasher.update(value.as_bytes());
         };
-        field("codewhale-host-service-review-v1", plugin_id);
+        field("codewhale-host-service-review-v2", plugin_id);
+        if let Some(endpoint) = mcp_endpoint {
+            field("mcp-endpoint", endpoint);
+        }
         field("content", content_hash);
         field("capability", capability_hash);
         match cohort {
@@ -539,22 +581,78 @@ impl HostServiceReview {
         for line in &lines {
             field("service", line.service.name());
             field("offered", if line.offered { "yes" } else { "no" });
-            for peer in &line.shared_with {
-                field("shared", &peer.id);
-            }
-            for peer in &line.withheld_by {
-                field("withheld", &peer.id);
-            }
         }
         let token = crate::manifest::hex_digest(hasher.finalize());
-        Self { lines, token }
+        let person_only = match cohort {
+            PluginCohort::Reviewed => Vec::new(),
+            PluginCohort::Agent { .. } => lines
+                .iter()
+                .filter(|line| line.offered && line.service.needs_person())
+                .map(|line| line.service)
+                .collect(),
+        };
+        Self {
+            selectable: true,
+            mcp_endpoint,
+            lines,
+            person_only,
+            token,
+        }
+    }
+
+    pub(super) fn for_generation(mut self, generation: u64) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(self.token.as_bytes());
+        hasher.update(generation.to_le_bytes());
+        self.token = crate::manifest::hex_digest(hasher.finalize());
+        self
+    }
+
+    /// The token that approves only `services` of the ones shown.
+    #[must_use]
+    pub fn token_for(&self, services: &[HostService]) -> String {
+        token_for_services(&self.token, services)
+    }
+
+    pub fn granted_by(&self, approval: &str) -> Result<Vec<HostService>, ReviewRefusal> {
+        let (token, chosen) = match approval.split_once(':') {
+            Some((token, chosen)) => (token, Some(chosen)),
+            None => (approval, None),
+        };
+        if token != self.token {
+            return Err(ReviewRefusal::Changed);
+        }
+        let grants = self.grants();
+        let Some(chosen) = chosen else {
+            return Ok(grants
+                .into_iter()
+                .filter(|service| {
+                    !matches!(
+                        service,
+                        HostService::McpManager | HostService::Fs | HostService::Subprocess
+                    )
+                })
+                .collect());
+        };
+        if chosen.is_empty() {
+            return Ok(Vec::new());
+        }
+        let chosen = chosen
+            .split(',')
+            .map(|name| {
+                HostService::parse(name)
+                    .filter(|service| grants.contains(service))
+                    .ok_or_else(|| ReviewRefusal::NotShown(name.chars().take(64).collect()))
+            })
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        Ok(chosen.into_iter().collect())
     }
 
     #[must_use]
     pub fn grants(&self) -> Vec<HostService> {
         self.lines
             .iter()
-            .filter(|line| line.offered)
+            .filter(|line| line.offered && !self.person_only.contains(&line.service))
             .map(|line| line.service)
             .collect()
     }
@@ -565,7 +663,19 @@ impl HostServiceReview {
             return Vec::new();
         }
         std::iter::once(REVIEW_LEAD.to_string())
-            .chain(self.lines.iter().map(HostServiceLine::sentence))
+            .chain(self.lines.iter().map(|line| {
+                let mut sentence = line.sentence();
+                if line.service == HostService::McpManager
+                    && let Some(endpoint) = self.mcp_endpoint
+                {
+                    sentence.push_str(&format!(" The server is {endpoint}."));
+                }
+                if self.person_only.contains(&line.service) {
+                    format!("{sentence} Only a person can grant it, so this approval does not.")
+                } else {
+                    sentence
+                }
+            }))
             .collect()
     }
 }
@@ -574,20 +684,8 @@ impl HostServiceReview {
 mod tests {
     use super::*;
 
-    fn peer(name: &str) -> ReviewPeer {
-        ReviewPeer {
-            id: format!("user/0/{name}"),
-            name: name.to_string(),
-        }
-    }
-
-    fn line(shared: &[&str], withheld: &[&str], offered: bool) -> HostServiceLine {
-        HostServiceLine {
-            service: HostService::Network,
-            offered,
-            shared_with: shared.iter().map(|name| peer(name)).collect(),
-            withheld_by: withheld.iter().map(|name| peer(name)).collect(),
-        }
+    fn line(service: HostService, offered: bool) -> HostServiceLine {
+        HostServiceLine { service, offered }
     }
 
     #[test]
@@ -618,97 +716,87 @@ mod tests {
         assert!(!offered(HostService::Network));
     }
 
+    fn review(cohort: &PluginCohort, lines: Vec<HostServiceLine>) -> HostServiceReview {
+        HostServiceReview::new("id", "c", "k", cohort, lines)
+    }
+
     #[test]
-    fn the_review_says_whether_a_service_is_held_alone_shared_withheld_or_not_offered() {
+    fn each_service_is_a_line_and_a_grant_of_its_own() {
         assert_eq!(
-            line(&[], &[], true).sentence(),
-            "Network requests: send requests to the hosts in its review, with credentials it stores in Codewhale. No other reviewed plugin holds it."
+            line(HostService::Network, true).sentence(),
+            "Network requests: send requests to the hosts in its review, with credentials it stores in Codewhale."
         );
         assert_eq!(
-            line(&["alpha", "beta"], &[], true).sentence(),
-            "Network requests: send requests to the hosts in its review, with credentials it stores in Codewhale. Shared with `alpha`, `beta`: each can use it as this plugin while this plugin's tool runs, and this plugin can use it as them."
-        );
-        assert_eq!(
-            line(&[], &["gamma"], true).sentence(),
-            "Network requests: send requests to the hosts in its review, with credentials it stores in Codewhale. No other reviewed plugin holds it. Off for now: `gamma` is turned on and its review does not include it."
-        );
-        assert!(
-            line(&["alpha"], &["gamma", "delta"], true)
-                .sentence()
-                .ends_with("Off for now: `gamma`, `delta` are turned on and their review does not include it.")
-        );
-        assert_eq!(
-            line(&["alpha"], &["gamma"], false).sentence(),
+            line(HostService::Network, false).sentence(),
             "Network requests: this version of Codewhale does not offer it to plugins. Approving grants nothing for it."
         );
-        let review = HostServiceReview::new(
-            "id",
-            "c",
-            "k",
+        let shown = review(
             &PluginCohort::Reviewed,
-            vec![line(&["alpha"], &[], true)],
+            vec![
+                line(HostService::Workspace, true),
+                line(HostService::Llm, true),
+                line(HostService::Network, false),
+            ],
         );
-        assert_eq!(review.text()[0], REVIEW_LEAD);
-        assert_eq!(review.text().len(), 2);
-        assert_eq!(review.grants(), vec![HostService::Network]);
-        assert!(
-            HostServiceReview::new(
-                "id",
-                "c",
-                "k",
-                &PluginCohort::Reviewed,
-                vec![line(&[], &[], false)]
-            )
-            .grants()
-            .is_empty()
+        assert_eq!(shown.text()[0], REVIEW_LEAD);
+        assert_eq!(shown.text().len(), 4);
+        let both = vec![HostService::Workspace, HostService::Llm];
+        assert_eq!(shown.granted_by(&shown.token), Ok(both.clone()));
+        assert_eq!(shown.granted_by(&shown.token_for(&both)), Ok(both));
+        assert_eq!(
+            shown.granted_by(&shown.token_for(&[HostService::Llm])),
+            Ok(vec![HostService::Llm])
         );
-        let token =
-            |lines| HostServiceReview::new("id", "c", "k", &PluginCohort::Reviewed, lines).token;
-        let base = token(vec![line(&["alpha"], &[], true)]);
-        assert_eq!(base.len(), 64);
-        assert_ne!(base, token(vec![line(&["beta"], &[], true)]));
-        assert_ne!(base, token(vec![line(&[], &["alpha"], true)]));
-        assert_ne!(base, token(vec![line(&["alpha"], &[], false)]));
-        assert_ne!(
-            base,
-            HostServiceReview::new(
-                "other",
-                "c",
-                "k",
-                &PluginCohort::Reviewed,
-                vec![line(&["alpha"], &[], true)]
-            )
-            .token
-        );
-        assert_ne!(
-            base,
-            HostServiceReview::new(
-                "id",
-                "c2",
-                "k",
-                &PluginCohort::Reviewed,
-                vec![line(&["alpha"], &[], true)]
-            )
-            .token
-        );
-        assert_ne!(
-            base,
-            HostServiceReview::new(
-                "id",
-                "c",
-                "k",
-                &PluginCohort::Agent {
-                    workspace: "/w".into()
-                },
-                vec![line(&["alpha"], &[], true)]
-            )
-            .token
+        assert_eq!(shown.granted_by(&shown.token_for(&[])), Ok(Vec::new()));
+        for not_granted in ["network", "remote", "nonsense"] {
+            assert_eq!(
+                shown.granted_by(&format!("{}:llm,{not_granted}", shown.token)),
+                Err(ReviewRefusal::NotShown(not_granted.into()))
+            );
+        }
+        assert_eq!(
+            shown.granted_by(&format!("{}:llm", "0".repeat(64))),
+            Err(ReviewRefusal::Changed)
         );
         assert!(
-            HostServiceReview::new("id", "c", "k", &PluginCohort::Reviewed, Vec::new())
+            review(&PluginCohort::Reviewed, Vec::new())
                 .text()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_review_token_covers_the_plugin_its_bytes_its_approval_class_and_every_line() {
+        let lines = || vec![line(HostService::Network, true)];
+        let base = review(&PluginCohort::Reviewed, lines()).token;
+        assert_eq!(base.len(), 64);
+        let agent = PluginCohort::Agent {
+            workspace: "/w".into(),
+        };
+        let token = |id: &str, content: &str, capability: &str| {
+            HostServiceReview::new(id, content, capability, &PluginCohort::Reviewed, lines()).token
+        };
+        for other in [
+            token("other", "c", "k"),
+            token("id", "c2", "k"),
+            token("id", "c", "k2"),
+            review(&agent, lines()).token,
+            review(
+                &PluginCohort::Reviewed,
+                vec![line(HostService::Network, false)],
+            )
+            .token,
+            review(
+                &PluginCohort::Reviewed,
+                vec![
+                    line(HostService::Network, true),
+                    line(HostService::Llm, true),
+                ],
+            )
+            .token,
+        ] {
+            assert_ne!(base, other);
+        }
     }
 
     #[test]

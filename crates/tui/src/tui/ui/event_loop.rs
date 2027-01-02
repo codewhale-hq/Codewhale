@@ -3226,6 +3226,8 @@ pub(crate) async fn run_event_loop(
                             });
                         }
                         handle_tool_call_complete(app, &id, &name, &result);
+                        transcript_batch_updated |=
+                            crate::tui::account_connectors::note_follow_up(app, &name, &result);
                         if name
                             == codewhale_engine::tools::request_plugin_install::REQUEST_PLUGIN_INSTALL_TOOL_NAME
                             && let Ok(output) = &result

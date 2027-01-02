@@ -766,6 +766,8 @@ fn dsh_broker_is_one_strict_envelope_and_names_only_the_closed_service_list() {
             "terminal",
             "remote",
             "attachments",
+            "fs",
+            "subprocess",
             "plugins"
         ]
     );

@@ -1,7 +1,7 @@
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json | undefined }
 
-export type ApprovalKind = 'third_party_search'
+export type ApprovalKind = 'third_party_search' | 'account_connector'
 
 export type DynamicToolCallContent = { type: 'input_text'; text: string } | { type: 'input_image'; image_url: string }
 
@@ -128,6 +128,7 @@ export type RuntimeCapabilities = {
   worker_wake_and_revive: boolean
   fleet_worker_model_hotswitch: boolean
   fleet_saved_whale_revision_check: boolean
+  account_connectors: boolean
   fleet_worker_expected_assignment: boolean
   plugin_expected_installation: boolean
   thread_file_scope: boolean

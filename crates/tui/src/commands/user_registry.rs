@@ -181,12 +181,18 @@ impl UserCommandRegistry {
         }
         let mut plugin_entries = Vec::new();
         for source in plugin_sources {
+            let staged_root = codewhale_plugins::agent_plugin::plugin_root_for_manifest(
+                &source.authority.staged_manifest,
+            );
             for (name, content, path) in
                 user_commands::load_command_entries_from_component(&source.path)
             {
                 plugin_entries.push(CommandSourceEntry {
                     name,
-                    content,
+                    content: staged_root.map_or_else(
+                        || content.clone(),
+                        |root| codewhale_plugins::import::fill_staged_text(&content, root, None),
+                    ),
                     path,
                     plugin_authority: Some(source.authority.clone()),
                     workspace_sourced: false,

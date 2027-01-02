@@ -123,6 +123,21 @@ pub async fn component_file_names(
     (names.into_iter().take(limit).collect(), cut)
 }
 
+pub async fn agent_file_names(paths: &[PathBuf], limit: usize) -> (Vec<String>, bool) {
+    let (mut names, profiles_cut) = component_file_names(paths, Some("toml"), false, limit).await;
+    let (markdown, markdown_cut) = component_file_names(paths, Some("md"), false, limit).await;
+    names.extend(
+        markdown
+            .into_iter()
+            .filter(|name| !name.eq_ignore_ascii_case("readme")),
+    );
+    names.sort();
+    names.dedup();
+    let cut = profiles_cut || markdown_cut || names.len() > limit;
+    names.truncate(limit);
+    (names, cut)
+}
+
 fn scope_precedence(scope: PluginScope) -> u8 {
     match scope {
         PluginScope::Workspace => 0,
@@ -131,14 +146,16 @@ fn scope_precedence(scope: PluginScope) -> u8 {
     }
 }
 
-/// Resolve one active component kind into immutable staged paths.
-///
-/// Workspace bundles win same-name collisions over user and built-in bundles;
-/// consumers retain their existing non-plugin precedence above this list.
-pub fn active_component_sources(
+pub struct ActivePlugin<'a> {
+    pub plugin: &'a LoadedPlugin,
+    pub authority: PluginAuthority,
+    pub staged_root: &'a Path,
+}
+
+pub fn active_plugins_with(
     registry: &PluginRegistry,
     capability: PluginActivationCapability,
-) -> (Vec<PluginComponentSource>, Vec<String>) {
+) -> (Vec<ActivePlugin<'_>>, Vec<String>) {
     let mut plugins = registry
         .active_plugins()
         .into_iter()
@@ -151,7 +168,7 @@ pub fn active_component_sources(
             .then_with(|| left.id.cmp(&right.id))
     });
 
-    let mut sources = Vec::new();
+    let mut active = Vec::new();
     let mut errors = Vec::new();
     for plugin in plugins {
         let Some(authority) = registry.authority_for(plugin.id.as_str()) else {
@@ -176,6 +193,31 @@ pub fn active_component_sources(
             ));
             continue;
         };
+        active.push(ActivePlugin {
+            plugin,
+            authority,
+            staged_root,
+        });
+    }
+    (active, errors)
+}
+
+/// Resolve one active component kind into immutable staged paths.
+///
+/// Workspace bundles win same-name collisions over user and built-in bundles;
+/// consumers retain their existing non-plugin precedence above this list.
+pub fn active_component_sources(
+    registry: &PluginRegistry,
+    capability: PluginActivationCapability,
+) -> (Vec<PluginComponentSource>, Vec<String>) {
+    let (active, mut errors) = active_plugins_with(registry, capability);
+    let mut sources = Vec::new();
+    for ActivePlugin {
+        plugin,
+        authority,
+        staged_root,
+    } in active
+    {
         for source_path in component_paths(plugin, capability) {
             match staged_component_path(&plugin.canonical_root, staged_root, source_path) {
                 Ok(path) => sources.push(PluginComponentSource {

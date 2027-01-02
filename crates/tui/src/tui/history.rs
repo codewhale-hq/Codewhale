@@ -951,7 +951,7 @@ pub fn history_cells_from_message_in_workspace(
     // and saying so beats leaving a gap where a jump target used to be.
     let mut unrebuildable_answers = 0usize;
     let runtime_owned = codewhale_models::turn_classify::is_runtime_owned_user_message(msg);
-    let mut submit_rewritten = false;
+    let mut submit_notice = None;
 
     for (block_index, block) in msg.content.iter().enumerate() {
         match block {
@@ -986,7 +986,9 @@ pub fn history_cells_from_message_in_workspace(
                     }
                     "user" => {
                         let recorded = codewhale_models::turn_classify::submit_rewrite_text(text);
-                        submit_rewritten |= recorded.is_some();
+                        if recorded.is_some() {
+                            submit_notice = Some(crate::tui::ui::submit_change_notice(text));
+                        }
                         let text = recorded.unwrap_or(text);
                         if let Some(HistoryCell::User { content }) = cells.last_mut() {
                             if !content.is_empty() {
@@ -1190,9 +1192,9 @@ pub fn history_cells_from_message_in_workspace(
         }
     }
 
-    if submit_rewritten {
+    if let Some(notice) = submit_notice {
         cells.push(HistoryCell::System {
-            content: crate::tui::ui::SUBMIT_REWRITE_NOTICE.to_string(),
+            content: notice.to_string(),
         });
     }
     cells.extend(
@@ -2653,7 +2655,7 @@ impl GenericToolCell {
             return self
                 .input_summary
                 .clone()
-                .filter(|_| self.status == ToolStatus::Success);
+                .filter(|_| self.waits_for_person() || self.status == ToolStatus::Success);
         }
         if is_checklist_tool_name(&self.name) && self.status.is_active() {
             return None;

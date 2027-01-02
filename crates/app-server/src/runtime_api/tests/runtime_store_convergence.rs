@@ -1323,13 +1323,13 @@ async fn real_owner_rejects_different_operator_source_before_attach_and_accepts_
     .err()
     .context("explicit other operator source must refuse before attach ACK")?;
     let message = error.to_string();
-    assert!(
-        message
-            == "selected owner refused guest attachment: selected operator config differs from the captured owner source",
-        "{message}"
+    assert_eq!(
+        message,
+        "selected owner refused guest attachment: selected operator config differs from the captured owner source"
     );
     assert!(!message.contains(token));
     assert!(!message.contains(other_config.to_str().unwrap()));
+    assert!(!message.contains(config_path.to_str().unwrap()));
     let mut matching = listener_selection(workspace, 0, token.into());
     matching.config_source = Some(alias);
     let mut selected = crate::daemon_client::connect_listener_if_published(
@@ -3292,6 +3292,7 @@ async fn a_saved_document_can_lower_its_conversation_to_plan_but_not_raise_it() 
 
 #[tokio::test]
 async fn a_saved_history_fork_of_a_worker_chat_keeps_the_parents_limit() -> Result<()> {
+    use codewhale_engine::file_scope::FileScope;
     use codewhale_engine::runtime_threads::manager::CreateThreadRequest;
     use codewhale_protocol::{CanonicalHistorySource, CanonicalThreadMutation};
     let _env = lock_test_env();
@@ -3359,6 +3360,10 @@ async fn a_saved_history_fork_of_a_worker_chat_keeps_the_parents_limit() -> Resu
         assert_eq!(forked.child_posture.as_deref(), Some(expected));
         assert_eq!(forked.auto_approve, origin.is_none());
         assert!(!forked.trust_mode);
+        let scope = fixture.runtime.file_scope(&forked.id).await?;
+        assert_eq!(scope.state.selected(), FileScope::Project);
+        assert_eq!(scope.state.effective(), FileScope::Project);
+        assert!(fixture.runtime.get_thread(&source.id).await?.trust_mode);
     }
     Ok(())
 }

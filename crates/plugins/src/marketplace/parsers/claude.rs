@@ -372,8 +372,9 @@ fn parse_claude_entry(
     })
 }
 
-/// Claude documents per-entry component config arrays (`skills`,
-/// `commands`, `agents`, `hooks`, `lspServers`) and an `mcpServers` map.
+/// Claude documents per-entry component config: a path, an array or a map for
+/// `skills`, `commands`, `agents`, `hooks` and `lspServers`, and an
+/// `mcpServers` map.
 /// These are catalog-side declarations; Codewhale counts them for
 /// display and compatibility only — the reviewed installed manifest
 /// remains the authority.
@@ -398,10 +399,12 @@ fn count_declared_components(
         match obj.get(key) {
             None | Some(Value::Null) => 0,
             Some(Value::Array(items)) => items.len(),
+            Some(Value::Object(items)) => items.len(),
+            Some(Value::String(_)) => 1,
             Some(other) => {
                 diags.push(MarketplaceDiagnostic::warning(
                     "FIELD_TYPE",
-                    format!("`{key}` must be an array, got {};", json_kind(other)),
+                    format!("`{key}` must be a list, got {}", json_kind(other)),
                     None,
                     None,
                 ));

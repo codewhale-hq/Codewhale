@@ -1383,9 +1383,15 @@ fn headless_trust_records_the_command_line_the_person_or_the_marked_agent() {
         registry.get("review-mcp").unwrap().enabled_by.clone()
     };
 
+    let personal_review = |registry: &codewhale_plugins::PluginRegistry| {
+        crate::plugin_cli_record(registry.get("review-mcp").unwrap())["personal_review"]
+            .as_bool()
+            .expect("the CLI records personal review separately from trust")
+    };
     let mut unmarked = ScriptedConsole::default();
     headless_trust(&mut registry, Some(&token), true, false, &mut unmarked).unwrap();
     assert_eq!(approved_by(&registry), Some(PluginApprover::CommandLine));
+    assert!(!personal_review(&registry));
     assert!(
         unmarked
             .printed
@@ -1414,6 +1420,7 @@ fn headless_trust_records_the_command_line_the_person_or_the_marked_agent() {
         approved_by(&registry),
         Some(PluginApprover::person(PersonVia::Terminal))
     );
+    assert!(personal_review(&registry));
     assert!(!registry.get("review-mcp").unwrap().enabled);
 
     headless::revoke(
@@ -1440,6 +1447,7 @@ fn headless_trust_records_the_command_line_the_person_or_the_marked_agent() {
     let mut agent = marked();
     headless_trust(&mut registry, Some(&token), true, true, &mut agent).unwrap();
     assert_eq!(approved_by(&registry), Some(marked_agent.clone()));
+    assert!(!personal_review(&registry));
     assert!(agent.prompts.is_empty());
     let reported: serde_json::Value = serde_json::from_str(&agent.printed[0]).unwrap();
     assert_eq!(reported["approved_by"]["kind"], "agent");
@@ -1542,7 +1550,7 @@ fn headless_trust_passes_the_host_service_token_only_for_the_marked_agent() {
         plugin.approved_by,
         Some(PluginApprover::command_line(Some(registry.workspace())))
     );
-    assert_eq!(plugin.host_services, vec![HostService::Network]);
+    assert!(plugin.host_services.is_empty());
 }
 
 #[test]
@@ -2765,7 +2773,7 @@ fn plugin_list_and_show_name_the_approver_and_who_turned_it_on() {
         "{show_before}"
     );
     assert!(
-        show_before.contains("workspace (Workspace files and commands): can use"),
+        !show_before.contains("workspace (Workspace files and commands): can use"),
         "{show_before}"
     );
     assert!(
@@ -2835,22 +2843,19 @@ fn plugin_list_and_show_name_the_approver_and_who_turned_it_on() {
         "{list}"
     );
 
-    let show_withheld =
+    let show_with_peer =
         plugins_with_kimi_home_override(&mut app, Some("show agentsvc details"), None)
             .message
             .unwrap();
     assert!(
-        show_withheld.contains(
-            "workspace (Workspace files and commands): off for now: `peer-plain` is turned on and its review does not include it"
-        ),
-        "{show_withheld}"
+        !show_with_peer.contains("workspace (Workspace files and commands): can use"),
+        "{show_with_peer}"
     );
     assert!(
-        show_withheld.contains(
-            "attachments (Images in the conversation): off for now: `peer-plain` is turned on and its review does not include it"
-        ),
-        "{show_withheld}"
+        show_with_peer.contains("attachments (Images in the conversation): can use"),
+        "{show_with_peer}"
     );
+    assert!(!show_with_peer.contains("off for now"), "{show_with_peer}");
 
     let show_other =
         plugins_with_kimi_home_override(&mut app, Some("show otherproj details"), None)

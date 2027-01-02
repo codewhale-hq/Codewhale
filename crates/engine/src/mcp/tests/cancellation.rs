@@ -22,7 +22,7 @@ async fn cancelling_an_active_consent_call_retires_the_lane_before_waking_waiter
         input,
         &[],
         Some(&decision),
-        None,
+        McpCallBinding::default(),
         &cancel,
         |_| Ok(()),
     );
@@ -87,7 +87,7 @@ async fn cancelling_a_queued_mcp_call_leaves_the_active_call_alone() -> Result<(
         json!({}),
         &[],
         None,
-        None,
+        McpCallBinding::default(),
         &cancel,
         |_| Ok(()),
     );

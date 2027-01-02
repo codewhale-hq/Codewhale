@@ -30,14 +30,28 @@ pub const EXTENSION_HOST_POLICY_VERSION: u32 = 9;
 
 pub const DSH_COMPATIBILITY: &[u8] = include_bytes!("../assets/dsh-compatibility.json");
 
-pub fn dsh_row_bridge(name: &str) -> bool {
+pub const DSH_SLOTS: &str = include_str!("../assets/dsh-slots.json");
+
+fn dsh_compatibility_table() -> Option<&'static serde_json::Value> {
     static TABLE: std::sync::OnceLock<Option<serde_json::Value>> = std::sync::OnceLock::new();
     TABLE
         .get_or_init(|| serde_json::from_slice(DSH_COMPATIBILITY).ok())
         .as_ref()
+}
+
+pub fn dsh_row_bridge(name: &str) -> bool {
+    dsh_compatibility_table()
         .and_then(|table| table.get("row_bridges"))
         .and_then(|bridges| bridges.get(name))
         .is_some_and(serde_json::Value::is_string)
+}
+
+/// Whether the plugin host itself answers imports of this npm package.
+pub fn dsh_host_module(name: &str) -> bool {
+    dsh_compatibility_table()
+        .and_then(|table| table.get("host_modules"))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|modules| modules.iter().any(|module| module.as_str() == Some(name)))
 }
 
 /// Process-wide policy selection, set once at boot from config
@@ -324,9 +338,11 @@ mod tests {
         };
         assert_ne!(policy_digest(current), policy_digest(changed));
         let table: serde_json::Value = serde_json::from_slice(DSH_COMPATIBILITY).unwrap();
-        assert_eq!(table["version"], 3);
+        assert_eq!(table["version"], 4);
         assert!(dsh_row_bridge("@deepseek-ai/dsh-persona"));
         assert!(!dsh_row_bridge("@deepseek-ai/dsh-agent-loop"));
+        assert!(dsh_host_module("@deepseek-ai/dsh-tools"));
+        assert!(!dsh_host_module("@deepseek-ai/dsh-jobs"));
         for capability in PluginActivationCapability::ALL {
             assert_ne!(
                 current.supported.contains(capability),

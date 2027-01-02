@@ -160,6 +160,7 @@ fn receipt(capability: &str, age: Duration) -> TrustReceipt {
         version: 0,
         approved_by: None,
         host_services: Vec::new(),
+        mcp_endpoint: None,
     }
 }
 

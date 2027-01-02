@@ -1,6 +1,7 @@
 /** Reviewed bundle roots contribute to Rust's existing skill catalog. */
 import { Service } from '@deepseek-ai/cordis'
 import type { RpcPeer } from '../rpc.ts'
+import type { CommandsHost, NormalizedCommand } from './commands.ts'
 import { OwnedRegistrations, type OwnedEntry, type OwnerBase } from './owned.ts'
 
 export const MAX_SKILL_ROOTS_PER_OWNER = 8
@@ -52,9 +53,91 @@ export class SkillRoots<O extends OwnerBase> {
   }
 }
 
-export function defineSkillsService<O extends OwnerBase>(host: { ownerOf(ctx: any): O | undefined, skillRoots: SkillRoots<O> }) {
+interface Candidate {
+  name: string
+  invocation: { userInvocable: boolean }
+  provider: string
+}
+
+interface Lookup {
+  cwd?: string
+  signal: AbortSignal
+}
+
+interface Provider {
+  name: string
+  list(options: Lookup): Promise<Candidate[] | { candidates: Candidate[], complete: boolean }>
+  get(candidate: Candidate, options: Lookup): Promise<(Candidate & { content: string }) | undefined>
+}
+
+type ProviderFactory = (control: { signal: AbortSignal, invalidate(): void }) => Provider
+
+function previewCommand(provider: Provider, lifetime: AbortSignal, revision: () => number): NormalizedCommand {
+  const name = provider?.name
+  if (typeof name !== 'string' || !/^[a-z][a-z0-9_-]{0,56}$/.test(name) || name === 'runtime'
+    || typeof provider.list !== 'function' || typeof provider.get !== 'function') {
+    throw new TypeError('skills.registerProvider requires a named provider with list and get')
+  }
+  const visible = (item?: Candidate) => item?.invocation?.userInvocable === true && item.provider === name
+    && typeof item.name === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(item.name)
+  return {
+    name: 'skills-' + name,
+    description: 'List or preview a skill from ' + name,
+    argumentHint: '[skill-name]',
+    async handler(call) {
+      const signal = AbortSignal.any([lifetime, call.signal])
+      const options: Lookup = { signal, ...(call.workspace ? { cwd: call.workspace } : {}) }
+      const generation = revision()
+      const check = () => {
+        signal.throwIfAborted()
+        if (generation !== revision()) throw new Error('Skill provider changed during lookup. Try again.')
+      }
+      check()
+      const result = await provider.list(options)
+      check()
+      const entries = Array.isArray(result) ? result : result.candidates
+      if (!Array.isArray(entries) || entries.length > 256) throw new Error('Skill provider exceeded its preview limit')
+      const candidates = entries.filter(visible)
+      if (!call.args) {
+        const list = candidates.map(item => item.name).join('\n') || 'No user-invocable skills available.'
+        return Array.isArray(result) || result.complete ? list : list + '\nDiscovery is incomplete.'
+      }
+      const match = candidates.find(item => item.name === call.args)
+      if (!match) return { kind: 'error', text: 'Skill unavailable for preview.' }
+      const skill = await provider.get(match, options)
+      check()
+      if (!skill || !visible(skill) || skill.name !== call.args || typeof skill.content !== 'string'
+        || Buffer.byteLength(skill.content, 'utf8') > 32768) {
+        return { kind: 'error', text: 'Skill unavailable for preview.' }
+      }
+      return skill.content
+    },
+  }
+}
+
+export function defineSkillsService<O extends OwnerBase>(host: CommandsHost<O> & { skillRoots: SkillRoots<O> }) {
   class SkillsShim extends Service {
     constructor(ctx: any) { super(ctx, 'skills') }
+    registerProvider(create: ProviderFactory): () => void {
+      const owner = host.ownerOf(this.ctx)
+      if (!owner) throw new Error('skills.registerProvider called outside a plugin owner')
+      const controller = new AbortController()
+      let generation = 0
+      try {
+        const provider = create({ signal: controller.signal, invalidate: () => { generation++ } })
+        const command = previewCommand(provider, controller.signal, () => generation)
+        return this.ctx.effect(() => {
+          const dispose = host.addCommand(owner, command)
+          return () => {
+            controller.abort()
+            dispose()
+          }
+        }, `skills.registerProvider(${JSON.stringify(provider.name)})`)
+      } catch (error) {
+        controller.abort()
+        throw error
+      }
+    }
     registerRoot(definition: SkillRootDefinition): () => void {
       const ctx: any = this.ctx
       const owner = host.ownerOf(ctx)

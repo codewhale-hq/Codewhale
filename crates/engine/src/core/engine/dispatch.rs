@@ -333,6 +333,7 @@ pub(super) struct ToolExecutionPlan {
     pub(super) creator_gate: Option<crate::extension_host::creator_policy::CreatorGatePlan>,
     pub(super) search_consent: bool,
     pub(super) goal_preference_eligible: bool,
+    pub(super) account_ask: Option<Box<super::account_calls::AccountAsk>>,
 }
 
 pub(super) enum ToolExecutionBatch {
@@ -846,6 +847,7 @@ pub(super) fn tool_plan_is_parallel_safe(plan: &ToolExecutionPlan) -> bool {
 pub(super) fn tool_plan_can_join_parallel_batch(plan: &ToolExecutionPlan) -> bool {
     plan.blocked_error.is_none()
         && !plan.search_consent
+        && plan.account_ask.is_none()
         && (tool_plan_is_parallel_safe(plan)
             || (plan.detached_start && !plan.approval_required && !plan.interactive))
 }

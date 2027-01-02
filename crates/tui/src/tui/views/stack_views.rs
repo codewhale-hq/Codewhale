@@ -1,6 +1,24 @@
-use super::ViewStack;
+use super::{ModalKind, ViewStack};
 
 impl ViewStack {
+    pub(crate) fn remove_file_scope_confirmation(&mut self) {
+        let top = self.top_identity();
+        self.views
+            .retain(|view| view.kind() != ModalKind::FileScopeConfirm);
+        self.note_top_change(top);
+    }
+
+    pub(crate) fn remove_owned_evidence_pagers(&mut self) {
+        let top = self.top_identity();
+        self.views.retain_mut(|view| {
+            !view
+                .as_any_mut()
+                .downcast_mut::<crate::tui::pager::PagerView>()
+                .is_some_and(|pager| pager.has_owned_evidence())
+        });
+        self.note_top_change(top);
+    }
+
     pub(crate) fn top_comparison(
         &mut self,
     ) -> Option<&mut crate::tui::ui::ask_several::ComparisonView> {

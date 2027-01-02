@@ -331,6 +331,7 @@ fn reject_root_relative_symlinks(root: &Path, path: &Path) -> Result<()> {
 /// Maximum bytes read from a sub-agent state or transcript artifact file.
 /// Generous for long session histories; anything larger is corrupt.
 pub(super) const MAX_SUBAGENT_STATE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_RETAINED_PUBLICATION_BYTES: usize = 64 * 1024;
 pub(super) const SUBAGENT_STORE_SIZE_LIMIT_MARKER: &str =
     "delegated store exceeds the 16 MiB limit";
 const COMPACT_STORE_TEXT_PREVIEW_CHARS: usize = 1024;
@@ -534,6 +535,7 @@ pub(super) struct SubAgentStoreAuthority {
     pub(super) path: PathBuf,
     pub(super) writer: String,
     _lease: Arc<SessionWriterLease>,
+    published_bytes: parking_lot::Mutex<Option<Box<[u8]>>>,
     pub(super) owned: parking_lot::Mutex<HashMap<String, u64>>,
     pub(super) evicted: parking_lot::Mutex<HashSet<String>>,
     pub(super) transaction: parking_lot::Mutex<Option<SubAgentStoreTransaction>>,
@@ -867,6 +869,7 @@ impl SubAgentStoreAuthority {
             path: path.to_path_buf(),
             writer: writer.into(),
             _lease: SessionWriterLease::retain(lease, permit.as_ref())?,
+            published_bytes: parking_lot::Mutex::new(None),
             owned: parking_lot::Mutex::new(HashMap::new()),
             evicted: parking_lot::Mutex::new(HashSet::new()),
             transaction: parking_lot::Mutex::new(None),
@@ -888,6 +891,16 @@ impl SubAgentStoreAuthority {
             .is_some_and(|tx| tx.thread == std::thread::current().id())
     }
 
+    fn read_locked_image(&self) -> Result<DurableSubAgentStore> {
+        let raw = read_subagent_state_file(&self.state_root, &self.path)?;
+        let published = self.published_bytes.lock().as_deref() == Some(raw.as_bytes());
+        if published && let Ok(mut image) = serde_json::from_str::<DurableSubAgentStore>(&raw) {
+            image.validate()?;
+            return Ok(image);
+        }
+        decode_subagent_store(&raw, false)
+    }
+
     pub(super) fn begin(self: &Arc<Self>) -> Result<SubAgentStoreTransactionLease> {
         let permit = session_write_permit(&self.state_root)?;
         anyhow::ensure!(
@@ -895,7 +908,7 @@ impl SubAgentStoreAuthority {
             "delegated store transaction already belongs to another thread"
         );
         let file = acquire_store_transaction(&self.state_root, &self.path)?;
-        let image = read_durable_subagent_store(&self.state_root, &self.path)?;
+        let image = self.read_locked_image()?;
         let observed = self.revision.load(std::sync::atomic::Ordering::Acquire);
         anyhow::ensure!(
             image.revision >= observed,
@@ -961,7 +974,7 @@ impl SubAgentStoreAuthority {
             "generation preparation requires its owned store transaction"
         );
         let _file = acquire_store_transaction(&self.state_root, &self.path)?;
-        let mut image = read_durable_subagent_store(&self.state_root, &self.path)?;
+        let mut image = self.read_locked_image()?;
         self.merge_publish(&mut image, value, terminal, false, None)
     }
 
@@ -1351,6 +1364,8 @@ impl SubAgentStoreAuthority {
         )?;
         next.validate()?;
         write_serialized_store_atomic(&self.state_root, &self.path, &payload)?;
+        *self.published_bytes.lock() =
+            (payload.len() <= MAX_RETAINED_PUBLICATION_BYTES).then(|| payload.into_boxed_slice());
         self.revision
             .store(next.revision, std::sync::atomic::Ordering::Release);
         self.published_sequence.store(
@@ -1837,77 +1852,4 @@ pub(super) fn write_json_atomic(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use codewhale_config::ephemeral_sessions::{
-        begin_ephemeral_sessions, discard_ephemeral_sessions, discard_ephemeral_sessions_on_exit,
-        ephemeral_sessions_root, redirected,
-    };
-
-    #[test]
-    fn ephemeral_publish_cannot_recreate_a_store_after_teardown() -> Result<()> {
-        const CHILD: &str = "CODEWHALE_TEST_EPHEMERAL_PUBLISHER";
-        if std::env::var_os(CHILD).is_none() {
-            let temp = tempfile::tempdir()?;
-            let output = std::process::Command::new(std::env::current_exe()?)
-                .args(["--exact", "tools::subagent::store::tests::ephemeral_publish_cannot_recreate_a_store_after_teardown"])
-                .env(CHILD, "1")
-                .env("TMPDIR", temp.path())
-                .env("TEMP", temp.path())
-                .env("TMP", temp.path())
-                .output()?;
-            assert!(
-                output.status.success()
-                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return Ok(());
-        }
-
-        begin_ephemeral_sessions()?;
-        let root = ephemeral_sessions_root().expect("temporary root");
-        let path = default_state_path(&root)?;
-        let authority = SubAgentStoreAuthority::open(&root, &path, "boot_temporary")?;
-        let lease = authority.begin()?;
-        let payload = PersistedSubAgentState {
-            snapshot_sequence: 1,
-            ..Default::default()
-        };
-        let publisher = authority.clone();
-        let writer = std::thread::spawn(move || publisher.publish(&payload, None, None));
-        let started = Instant::now();
-        discard_ephemeral_sessions_on_exit();
-        assert!(started.elapsed() < Duration::from_secs(3));
-        assert!(redirected("sessions").is_err());
-        assert!(root.join(".owner.lock").is_file());
-        assert!(
-            authority
-                .publish(&PersistedSubAgentState::default(), None, None)
-                .is_err()
-        );
-        drop(lease);
-        if let Err(error) = writer.join().expect("publisher thread") {
-            assert!(
-                error.to_string().contains("temporary store is closed"),
-                "{error}"
-            );
-        }
-        discard_ephemeral_sessions();
-        assert!(!root.exists());
-        assert!(authority.begin().is_err());
-        assert!(
-            authority
-                .publish(&PersistedSubAgentState::default(), None, None)
-                .is_err()
-        );
-        assert!(SubAgentStoreAuthority::open(&root, &path, "boot_late").is_err());
-        assert!(
-            create_private_subagent_transcript(&root, &root.join("transcripts/late"), b"late")
-                .is_err()
-        );
-        assert!(!root.exists());
-        Ok(())
-    }
-}
+mod tests;

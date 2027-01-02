@@ -2705,7 +2705,14 @@ fn key_to_utility_message_id(key: &str) -> Option<MessageId> {
         "mcp_recommended_unknown_id" => MessageId::McpRecommendedUnknownId,
         "mcp_recommendations_heading" => MessageId::McpRecommendationsHeading,
         "mcp_recommendations_safety" => MessageId::McpRecommendationsSafety,
-        "mcp_recommendation_github" => MessageId::McpRecommendationGithub,
+        "mcp_catalog_heading" => MessageId::McpCatalogHeading,
+        "mcp_catalog_shown" => MessageId::McpCatalogShown,
+        "mcp_catalog_no_match" => MessageId::McpCatalogNoMatch,
+        "mcp_catalog_no_sign_in" => MessageId::McpCatalogNoSignIn,
+        "mcp_catalog_sign_in" => MessageId::McpCatalogSignIn,
+        "mcp_catalog_token" => MessageId::McpCatalogToken,
+        "mcp_catalog_checked" => MessageId::McpCatalogChecked,
+        "mcp_catalog_not_checked" => MessageId::McpCatalogNotChecked,
         "mcp_recommendation_chrome" => MessageId::McpRecommendationChrome,
         "mcp_recommendation_playwright" => MessageId::McpRecommendationPlaywright,
         "mcp_recommendation_container_use" => MessageId::McpRecommendationContainerUse,
@@ -4042,27 +4049,24 @@ fn portable_mcp_server(
     } else {
         PluginMcpTransport::Invalid
     };
-    let mut env = server
-        .env
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect::<Vec<_>>();
-    env.sort_unstable();
-    let mut env_headers = server
-        .env_headers
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect::<Vec<_>>();
-    env_headers.sort_unstable();
+    let sorted = |entries: &std::collections::HashMap<String, String>| {
+        let mut entries = entries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>();
+        entries.sort_unstable();
+        entries
+    };
     PluginMcpServerDetail {
         name: name.to_string(),
         transport,
         command: server.command.clone(),
         argv: server.args.clone(),
         cwd: server.cwd.clone(),
-        env,
+        env: sorted(&server.env),
         url: server.url.clone(),
-        env_headers,
+        headers: sorted(&server.headers),
+        env_headers: sorted(&server.env_headers),
         bearer_token_env_var: server.bearer_token_env_var.clone(),
         connect_timeout_secs: server.connect_timeout,
         execute_timeout_secs: server.execute_timeout,
@@ -4144,15 +4148,10 @@ pub(crate) fn portable_detail(
             .into_iter()
             .map(|line| {
                 let can_use = line.offered && plugin.host_services.contains(&line.service);
-                let withheld_by = if can_use {
-                    line.withheld_by.into_iter().map(|peer| peer.name).collect()
-                } else {
-                    Vec::new()
-                };
                 PluginHostServiceDetail {
                     service: format!("{} ({})", line.service.name(), line.service.label()),
                     can_use,
-                    withheld_by,
+                    withheld_by: Vec::new(),
                 }
             })
             .collect(),
@@ -4209,6 +4208,15 @@ pub(crate) fn portable_detail(
             .into_iter()
             .map(str::to_string)
             .collect(),
+        left_out_parts: plugin
+            .left_out_parts()
+            .map(|note| note.part.clone())
+            .collect(),
+        hooks: plugin
+            .reviewed_hooks
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         supported_labels: plugin
             .inventory
             .supported_labels()
@@ -4225,9 +4233,15 @@ pub(crate) fn portable_detail(
         filesystem_roots: plugin.inventory.filesystem_roots.clone(),
         network_hosts: plugin.inventory.network_hosts.clone(),
         stdio_mcp_servers: plugin.inventory.stdio_mcp_servers,
+        stdio_contained: codewhale_engine::plugin_sandbox::contains_connectors(plugin),
         lifecycle_mutation: plugin.inventory.lifecycle_mutation,
         mcp_servers,
-        diagnostics: plugin.diagnostics.iter().map(portable_diagnostic).collect(),
+        diagnostics: plugin
+            .diagnostics
+            .iter()
+            .chain(&codewhale_engine::plugin_sandbox::notes(plugin))
+            .map(portable_diagnostic)
+            .collect(),
     }
 }
 
@@ -5256,11 +5270,19 @@ impl CommandPluginContext for PluginAdapter<'_> {
                 .to_string()
         })?;
         let raw_path = path.to_string_lossy();
-        let loaded = codewhale_plugins::marketplace::document::load_catalog_document(
-            name,
-            &app.workspace,
-            &raw_path,
-        )?;
+        let loaded = if codewhale_plugins::marketplace::remote::is_remote(&raw_path) {
+            let (network, _, _) = installer_settings()?;
+            run_async(codewhale_plugins::marketplace::remote::fetch(
+                name, &raw_path, &network,
+            ))
+            .map_err(|err| err.to_string())?
+        } else {
+            codewhale_plugins::marketplace::document::load_catalog_document(
+                name,
+                &app.workspace,
+                &raw_path,
+            )?
+        };
         let candidate_count = loaded.candidate_count;
         let warning_count = loaded.warning_count;
         let portable_catalog =
@@ -6433,23 +6455,19 @@ mod tests {
             "expected replacement text, got {unknown}"
         );
 
-        // mcp_recommendation_github needs {endpoint}, {login_command}, {add_command}.
-        let github = presentation
+        // mcp_catalog_heading needs {show_command}, {add_command}.
+        let heading = presentation
             .translate(
-                "mcp_recommendation_github",
+                "mcp_catalog_heading",
                 &[
-                    ("endpoint", "https://api.githubcopilot.com/mcp/"),
-                    ("login_command", "/mcp login github"),
-                    ("add_command", "/mcp add recommended github"),
+                    ("show_command", "/mcp recommendations <id>"),
+                    ("add_command", "/mcp add recommended <id>"),
                 ],
             )
-            .expect("github recommendation key");
+            .expect("catalog heading key");
+        assert!(heading.contains("/mcp add recommended <id>"), "{heading}");
         assert!(
-            github.contains("https://api.githubcopilot.com/mcp/"),
-            "{github}"
-        );
-        assert!(
-            !github.contains("{endpoint}"),
+            !heading.contains("{add_command}"),
             "placeholder must be replaced"
         );
     }
@@ -6471,11 +6489,7 @@ mod tests {
         );
 
         // Missing required replacement.
-        assert!(
-            presentation
-                .translate("mcp_recommendation_github", &[])
-                .is_err()
-        );
+        assert!(presentation.translate("mcp_catalog_heading", &[]).is_err());
         // Extra replacement not present in the template.
         assert!(
             presentation
@@ -6486,12 +6500,11 @@ mod tests {
         assert!(
             presentation
                 .translate(
-                    "mcp_recommendation_github",
+                    "mcp_catalog_heading",
                     &[
-                        ("endpoint", "a"),
-                        ("endpoint", "b"),
-                        ("login_command", "c"),
-                        ("add_command", "d"),
+                        ("show_command", "a"),
+                        ("show_command", "b"),
+                        ("add_command", "c"),
                     ],
                 )
                 .is_err()

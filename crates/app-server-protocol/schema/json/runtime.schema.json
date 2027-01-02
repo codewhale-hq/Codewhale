@@ -565,6 +565,10 @@
           "type": "boolean",
           "default": false
         },
+        "account_connectors": {
+          "type": "boolean",
+          "default": false
+        },
         "fleet_worker_expected_assignment": {
           "type": "boolean",
           "default": false
@@ -652,6 +656,7 @@
         "worker_wake_and_revive",
         "fleet_worker_model_hotswitch",
         "fleet_saved_whale_revision_check",
+        "account_connectors",
         "fleet_worker_expected_assignment",
         "plugin_expected_installation",
         "thread_file_scope"
@@ -661,7 +666,8 @@
     "ApprovalKind": {
       "type": "string",
       "enum": [
-        "third_party_search"
+        "third_party_search",
+        "account_connector"
       ]
     },
     "FleetProfileDocument": {

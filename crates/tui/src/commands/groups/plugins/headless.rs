@@ -179,9 +179,16 @@ fn review_text(
     locale: Locale,
     approver: &PluginApprover,
 ) -> String {
+    let mut detail = portable_detail(plugin, Some(registry), locale);
+    if plugin.trusted() && detail.trust_display.is_some() {
+        detail.trust_display = Some(format!(
+            "{} (no personal review recorded)",
+            detail.trust_status
+        ));
+    }
     let mut output = render_bundle_detail(
         &mut Presentation(locale),
-        &portable_detail(plugin, Some(registry), locale),
+        &detail,
         true,
         ReviewTextContext::Plain,
     );
@@ -217,6 +224,15 @@ fn review_json(
         object.insert(
             "bundle_review_token".to_string(),
             plugin.review_token().into(),
+        );
+        object.insert(
+            "hooks".to_string(),
+            plugin
+                .reviewed_hooks
+                .iter()
+                .map(|hook| crate::plugin_cli_text(&hook.to_string()))
+                .collect::<Vec<_>>()
+                .into(),
         );
         object.insert(
             "review".to_string(),
@@ -301,6 +317,7 @@ fn report(
             "enabled": plugin.enabled,
             "active": plugin.active(),
             "approved_by": plugin.approved_by,
+            "personal_review": plugin.personally_reviewed(),
             "enabled_by": plugin.enabled_by,
             "host_services": plugin.host_services,
             "content_hash": plugin.content_hash,

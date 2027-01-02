@@ -1,9 +1,8 @@
 # @codewhale/runtime-sdk
 
-Small JavaScript helpers and TypeScript declarations for Codewhale's local
-Runtime API. The package is intentionally transport-only: it never bypasses the
-Rust runtime, sandbox, approvals, provider configuration, or Runtime execution
-ledger.
+JavaScript helpers and TypeScript declarations for the local Runtime API
+and [plugin authors](#build-a-plugin). The root export uses the Engine's
+existing runtime, sandbox, approvals and provider configuration.
 
 Version 0.10.5 wraps Fleet operations, read-only thread event streaming and
 client-executed dynamic-tool result delivery.
@@ -263,3 +262,68 @@ for await (const item of client.threadEvents(threadId)) {
   }
 }
 ```
+
+## Build a plugin
+
+The experimental `@codewhale/runtime-sdk/plugin` export works offline.
+Use `createPluginFiles` in a build script outside the plugin directory.
+It returns a map of relative paths and their UTF-8 text. It performs no
+file writes, loads no modules from the bundle and makes no network calls.
+This example writes into a newly created directory.
+
+```js
+import { createPluginFiles } from "@codewhale/runtime-sdk/plugin";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+const files = createPluginFiles({
+  name: "handoff",
+  version: "0.1.0",
+  description: "Summarize local changes.",
+  skills: [{
+    name: "brief",
+    description: "Summarize the current changes on request.",
+    body: "List affected files and the tests you ran.",
+    contains: ["affected files", "tests you ran"],
+    excludes: ["git push"],
+  }],
+});
+mkdirSync("handoff");
+for (const [path, source] of files) {
+  const file = join("handoff", path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, source, { flag: "wx" });
+}
+```
+
+Run `codewhale plugins test handoff` to verify the archive and skill
+checks in the Engine. Skills use explicit invocation. A `contains` list
+adds a case in `plugin.eval.json`. Import the matching JSON Schema from
+`@codewhale/runtime-sdk/plugin-eval.schema.json` for editor validation.
+
+For an extension, supply `native: { path: "hello.mts", source }` alongside
+the package metadata. The helper accepts one root-level `.mts`, `.mjs` or
+`.js` module. Review this source before enabling it. The helper supports
+a subset of standard bundles. The Engine performs the full validation.
+
+Inside a TypeScript entry use a type-only import. The host supplies the
+context when it activates a reviewed plugin. It does not load the SDK.
+
+```ts
+import type { PluginContext } from "@codewhale/runtime-sdk/plugin";
+
+export function apply(ctx: PluginContext) {
+  ctx.commands.register({
+    name: "hello",
+    description: "Greet the reader",
+    handler({ args, signal }) {
+      signal.throwIfAborted();
+      return { kind: "success", text: "Hello, " + (args || "world") };
+    },
+  });
+}
+```
+
+`PluginContext` covers command registration and JSON tools.
+Use `ctx.tools.register<Input>({ name, description, parameters, execute })`
+with a JSON Schema for the input and a matching TypeScript type.

@@ -86,7 +86,7 @@ impl Plugins {
         let shown = registry
             .host_service_review(name)
             .filter(|_| showing_services)
-            .map(|review| review.token);
+            .map(|review| review.token_for(&review.grants()));
         registry
             .trust_reviewed(
                 name,
@@ -304,8 +304,12 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 #[test]
 fn the_engine_and_the_review_record_name_the_same_services() {
     assert_eq!(
-        DshService::ALL.map(DshService::name),
-        HostService::ALL.map(HostService::name)
+        DshService::ALL.map(DshService::name).to_vec(),
+        HostService::ALL
+            .into_iter()
+            .filter(|service| *service != HostService::McpManager)
+            .map(HostService::name)
+            .collect::<Vec<_>>()
     );
     for service in DshService::ALL {
         assert!(super::dsh_broker::offered(service), "{service:?}");

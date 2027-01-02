@@ -293,6 +293,8 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub fleet_saved_whale_revision_check: bool,
     #[serde(default)]
+    pub account_connectors: bool,
+    #[serde(default)]
     pub fleet_worker_expected_assignment: bool,
     #[serde(default)]
     pub plugin_expected_installation: bool,
@@ -305,6 +307,7 @@ pub struct RuntimeCapabilities {
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalKind {
     ThirdPartySearch,
+    AccountConnector,
 }
 
 /// Experimental opt-in flags advertised by `GET /v1/runtime/info`.
@@ -675,6 +678,7 @@ mod tests {
             worker_wake_and_revive: true,
             fleet_worker_model_hotswitch: true,
             fleet_saved_whale_revision_check: true,
+            account_connectors: true,
             fleet_worker_expected_assignment: true,
             plugin_expected_installation: true,
             thread_file_scope: true,

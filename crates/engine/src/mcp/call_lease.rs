@@ -5,10 +5,21 @@ use super::*;
 pub(crate) struct McpSignInChanged;
 
 impl McpLeasedCall {
-    pub(super) fn ensure_sign_in(&self, expected: Option<u64>) -> Result<()> {
-        if expected.is_some_and(|sign_in| self.leased.connection.sign_in != Some(sign_in)) {
+    pub(super) fn bind(&mut self, binding: &McpCallBinding) -> Result<()> {
+        let connection = &mut self.leased.connection;
+        if binding
+            .sign_in
+            .is_some_and(|sign_in| connection.sign_in != Some(sign_in))
+        {
             return Err(McpSignInChanged.into());
         }
+        if let Some(call) = &binding.account {
+            let McpLeasedAction::Tool { route, arguments } = &self.action else {
+                return Err(account_connector::AccountConnectorError::unchecked().into());
+            };
+            call.check(connection.workspace_generation, &route.tool, arguments)?;
+        }
+        connection.account_call.clone_from(&binding.account);
         Ok(())
     }
 }
@@ -61,6 +72,7 @@ impl McpConnection {
         }
         let connection = McpConnection {
             workspace_generation: self.workspace_generation,
+            account_call: None,
             sign_in: self.sign_in,
             auth_context: Arc::clone(&self.auth_context),
             name: self.name.clone(),
@@ -197,8 +209,8 @@ impl McpLeasedCall {
             let leased = active.0.as_mut().expect("newly acquired MCP call lease");
             let result = match action {
                 McpLeasedAction::Tool { route, arguments } => {
-                    let result = leased
-                        .connection
+                    let connection = &mut leased.connection;
+                    let result = connection
                         .call_tool_decided(&route.tool.name, arguments, timeout, decision)
                         .await;
                     if !final_attempt

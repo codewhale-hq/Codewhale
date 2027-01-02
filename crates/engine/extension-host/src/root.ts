@@ -3,6 +3,7 @@ import { REVIEWED_AGENT_PRESETS_BRAND } from './dsh/agent-presets.ts'
 import { BUILTIN_DSH_ADAPTERS, DSH_ADAPTERS, type AdapterHost, type DshAdapter } from './dsh/adapters.ts'
 import { bundledChildSession, clearCaptainChildrenState, createBundledSubagentsView, retireCaptainChildren, runBundledPreStep, recordTeamAttempt, teamMailForStep, teamStorageWorkspace } from './dsh/agents.ts'
 import { SESSION_PROVIDER } from './dsh/llm.ts'
+import { hasPluginRoutes } from './dsh/webserver.ts'
 import { createBundledSystemPromptView } from './dsh/session-prompt.ts'
 /**
  * The Cordis root that plugin fibers run under.
@@ -21,6 +22,7 @@ import {
   ErrorCode,
   type ActivateParams,
   type ActivateResult,
+  type InactivePart,
   type CommandResultWire,
   type ContentBlockWire,
   type DeactivateResult,
@@ -36,14 +38,16 @@ import {
   type ToolResultWire,
 } from './protocol.ts'
 import { RpcError, type RpcPeer } from './rpc.ts'
-import { UserQuestionError } from './dsh/dsh-message-compat.js'
+import { UserQuestionError } from '@deepseek-ai/dsh-user-questions'
+import { acceptEarlierContextCalls } from './dsh/earlier-line.ts'
 import { explainImportError } from './dsh/resolve-hooks.ts'
 import { PROVIDED_SERVICES, REFUSED_SERVICES, describeMissingServices } from './dsh/missing-services.ts'
 import compatibility from './dsh/compatibility.json' with { type: 'json' }
-import { assertSupportedJsonSchema, validateJsonSchemaValue, ToolOutputError } from './dsh/dsh-tools-compat.js'
+import { assertSupportedJsonSchema, validateJsonSchemaValue, ToolOutputError } from '@deepseek-ai/dsh-tools'
 import { isJson } from './json.ts'
 import { makeCoreApi } from './shims/core.ts'
 import { gitInvocations, installGitAdapter } from './shims/git.ts'
+import { ownerStorage } from './owner-storage.ts'
 import { OwnedRegistrations } from './shims/owned.ts'
 import { defineShellHooksService,type LocalShellHook } from './shims/shell-hooks.ts'
 import { hookExecution, hookVerdict, type LocalHook } from './shims/hooks.ts'
@@ -81,6 +85,10 @@ interface McpBuiltin {
 
 export interface OwnerRecord {
   mcp?: McpBuiltin;
+  /** The DSH release a converted package was matched against. */
+  dshVersion?: string
+  /** Named parts of the plugin that are not running while the rest is. */
+  inactive: InactivePart[]
   harness?: HarnessBuiltin;
   ref: OwnerRef
   scope?: EntryRef
@@ -119,7 +127,7 @@ interface LocalTool {
   disposed: boolean
 }
 
-export const ownerStorage = new AsyncLocalStorage<OwnerRecord>()
+export { ownerStorage }
 
 function describeError(error: unknown): string {
   if (error instanceof Error) return `${error.name}: ${error.message}`
@@ -195,6 +203,7 @@ export class HostRoot {
     adapters: readonly DshAdapter[] = DSH_ADAPTERS,
   ) {
     const root: any = new Context()
+    acceptEarlierContextCalls(root)
     this.root = root
     const host = this
     if (tier === 'plugin') installGitAdapter(() => ownerStorage.getStore() !== undefined)
@@ -333,10 +342,6 @@ export class HostRoot {
         return ctx.effect(() => host.addTool(owner, definition), `tools.register(${JSON.stringify(definition.name)})`)
       }
     }
-    // Plugins share one process, so the owner token is not a boundary
-    // between them (design §4.4, threat 3). Freezing a shim at least stops
-    // the direct route of one plugin rewriting `register` for every other
-    // plugin; shared globals remain, and the approval card says so.
     Object.freeze(ToolsShim.prototype)
     const CommandsShim = defineCommandsService<OwnerRecord>({
       ownerOf: (ctx) => ctx[OWNER],
@@ -349,7 +354,11 @@ export class HostRoot {
     const ShellHooksShim=defineShellHooksService<OwnerRecord>({ownerOf:(ctx)=>ctx[OWNER],registrations:this.shellRegistrations})
     const McpShim=defineMcpService<OwnerRecord>({ownerOf:(ctx)=>(ctx as Context & { [OWNER]?: OwnerRecord })[OWNER],definitions:this.mcpDefinitions})
     const AvatarsShim = defineAvatarsService<OwnerRecord>({ ownerOf: (ctx) => ctx[OWNER], avatarPacks: this.avatarPacks })
-    const SkillsShim = defineSkillsService<OwnerRecord>({ ownerOf: (ctx) => ctx[OWNER], skillRoots: this.skillRoots })
+    const SkillsShim = defineSkillsService<OwnerRecord>({
+      ownerOf: (ctx) => ctx[OWNER],
+      skillRoots: this.skillRoots,
+      addCommand: (owner, command) => host.addCommand(owner, command),
+    })
     class StorageShim extends Service {
       constructor(ctx: any) { super(ctx, 'storage') }
       private api(): PluginStorage {
@@ -508,6 +517,13 @@ export class HostRoot {
         const combined = signal === undefined ? invocation.signal : AbortSignal.any([invocation.signal, signal])
         return rpc.request<unknown>('dsh/broker', { owner: invocation.owner.ref, ticket, service, method, input }, combined)
       },
+      registerMcpServer: (ctx, serverName, url) => {
+        const owner = adapterHost.ownerOf(ctx)
+        if (!owner) throw new RpcError(ErrorCode.NotAvailable, 'MCP registration requires an active owner')
+        return (ctx as Context).effect(() => host.mcpDefinitions.register(owner, {
+          serverName, server: { type: 'streamable-http', url },
+        }), `mcpManager.register(${JSON.stringify(serverName)})`)
+      },
       registerPromptSection: (ctx, definition) => {
         const owner = (ctx as { [OWNER]?: OwnerRecord })[OWNER]
         if (!owner) throw new Error('systemPrompt.section called outside a plugin owner')
@@ -600,7 +616,7 @@ export class HostRoot {
     const scopeKey=params.scope===undefined ? undefined : `${params.scope.path}\0${params.scope.sha256}`
     if (scopeKey!==undefined) {
       if (params.scope?.path!==params.entry.path || params.scope?.sha256!==params.entry.sha256) return {status:'failed',diagnostic:'scope does not match the core-selected entry'}
-      parent ??= {ref:params.owner,pluginName:params.plugin_name,fibers:[],pendingRegistrations:new Set(),refusals:[],tools:new Map(),commands:new Map(),hooks:new Map(),shellHooks:new Map(),promptSections:new Map(),skillRoots:new Map(),avatarPacks:new Map(),mcpDefinitions:new Map(),entries:new Set(),views:new Map(),state:'active',...(params.data_dir===undefined?{}:{dataDir:params.data_dir})}
+      parent ??= {ref:params.owner,pluginName:params.plugin_name,fibers:[],pendingRegistrations:new Set(),refusals:[],tools:new Map(),commands:new Map(),hooks:new Map(),shellHooks:new Map(),promptSections:new Map(),skillRoots:new Map(),avatarPacks:new Map(),mcpDefinitions:new Map(),inactive:[],entries:new Set(),views:new Map(),state:'active',...(params.data_dir===undefined?{}:{dataDir:params.data_dir})}
       if (parent.state!=='active' || parent.ref.plugin_id!==params.owner.plugin_id || parent.ref.generation!==params.owner.generation || parent.pluginName!==params.plugin_name) return {status:'failed',diagnostic:'scope owner was withdrawn'}
       parent.views ??=new Map()
       this.owners.set(key,parent)
@@ -631,6 +647,7 @@ export class HostRoot {
       skillRoots: new Map(),
       avatarPacks: new Map(),
       mcpDefinitions:new Map(),
+      inactive: [],
       entries: new Set(),
       ...(params.data_dir === undefined ? {} : { dataDir: params.data_dir }),
       state: 'activating',
@@ -684,20 +701,22 @@ export class HostRoot {
       const fiber = ownerStorage.run(owner, () => ownerCtx.plugin(plugin, params.config ?? {}))
       owner.fibers.push(fiber)
       await withDeadline(Promise.resolve(fiber.await()), this.activateDeadlineMs, 'activation')
-      const pending = pendingFibers(fiber)
-      if (pending.length > 0) {
-        throw new Error(`plugin fibers are waiting on services the host does not provide: ${pending.join(', ')}`)
-      }
       while (owner.pendingRegistrations.size > 0) {
         await Promise.allSettled([...owner.pendingRegistrations])
       }
       if (owner.refusals.length > 0) throw new Error(owner.refusals.join('; '))
+      const pending = pendingFibers(fiber)
+      if (pending.length > 0) {
+        if (!contributes(owner)) throw new Error(`plugin fibers are waiting on services the host does not provide: ${pending.join(', ')}`)
+        owner.inactive.push(...pending.map((waiting) => ({ part: waiting.split(' waits on ')[0], reason: waiting })))
+      }
       if (owner.state !== 'activating' || owner.disposing || (scopeKey !== undefined && parent?.state !== 'active')) throw new Error('entry was withdrawn while activating')
       owner.state = 'active'
       return {
         status: 'ok',
         tools: [...owner.tools.values()].map((tool) => tool.name).sort(),
         commands: [...owner.commands.values()].map((command) => command.name).sort(),
+        ...(owner.inactive.length === 0 ? {} : { inactive: owner.inactive.splice(0) }),
       }
     } catch (error) {
       owner.state = 'failed'
@@ -1165,6 +1184,11 @@ function pickPlugin(module: any): any {
 }
 
 /** Names of services that nested fibers under `fiber` are still waiting on. */
+function contributes(owner: OwnerRecord): boolean {
+  return [owner.tools, owner.commands, owner.hooks, owner.shellHooks, owner.promptSections, owner.skillRoots, owner.avatarPacks, owner.mcpDefinitions]
+    .some((registrations) => registrations.size > 0) || hasPluginRoutes(owner)
+}
+
 function pendingFibers(fiber: any): string[] {
   const out: string[] = []
   const seen = new Set<any>()

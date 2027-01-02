@@ -16,6 +16,21 @@ pub(super) async fn search(
     timeout: Duration,
     context: &ToolContext,
 ) -> AdapterResult<BackendSearch> {
+    let endpoint = if provider == SearchProvider::ExaApi {
+        API
+    } else {
+        MCP
+    };
+    search_at(endpoint, provider, query, timeout, context).await
+}
+
+async fn search_at(
+    endpoint: &str,
+    provider: SearchProvider,
+    query: &SearchQuery,
+    timeout: Duration,
+    context: &ToolContext,
+) -> AdapterResult<BackendSearch> {
     if !crate::tools::web::fetch::network_authorized(context)
         || context.search_provider != provider
         || !context.third_party_search.admits(provider)
@@ -37,9 +52,9 @@ pub(super) async fn search(
         .map_err(|_| ToolError::execution_failed("Could not initialize Exa search"))?;
     let request = if keyed {
         let token = key().ok_or_else(|| ToolError::invalid_input("Set EXA_API_KEY for Exa API"))?;
-        client.post(API).header("x-api-key",token).json(&json!({"query":query.query,"numResults":query.max_results,"contents":{"highlights":true}}))
+        client.post(endpoint).header("x-api-key",token).json(&json!({"query":query.query,"numResults":query.max_results,"contents":{"highlights":true}}))
     } else {
-        client.post(MCP).header("accept","application/json, text/event-stream").json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"web_search_exa","arguments":{"query":query.query,"numResults":query.max_results.min(10)}}}))
+        client.post(endpoint).header("accept","application/json, text/event-stream").json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"web_search_exa","arguments":{"query":query.query,"numResults":query.max_results.min(10)}}}))
     };
     let response = request.send().await.map_err(|_| {
         ToolError::execution_failed("Exa request failed. Check connectivity and retry.")
@@ -196,6 +211,10 @@ fn entries(data: &Value) -> Result<Vec<SearchResult>, ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::web::consent::ThirdPartySearch;
+    use codewhale_net::network_policy::{Decision, NetworkPolicy, NetworkPolicyDecider};
+    use wiremock::matchers::{body_json, header, method};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
     fn attributed_mcp_text_and_api_highlights() {
@@ -238,5 +257,216 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    const KEY: &str = "synthetic-exa-key";
+
+    fn context(provider: SearchProvider) -> ToolContext {
+        let mut context = ToolContext::new(std::path::PathBuf::from("."));
+        context.search_provider = provider;
+        context
+    }
+
+    async fn ask(
+        server: &MockServer,
+        provider: SearchProvider,
+        context: &ToolContext,
+    ) -> Result<BackendSearch, String> {
+        let query = SearchQuery::new("tide tables".into(), 2, None, vec![], None);
+        search_at(
+            &server.uri(),
+            provider,
+            &query,
+            Duration::from_secs(5),
+            context,
+        )
+        .await
+        .map_err(|error| ToolError::from(error).to_string())
+    }
+
+    fn packet(result: Value) -> Value {
+        json!({"jsonrpc":"2.0","id":1,"result":result})
+    }
+
+    #[tokio::test]
+    async fn keyless_search_waits_for_consent_then_returns_attributed_results_without_a_key() {
+        let _env = crate::test_support::lock_test_env();
+        let _key = crate::test_support::EnvVarGuard::set("EXA_API_KEY", KEY);
+        let server = MockServer::start().await;
+        let found = packet(json!({"structuredContent":{"results":[
+            {"title":"Tides","url":"https://example.org/tides","text":"High at noon","publishedDate":"2026-12-01"},
+            {"title":"Harbor","url":"https://example.net/harbor","highlights":["Low","at dusk"]},
+            {"title":"Extra","url":"https://example.com/extra"}
+        ]}}));
+        Mock::given(method("POST"))
+            .and(body_json(json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"web_search_exa","arguments":{"query":"tide tables","numResults":2}}
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                "event: message\ndata: {found}\n\n"
+            )))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let context = context(SearchProvider::Exa);
+        for decision in [ThirdPartySearch::Withheld, ThirdPartySearch::Declined] {
+            context.third_party_search.set(decision);
+            let error = ask(&server, SearchProvider::Exa, &context).await;
+            assert!(error.unwrap_err().contains("permission"));
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        context.third_party_search.set(ThirdPartySearch::Allowed);
+        let found = ask(&server, SearchProvider::Exa, &context).await.unwrap();
+        assert_eq!(found.backend, BackendId::Exa);
+        assert_eq!(found.source, "exa");
+        let rows = found
+            .results
+            .iter()
+            .map(|row| {
+                (
+                    row.url.as_str(),
+                    row.domain.as_str(),
+                    row.snippet.as_deref(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "https://example.org/tides",
+                    "example.org",
+                    Some("High at noon")
+                ),
+                (
+                    "https://example.net/harbor",
+                    "example.net",
+                    Some("Low at dusk")
+                ),
+            ]
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests[0].headers.get("x-api-key").is_none());
+        assert!(requests[0].headers.get("authorization").is_none());
+        assert!(!String::from_utf8_lossy(&requests[0].body).contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn keyless_failures_are_distinct_and_never_retry_as_a_paid_call() {
+        let _env = crate::test_support::lock_test_env();
+        let _key = crate::test_support::EnvVarGuard::set("EXA_API_KEY", KEY);
+        let context = context(SearchProvider::Exa);
+        for (response, expected) in [
+            (
+                ResponseTemplate::new(200).set_body_json(packet(json!({"content":[]}))),
+                None,
+            ),
+            (ResponseTemplate::new(429).set_body_string(KEY), Some("429")),
+            (
+                ResponseTemplate::new(200).set_body_json(packet(
+                    json!({"isError":true,"content":[{"type":"text","text":KEY}]}),
+                )),
+                Some("MCP tool failed"),
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(packet(
+                    json!({"isError":true,"content":[{"type":"text","text":"Rate limit reached"}]}),
+                )),
+                Some("rate limit"),
+            ),
+            (
+                ResponseTemplate::new(200).set_body_string("<html>"),
+                Some("malformed"),
+            ),
+            (
+                ResponseTemplate::new(503).set_body_string(KEY),
+                Some("HTTP 503"),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let result = ask(&server, SearchProvider::Exa, &context).await;
+            match expected {
+                None => assert!(result.unwrap().results.is_empty()),
+                Some(expected) => {
+                    let error = result.map(|_| ()).unwrap_err();
+                    assert!(error.contains(expected), "{expected}: {error}");
+                    assert!(!error.contains(KEY), "{error}");
+                }
+            }
+            let requests = server.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(requests[0].headers.get("x-api-key").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn keyed_search_sends_the_key_once_and_hides_it_from_refusals() {
+        let _env = crate::test_support::lock_test_env();
+        let _key = crate::test_support::EnvVarGuard::set("EXA_API_KEY", KEY);
+        let context = context(SearchProvider::ExaApi);
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(header("x-api-key", KEY))
+            .and(body_json(
+                json!({"query":"tide tables","numResults":2,"contents":{"highlights":true}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"results":[{"title":"Tides","url":"https://example.org/tides","highlights":["High"]}]}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let found = ask(&server, SearchProvider::ExaApi, &context)
+            .await
+            .unwrap();
+        assert_eq!(found.backend, BackendId::ExaApi);
+        assert_eq!(found.results[0].snippet.as_deref(), Some("High"));
+
+        for (response, expected) in [
+            (ResponseTemplate::new(401).set_body_string(KEY), "HTTP 401"),
+            (
+                ResponseTemplate::new(307).insert_header("location", "https://example.org/"),
+                "HTTP 307",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let error = ask(&server, SearchProvider::ExaApi, &context)
+                .await
+                .map(|_| ())
+                .unwrap_err();
+            assert!(error.contains(expected) && !error.contains(KEY), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_denied_host_or_another_selected_provider_sends_nothing() {
+        let server = MockServer::start().await;
+        let denied = context(SearchProvider::Exa).with_network_policy(NetworkPolicyDecider::new(
+            NetworkPolicy {
+                default: Decision::Deny.into(),
+                allow: vec!["api.exa.ai".into()],
+                deny: vec![],
+                proxy: vec![],
+                proxy_fake_ip_cidrs: vec![],
+                audit: false,
+            },
+            None,
+        ));
+        assert!(ask(&server, SearchProvider::Exa, &denied).await.is_err());
+        let other = context(SearchProvider::Tavily);
+        assert!(ask(&server, SearchProvider::Exa, &other).await.is_err());
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 }

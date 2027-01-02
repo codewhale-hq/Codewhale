@@ -381,6 +381,7 @@ fn claude_component_declarations_drive_compatibility() {
           {"name": "skills-only", "source": "./a", "skills": ["s1", "s2"]},
           {"name": "mixed", "source": "./b", "skills": ["s1"], "commands": ["c1"], "hooks": ["h1"]},
           {"name": "commands-only", "source": "./c", "commands": ["c1"]},
+          {"name": "with-a-server", "source": "./f", "skills": ["s1"], "lspServers": {"go": {"command": "gopls"}}},
           {"name": "nothing-declared", "source": "./d"},
           {"name": "mcp-only", "source": "./e", "mcpServers": {"docs": {"command": "x"}}}
         ]
@@ -396,14 +397,21 @@ fn claude_component_declarations_drive_compatibility() {
     );
     assert_eq!(
         catalog.candidate_by_name("mixed").unwrap().compatibility,
-        Some(C::Partial)
+        Some(C::Full)
     );
     assert_eq!(
         catalog
             .candidate_by_name("commands-only")
             .unwrap()
             .compatibility,
-        Some(C::Unsupported)
+        Some(C::Full)
+    );
+    assert_eq!(
+        catalog
+            .candidate_by_name("with-a-server")
+            .unwrap()
+            .compatibility,
+        Some(C::Partial)
     );
     assert_eq!(
         catalog
@@ -878,7 +886,7 @@ fn dsh_index_refuses_an_incompatible_dsh_range_before_download() {
       "plugins": [{
         "name": "future-bundle",
         "versions": [{"version": "3.0.0", "publishTimestamp": 1,
-          "source": {"type": "npm"}, "engines": {"dsh": ">=0.3.0"}}]
+          "source": {"type": "npm"}, "engines": {"dsh": ">=0.9.0"}}]
       }]
     }"#;
     let catalog = parse_dsh("dsh", body, None);
@@ -886,7 +894,7 @@ fn dsh_index_refuses_an_incompatible_dsh_range_before_download() {
     match &plugin.install_plan {
         MarketplaceInstallPlan::Unsupported { reason, .. } => {
             assert!(reason.contains("incompatible-version"), "{reason}");
-            assert!(reason.contains(">=0.3.0"), "{reason}");
+            assert!(reason.contains(">=0.9.0"), "{reason}");
         }
         other => panic!("an incompatible engine range must refuse, got {other:?}"),
     }
@@ -1067,6 +1075,7 @@ fn dsh_index_npm_sources_plan_an_exact_registry_tarball_or_say_why_not() {
     let tmp = tempfile::tempdir().unwrap();
     let registry = crate::PluginRegistry::empty(tmp.path());
     let entry = StoredMarketplaceCatalog {
+        signed: None,
         added_at: String::new(),
         source_path: tmp.path().join("index.json").display().to_string(),
         catalog: catalog.clone(),

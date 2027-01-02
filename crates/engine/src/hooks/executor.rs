@@ -3,16 +3,22 @@ use codewhale_config::hooks::{Hook, HookCondition, HookEvent, HooksConfig};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fmt;
-use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use wait_timeout::ChildExt;
 
-use codewhale_runtime::process_tree::{ProcessTree, spawn_contained_std};
+mod child;
+mod imported;
+
+#[cfg(test)]
+use child::{
+    HOOK_PIPE_CAPTURE_MAX_BYTES, HOOK_REAP_TIMEOUT, kill_and_reap_immediate_child,
+    spawn_failure_message, wait_for_helper_status,
+};
+use child::{spawn_hook_child, spawn_stdin_writer, terminate_and_reap};
 
 /// Core-only caller receipt. Not exported as an environment value or accepted from JS.
 #[derive(Debug, Clone)]
@@ -89,6 +95,7 @@ pub struct HookContext {
     pub total_tokens: Option<u32>,
     /// Session cost in USD
     pub session_cost: Option<f64>,
+    pub starts_conversation: bool,
 }
 
 impl HookContext {
@@ -243,6 +250,12 @@ impl HookContext {
 
     pub fn with_tokens(mut self, tokens: u32) -> Self {
         self.total_tokens = Some(tokens);
+        self
+    }
+
+    #[must_use]
+    pub fn at_conversation_start(mut self, starts_conversation: bool) -> Self {
+        self.starts_conversation = starts_conversation;
         self
     }
 
@@ -601,11 +614,6 @@ const HOOK_MESSAGE_CONTEXT_MAX_BYTES: usize = 5_000;
 
 /// Largest identifier or other diagnostic retained in an observer job.
 const HOOK_OBSERVER_METADATA_MAX_BYTES: usize = 4_096;
-
-/// Largest stdout or stderr prefix retained from one foreground hook. Reader
-/// threads continue draining after this cap so a verbose child cannot fill its
-/// pipe and deadlock before exit; only the in-memory receipt is clipped.
-const HOOK_PIPE_CAPTURE_MAX_BYTES: usize = 64 * 1024;
 
 /// Largest serialized `updatedInput` object accepted from a decision hook.
 /// This is intentionally smaller than the pipe cap so the surrounding JSON
@@ -1101,87 +1109,6 @@ pub struct TurnEndPayloadInput<'a> {
     pub totals: TurnEndTotals,
     pub tool_count: usize,
     pub queued_message_count: usize,
-}
-
-/// Kill a hook's whole process tree (see [`codewhale_runtime::process_tree`]): hooks run
-/// through a shell, so killing only the immediate `sh`/`cmd.exe` child can
-/// leave the actual hook runtime alive. Falls back to `taskkill /T` on Windows
-/// and to the immediate child everywhere.
-fn terminate_tree(process_tree: &ProcessTree, child: &mut Child) {
-    let result = process_tree.kill();
-    #[cfg(windows)]
-    let result = result.or_else(|_| kill_windows_process_tree(child.id()));
-    if let Err(error) = result {
-        tracing::warn!(
-            ?error,
-            "failed to terminate hook process tree; killing immediate child"
-        );
-        let _ = child.kill();
-    }
-}
-
-#[cfg(windows)]
-fn kill_windows_process_tree(pid: u32) -> std::io::Result<()> {
-    let mut command = Command::new("taskkill");
-    codewhale_util::utils::suppress_console_window(&mut command);
-    let pid = pid.to_string();
-    let mut child = command
-        .args(["/F", "/T", "/PID", pid.as_str()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let status = wait_for_helper_status(&mut child, WINDOWS_TASKKILL_TIMEOUT)?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!(
-            "taskkill exited with {status}"
-        )))
-    }
-}
-
-#[cfg(any(windows, test))]
-fn wait_for_helper_status(
-    child: &mut Child,
-    timeout: Duration,
-) -> std::io::Result<std::process::ExitStatus> {
-    match child.wait_timeout(timeout)? {
-        Some(status) => Ok(status),
-        None => {
-            let _ = kill_and_reap_immediate_child(child, HOOK_REAP_TIMEOUT);
-            Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "hook helper did not finish within its timeout",
-            ))
-        }
-    }
-}
-
-#[cfg(any(windows, test))]
-fn kill_and_reap_immediate_child(child: &mut Child, timeout: Duration) -> bool {
-    let _ = child.kill();
-    matches!(child.wait_timeout(timeout), Ok(Some(_)))
-}
-
-/// Spawn a contained hook child.
-///
-/// Errors returned here are deliberately free of the hook command, the
-/// resolved interpreter path, and the OS message: the caller turns them into a
-/// user-visible "hook could not answer" receipt, and on Windows a raw spawn
-/// error echoes the whole command line back. The detail is logged instead.
-fn spawn_hook_child(command: &mut Command) -> std::io::Result<(Child, ProcessTree)> {
-    let child = spawn_contained_std(command).map_err(|error| {
-        tracing::warn!(target: "hooks", %error, "failed to start contained hook process");
-        std::io::Error::new(error.kind(), "failed to contain hook process tree")
-    })?;
-    codewhale_telemetry::local::feature_used(codewhale_telemetry::Feature::Hooks);
-    Ok(child)
-}
-
-/// A spawn failure rendered without the command, the path, or the OS message.
-fn spawn_failure_message(error: &std::io::Error) -> String {
-    format!("hook process could not be started ({:?})", error.kind())
 }
 
 const OBSERVER_DISPATCH_QUEUE_CAPACITY: usize = 32;
@@ -2311,6 +2238,9 @@ impl HookExecutor {
     /// Check if a hook's condition matches the context
     #[allow(clippy::only_used_in_recursion)]
     fn matches_condition(&self, hook: &Hook, context: &HookContext) -> bool {
+        if let Some(imported) = &hook.imported_shell {
+            return imported::matches(imported, context);
+        }
         match &hook.condition {
             None | Some(HookCondition::Always) => true,
             Some(HookCondition::ToolName { name }) => {
@@ -2380,6 +2310,9 @@ impl HookExecutor {
         stdin_json: Option<&serde_json::Value>,
     ) -> HookResult {
         let _policy = codewhale_plugins::activation::PolicyScope::propagate(self.native_policy);
+        if let Some(imported) = &hook.imported_shell {
+            return imported::run(self, hook, imported, stdin_json);
+        }
         if !self.native_policy {
             if hook.native_shell.is_some() {
                 return unavailable_hook(hook, "Native shell hook is disabled");
@@ -2481,20 +2414,13 @@ impl HookExecutor {
             .clone()
             .unwrap_or_else(|| self.default_working_dir.clone());
 
-        let timeout_secs = self.effective_timeout_secs(hook);
-        let timeout = Duration::from_secs(timeout_secs);
-        // This path always runs the hook in the foreground and awaits it, so
-        // `continue_on_error = false` is a live "do not proceed without my
-        // answer" for whichever call this result belongs to.
-        let strict = !hook.continue_on_error;
-
         let stdin_bytes = match stdin_json.map(serde_json::to_vec).transpose() {
             Ok(bytes) => bytes,
             Err(e) => {
                 return HookResult {
                     name: hook.name.clone(),
                     background: false,
-                    strict,
+                    strict: !hook.continue_on_error,
                     success: false,
                     exit_code: None,
                     stdout: String::new(),
@@ -2513,16 +2439,7 @@ impl HookExecutor {
         {
             command.env("CLAUDE_PROJECT_DIR", &self.default_working_dir);
         }
-        command
-            .current_dir(&working_dir)
-            .envs(env_vars)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // A closed pipe is a portable EOF signal through shell layers.
-            // Windows cmd/PowerShell can reopen console input when handed
-            // NUL, so Stdio::null() is not sufficient when the parent test or
-            // terminal still owns a live stdin handle.
-            .stdin(Stdio::piped());
+        command.current_dir(&working_dir).envs(env_vars);
 
         if self.native_policy {
             codewhale_runtime::child_env::apply_to_command(
@@ -2540,200 +2457,7 @@ impl HookExecutor {
                 command.env_remove("DEEPSEEK_TOOL_EXECUTION_RECEIPT");
             }
         }
-        let (mut child, process_tree) = match spawn_hook_child(&mut command) {
-            Ok(child) => child,
-            Err(e) => {
-                // Generic on purpose: this string reaches the deny receipt and
-                // the TUI, and a spawn error can otherwise echo the resolved
-                // command line or interpreter path back to the transcript.
-                tracing::warn!(
-                    target: "hooks",
-                    hook = %sanitize_hook_label(hook.name.as_deref()),
-                    error = %e,
-                    "failed to start hook process"
-                );
-                return HookResult {
-                    name: hook.name.clone(),
-                    background: false,
-                    strict,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    duration: started.elapsed(),
-                    error: Some(spawn_failure_message(&e)),
-                };
-            }
-        };
-
-        let stdout_reader = match child
-            .stdout
-            .take()
-            .map(|pipe| spawn_pipe_reader(pipe, "hook-stdout-reader"))
-            .transpose()
-        {
-            Ok(reader) => reader,
-            Err(error) => {
-                tracing::warn!(
-                    target: "hooks",
-                    hook = %sanitize_hook_label(hook.name.as_deref()),
-                    error_kind = ?error.kind(),
-                    "failed to start hook stdout reader"
-                );
-                terminate_and_reap(hook.name.as_deref(), &mut child, process_tree);
-                return HookResult {
-                    name: hook.name.clone(),
-                    background: false,
-                    strict,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    duration: started.elapsed(),
-                    error: Some("hook stdout reader could not be started".to_string()),
-                };
-            }
-        };
-        let stderr_reader = match child
-            .stderr
-            .take()
-            .map(|pipe| spawn_pipe_reader(pipe, "hook-stderr-reader"))
-            .transpose()
-        {
-            Ok(reader) => reader,
-            Err(error) => {
-                tracing::warn!(
-                    target: "hooks",
-                    hook = %sanitize_hook_label(hook.name.as_deref()),
-                    error_kind = ?error.kind(),
-                    "failed to start hook stderr reader"
-                );
-                terminate_and_reap(hook.name.as_deref(), &mut child, process_tree);
-                let _ = collect_reader(stdout_reader, HOOK_PIPE_SHUTDOWN_TIMEOUT);
-                return HookResult {
-                    name: hook.name.clone(),
-                    background: false,
-                    strict,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    duration: started.elapsed(),
-                    error: Some("hook stderr reader could not be started".to_string()),
-                };
-            }
-        };
-        let _stdin_writer = match (stdin_bytes, child.stdin.take()) {
-            (Some(bytes), Some(stdin)) => match spawn_stdin_writer(stdin, bytes) {
-                Ok(writer) => Some(writer),
-                Err(error) => {
-                    tracing::warn!(
-                        target: "hooks",
-                        hook = %sanitize_hook_label(hook.name.as_deref()),
-                        error_kind = ?error.kind(),
-                        "failed to start hook stdin writer"
-                    );
-                    terminate_and_reap(hook.name.as_deref(), &mut child, process_tree);
-                    let _ = collect_reader(stdout_reader, HOOK_PIPE_SHUTDOWN_TIMEOUT);
-                    let _ = collect_reader(stderr_reader, HOOK_PIPE_SHUTDOWN_TIMEOUT);
-                    return HookResult {
-                        name: hook.name.clone(),
-                        background: false,
-                        strict,
-                        success: false,
-                        exit_code: None,
-                        stdout: String::new(),
-                        stderr: String::new(),
-                        duration: started.elapsed(),
-                        error: Some("hook stdin writer could not be started".to_string()),
-                    };
-                }
-            },
-            _ => None,
-        };
-
-        let deadline = Instant::now().checked_add(timeout);
-        let waited = loop {
-            if cancel.is_some_and(|token| token.is_cancelled()) {
-                break Ok(None);
-            }
-            let remaining = deadline
-                .map(|d| d.saturating_duration_since(Instant::now()))
-                .unwrap_or(timeout);
-            if remaining.is_zero() {
-                break Ok(None);
-            }
-            match child.wait_timeout(remaining.min(Duration::from_millis(25))) {
-                Ok(None) => continue,
-                result => break result,
-            }
-        };
-        match waited {
-            Ok(Some(status)) => {
-                drop(process_tree);
-                HookResult {
-                    name: hook.name.clone(),
-                    background: false,
-                    strict,
-                    success: status.success(),
-                    exit_code: status.code(),
-                    stdout: collect_reader(stdout_reader, HOOK_PIPE_DRAIN_TIMEOUT),
-                    stderr: collect_reader(stderr_reader, HOOK_PIPE_DRAIN_TIMEOUT),
-                    duration: started.elapsed(),
-                    error: None,
-                }
-            }
-            Ok(None) => {
-                let reaped = terminate_and_reap(hook.name.as_deref(), &mut child, process_tree);
-                let _ = collect_reader(stdout_reader, HOOK_PIPE_SHUTDOWN_TIMEOUT);
-                let _ = collect_reader(stderr_reader, HOOK_PIPE_SHUTDOWN_TIMEOUT);
-                HookResult {
-                    name: hook.name.clone(),
-                    background: false,
-                    strict,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    duration: started.elapsed(),
-                    error: Some(
-                        if reaped && cancel.is_some_and(|token| token.is_cancelled()) {
-                            "Hook cancelled with its turn".to_string()
-                        } else if reaped {
-                            format!("Hook timed out after {timeout_secs}s")
-                        } else {
-                            // The gate still did not answer, and now we also cannot
-                            // prove the process is gone. Say the weaker thing.
-                            "hook could not be reaped after its timeout".to_string()
-                        },
-                    ),
-                }
-            }
-            Err(e) => {
-                tracing::warn!(
-                    target: "hooks",
-                    hook = %sanitize_hook_label(hook.name.as_deref()),
-                    error = %e,
-                    "failed to wait for hook process"
-                );
-                terminate_and_reap(hook.name.as_deref(), &mut child, process_tree);
-                let _ = collect_reader(stdout_reader, HOOK_PIPE_SHUTDOWN_TIMEOUT);
-                let _ = collect_reader(stderr_reader, HOOK_PIPE_SHUTDOWN_TIMEOUT);
-                HookResult {
-                    name: hook.name.clone(),
-                    background: false,
-                    strict,
-                    success: false,
-                    exit_code: None,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    duration: started.elapsed(),
-                    // Generic on purpose, like the spawn path: an OS wait error
-                    // can name the child and reaches the deny receipt.
-                    error: Some("Failed to wait for hook".to_string()),
-                }
-            }
-        }
+        self.run_child(hook, command, stdin_bytes, started, cancel)
     }
 
     /// Execute a hook in the background (non-blocking)
@@ -2757,6 +2481,9 @@ impl HookExecutor {
         stdin_json: Option<&serde_json::Value>,
     ) -> HookResult {
         let started = Instant::now();
+        if hook.imported_shell.is_some() {
+            return unavailable_hook(hook, "a plugin's hook cannot run in the background");
+        }
         if let Err(reason) = super::authority::verify_hook(hook) {
             return HookResult {
                 name: hook.name.clone(),
@@ -2935,127 +2662,6 @@ fn tool_category_for(tool_name: &str, tool_args: Option<&str>) -> &'static str {
         "Run" | "run" => "shell",
         _ => "other",
     }
-}
-
-const HOOK_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
-const HOOK_PIPE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
-/// How long the timeout path waits for the killed child to be reaped.
-///
-/// The wait after a kill is *bounded* rather than unbounded: `child.wait()`
-/// blocks forever if the kill did not take (a `SIGKILL`-immune uninterruptible
-/// state on Unix, a `TerminateJobObject` that a protected process survived on
-/// Windows), and that turned "this hook has a 30s budget" into a hung turn.
-#[cfg(not(windows))]
-const HOOK_REAP_TIMEOUT: Duration = Duration::from_secs(2);
-#[cfg(windows)]
-const HOOK_REAP_TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(windows)]
-const WINDOWS_TASKKILL_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Kill the hook's process tree and wait, briefly, for the corpse.
-///
-/// Termination is best-effort by nature — the OS owns whether a kill lands.
-/// What is guaranteed here is that *this* thread stops waiting: the
-/// containment guard is dropped first (which re-signals the Unix process group
-/// and closes the kill-on-close Windows Job Object), then the reap gets one
-/// bounded window. Returns `false` when the child could not be confirmed dead,
-/// so the caller can report the weaker claim instead of asserting cleanup.
-fn terminate_and_reap(
-    hook_name: Option<&str>,
-    child: &mut Child,
-    process_tree: ProcessTree,
-) -> bool {
-    terminate_tree(&process_tree, child);
-    // Drop before the wait, not after: on Windows this closes the Job Object
-    // and is itself a kill, and on Unix it re-signals the group. Waiting first
-    // would delay the very thing meant to make the wait short.
-    drop(process_tree);
-    match child.wait_timeout(HOOK_REAP_TIMEOUT) {
-        Ok(Some(_)) => true,
-        Ok(None) => {
-            tracing::warn!(
-                target: "hooks",
-                hook = %sanitize_hook_label(hook_name),
-                reap_timeout_secs = HOOK_REAP_TIMEOUT.as_secs(),
-                "hook process did not exit after its tree was killed; abandoning the reap"
-            );
-            false
-        }
-        Err(error) => {
-            tracing::warn!(
-                target: "hooks",
-                hook = %sanitize_hook_label(hook_name),
-                %error,
-                "failed to reap killed hook process"
-            );
-            false
-        }
-    }
-}
-
-fn spawn_pipe_reader(
-    mut pipe: impl Read + Send + 'static,
-    worker_name: &str,
-) -> std::io::Result<Receiver<String>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name(worker_name.to_string())
-        .spawn(move || {
-            let mut retained = Vec::with_capacity(HOOK_PIPE_CAPTURE_MAX_BYTES.min(8 * 1024));
-            let mut chunk = [0_u8; 8 * 1024];
-            let mut truncated = false;
-            loop {
-                match pipe.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(read) => {
-                        let remaining = HOOK_PIPE_CAPTURE_MAX_BYTES.saturating_sub(retained.len());
-                        let keep = remaining.min(read);
-                        retained.extend_from_slice(&chunk[..keep]);
-                        truncated |= keep < read;
-                    }
-                    Err(error) => {
-                        tracing::warn!(target: "hooks", %error, "failed while draining hook pipe");
-                        break;
-                    }
-                }
-            }
-            let mut output = String::from_utf8_lossy(&retained).into_owned();
-            if truncated {
-                output.push_str("…[truncated]");
-            }
-            let _ = tx.send(output);
-        })
-        .map(|_| rx)
-}
-
-fn collect_reader(reader: Option<Receiver<String>>, timeout: Duration) -> String {
-    let Some(reader) = reader else {
-        return String::new();
-    };
-    match reader.recv_timeout(timeout) {
-        Ok(output) => output,
-        Err(RecvTimeoutError::Timeout) => {
-            tracing::warn!(
-                ?timeout,
-                "hook pipe reader did not finish after process cleanup"
-            );
-            String::new()
-        }
-        Err(RecvTimeoutError::Disconnected) => String::new(),
-    }
-}
-
-fn spawn_stdin_writer(
-    mut stdin: std::process::ChildStdin,
-    mut bytes: Vec<u8>,
-) -> std::io::Result<JoinHandle<()>> {
-    std::thread::Builder::new()
-        .name("hook-stdin-writer".to_string())
-        .spawn(move || {
-            bytes.push(b'\n');
-            let _ = stdin.write_all(&bytes);
-            let _ = stdin.flush();
-        })
 }
 
 fn bounded_message_submit_metadata(value: Option<&str>, max_bytes: usize) -> Option<String> {

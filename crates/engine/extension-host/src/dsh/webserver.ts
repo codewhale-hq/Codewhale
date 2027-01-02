@@ -102,6 +102,10 @@ interface StoredRoute {
 let nextRouteId = 1
 const routesByOwner = new Map<string, StoredRoute[]>()
 
+export function hasPluginRoutes(owner: { ref: { owner_token: string } }): boolean {
+  return (routesByOwner.get(owner.ref.owner_token)?.length ?? 0) > 0
+}
+
 function normalizePath(raw: unknown): string {
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > 1024 || /[\x00-\x1f\x7f]/.test(raw)) {
     throw new RpcError(ErrorCode.InvalidParams, 'route path must be a non-empty single-line string')

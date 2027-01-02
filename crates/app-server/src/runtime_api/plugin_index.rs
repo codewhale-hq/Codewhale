@@ -140,12 +140,19 @@ async fn plugin_adds(
         .map(|servers| servers.keys().cloned().collect())
         .unwrap_or_default();
     connectors.sort();
+    let (profiles, cut) =
+        codewhale_plugins::runtime::agent_file_names(&plugin.components.agents, MAX_ADDED_NAMES)
+            .await;
+    *omitted |= cut;
+    let mut hooks = component_names(&plugin.components.hooks, None, false, omitted).await;
+    hooks.extend(plugin.imported_hooks.iter().map(|hook| hook.trigger()));
+    hooks.dedup();
     PluginAdds {
         skills,
         connectors,
-        hooks: component_names(&plugin.components.hooks, None, false, omitted).await,
+        hooks,
         commands: component_names(&plugin.components.commands, Some("md"), true, omitted).await,
-        profiles: component_names(&plugin.components.agents, Some("toml"), false, omitted).await,
+        profiles,
     }
 }
 

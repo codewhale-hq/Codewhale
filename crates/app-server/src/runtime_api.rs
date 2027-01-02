@@ -78,6 +78,9 @@ use codewhale_engine::fleet::manager::{
     FleetManager, FleetWorkerInspection, FleetWorkerRuntimeProjection, ManagedFleetRunDescriptor,
 };
 use codewhale_engine::mcp::McpPool;
+use codewhale_engine::mcp::account_connector::{
+    SERVER as ACCOUNT_CONNECTOR, effective_config, set_switch,
+};
 use codewhale_engine::runtime_threads::{
     MAX_RUNTIME_EVENT_REPLAY_TAIL, ThreadRecord, TurnRecord, manager::CompactThreadRequest,
     manager::CreateThreadRequest, manager::ExternalApprovalDecision,
@@ -114,6 +117,7 @@ use codewhale_protocol::fleet::{
 use codewhale_runtime::skill_state::SkillStateStore;
 
 mod account;
+mod account_connectors;
 mod auth;
 mod authority;
 mod automations;
@@ -135,6 +139,7 @@ pub use self::external_agents::{
     ExternalAgentDiscoveryRow, discover_external_agent, discover_external_agents,
 };
 mod desktop_connectors;
+mod dsh_slots;
 mod fleet;
 mod fleet_models;
 mod git;
@@ -147,6 +152,7 @@ pub mod listener;
 mod lsp;
 use mcp_tools::list_mcp_tools;
 mod mcp_auth;
+mod mcp_catalog;
 mod mcp_import;
 mod mcp_tools;
 mod members;
@@ -1492,6 +1498,7 @@ struct DecideApprovalBody {
 enum RememberScope {
     Thread,
     Workspace,
+    Account,
 }
 
 #[derive(Debug, Serialize)]
@@ -1630,6 +1637,8 @@ struct McpServerEntry {
     oauth_supported: bool,
     oauth_account: Option<codewhale_engine::mcp::oauth::McpOAuthAccount>,
     auth_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<account_connectors::AccountRow>,
 }
 
 #[derive(Debug, Serialize)]
@@ -3363,6 +3372,7 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
                 auth::require_host_token,
             )),
         )
+        .route("/v1/apps/mcp/catalog", get(mcp_catalog::list_mcp_catalog))
         .route(
             "/v1/apps/mcp/servers",
             get(list_mcp_servers).post(create_mcp_server),
@@ -6189,13 +6199,14 @@ async fn decide_approval(
     Path(approval_id): Path<String>,
     Json(req): Json<DecideApprovalBody>,
 ) -> Result<Json<DecideApprovalResponse>, ApiError> {
+    let for_account = state
+        .runtime_threads
+        .approval_is_for_account_connector(&approval_id);
+    let on_account = req.remember_scope == Some(RememberScope::Account);
+    let remember = req.remember && for_account == on_account;
     let decision = match req.decision.as_str() {
-        "allow" => ExternalApprovalDecision::Allow {
-            remember: req.remember,
-        },
-        "deny" => ExternalApprovalDecision::Deny {
-            remember: req.remember,
-        },
+        "allow" => ExternalApprovalDecision::Allow { remember },
+        "deny" => ExternalApprovalDecision::Deny { remember },
         other => {
             return Err(ApiError::bad_request(format!(
                 "invalid decision '{other}'; expected \"allow\" or \"deny\""
@@ -6214,6 +6225,12 @@ async fn decide_approval(
     if standing_rule && !matches!(decision, ExternalApprovalDecision::Allow { .. }) {
         return Err(ApiError::bad_request(
             "remember_scope \"workspace\" is valid only with decision \"allow\"",
+        )
+        .with_code("invalid_remember_scope"));
+    }
+    if on_account && !for_account {
+        return Err(ApiError::bad_request(
+            "remember_scope \"account\" is valid only for a connector on the Codewhale account",
         )
         .with_code("invalid_remember_scope"));
     }
@@ -6525,6 +6542,8 @@ fn map_approval_answer_error(error: anyhow::Error) -> ApiError {
         ApiError::forbidden(error.to_string())
     } else if error.is::<codewhale_engine::runtime_threads::manager::ApprovalOwnerRequired>() {
         ApiError::forbidden(error.to_string()).with_code("owner_required")
+    } else if error.is::<codewhale_engine::runtime_threads::manager::StandingRuleIneligible>() {
+        ApiError::unprocessable(error.to_string()).with_code("remember_ineligible")
     } else if error
         .downcast_ref::<std::io::Error>()
         .is_some_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists)
@@ -6729,12 +6748,18 @@ fn mcp_management_config(
     .map_err(|e| ApiError::internal(format!("Failed to load MCP config: {e}")))?;
     let global = codewhale_engine::mcp::load_config(&global_path)
         .map_err(|e| ApiError::internal(format!("Failed to load MCP config: {e}")))?;
+    let context = state
+        .runtime_threads
+        .workspace_mcp_auth_context(&state.workspace);
+    let config = effective_config(config, &global, context.as_ref());
     let project = codewhale_engine::mcp::project_server_names(&global_path, &state.workspace);
     let origins = config
         .servers
         .iter()
         .map(|(name, server)| {
-            let origin = if server.reviewed_plugin.is_some() {
+            let origin = if name == ACCOUNT_CONNECTOR {
+                account_connectors::ORIGIN
+            } else if server.reviewed_plugin.is_some() {
                 "plugin"
             } else if project.contains(name) {
                 "project"
@@ -6904,6 +6929,7 @@ async fn mcp_pool_handle(
         if let Some((admitted, pool)) = slot.as_ref() {
             let policy_changed = *state.workspace_scope.mcp_policy.lock() != policy;
             if *admitted == generation && !policy_changed {
+                pool.lock().await.sync_account_connector();
                 return Ok(Some(pool.clone()));
             }
             let mut held = pool.clone().lock_owned().await;
@@ -7066,6 +7092,7 @@ async fn list_mcp_servers(
             oauth_supported: codewhale_engine::mcp::oauth::server_supports_oauth_login(server_cfg),
             oauth_account: None,
             auth_state: None,
+            account: None,
         };
         mcp_auth::apply_entry(&state, name, server_cfg, &mut entry).await;
         servers.push(entry);
@@ -7097,10 +7124,12 @@ async fn list_mcp_servers(
             oauth_supported: codewhale_engine::mcp::oauth::server_supports_oauth_login(server_cfg),
             oauth_account: None,
             auth_state: None,
+            account: None,
         };
         mcp_auth::apply_entry(&state, name, server_cfg, &mut entry).await;
         servers.push(entry);
     }
+    account_connectors::describe(&state, pool.as_deref(), &mut servers).await?;
     servers.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Json(McpServersResponse { servers, revision }))
 }
@@ -7231,6 +7260,11 @@ async fn create_mcp_server(
 
     if name.trim().is_empty() {
         return Err(ApiError::bad_request("'name' must not be empty"));
+    }
+    if name == ACCOUNT_CONNECTOR {
+        return Err(ApiError::conflict(
+            "The account's connectors are built in; enable or disable them instead",
+        ));
     }
 
     let runtime = match body.get("scope") {
@@ -7403,6 +7437,10 @@ async fn enable_mcp_server(
 ) -> Result<Json<McpServerActionReceipt>, ApiError> {
     let target_name = name.clone();
     let (_, revision) = mutate_mcp_management(state.clone(), headers, move |state, cfg| {
+        if target_name == ACCOUNT_CONNECTOR {
+            set_switch(cfg, true);
+            return Ok(());
+        }
         require_writable_mcp_server(state, &target_name)?;
         let server = cfg
             .servers
@@ -7433,6 +7471,11 @@ async fn disable_mcp_server(
 ) -> Result<Json<McpServerActionReceipt>, ApiError> {
     let target_name = name.clone();
     let (_, revision) = mutate_mcp_management(state.clone(), headers, move |state, cfg| {
+        if target_name == ACCOUNT_CONNECTOR {
+            set_switch(cfg, false);
+            state.runtime_threads.clear_global_mcp_bearers(&target_name);
+            return Ok(());
+        }
         require_writable_mcp_server(state, &target_name)?;
         let server = cfg
             .servers

@@ -260,12 +260,16 @@ impl NodeRemoteHarness {
                 "model": "deepseek-v4-pro",
                 "mode": "agent",
                 "workspace": self._fixture.workspace(),
+                "trust_mode": false,
                 "auto_approve": true,
             }))
             .send()
             .await?
             .error_for_status()?;
-        Ok(resp.json().await?)
+        let thread: Value = resp.json().await?;
+        assert_eq!(thread["trust_mode"], false);
+        assert_eq!(thread["auto_approve"], true);
+        Ok(thread)
     }
 
     async fn list_pairings_raw(&self) -> Result<(StatusCode, String)> {
@@ -1844,14 +1848,18 @@ async fn the_grant_session_is_the_runtime_thread_id() -> Result<()> {
         .to_string();
     assert_ne!(runtime_thread_id, saved_id);
 
-    harness
+    let updated: Value = harness
         .client
         .patch(format!("{}/v1/threads/{runtime_thread_id}", harness.origin))
         .bearer_auth(&harness.token)
-        .json(&json!({ "auto_approve": true }))
+        .json(&json!({ "trust_mode": false, "auto_approve": true }))
         .send()
         .await?
-        .error_for_status()?;
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(updated["trust_mode"], false);
+    assert_eq!(updated["auto_approve"], true);
 
     let (grant, device) = harness
         .pair_and_redeem(&runtime_thread_id, "desk phone")

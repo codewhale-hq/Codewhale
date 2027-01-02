@@ -17,18 +17,17 @@
 //! core launched and the built-in module digests it pins
 //! ([`check_hello_identity`]).
 //!
-//! **Tiers** ([`HostTier`]). The host is two processes, one per trust tier,
+//! **Tiers** ([`HostTier`]). The builtin host and each plugin have a process,
 //! started from the same bundle with `--tier=plugin|builtin` as the last
-//! argument. Each has its own data directory ([`tier_data_dir`]) and its own
+//! argument. Each has its own data directory ([`cohort_data_dir`]) and its own
 //! sandbox plan; Native cannot read the builtin tier's data directory.
 //! Builtin backends are activated separately by the Engine.
 //!
 //! **OS sandbox** ([`HostSandbox`]). Native hosts use a restricted positive
 //! filesystem policy: selected runtime and its libraries, the canonical host
-//! bundle, Core-managed `.runtime/v2` package snapshots, and shared Native data.
+//! bundle, Core-managed `.runtime/v2` package snapshots, and the plugin's own data.
 //! Writes are limited to Native data and private scratch. Project files,
-//! including `.env`, and unrelated user files are not granted. This remains
-//! one trusted Native cohort, not isolation between plugins or their data.
+//! including `.env`, and unrelated user files are not granted.
 //! Builtin keeps its existing separately diagnosed command-sandbox policy.
 //! * macOS: Seatbelt with explicit reads and no toolchain cache write grants.
 //! * Linux: bubblewrap starts an empty filesystem and binds explicit grants.
@@ -81,7 +80,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -206,7 +205,7 @@ impl std::fmt::Display for HostSandbox {
             ),
             Self::Wrapped(name) if name.ends_with("-native") => write!(
                 f,
-                "{name} sandbox (experimental shared Native tier; reads only the host runtime, system libraries, staged package snapshots and Native data; writes only Native data and private scratch; no direct network or repository access)"
+                "{name} sandbox (isolated Native process with read access to the runtime, system libraries and this plugin’s snapshot, write access to its private data, and no direct network or repository access)"
             ),
             Self::Wrapped(name) => write!(
                 f,
@@ -454,17 +453,17 @@ pub fn host_denied_read_paths(
             push(tier_data_dir(&root, HostTier::Builtin));
         }
         let mut sibling_agent_dirs: Vec<std::ffi::OsString> = Vec::new();
-        match cohort {
-            HostCohort::Builtin => {
+        match cohort.plugin_cohort() {
+            None => {
                 push(tier_data_dir(&root, HostTier::Plugin));
                 push(root.join("extension-host").join("data-agent"));
             }
-            HostCohort::Plugin(PluginCohort::Reviewed) => {
+            Some(PluginCohort::Reviewed) => {
                 push(root.join("extension-host").join("data-agent"));
             }
-            HostCohort::Plugin(PluginCohort::Agent { .. }) => {
+            Some(PluginCohort::Agent { .. }) => {
                 push(tier_data_dir(&root, HostTier::Plugin));
-                let own_data = cohort_data_dir(&root, cohort);
+                let own_data = cohort_data_dir(&root, cohort.class());
                 let agent_root = root.join("extension-host").join("data-agent");
                 if let Ok(entries) = std::fs::read_dir(&agent_root) {
                     for entry in entries.filter_map(Result::ok) {
@@ -504,15 +503,15 @@ pub fn host_denied_read_paths(
             if is_plugin {
                 push(tier_data_dir(resolved, HostTier::Builtin));
             }
-            match cohort {
-                HostCohort::Builtin => {
+            match cohort.plugin_cohort() {
+                None => {
                     push(tier_data_dir(resolved, HostTier::Plugin));
                     push(resolved.join("extension-host").join("data-agent"));
                 }
-                HostCohort::Plugin(PluginCohort::Reviewed) => {
+                Some(PluginCohort::Reviewed) => {
                     push(resolved.join("extension-host").join("data-agent"));
                 }
-                HostCohort::Plugin(PluginCohort::Agent { .. }) => {
+                Some(PluginCohort::Agent { .. }) => {
                     push(tier_data_dir(resolved, HostTier::Plugin));
                     let agent_root = resolved.join("extension-host").join("data-agent");
                     for name in &sibling_agent_dirs {
@@ -572,10 +571,13 @@ pub fn plan_launch(
 ) -> Result<HostLaunch, String> {
     let tier = cohort.tier();
     check_host_credential_layout(home, &codewhale_runtime::oauth::auth_file_path())?;
-    let data = host_cohort_data_dir(home, cohort)?;
     if tier == HostTier::Plugin {
         host_cohort_data_dir(home, HostCohort::Builtin)?;
+        codewhale_plugins::registry::ensure_private_plugin_state_directory(
+            &host_cohort_data_dir(home, cohort.class())?.join("tmp"),
+        )?;
     }
+    let data = host_cohort_data_dir(home, cohort)?;
     let mut args = runtime_args(runtime);
     if !runtime.compiled {
         args.push(bundle.to_string_lossy().into_owned());
@@ -603,7 +605,7 @@ pub fn plan_launch(
         });
     }
     let snapshot_roots = if tier == HostTier::Plugin {
-        native_snapshot_roots(snapshot_state_paths)?
+        native_snapshot_roots(cohort, snapshot_state_paths)?
     } else {
         Vec::new()
     };
@@ -694,8 +696,9 @@ pub fn planned_sandbox(
     )
 }
 
-/// A tier's data directory: its host's working directory and, under the OS
-/// sandbox, its only writable root. Pure.
+/// A host's data directory: its working directory and, under the OS sandbox,
+/// its only writable root. Pure. A plugin's process gets the plugin's own
+/// directory, so it cannot read or write what another plugin stored.
 ///
 /// The plugin tier keeps the directory it has always had,
 /// `extension-host/data`, because the per-plugin directories under it
@@ -725,6 +728,16 @@ pub fn cohort_data_dir(home: &Path, cohort: impl Into<HostCohort>) -> PathBuf {
         HostCohort::Plugin(PluginCohort::Agent { workspace }) => base
             .join("data-agent")
             .join(agent_cohort_digest(&workspace)),
+        HostCohort::Owner {
+            cohort,
+            plugin_id,
+            plugin_name,
+        } => {
+            let (name, short) = plugin_dir_name_parts(&plugin_id, &plugin_name);
+            cohort_data_dir(home, cohort)
+                .join("plugins")
+                .join(format!("{name}-{short}"))
+        }
     }
 }
 
@@ -776,6 +789,7 @@ pub fn owner_data_dir(
                 .join("plugins")
                 .join(format!("{name}-{short}"))
         }
+        HostCohort::Owner { .. } => cohort_data_dir(home, cohort),
     }
 }
 
@@ -795,9 +809,14 @@ pub fn would_create(path: &Path) -> String {
 }
 
 pub fn host_cohort_data_dir(home: &Path, cohort: impl Into<HostCohort>) -> Result<PathBuf, String> {
-    let data = cohort_data_dir(home, cohort);
-    std::fs::create_dir_all(&data)
-        .map_err(|error| format!("cannot create {}: {error}", data.display()))?;
+    let cohort = cohort.into();
+    let data = cohort_data_dir(home, &cohort);
+    if matches!(cohort, HostCohort::Owner { .. }) {
+        codewhale_plugins::registry::ensure_private_plugin_state_directory(&data)?;
+    } else {
+        std::fs::create_dir_all(&data)
+            .map_err(|error| format!("cannot create {}: {error}", data.display()))?;
+    }
     Ok(data)
 }
 
@@ -815,7 +834,10 @@ struct Wrapped {
 /// Why the host runs on Windows without an OS sandbox.
 const WINDOWS_UNSANDBOXED: &str = "Windows has no host sandbox yet; its Job Object contains the process tree, which is not isolation";
 
-fn native_snapshot_roots(state_paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+fn native_snapshot_roots(
+    cohort: &HostCohort,
+    state_paths: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
     let mut roots = Vec::new();
     for state in state_paths {
         let parent = state.parent().ok_or("plugin state path has no parent")?;
@@ -825,7 +847,18 @@ fn native_snapshot_roots(state_paths: &[PathBuf]) -> Result<Vec<PathBuf>, String
         }
         codewhale_plugins::registry::ensure_private_plugin_state_directory(parent)?;
         let mut path = parent.canonicalize().map_err(|error| error.to_string())?;
-        for component in [".runtime", "v2"] {
+        let key = match cohort {
+            HostCohort::Owner { plugin_id, .. } => {
+                Some(codewhale_plugins::registry::runtime_stage_key(
+                    &codewhale_config::PluginId(plugin_id.clone()),
+                ))
+            }
+            _ => None,
+        };
+        if key.as_ref().is_some_and(|key| !root.join(key).exists()) {
+            continue;
+        }
+        for component in [".runtime", "v2"].into_iter().chain(key.as_deref()) {
             path.push(component);
             let metadata = std::fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
             if !metadata.is_dir() || metadata.file_type().is_symlink() {
@@ -1702,8 +1735,8 @@ pub struct HostProcess {
     /// Requests the host sent, running as tasks ([`start_host_request`]).
     inbound: Arc<InboundRequests>,
     /// Admission checks and sealing hold `pending`; the manager also reads
-    /// this flag to avoid activation while the exit callback is still pending.
-    admission_closed: AtomicBool,
+    /// the reason to avoid activation while the exit callback is still pending.
+    admission_closed: std::sync::OnceLock<String>,
     next_id: AtomicU64,
     /// Heartbeat pings among those ids; tests count only the core's own work.
     #[cfg(any(test, feature = "test-support"))]
@@ -1852,6 +1885,10 @@ impl HostProcess {
             .ok_or("Native host has no verified LPAC plan")?;
         #[cfg(not(windows))]
         let snapshot_roots = self.native_snapshot_roots.clone();
+        let cohort = self.cohort.clone();
+        if !cohort.admits_owner(authority.plugin_id.as_str()) {
+            return Err("Native snapshot belongs to another plugin".into());
+        }
         let policy = codewhale_plugins::activation::extension_host_policy_enabled();
         if !policy {
             return Err("Native plugins are disabled".into());
@@ -1875,7 +1912,7 @@ impl HostProcess {
                 if !snapshot_roots.iter().any(|grant| canonical.starts_with(grant) && canonical != *grant) {
                     return Err("Native snapshot store was not granted to this host; restart Codewhale to admit this store".into());
                 }
-                let current = native_snapshot_roots(std::slice::from_ref(&authority.state_path))?;
+                let current = native_snapshot_roots(&cohort, std::slice::from_ref(&authority.state_path))?;
                 if !current.iter().any(|grant| snapshot_roots.contains(grant) && canonical.starts_with(grant)) {
                     return Err("Native snapshot store changed after host launch".into());
                 }
@@ -2093,7 +2130,7 @@ impl HostProcess {
             outbound,
             pending,
             inbound,
-            admission_closed: AtomicBool::new(false),
+            admission_closed: std::sync::OnceLock::new(),
             next_id: AtomicU64::new(1),
             #[cfg(any(test, feature = "test-support"))]
             heartbeats_sent: AtomicU64::new(0),
@@ -2238,24 +2275,35 @@ impl HostProcess {
     }
 
     pub fn is_retiring(&self) -> bool {
-        self.admission_closed.load(Ordering::Acquire)
+        self.admission_closed.get().is_some()
+    }
+
+    pub(super) fn retirement_reason(&self) -> Option<&str> {
+        self.admission_closed.get().map(String::as_str)
+    }
+
+    pub(super) fn retire_without_owners(&self) {
+        let _pending = self.pending.lock().expect("pending lock");
+        if self
+            .admission_closed
+            .set(super::NO_DESIRED_OWNERS_REASON.into())
+            .is_ok()
+        {
+            self.terminate(super::NO_DESIRED_OWNERS_REASON.into());
+        }
     }
 
     /// Seal admission and retire this process only if no non-heartbeat call
     /// is pending. The same lock guards admission in `start_request`.
     pub fn terminate_if_idle(&self, reason: &str) -> bool {
         let pending = self.pending.lock().expect("pending lock");
-        if self.has_exited()
-            || self.admission_closed.load(Ordering::Relaxed)
-            || pending.values().any(|call| !call.heartbeat)
-        {
+        if self.has_exited() || self.is_retiring() || pending.values().any(|call| !call.heartbeat) {
             return false;
         }
         if self.kill.try_send(reason.to_string()).is_err() {
             return false;
         }
-        self.admission_closed.store(true, Ordering::Release);
-        true
+        self.admission_closed.set(reason.to_string()).is_ok()
     }
 
     pub fn stderr_tail(&self) -> String {
@@ -2308,7 +2356,7 @@ impl HostProcess {
             if self.has_exited() {
                 return Err(HostCallError::Exited("already exited".to_string()));
             }
-            if self.admission_closed.load(Ordering::Relaxed) {
+            if self.is_retiring() {
                 return Err(HostCallError::Exited("host is restarting".to_string()));
             }
             // Reserve one control request for the single heartbeat monitor,
@@ -3039,7 +3087,7 @@ mod tests {
     // Host-originated requests run as their own tracked tasks
     // -----------------------------------------------------------------------
 
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use tokio::sync::Notify;
 
     /// How a stub handler waits.

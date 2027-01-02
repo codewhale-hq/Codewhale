@@ -70,7 +70,6 @@ crates/engine/extension-host/dist/** text eol=lf
 # Reviewed extension-host fixtures carry exact source SHA-256 receipts.
 # A Windows checkout must not rewrite their admitted source closure to CRLF.
 crates/engine/tests/fixtures/extension_host/** text eol=lf
-crates/engine/extension-host/src/dsh/dsh-message-compat.js text eol=lf
 
 # DeepSeek Harness creator pins are compared byte for byte against recorded
 # SHA-256 values (UPSTREAM.json) and embedded with include_bytes!(); a CRLF

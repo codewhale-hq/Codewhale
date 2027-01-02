@@ -61,9 +61,9 @@ pub(in crate::commands) fn remote_control_portable(
             let connecting = control.remote_start_info().connecting;
             CommandResult::with_message_and_action(
                 if connecting {
-                    "Connecting web remote control to the active turn…"
+                    "Opening remote control for the active turn…"
                 } else {
-                    "Starting account-owned web remote control…"
+                    "Opening remote control…"
                 },
                 codewhale_command_contract::outcome::SessionAction::RemoteControl(
                     codewhale_command_contract::outcome::SessionRemoteControlAction::Start,
@@ -137,7 +137,7 @@ mod tests {
                 result
                     .message
                     .as_deref()
-                    .is_some_and(|m| m == "Connecting web remote control to the active turn…")
+                    .is_some_and(|m| m == "Opening remote control for the active turn…")
             );
             assert!(matches!(
                 result.action,
@@ -154,7 +154,7 @@ mod tests {
             result
                 .message
                 .as_deref()
-                .is_some_and(|m| m == "Starting account-owned web remote control…")
+                .is_some_and(|m| m == "Opening remote control…")
         );
         assert_eq!(
             fake.calls.borrow().as_slice(),

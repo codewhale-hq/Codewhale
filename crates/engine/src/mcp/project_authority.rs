@@ -2,7 +2,10 @@ use super::account_connector::{SERVER, validate_definition};
 use crate::hooks::authority::{
     MCP_FILE, ReviewedProjectFile, approve_project_file, approved_project_file, review_project_file,
 };
-use codewhale_account_cli::AccountClient;
+use codewhale_account_cli::{
+    connectors::{AccountConnectors, ConnectorSource},
+    device_connector::ACCOUNT_CONNECTOR_URL,
+};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -90,15 +93,19 @@ fn approve_with_profile(
         let Some(server) = config.servers.get(SERVER) else {
             return Ok(None);
         };
-        validate_definition(SERVER, server).map_err(|error| error.to_string())?;
+        validate_account_entry(server)?;
         if !opted_in() {
             return Err("Enable device enrollment before approving the account connector.".into());
         }
-        let owner = AccountClient::new(profile, None)
-            .and_then(|client| client.connector_owner())
+        let Some(ConnectorSource::Device(owner)) = AccountConnectors::open(profile, None)
+            .and_then(|accounts| accounts.source())
             .ok()
             .flatten()
-            .ok_or("Sign in on an enrolled device before approving the account connector.")?;
+        else {
+            return Err(
+                "Sign in on an enrolled device before approving the account connector.".to_owned(),
+            );
+        };
         let nonce = uuid::Uuid::new_v4().to_string();
         let hash = connector_digest(
             &reviewed.workspace,
@@ -107,6 +114,47 @@ fn approve_with_profile(
             &nonce,
         );
         Ok(Some((CONNECTOR_RECEIPT, format!("{nonce}:{hash}"))))
+    })
+}
+
+fn validate_account_entry(server: &codewhale_mcp::config::McpServerConfig) -> Result<(), String> {
+    validate_definition(SERVER, server).map_err(|error| error.to_string())?;
+    if server.url.as_deref() != Some(ACCOUNT_CONNECTOR_URL) {
+        return Err("The project account connector must use the enrolled device address.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn device_receipt(
+    workspace: &Path,
+    global: &Path,
+    owner: &str,
+) -> Option<(String, Vec<String>, Vec<String>)> {
+    if !opted_in()
+        || super::load_config(global)
+            .ok()?
+            .servers
+            .contains_key(SERVER)
+    {
+        return None;
+    }
+    let project = approved_project_mcp(workspace).ok()?;
+    if project.workspace != workspace {
+        return None;
+    }
+    let config: codewhale_mcp::config::McpConfig = serde_json::from_str(&project.contents).ok()?;
+    let server = config.servers.get(SERVER)?;
+    validate_account_entry(server).ok()?;
+    let receipt =
+        codewhale_runtime::config::project_receipt_for_workspace(workspace, CONNECTOR_RECEIPT)?;
+    let (nonce, saved) = receipt.split_once(':')?;
+    uuid::Uuid::parse_str(nonce).ok()?;
+    (saved == connector_digest(workspace, &project.digest, owner, nonce)).then(|| {
+        (
+            receipt,
+            server.enabled_tools.clone(),
+            server.disabled_tools.clone(),
+        )
     })
 }
 

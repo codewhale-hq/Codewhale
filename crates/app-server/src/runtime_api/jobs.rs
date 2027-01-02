@@ -1419,6 +1419,16 @@ mod tests {
         }
     }
 
+    async fn assert_read_only_job_refused(response: reqwest::Response) -> anyhow::Result<()> {
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body: serde_json::Value = response.json().await?;
+        assert_eq!(
+            body["error"]["message"],
+            "read_only execution requires an enforcing native read-only sandbox; nothing was run"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn job_cwd_requires_effective_machine_file_scope() -> anyhow::Result<()> {
         use super::super::tests::spawn_test_server_with_root_token_mobile_workspace;
@@ -1491,19 +1501,31 @@ mod tests {
                 body["error"]["message"], "cwd must stay inside the thread workspace",
                 "{mode}"
             );
-            let inside = start(&workspace).await?;
-            if cfg!(windows) && mode == "plan" {
-                assert_eq!(inside.status(), StatusCode::FORBIDDEN);
-                let body: serde_json::Value = inside.json().await?;
-                assert!(
-                    body["error"]["message"]
-                        .as_str()
-                        .is_some_and(|message| message.contains("read-only sandbox")),
-                    "{body}"
+            if mode == "plan" {
+                assert_eq!(
+                    threads.thread_job_sandbox_policy(&saved).await?,
+                    codewhale_sandbox::SandboxPolicy::read_only()
                 );
-            } else {
-                assert_eq!(inside.status(), StatusCode::CREATED, "{mode}");
+                let shell = threads
+                    .thread_shell_manager(&thread.id, false)
+                    .await?
+                    .context("the first job created a shell manager")?;
+                if shell.lock().unwrap().configured_sandbox_type().is_none() {
+                    assert_read_only_job_refused(start(&workspace).await?).await?;
+                    continue;
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    shell.lock().unwrap().set_prefer_bwrap(false);
+                    assert_read_only_job_refused(start(&workspace).await?).await?;
+                    shell.lock().unwrap().set_prefer_bwrap(true);
+                }
             }
+            assert_eq!(
+                start(&workspace).await?.status(),
+                StatusCode::CREATED,
+                "{mode}"
+            );
         }
         set_workspace_trust(&workspace, true)?;
         let _harness = install_mock_engine(&threads, &thread.id).await;

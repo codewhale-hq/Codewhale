@@ -316,6 +316,24 @@ fn collect_listing(
     })
 }
 
+pub fn ensure_private_subdirectory(workspace: &Path, relative: &Path) -> io::Result<()> {
+    if !path_is_confined(relative) {
+        return Err(invalid_path());
+    }
+    #[cfg(unix)]
+    {
+        open_confined_dir_fd(workspace, Some(relative), true, false, true, None).map(drop)
+    }
+    #[cfg(windows)]
+    {
+        WindowsDirectory::open_inner(&workspace.join(relative), true, false).map(drop)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 pub fn read_confined_dir(
     workspace: &Path,
     relative: Option<&Path>,
@@ -1065,9 +1083,6 @@ fn walk_confined_dir(
     };
 
     for entry in std::fs::read_dir(&pinned.directory)? {
-        if cancelled() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
         let entry = entry?;
         let file_type = entry.file_type()?;
         let is_reparse = file_type.is_symlink()
@@ -1847,33 +1862,6 @@ mod unix_publication_tests {
     }
 }
 
-#[cfg(all(test, any(unix, windows)))]
-#[test]
-fn read_confined_dir_bounded_stops_early_and_honors_cancellation() {
-    let dir = tempfile::tempdir().unwrap();
-    for n in 0..32 {
-        std::fs::write(dir.path().join(n.to_string()), b"").unwrap();
-    }
-    let mut checks = 0;
-    let (entries, partial) = read_confined_dir_bounded(dir.path(), None, 2, || {
-        checks += 1;
-        false
-    })
-    .unwrap();
-    assert_eq!(entries.len(), 2);
-    assert!(partial);
-    assert!(checks < 32);
-    let full = read_confined_dir(dir.path(), None, 2).unwrap();
-    assert_eq!(full.entries.len(), 2);
-    assert_eq!(full.total_entries, 32);
-    let mut checks = 0;
-    let cancelled = read_confined_dir_bounded(dir.path(), None, 32, || {
-        checks += 1;
-        checks >= 5
-    });
-    assert!(matches!(cancelled, Err(error) if error.kind() == io::ErrorKind::Interrupted));
-}
-
 #[cfg(all(test, windows))]
 mod windows_publication_tests {
     use super::*;
@@ -2179,4 +2167,31 @@ mod workspace_root_tests {
             b"inside"
         );
     }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+fn read_confined_dir_bounded_stops_early_and_honors_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    for n in 0..32 {
+        std::fs::write(dir.path().join(n.to_string()), b"").unwrap();
+    }
+    let mut checks = 0;
+    let (entries, partial) = read_confined_dir_bounded(dir.path(), None, 2, || {
+        checks += 1;
+        false
+    })
+    .unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(partial);
+    assert!(checks < 32);
+    let full = read_confined_dir(dir.path(), None, 2).unwrap();
+    assert_eq!(full.entries.len(), 2);
+    assert_eq!(full.total_entries, 32);
+    let mut checks = 0;
+    let cancelled = read_confined_dir_bounded(dir.path(), None, 32, || {
+        checks += 1;
+        checks >= 5
+    });
+    assert!(matches!(cancelled, Err(error) if error.kind() == io::ErrorKind::Interrupted));
 }

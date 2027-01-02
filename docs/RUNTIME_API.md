@@ -474,6 +474,84 @@ records use revision nonces and signed-out tombstones so cancelled or stale
 login completion cannot restore an account after logout. Older authenticated
 records remain readable; older binaries fail closed on signed-out tombstones.
 
+#### Connectors on the signed-in account
+
+`capabilities.account_connectors: true` advertises everything in this section.
+The built-in `codewhale-account` server requires an enrolled device and an
+approved project configuration, or an explicit host grant. See
+[Connectors on your Codewhale account](MCP.md#connectors-on-your-codewhale-account)
+for what a person sees and how each action asks.
+
+A host can lend the Engine a key instead, for a computer nobody is signed in on.
+These routes require the configured master token in the Authorization header.
+Device, browser and mobile sessions cannot use them. Responses use
+`Cache-Control: private, no-store`.
+
+| Route | Operation |
+| --- | --- |
+| `GET /v1/account/connectors` | Where the connectors come from now. Never the token. |
+| `PUT /v1/account/connectors` | Lend a key: `{ "url", "token", "expires_at", "revision" }`. |
+| `DELETE /v1/account/connectors/{revision}` | Take that key back. |
+
+`GET` answers:
+
+```json
+{
+  "state": "ready",
+  "source": "granted",
+  "revision": "key_01J7Y6Q9W4",
+  "expires_at": "2026-12-28T20:00:00.000Z"
+}
+```
+
+`state` is `ready`, `signed_out`, `off` (the person turned the connectors off on
+this computer) or `unavailable`, which adds a `reason`. `source` is `session`,
+`device`, `granted` or `null`. `revision` and `expires_at` describe a lent key
+and are otherwise `null`.
+
+`PUT` accepts exactly those four fields. `url` is an `https` address (or a
+loopback one) whose path is `/api/plugins/mcp`. `token` is a connector key:
+`cwc_key_`, 24 hexadecimal characters, `_` and 43 base64url characters.
+`expires_at` is an RFC 3339 time in the future. `revision` is an opaque ID of at
+most 200 visible characters. Anything else is `400 invalid_account_connectors`,
+and a key that is already held stays. The reply is
+`{ "revision", "expires_at", "backend": "memory", "stored": false }`. A new `PUT`
+replaces the held key at once, for running conversations as well as for a thread
+created right after it. Each replacement invalidates approvals for the previous
+key. Hosts must assign each new key a fresh revision so a delayed deletion can
+only remove the intended key.
+
+`DELETE` answers `{ "removed", "revision" }`. `removed` is `false` when that key
+was already replaced, taken back or expired; a newer key is never touched.
+
+A lent key is held in memory only. It is never written to disk, configuration or
+logs, and it is gone when the Engine restarts, when it expires, or when the
+service refuses it. A lent key takes precedence over the enrolled device.
+Each request still requires a local decision. The Engine omits the computer
+name and any account-wide decision when using the key.
+Memory-only custody has the limits described for session-only provider keys
+under `PUT /v1/providers/{id}/key`.
+
+**Turns from someone else.** `"account_connectors": false` on
+`POST /v1/threads/{id}/turns` runs that turn without the owner's connectors. A
+call to one is refused with a plain sentence. The tool catalog does not change.
+Sub-agents of the turn and the follow-ups it triggers by itself are covered; the
+next message starts afresh. `POST /v1/threads/{id}/turns/{turn_id}/steer` takes
+the same field, and there `false` removes the connectors for the rest of the
+running turn. `true` or no value never brings them back. On a turn the field is
+part of the `operation_key` fingerprint. Work the turn schedules, or hands to
+another conversation, runs under its own turn.
+
+**Waiting for the owner.** An action can wait for a person: for approval in the
+app, or for a connection that has stopped working. That is a successful tool
+result, not an error. When the connection needs its owner, the tool item's
+`metadata.account_connector` is
+`{ status, invocation_id, connection, connector_id, action, url }`. `status` is
+`sign_in_required`, `key_required` or `check_required`; `action` is `sign_in`,
+`new_key` or `check`; `url` is the page to open, or `null`. The action runs once
+the person has done so, and the agent waits for it with the account's own wait
+tool. A client offers the button and does not send the action again.
+
 #### Remote Control for one conversation
 
 This is a preview. It works only with a Codewhale service that accepts this
@@ -2396,8 +2474,23 @@ is being written, the rule stays, the response says `delivered: false`, and
 `permission.rules_saved` is the record. Running threads of this Runtime use the
 new rule on their next matching call.
 
-A client sends `remember_scope` only when `GET /v1/runtime/info` reports
-`capabilities.approval_remember_workspace`, and treats a `200` without
+`remember_scope: "account"` belongs to one kind of approval only. When an action
+of the [account's connectors](#connectors-on-the-signed-in-account) asks, the
+approval carries `"approval_kind": "account_connector"` and an
+`account_connector` object:
+`{ version, connection, connector_id, tool, tool_id, read_only, can_always_allow, reason?, sent }`.
+Only the Engine sets them; the same names inside a tool's `input` mean nothing.
+`input` is exactly what would be sent. `sent` is the same content as lines to
+show. Characters that hide or reorder text are written out, such as `\u202e`.
+Clients display `sent`. For older Engines that omit it, show the input as
+escaped JSON. The Engine sets `can_always_allow` to `false` and asks about each
+call separately. A client can allow or deny that call. A request to remember
+`account` on any other approval is `400`, and on one with
+`can_always_allow: false` it is `422 remember_ineligible` and the approval stays
+pending. No grant, saved rule, automatic review or timeout answers this card.
+
+A client sends `remember_scope: "workspace"` only when `GET /v1/runtime/info`
+reports `capabilities.approval_remember_workspace`, and treats a `200` without
 `standing_rules` as "no rule was saved": the request body ignores unknown
 fields, so an older Runtime, or a misspelt field, answers the request as the
 plain `remember` choice.
@@ -2959,6 +3052,24 @@ This persisted project decision is separate from a thread’s `trust_mode` ([fil
   `capabilities.skill_detail` on `GET /v1/runtime/info`, which is the source a
   client should use rather than probing this path: a `404` here means "no such
   skill" and is indistinguishable from "no such route".
+- `GET /v1/apps/mcp/catalog` — the [connector catalog](MCP.md#connector-catalog)
+  this runtime holds, in the shape the account service serves it (`schema`,
+  `revision`, `source`, `connections`, `withheld`), so one reader fits both. Each
+  entry adds `configured` and `servers`: the names of the servers set up at that
+  address in the effective configuration. `status` is `qualified`,
+  `needs-sign-in`, `needs-read` or `documented`. Only `qualified` means checked,
+  on `checkedAt`; label the others as not checked yet, and never show an id
+  listed in `withheld`, even from a copy of your own. The list is long, so show
+  the `featured` entries first and offer a search. `origin` is `bundled` or
+  `service`, and `confirmedAt` is when the service last confirmed the copy. The
+  route answers at once from the held copy. `refreshing` is true while a newer
+  one is being read, so read the route again shortly after. To add an entry, send
+  its `url`, and its `enabledTools` as `enabled_tools`, to
+  `POST /v1/apps/mcp/servers`. When `auth` is `bearer`, `token.url` is the
+  vendor's page for making a key, and `token.headers`, when present, names the
+  headers that carry it (`env_headers`) in place of `bearer_token_env_var`. A
+  header's `scheme` is not added for you: the environment variable's value must
+  start with it and a space, as in `Apikey <key>`.
 - `GET /v1/apps/mcp/servers` — each row reports `connected` and
   `has_connection_backoff`; while a server is cooling down after a failed
   connect it also carries `last_error`, that attempt's diagnosis (at most 2048
@@ -2970,6 +3081,14 @@ This persisted project decision is separate from a thread’s `trust_mode` ([fil
   non-secret `label` and optional `workspace` when the provider exposes them,
   and `auth_state` (`awaiting_browser`, `connected`, `signed_out` or `failed`)
   when known. Tokens are never returned.
+- `GET /v1/apps/mcp/servers` always lists the
+  [account's connectors](#connectors-on-the-signed-in-account) as
+  `codewhale-account` with `origin: "account"`, also when signed out or turned
+  off. Its `account` object has the fields of `GET /v1/account/connectors` plus
+  `needs[]`: connections whose owner has to act, each
+  `{ id, connector_id, connection, action }`. `enable` and `disable` work on it
+  and are saved in the person's own `mcp.json`; it cannot be created, edited or
+  removed.
 - `POST /v1/apps/mcp/servers/{name}/auth` accepts `{"command": "start" |
   "status" | "cancel", "intent"?: "reconnect" | "switch_account"}`. `start`
   clears the stored grant, revokes it at the provider when supported, and
@@ -2977,7 +3096,9 @@ This persisted project decision is separate from a thread’s `trust_mode` ([fil
   `previous_grant_cleared`. Only one flow runs per server; a new start cancels
   the previous one and stale callbacks are rejected. `cancel` never persists a
   partial grant and reports `signed_out`, `idle` or `connected` with
-  `had_grant`.
+  `had_grant`. A `start` refused with `error.code`
+  `mcp_sign_in_service_unchecked` is for a service whose sign-in Codewhale has
+  [not checked](MCP.md): offer an access token instead of a retry.
 - `POST /v1/apps/mcp/servers/{name}/logout` removes the stored OAuth grant and
   returns `signed_out` with `had_grant`.
 - `GET /v1/apps/mcp/servers/{name}` reports `desktop_bearer` for a Desktop
@@ -3413,18 +3534,23 @@ thread deletion.
     scoped to one workspace rather than joining person-reviewed plugins.
   - `outside_reach` (`bool`): `true` when an agent-approved plugin belongs to
     another project workspace, keeping `active: false` in this workspace.
+  - `native_isolation` names the launch policy. `per-plugin-sandbox-required`
+    means the Engine refuses a native plugin without its own sandboxed process.
+    The policy applies even when a plugin is disabled.
   - `host_services`: array of `{"service", "state": "can_use" |
-    "not_offered", "withheld_by"?: [{ "id", "name" }]}`. `withheld_by` is
-    omitted when empty; when present, `withheld_by` means the service is off for
-    now because those active peers do not include that host service in their own
-    review.
+    "not_offered"}`. A service the person left off in the review is
+    `not_offered`. Each plugin runs in its own process, so another plugin's
+    review never turns a service off. A disabled plugin can still show
+    `can_use` for a retained grant. Check `active` before using it.
+    Earlier builds could also report `withheld_by`.
 - `GET /v1/apps/plugins/{selector}` — flattens the summary entry with bundle
   metadata (`repository`, `license`, `keywords`, `staged`), `installed_from`
   (the folder, repository or download a user-scoped plugin was installed from,
   without credentials or a query string; omitted when the installer left no
   record and for built-in and project plugins), `review` (confirmation
-  `token`, capabilities, and optional `host_services` preview for interactive
-  person review), `reviewed_at` (`string | null`, RFC 3339 timestamp of the
+  `token`, capabilities, `hooks` with one line for each hook that gives its
+  event, matcher and full command, and optional `host_services` preview for
+  interactive person review), `reviewed_at` (`string | null`, RFC 3339 timestamp of the
   latest recorded review, distinct from when the plugin was enabled), and
   `review_history` (newest-first list of `{"reviewed_at": "<rfc3339>",
   "approved_by"?: PluginApprover}`). Re-reviewing an agent-approved plugin as a
@@ -3447,6 +3573,19 @@ thread deletion.
   from the installed plugin, or the plugin is replaced before the write,
   nothing changes and the call returns `409 Conflict` (`plugin_changed`). A
   request without them acts on the current installation.
+
+- `POST /v1/apps/plugins/{selector}/trust` takes the bundle `token`. To grant
+  services, first require `review.host_services.selectable == true`. Older
+  Engines can ignore a selection and approve every offered service.
+  Send `host_services_token` from the same review and an explicit
+  `host_services` array of offered names. An empty list grants none. A stale
+  token or a service outside that review is refused. For clients that omit the
+  array, the service token grants the previously supported services on first
+  review. On later reviews it can only retain services already granted, and
+  after revocation it grants none. A bundle token alone grants no host
+  services. Always select `fs`, `subprocess` and `mcp_manager` explicitly.
+  For `mcp_manager`, show the full `review.host_services.mcp_endpoint` URL.
+  The Engine refuses to register a different destination.
 
 **Plugin index**
 - `GET /v1/apps/plugin-index` — `{workspace, items: [...], unavailable: [...],

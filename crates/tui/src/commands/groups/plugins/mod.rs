@@ -1222,6 +1222,14 @@ pub(super) fn append_diagnostics(
     );
     output.push('\n');
     for diagnostic in diagnostics {
+        if codewhale_plugins::import::is_notice_code(&diagnostic.code) {
+            let _ = writeln!(
+                output,
+                "• {}",
+                escape_review_text(&diagnostic.message, context)
+            );
+            continue;
+        }
         let level = match diagnostic.level {
             PluginDiagnosticLevel::Warning => "warning",
             PluginDiagnosticLevel::Error => "error",

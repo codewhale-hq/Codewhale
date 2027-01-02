@@ -159,7 +159,7 @@ fn seam(plugin: &str) -> Seam {
     let manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions::default()));
     manager
         .shared
-        .plugin
+        .get_or_create_cohort_runtime(&HostCohort::reviewed())
         .host_generation
         .store(HOST_GENERATION, Ordering::SeqCst);
     let owner = {

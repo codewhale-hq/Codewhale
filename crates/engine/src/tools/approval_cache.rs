@@ -195,6 +195,7 @@ pub fn forces_full_access_prompt_for_key(approval_key: &str) -> bool {
         || approval_key.starts_with("extcall:ext:")
         || approval_key.starts_with(CREATOR_HUMAN_APPROVAL_KEY_PREFIX)
         || approval_key.starts_with(crate::tools::web::consent::CONSENT_APPROVAL_KEY_PREFIX)
+        || crate::mcp::account_connector::is_account_approval_key(approval_key)
 }
 
 /// Exact and grouping keys for one call, as the engine puts them on an

@@ -166,13 +166,7 @@ fn server_access(
     let mut read = server
         .env
         .iter()
-        .map(|(destination, source)| {
-            source
-                .strip_prefix("${")
-                .and_then(|source| source.strip_suffix('}'))
-                .unwrap_or(destination)
-                .to_string()
-        })
+        .flat_map(|(_, value)| codewhale_plugins::import::environment_names(value))
         .collect::<Vec<_>>();
     read.sort_unstable();
     read.dedup();
@@ -229,6 +223,12 @@ fn access(
             &[("count", &hooks.to_string())],
         ));
     }
+    lines.extend(
+        detail
+            .hooks
+            .iter()
+            .map(|hook| escape_review_text(hook, context)),
+    );
     let native_off = unused("native");
     let native = native_off
         || detail
@@ -341,10 +341,11 @@ fn access(
 
 fn unused_parts(
     presentation: &dyn CommandPresentationContext,
-    labels: &[String],
+    detail: &PluginDetail,
     context: ReviewTextContext,
 ) -> String {
-    labels
+    detail
+        .unsupported_labels
         .iter()
         .filter(|label| {
             !matches!(
@@ -360,6 +361,12 @@ fn unused_parts(
             };
             line(presentation, key, &[])
         })
+        .chain(
+            detail
+                .left_out_parts
+                .iter()
+                .map(|part| escape_review_text(part, context)),
+        )
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -406,7 +413,10 @@ fn status(
     let problems = detail
         .diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic.code != "component-inactive")
+        .filter(|diagnostic| {
+            diagnostic.code != "component-inactive"
+                && !codewhale_plugins::import::is_notice_code(&diagnostic.code)
+        })
         .count()
         + usize::from(host_problem);
     if problems > 0 {
@@ -476,7 +486,7 @@ pub(super) fn render_bundle_overview(
         }
         _ => {}
     }
-    let parts = unused_parts(presentation, &detail.unsupported_labels, context);
+    let parts = unused_parts(presentation, detail, context);
     if !parts.is_empty() {
         accessed.push(line(
             presentation,

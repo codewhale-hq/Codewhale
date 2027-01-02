@@ -17,13 +17,19 @@ const marketplace = JSON.parse(readFileSync(resolve(root, "marketplace.json"), "
 const catalog = JSON.parse(readFileSync(resolve(root, "connections/catalog.json"), "utf8"));
 
 const AUTH = { oauth: "oauth", bearer: "token", none: "none" };
+const LISTED = new Set(["qualified", "needs-sign-in", "needs-read", "documented"]);
+for (const c of catalog.connections) {
+  if (!LISTED.has(c.status) && c.status !== "failed") throw new Error(`connector ${c.id}: unknown status ${c.status}`);
+}
 const connectors = catalog.connections
-  .filter((c) => c.status === "documented")
+  .filter((c) => LISTED.has(c.status))
   .map((c) => {
     const auth = AUTH[c.auth];
     if (!auth) throw new Error(`connector ${c.id}: unknown auth ${c.auth}`);
     return { id: c.id, name: c.name, url: c.url, auth };
   });
+
+if (!connectors.length) throw new Error(`no listed connectors in ${root}/connections/catalog.json`);
 
 const plugins = marketplace.plugins.map((p) => ({ name: p.name, version: p.version }));
 

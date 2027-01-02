@@ -35,9 +35,10 @@ Concretely:
   model- and tool-neutral. Guidance naming the offered direct tools, deferred
   tools and their discovery path, and the available skill, scratch, goal,
   delegation and Fleet actions is derived from the effective role, mode,
-  permissions and provider-visible tools. The engine appends one bounded
+  permissions and provider-visible tools. While delegation is available it also
+  lists the selected Fleet's models with their tags. The engine appends one bounded
   `<codewhale:runtime_event kind="tool_guidance">` user-role snapshot when that
-  computation changes (a tool-surface, mode, role or permission change) and
+  computation changes (a tool-surface, mode, role, permission or Fleet model change) and
   sends nothing when it is unchanged. This is an ordinary append, so the prefix
   still extends; after compaction or resume drops the snapshot, the next model
   step records it again.

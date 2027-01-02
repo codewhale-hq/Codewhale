@@ -986,6 +986,7 @@ impl RuntimeChatRelayHost {
                         user_command: None,
                         ask_ceiling: false,
                         shared_control: false,
+                        account_connectors: None,
                     },
                     &reserved_native_turn_id,
                 )

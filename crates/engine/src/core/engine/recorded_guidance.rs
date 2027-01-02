@@ -2,6 +2,8 @@ use super::*;
 use crate::runtime_handoff::{session_role_display, session_role_runtime_message};
 use crate::session_roles::SessionRole;
 
+mod fleet_models;
+
 const TOOL_GUIDANCE_EVENT_PREFIX: &str =
     "<codewhale:runtime_event kind=\"tool_guidance\" visibility=\"internal\">\n";
 const TOOL_GUIDANCE_EVENT_SUFFIX: &str = "\n</codewhale:runtime_event>";
@@ -93,6 +95,7 @@ impl Engine {
         active_names: &std::collections::HashSet<String>,
         mode: AppMode,
     ) {
+        let fleet_models = self.guidance_fleet_models(catalog).await;
         if let Some(message) = tool_guidance_message_for_surface(
             self,
             policy,
@@ -101,6 +104,7 @@ impl Engine {
             mode,
             &self.session.messages,
             None,
+            fleet_models,
         ) {
             self.add_session_message(message).await;
         }
@@ -186,6 +190,7 @@ struct ToolGuidanceFacts {
     root: bool,
     scratch_available: bool,
     fleet_board: bool,
+    fleet_models: Option<String>,
 }
 
 fn offered_directly(facts: &ToolGuidanceFacts, name: &str) -> bool {
@@ -227,6 +232,7 @@ pub(super) fn tool_guidance_message_for_surface(
     mode: AppMode,
     messages: &[impl AsRef<Message>],
     goal_active_override: Option<bool>,
+    fleet_models: Option<String>,
 ) -> Option<Message> {
     if engine.rlm_host.is_some() || engine.api_config.runtime_chat_isolated {
         return None;
@@ -286,6 +292,7 @@ pub(super) fn tool_guidance_message_for_surface(
         root: engine.child_host.is_none(),
         scratch_available: engine.scratch_available(),
         fleet_board: engine.guidance_fleet_board_permitted(agent_visible),
+        fleet_models,
     };
     let body = render_tool_guidance(&facts);
     planned_tool_guidance_message(&body, messages)
@@ -481,6 +488,7 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
         } else {
             lines.push("Delegation: `agent` is deferred — reach it by name or through the discovery path above only when the work genuinely splits into independent parts, is permitted, and capacity allows; never poll; keep simple questions and single-file edits local.".to_string());
         }
+        lines.extend(facts.fleet_models.clone());
     }
     if facts.fleet_board && present(facts, "agent") {
         if facts.root {
@@ -577,6 +585,7 @@ mod tests {
             root: true,
             scratch_available: false,
             fleet_board: false,
+            fleet_models: None,
         }
     }
 

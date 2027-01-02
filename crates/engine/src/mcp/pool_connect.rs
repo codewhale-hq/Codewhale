@@ -401,13 +401,18 @@ impl PendingUnlockedConnect {
         };
         let mut guard = pool.lock().await;
         guard.sync_runtime_servers();
-        anyhow::ensure!(
-            guard
-                .in_flight_connects
-                .get(&server_name)
-                .is_some_and(|current| Arc::ptr_eq(current, &flight.tx)),
-            "MCP connection '{server_name}' was superseded"
-        );
+        if !guard
+            .in_flight_connects
+            .get(&server_name)
+            .is_some_and(|current| Arc::ptr_eq(current, &flight.tx))
+        {
+            return match result {
+                Err(error) if account_connector::explains(&error) => Err(error),
+                _ => Err(anyhow::anyhow!(
+                    "MCP connection '{server_name}' was superseded"
+                )),
+            };
+        }
         if cancel.is_cancelled() {
             guard.settle_connecting_matching(
                 &server_name,
@@ -428,7 +433,7 @@ impl PendingUnlockedConnect {
             && oauth::error_looks_auth_required(error)
             && let Some(held) = held
             && let Err(delete_err) =
-                oauth::delete_oauth_tokens_if_held(&server_name, &held.url, &held)
+                oauth::delete_oauth_tokens_if_held(&held.server_name, &held.url, &held)
         {
             tracing::warn!(target: "mcp", server = %server_name, error = %delete_err, "could not remove rejected stored OAuth token");
         }
@@ -465,11 +470,9 @@ pub(super) async fn reconnect_after_login(
         pending
     };
     let held = if matches!(outcome, AuthenticateToolOutcome::AlreadyAuthorized)
-        && pending.server_config.reviewed_plugin.is_none()
-        && !oauth::server_has_manual_authorization(&pending.server_config)
-        && let Some(url) = pending.server_config.url.as_deref()
+        && oauth::server_supports_oauth_login(&pending.server_config)
     {
-        oauth::load_oauth_tokens(server_name, url)?
+        oauth::load_oauth_tokens_for_server(server_name, &pending.server_config)?
     } else {
         None
     };
@@ -513,7 +516,9 @@ where
     A: FnMut(&mut McpPool) -> Result<()> + Send,
 {
     let cancel = tokio_util::sync::CancellationToken::new();
-    call_tool_unlocked_with_cancel(pool, name, input, rules, decision, None, &cancel, admit).await
+    let binding = McpCallBinding::default();
+    call_tool_unlocked_with_cancel(pool, name, input, rules, decision, binding, &cancel, admit)
+        .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -523,7 +528,7 @@ pub async fn call_tool_unlocked_with_cancel<A>(
     input: serde_json::Value,
     rules: &[String],
     decision: Option<&crate::core::engine::HumanDecision>,
-    sign_in: Option<u64>,
+    binding: McpCallBinding,
     cancel: &tokio_util::sync::CancellationToken,
     mut admit: A,
 ) -> Result<serde_json::Value>
@@ -556,6 +561,9 @@ where
                         return Ok(result);
                     }
                 }
+                if account_connector::is_account_tool(name) {
+                    guard.recheck_account().await?;
+                }
                 let step = guard
                     .begin_tool_call(name, &input, rules, decision, turn.take(), retry.take())
                     .await?;
@@ -563,7 +571,7 @@ where
                 step
             }
         };
-        let call = match step {
+        let mut call = match step {
             McpToolCallStep::Done(result) => return Ok(result),
             McpToolCallStep::Wait(queue) => {
                 let (held, route) = tokio::select! {
@@ -624,7 +632,7 @@ where
             McpToolCallStep::Call(call) => call,
         };
         connected = false;
-        call.ensure_sign_in(sign_in)?;
+        call.bind(&binding)?;
         let outcome = call.run(decision, Some(cancel)).await;
         if cancel.is_cancelled() {
             return Err(anyhow::anyhow!("MCP call '{name}' was cancelled"));
@@ -714,7 +722,7 @@ pub async fn call_app_tool_unlocked(
     tool_name: &str,
     arguments: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    if tool_name.is_empty() || tool_name.len() > 256 {
+    if tool_name.is_empty() || tool_name.len() > 256 || server_name == account_connector::SERVER {
         return Err(McpAppError::invalid_input("Invalid MCP app tool name"));
     }
     let input = match arguments {

@@ -3669,6 +3669,7 @@ pub(crate) async fn apply_approval_decision(
     event: ApprovalDecisionEvent,
 ) -> bool {
     use crate::tui::{external_agent, thread_session};
+    use codewhale_engine::{approval_log::ApprovalDecider, mcp::account_connector};
     let (id, decision) = (&event.tool_id, &event.decision);
     if let Some(handled) = external_agent::handle_external_approval_decision(app, id, decision) {
         return handled;
@@ -3680,6 +3681,8 @@ pub(crate) async fn apply_approval_decision(
         event.decision,
         ReviewDecision::Approved | ReviewDecision::ApprovedForSession
     );
+    let on_account = event.decision == ReviewDecision::ApprovedForSession
+        && account_connector::is_account_approval_key(&event.approval_key);
     let result = match event.decision {
         ReviewDecision::Abort
             if codewhale_engine::tools::subagent::SubAgentManager::is_child_approval_id(id) =>
@@ -3691,6 +3694,13 @@ pub(crate) async fn apply_approval_decision(
             mark_active_turn_cancelled_locally(app);
             app.show_turn_cancellation(StatusToastKind::CommandReceipt);
             return false;
+        }
+        _ if on_account => {
+            let (id, by) = (event.tool_id.clone(), ApprovalDecider::User);
+            let grant = account_connector::always_grant();
+            engine_handle
+                .approve_tool_call_by_grant(id, by, grant)
+                .await
         }
         ReviewDecision::Approved | ReviewDecision::ApprovedForSession => {
             engine_handle.approve_tool_call(event.tool_id.clone()).await
@@ -3709,7 +3719,7 @@ pub(crate) async fn apply_approval_decision(
         );
         return false;
     }
-    if event.decision == ReviewDecision::ApprovedForSession {
+    if event.decision == ReviewDecision::ApprovedForSession && !on_account {
         // Only the lossy grouping key is stored: a session grant is scoped to
         // the command family (e.g. `shell:git status`), never to the whole
         // tool — approving one shell command must not approve every shell
@@ -3760,6 +3770,9 @@ pub(crate) async fn apply_approval_decision(
             let outcome = match event.decision {
                 ReviewDecision::Approved => {
                     crate::tui::history::ApprovalReceiptOutcome::AllowedOnce
+                }
+                ReviewDecision::ApprovedForSession if on_account => {
+                    crate::tui::history::ApprovalReceiptOutcome::AlwaysAllowedOnAccount
                 }
                 ReviewDecision::ApprovedForSession => {
                     crate::tui::history::ApprovalReceiptOutcome::AllowedInConversation

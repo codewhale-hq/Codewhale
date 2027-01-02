@@ -15,8 +15,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::tui::app::App;
 use crate::tui::approval::{ElevationOption, ReviewDecision};
 use crate::tui::focus_texture::FocusTextureMode;
-use crate::tui::history::HistoryCell;
-use crate::tui::history::SubAgentCell;
+use crate::tui::history::{HistoryCell, SubAgentCell};
 use crate::tui::ocean::OceanColumn;
 use crate::tui::tideline::{SettingApplySemantics, SettingAuthority, SettingFact, UiSnapshot};
 use crate::tui::widgets::agent_card::AgentLifecycle;
@@ -35,6 +34,7 @@ use codewhale_runtime::config::{ApprovalPolicyControl, Config};
 use codewhale_runtime::settings::Settings;
 use codewhale_tui_kit::menu_style;
 
+pub mod account_card;
 pub mod agent_sign_in;
 mod agent_view_stack;
 pub mod automations;
@@ -945,6 +945,7 @@ impl EmptyState {
         self
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn secondary_action(
         mut self,
@@ -1587,11 +1588,11 @@ pub enum ViewEvent {
     },
     /// Toggle owned-only vs compatible audit scan inside the skills manager.
     SkillsManagerToggleCompatible,
-    /// The launch card's resume confirmation was accepted. The host resumes
-    /// the named session through the same path the card's own Enter uses.
+    /// The launch card's resume confirmation was accepted for this session.
     LaunchResumeConfirmed {
         session_id: String,
     },
+    RemoteControlAccepted(Option<String>),
     AccountSyncAnswered(bool),
     MachineFileScopeConfirmed {
         save: bool,
@@ -1820,24 +1821,6 @@ impl ViewStack {
                 )
             })
         })
-    }
-
-    pub(crate) fn remove_file_scope_confirmation(&mut self) {
-        let top = self.top_identity();
-        self.views
-            .retain(|view| view.kind() != ModalKind::FileScopeConfirm);
-        self.note_top_change(top);
-    }
-
-    pub(crate) fn remove_owned_evidence_pagers(&mut self) {
-        let top = self.top_identity();
-        self.views.retain_mut(|view| {
-            !view
-                .as_any_mut()
-                .downcast_mut::<crate::tui::pager::PagerView>()
-                .is_some_and(|pager| pager.has_owned_evidence())
-        });
-        self.note_top_change(top);
     }
 
     /// Remove the approval card deciding exactly `gate` at any depth, not

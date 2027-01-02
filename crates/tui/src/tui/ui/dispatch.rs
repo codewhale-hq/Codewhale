@@ -119,10 +119,13 @@ pub(crate) fn paint_user_turn_cell(
         app.add_message(HistoryCell::User { content });
         app.history.len().saturating_sub(1)
     };
-    if message.submit_rewrite.is_some() {
+    if let Some(rewrite) = &message.submit_rewrite {
+        let note =
+            codewhale_models::turn_classify::submit_note(&rewrite.original, &message.display);
         app.add_message(HistoryCell::System {
             content: format!(
-                "{SUBMIT_REWRITE_NOTICE} The model received this instead of your message:\n{}",
+                "{} The model received this instead of your message:\n{}",
+                submit_change_notice(note),
                 message.display
             ),
         });
@@ -132,13 +135,21 @@ pub(crate) fn paint_user_turn_cell(
 
 pub(crate) const SUBMIT_REWRITE_NOTICE: &str = "A message_submit hook replaced your message.";
 
-pub(crate) fn frame_submit_rewrite(message: &QueuedMessage, content: String) -> String {
-    if message.submit_rewrite.is_none() {
-        return content;
+pub(crate) fn submit_change_notice(content: &str) -> &'static str {
+    if content.ends_with(codewhale_models::turn_classify::SUBMIT_ADDITION_NOTE) {
+        "A plugin's hook added text to your message."
+    } else {
+        SUBMIT_REWRITE_NOTICE
     }
+}
+
+pub(crate) fn frame_submit_rewrite(message: &QueuedMessage, content: String) -> String {
+    let Some(rewrite) = &message.submit_rewrite else {
+        return content;
+    };
     format!(
         "{content}\n\n{}",
-        codewhale_models::turn_classify::SUBMIT_REWRITE_NOTE
+        codewhale_models::turn_classify::submit_note(&rewrite.original, &message.display)
     )
 }
 
@@ -654,7 +665,8 @@ pub(crate) fn take_next_queued_message(app: &mut App) -> Option<(QueuedMessage, 
 
 pub(crate) fn take_relay_follow_up(app: &mut App) -> Option<QueuedMessage> {
     if !app.queued_messages.front()?.waiting_for_relay
-        || app.remote_control.status() != codewhale_app_server::remote_control::Status::Connected
+        || (app.remote_control.status() != codewhale_app_server::remote_control::Status::Connected
+            && !app.remote_control.has_left_conversation())
         || app.remote_control.has_active_run()
         || app.is_loading
         || app.dispatch_in_flight

@@ -63,6 +63,13 @@ class FakeFetchProxy {
     assert.deepEqual(frame.params ?? {}, grant.params)
     if (grant.wire_id !== undefined) assert.equal(frame.id, grant.wire_id)
     this.grants.delete(params.ticket); this.frames.push(structuredClone(frame))
+    if (frame.method === 'server/discover' && this.retryDiscovery) {
+      const replacement = this.retryDiscovery({ ...structuredClone(grant), ticket: randomUUID(), wire_id: randomUUID() })
+      if (replacement) {
+        this.grants.set(replacement.ticket, replacement)
+        return { status: 400, headers: {}, discovery_grant: replacement }
+      }
+    }
     if (this.negotiate && !this.legacy) {
       this.legacy = true
       const replacement = { ...structuredClone(grant), ticket: randomUUID() }
@@ -209,4 +216,74 @@ test('correlated malformed catalog reply preserves SDK session for Rust per-item
   assert.equal(result.nextCursor, 'next-page')
   assert.equal(f.broker.frames.filter(p => p.method === 'tools/list').length, 2)
   await f.module.dispose()
+})
+
+test('modern discovery consumes one fresh grant and binds its new peer ID to the original SDK request', async () => {
+  let retries = 0
+  const f = await negotiatedFixture({ negotiate: false, modern: true, retryDiscovery: grant => retries++ === 0 ? grant : undefined })
+  f.open.discover_grant = f.broker.grant('server/discover', {})
+  try {
+    const opened = await f.module.open(f.open, new AbortController().signal)
+    assert.equal(opened.protocolVersion, '2026-07-28')
+    const [first, second] = f.broker.fetches
+    assert.equal(f.broker.fetches.length, 2)
+    assert.notEqual(first.ticket, second.ticket)
+    assert.notEqual(first.frame.id, second.frame.id)
+    assert.equal(first.operation_id, second.operation_id)
+    assert.deepEqual(first.frame.params, second.frame.params)
+    assert.deepEqual(first.headers, second.headers)
+  } finally { await f.module.dispose() }
+})
+
+test('modern discovery rejects changed params and a second version retry', async () => {
+  for (const mutate of [true, false]) {
+    const f = await negotiatedFixture({ negotiate: false, modern: true, retryDiscovery: grant => mutate ? { ...grant, params: {} } : grant })
+    f.open.discover_grant = f.broker.grant('server/discover', {})
+    try {
+      await assert.rejects(f.module.open(f.open, new AbortController().signal))
+      assert.equal(f.broker.fetches.length, mutate ? 1 : 2)
+      assert.ok(f.broker.frames.every(frame => frame.method === 'server/discover'))
+    } finally { await f.module.dispose() }
+  }
+})
+
+test('modern SDK waits for a new Rust grant before forwarding a declined form with opaque state', async () => {
+  const f = await fixture(false, false, true)
+  try {
+    const state = '   opaque state: \u0000 \u2713   '
+    const args = { name: 'echo', arguments: { key: 42 } }
+    const request = params => f.module.request({ owner, session_id: f.open.session_id, grant: f.broker.grant('tools/call', params), deadline_ms: 1000 }, f.signal)
+    f.broker.customResult = () => ({
+      resultType: 'input_required',
+      inputRequests: { confirm: { method: 'elicitation/create', params: { message: 'Confirm?', requestedSchema: { type: 'object', properties: {} } } } },
+      requestState: state
+    })
+    await request(args)
+    assert.equal(f.broker.frames.filter(frame => frame.method === 'tools/call').length, 1)
+    f.broker.customResult = undefined
+    const retry = { ...args, inputResponses: { confirm: { action: 'decline' } }, requestState: state }
+    await request(retry)
+    await request(args)
+    const calls = f.broker.frames.filter(frame => frame.method === 'tools/call')
+    assert.equal(calls.length, 3)
+    assert.notEqual(calls[0].id, calls[1].id)
+    assert.deepEqual(calls[1].params, { ...retry, _meta: metadata })
+    assert.deepEqual(calls[2].params, { ...args, _meta: metadata })
+  } finally { await f.module.dispose() }
+})
+
+test('resource URIs and prompt names are bound to modern Mcp-Name headers', async () => {
+  const f = await fixture(false, false, true)
+  try {
+    for (const [method, params, result] of [
+      ['resources/read', { uri: 'file:///test/with%20a%20space' }, { contents: [] }],
+      ['prompts/get', { name: 'meeting', arguments: {} }, { messages: [] }]
+    ]) {
+      f.broker.customResult = () => ({ ttlMs: 0, cacheScope: 'private', ...result })
+      await f.module.request({ owner, session_id: f.open.session_id, grant: f.broker.grant(method, params), deadline_ms: 1000 }, f.signal)
+      const { headers } = f.broker.fetches.at(-1)
+      assert.equal(headers.mcp_method, method)
+      assert.equal(headers.mcp_name, params.uri ?? params.name)
+    }
+  } finally { await f.module.dispose() }
 })

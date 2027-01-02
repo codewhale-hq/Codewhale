@@ -102,6 +102,7 @@ async fn steer_turn_with_images_persists_and_delivers_them() -> Result<()> {
             SteerTurnRequest {
                 prompt: steer_text.clone(),
                 images: vec![crate::image_attach::test_support::runtime_image_fixture(17)],
+                account_connectors: None,
             },
         )
         .await?;

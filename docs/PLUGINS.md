@@ -8,7 +8,7 @@ and its runnable Skills example.
 This is the walkthrough for the `/plugin install` on-ramp.
 [PLUGIN_BUNDLES.md](PLUGIN_BUNDLES.md) remains the contract for the bundle
 format (`plugin.json`, compatible `kimi.plugin.json` or
-`.claude-plugin/plugin.json`, or legacy `plugin.toml`), discovery, validation, and
+`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, or legacy `plugin.toml`), discovery, validation, and
 the trust/enable lifecycle — this document covers how bits get onto disk in
 the first place.
 
@@ -40,22 +40,28 @@ extension have their own setup after plugin review.
 An MCP connector is one of two kinds: a local process over stdio, or a remote URL over
 Streamable HTTP. Legacy SSE is available when the server still supports it.
 User-configured remote servers can use environment-backed credentials or the
-host's OAuth login. Plugin-contributed remote servers require explicit
-environment-backed credentials when authentication is needed; their interactive
-OAuth path is not supported. Installing a plugin does not connect an
-account or establish that a service works.
+host's OAuth login. A reviewed plugin can declare a remote URL alone to use
+Codewhale's browser sign-in. Codewhale binds the grant to the reviewed plugin
+and URL. An explicit credential mapping keeps that connector on its manual
+setup path. Installation alone leaves the account disconnected.
 
-A local stdio server runs with your operating-system user's access. Requested
-filesystem roots in a plugin manifest do not sandbox that process.
+A local stdio server that you configure directly or add through a native
+Codewhale manifest runs with your operating system account's access.
+Filesystem roots in a manifest do not restrict that process. Local servers
+imported from other plugin formats [require an OS sandbox](CLAUDE_PLUGIN_COMPAT.md#connectors).
+They stay off on Windows and on Linux without bubblewrap.
 
 For example, configure [Cloudflare's public documentation server](https://developers.cloudflare.com/changelog/post/2026-10-22-cloudflare-mcp-servers-retire-sse/)
 directly, or install the `cloudflare-docs` plugin when you also want its skill:
 
 ```sh
-codewhale mcp add cloudflare-docs --url https://docs.mcp.cloudflare.com/mcp
+codewhale mcp add --from-catalog cloudflare-docs
 codewhale mcp connect cloudflare-docs
 codewhale mcp tools cloudflare-docs
 ```
+
+`codewhale mcp catalog` lists the services that can be added this way; see
+[Connector catalog](MCP.md#connector-catalog).
 
 Choose one setup for that server. `connect` is a diagnostic connection; it does
 not attach tools to an already running session. In an existing terminal session,
@@ -66,8 +72,9 @@ run `/mcp reload` after changing configuration.
 | Format | Supported boundary |
 | --- | --- |
 | Native `plugin.json` or legacy `plugin.toml` | Reviewed declarative adapters above; [manifest contract](PLUGIN_BUNDLES.md) |
-| Claude `.claude-plugin/plugin.json` | Skills, commands, agent profiles and MCP subset; hooks, LSP, custom MCP paths and plugin-root expansion are rejected; [compatibility details](CLAUDE_PLUGIN_COMPAT.md) |
-| `kimi.plugin.json` | Compatible skills, commands, agents and MCP declarations; unsupported runtime fields fail closed |
+| Claude `.claude-plugin/plugin.json` | Skills, commands, agents, hooks and MCP servers; a part that cannot run is left out by name; [compatibility details](CLAUDE_PLUGIN_COMPAT.md) |
+| Codex `.codex-plugin/plugin.json` | Skills, connectors and hooks; apps that need a ChatGPT account are left out by name |
+| `kimi.plugin.json` | Skills, commands, agents and MCP servers; a part that cannot run is left out by name |
 | Local DSH package | Explicit preview and exact-hash import through `/plugin import dsh`; experimental native runtime, not blanket DSH compatibility or release qualification; [current evidence and limits](DSH_PLUGIN_COMPAT.md) |
 
 Native TypeScript plugins require `extension_host = true` under `[features]`
@@ -208,16 +215,16 @@ name that resolves to one.
 
 The fetched tree must contain **exactly one** bundle root — a directory
 holding a `plugin.json`, compatible `kimi.plugin.json`,
-`.claude-plugin/plugin.json`, or legacy `plugin.toml` manifest. Kimi bundles are accepted when they use Codewhale-compatible Skills,
-commands, agents, and MCP declarations; unsupported Kimi runtime fields fail
-closed instead of being silently ignored. Bundles land in
+`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, or legacy `plugin.toml`
+manifest. Parts of a Kimi, Claude or Codex bundle that cannot run here are left out by name, with the reason in the
+review. A bundle with nothing usable is refused. Bundles land in
 the user plugins root at `~/.codewhale/plugins/<name>/`, where `<name>` is the
 manifest's plugin name.
 
 Claude bundles keep their metadata in `.claude-plugin/plugin.json` and their
 components at the bundle root. The importer supports skills, commands, agents,
-and MCP servers declared inline or in root `.mcp.json` (flat server map or an
-`mcpServers` wrapper). Claude `http` transport maps to Streamable HTTP. Relative
+and MCP servers declared inline, in root `.mcp.json` (flat server map or an
+`mcpServers` wrapper), or in a file the manifest names. Claude `http` transport maps to Streamable HTTP. Relative
 sources in a `.claude-plugin/marketplace.json` catalog resolve from the marketplace
 repository root. The whole bundle remains subject to the same review hashes and
 path checks as native plugins.
@@ -225,13 +232,13 @@ path checks as native plugins.
 Remote MCP headers can name credentials without embedding them: exact
 `Bearer ${ENV_NAME}` authorization values become `bearer_token_env_var`, and
 exact `${ENV_NAME}` header values become `env_headers`. Import reads no credential
-values. Literal credentials and compound templates are rejected.
+values. A server with a literal credential or a compound template is left out.
 
-This is a compatible subset: hooks, LSP declarations, custom MCP file paths, and
-`${CLAUDE_PLUGIN_ROOT}` expansion are rejected with an explanation; no partial
-plugin is installed. Installing a remote MCP declaration does not complete its
-authentication. Plugin-contributed remote servers retain the existing explicit
-credential requirements; this importer does not enable plugin OAuth.
+Installing a remote MCP declaration does not complete its
+authentication. Start sign-in from Codewhale after reviewing the imported
+connector. If it names an environment variable, supply that credential through
+the reviewed mapping. See
+[what each part becomes](CLAUDE_PLUGIN_COMPAT.md#plugin-packages).
 
 ## What a plugin page shows
 
@@ -281,6 +288,13 @@ you straight into the standard capability review:
 /plugin trust neat-plugin <paste the token>   # records the hash-bound receipt
 /plugin enable neat-plugin                    # activates for this workspace
 ```
+
+In `codewhale plugins show <name> --json` and `codewhale plugins status --json`,
+`trust` describes whether
+Codewhale accepts this installation. `approved_by` identifies the source of
+the decision. `personal_review` is true only when a person approved this
+version through a review prompt. An unattended command can grant trust
+without recording a personal review.
 
 This is the same review render and confirmation token as `/plugin trust
 <name>` — trust is the strict hash-bound receipt flow, not an advisory marker.
@@ -352,3 +366,23 @@ codewhale plugins restage <name> [--json]
 - Newly installed bits are always **disabled and untrusted**; enablement only
   ever happens through the explicit trust review above.
 - Bundled first-party plugins (such as `agent-teams`) materialize a read-only staged snapshot with their verified `CONVERSION.json` closure and authorize `GET /v1/apps/plugins/{selector}/ui` on a fresh profile before `plugins/state.json` exists, while honoring managed-policy blocks, `CODEWHALE_DISABLE_BUNDLED_AGENT_TEAMS`, and immediate `412` revocation on disable.
+
+## Add a catalog
+
+Use `/plugin marketplace add <alias> <source>` or send the same alias as
+`name` and source as `path` to `POST /v1/apps/marketplaces`. A source can be
+a file, a public HTTPS JSON document, or a GitHub document pinned to a full commit
+such as `git:github.com/owner/repo@<40-hex-commit>/.claude-plugin/marketplace.json`.
+Only the pinned repository form can resolve a remote catalog's relative plugin
+folders. A standalone web catalog needs remote archive or package sources.
+
+For a signed release use `signed:<Ed25519-public-key>:https://host/index.json`.
+Obtain the unpadded base64url public key independently from the publisher.
+The Engine checks the signed release, its seven-day maximum lifetime and every
+archive's SHA-256 pin. Re-add the same source to refresh its candidates.
+While a source is registered, the Engine refuses a lower sequence number or
+different metadata at the same number. Removing it clears that history.
+
+Network policy must already allow the catalog host. The URL must not contain
+credentials or a query. Reading an index never installs, enables, trusts or
+updates a plugin. Select a candidate, then review the downloaded bundle.

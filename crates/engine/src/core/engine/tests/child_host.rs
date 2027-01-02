@@ -696,7 +696,8 @@ pub(super) async fn actor_fixture(
         fixture(workspace, Some(vec!["read".into()]));
     actor_fixture_from_authority(workspace, authority, scripts, max_steps).await
 }
-async fn actor_fixture_from_authority(
+
+pub(super) async fn actor_fixture_from_authority(
     workspace: &Path,
     authority: Arc<ChildAuthority>,
     scripts: Vec<Vec<StreamEvent>>,

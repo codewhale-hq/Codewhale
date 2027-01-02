@@ -1,7 +1,7 @@
 //! Trust tiers of the extension host.
 //!
-//! One process is one trust domain (design §1.5), so the host runs as two
-//! processes that never share code, state or a data directory:
+//! Each plugin and the built-in host run in separate processes, with two
+//! tiers of authority:
 //!
 //! * **Plugin** (tier 1): reviewed third-party plugins. Owner ids are the
 //!   plugin ids discovery builds (`<scope>/<12 hex>/<name>`). This is the only
@@ -29,7 +29,7 @@
 //! executing as the current OS user. Sources are embedded and materialized at
 //! `<bundle dir>/builtin/<module>.mjs` with the host's notices.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub use codewhale_plugins::host_services::PluginCohort;
 
@@ -39,7 +39,7 @@ use crate::tools::spec::ApprovalRequirement;
 /// Every tier-0 owner id starts with this: `host:<module>`.
 pub const HOST_OWNER_PREFIX: &str = "host:";
 
-/// Which of the two host processes something belongs to. Also the wire value
+/// Which trust tier something belongs to. Also the wire value
 /// of `host/hello.tier` and of a method's tier allow-list
 /// (`protocol::MethodSpec::tiers`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -107,58 +107,24 @@ impl HostTier {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+/// Which host process something belongs to. Every plugin runs in a process of
+/// its own ([`Self::Owner`]), so the process a call arrives from names the
+/// plugin that made it. [`Self::Plugin`] is the class of processes one kind of
+/// approval covers; no plugin code runs in it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HostCohort {
     Builtin,
     Plugin(PluginCohort),
-}
-
-impl PartialEq for HostCohort {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Builtin, Self::Builtin) => true,
-            (Self::Plugin(a), Self::Plugin(b)) => a == b,
-            _ => false,
-        }
-    }
-}
-
-impl Eq for HostCohort {}
-
-impl Ord for HostCohort {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.sort_key().cmp(&other.sort_key())
-    }
-}
-
-impl PartialOrd for HostCohort {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl std::hash::Hash for HostCohort {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        match self {
-            Self::Builtin => 0u8.hash(state),
-            Self::Plugin(p) => {
-                1u8.hash(state);
-                p.hash(state);
-            }
-        }
-    }
+    Owner {
+        cohort: PluginCohort,
+        plugin_id: String,
+        plugin_name: String,
+    },
 }
 
 impl HostCohort {
     pub const BUILTIN: Self = Self::Builtin;
-
-    fn sort_key(&self) -> (u8, Option<&PluginCohort>) {
-        match self {
-            Self::Builtin => (0u8, None),
-            Self::Plugin(p) => (1u8, Some(p)),
-        }
-    }
 
     #[must_use]
     pub fn reviewed() -> Self {
@@ -178,11 +144,33 @@ impl HostCohort {
         }
     }
 
+    /// The process of one plugin approved as `cohort` says.
+    #[must_use]
+    pub fn owner(cohort: PluginCohort, plugin_id: &str, plugin_name: &str) -> Self {
+        Self::Owner {
+            cohort: match cohort {
+                PluginCohort::Reviewed => PluginCohort::Reviewed,
+                PluginCohort::Agent { workspace } => PluginCohort::agent(workspace),
+            },
+            plugin_id: plugin_id.to_string(),
+            plugin_name: plugin_name.to_string(),
+        }
+    }
+
+    /// The approval class this process belongs to.
+    #[must_use]
+    pub fn class(&self) -> Self {
+        match self {
+            Self::Owner { cohort, .. } => Self::Plugin(cohort.clone()),
+            other => other.clone(),
+        }
+    }
+
     #[must_use]
     pub fn tier(&self) -> HostTier {
         match self {
             Self::Builtin => HostTier::Builtin,
-            Self::Plugin(_) => HostTier::Plugin,
+            Self::Plugin(_) | Self::Owner { .. } => HostTier::Plugin,
         }
     }
 
@@ -193,7 +181,27 @@ impl HostCohort {
 
     #[must_use]
     pub fn is_reviewed(&self) -> bool {
-        matches!(self, Self::Plugin(PluginCohort::Reviewed))
+        matches!(self.plugin_cohort(), Some(PluginCohort::Reviewed))
+    }
+
+    #[must_use]
+    pub fn is_agent(&self) -> bool {
+        matches!(self.plugin_cohort(), Some(PluginCohort::Agent { .. }))
+    }
+
+    /// Whether `other` is this process, or one of the class this names.
+    #[must_use]
+    pub fn covers(&self, other: &Self) -> bool {
+        self == other || (matches!(self, Self::Plugin(_)) && other.class() == *self)
+    }
+
+    /// Whether this process may hold an owner called `plugin_id`.
+    #[must_use]
+    pub fn admits_owner(&self, plugin_id: &str) -> bool {
+        match self {
+            Self::Owner { plugin_id: own, .. } => own == plugin_id,
+            Self::Builtin | Self::Plugin(_) => true,
+        }
     }
 
     #[must_use]
@@ -204,26 +212,15 @@ impl HostCohort {
     #[must_use]
     pub fn plugin_cohort(&self) -> Option<&PluginCohort> {
         match self {
-            Self::Plugin(cohort) => Some(cohort),
+            Self::Plugin(cohort) | Self::Owner { cohort, .. } => Some(cohort),
             Self::Builtin => None,
         }
     }
 
     #[must_use]
     pub fn agent_workspace(&self) -> Option<&str> {
-        match self {
-            Self::Plugin(PluginCohort::Agent { workspace }) => Some(workspace.as_str()),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub fn agent_project_path(&self) -> Option<PathBuf> {
-        match self {
-            Self::Plugin(PluginCohort::Agent { workspace }) => Some(
-                codewhale_config::normalize_project_workspace(Path::new(workspace))
-                    .unwrap_or_else(|_| Path::new(workspace).components().collect()),
-            ),
+        match self.plugin_cohort() {
+            Some(PluginCohort::Agent { workspace }) => Some(workspace.as_str()),
             _ => None,
         }
     }
@@ -243,12 +240,16 @@ impl From<&HostCohort> for HostCohort {
 
 impl std::fmt::Display for HostCohort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let class = |cohort: &PluginCohort| match cohort {
+            PluginCohort::Reviewed => "reviewed".to_string(),
+            PluginCohort::Agent { workspace } => format!("agent:{workspace}"),
+        };
         match self {
             Self::Builtin => write!(f, "builtin"),
-            Self::Plugin(PluginCohort::Reviewed) => write!(f, "reviewed"),
-            Self::Plugin(PluginCohort::Agent { workspace }) => {
-                write!(f, "agent:{workspace}")
-            }
+            Self::Plugin(cohort) => write!(f, "{}", class(cohort)),
+            Self::Owner {
+                cohort, plugin_id, ..
+            } => write!(f, "{}:{plugin_id}", class(cohort)),
         }
     }
 }
@@ -304,13 +305,13 @@ pub static BUILTIN_MODULES: &[BuiltinModule] = &[
     },
     BuiltinModule {
         id: "mcp",
-        source_sha256: "d413f71aa252a3a47ff9bf843ce15bb05619fa4ab5b8234c9a3921cd198999c2",
+        source_sha256: "c644ff09fe3cdaf2a8389d97eb035adaf2516e0e0a5a090105194716cef2703b",
         tools: &[],
         services: &[],
     },
     BuiltinModule {
         id: "creator",
-        source_sha256: "6035ac7b20b16f39d671d9f136cd291e3613f320bc8e71344e524727287ea61e",
+        source_sha256: "f84f8afa3d2683df058e7f773aee71392dfc2eaff36b2a73d97ae305cd795d5d",
         tools: &[
             Tier0Tool {
                 name: "cordis_inspect_list",

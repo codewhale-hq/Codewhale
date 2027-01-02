@@ -3398,6 +3398,9 @@ pub(super) fn switched_child_route(
 }
 
 #[cfg(test)]
+mod transcript_work_tests;
+
+#[cfg(test)]
 mod owner_origin_tests {
     use super::*;
 

@@ -255,7 +255,7 @@ enum Commands {
     #[command(about = "Install a plugin bundle without trusting or enabling it")]
     Install(TuiPassthroughArgs),
     #[command(
-        about = "Install, inspect, review, trust, enable, disable, update, uninstall or revoke plugin bundles",
+        about = "Create, test, pack, install and manage plugin bundles",
         alias = "plugin",
         after_help = "The bundle review token ties trust to exact content; it does not show that anyone read the review,\nand it is not the host-service review token. A --yes trust is recorded as the command line. When\nCODEWHALE_AGENT_PROJECT marks the process, as it does every command the agent runs, trust and enable\nare the agent's, for that project only; that mark is a label the agent could remove in Full Access."
     )]
@@ -15662,8 +15662,22 @@ verbosity = "concise"
                 "{help}"
             );
             for subcommand in [
-                "list", "init", "connect", "tools", "add", "login", "logout", "remove", "enable",
-                "disable", "validate", "add-self",
+                "list",
+                "catalog",
+                "init",
+                "connect",
+                "tools",
+                "call",
+                "resources",
+                "prompts",
+                "add",
+                "login",
+                "logout",
+                "remove",
+                "enable",
+                "disable",
+                "validate",
+                "add-self",
             ] {
                 assert!(
                     help.lines().any(|line| line

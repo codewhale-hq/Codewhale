@@ -4,6 +4,23 @@ use codewhale_engine::mcp::oauth::{self, McpOAuthAccount, StoredMcpOAuthTokens};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+fn fixture_host(
+    directory: &std::path::Path,
+) -> (
+    Arc<codewhale_engine::extension_host::ExtensionHostManager>,
+    codewhale_engine::extension_host::TestManagerGuard,
+) {
+    let fixture_manager = Arc::new(codewhale_engine::extension_host::ExtensionHostManager::new(
+        codewhale_engine::extension_host::ExtensionHostOptions {
+            root: Some(directory.join("host-home")),
+            ..Default::default()
+        },
+    ));
+    let guard =
+        codewhale_engine::extension_host::TestManagerGuard::install(Arc::clone(&fixture_manager));
+    (fixture_manager, guard)
+}
+
 struct FixtureServer {
     addr: SocketAddr,
     discovery_enabled: Arc<AtomicBool>,
@@ -81,10 +98,14 @@ async fn token_handler(body: String) -> axum::Json<Value> {
 }
 
 async fn spawn_fixture() -> Result<FixtureServer> {
+    spawn_fixture_with(json!({})).await
+}
+
+async fn spawn_fixture_with(change: Value) -> Result<FixtureServer> {
     use axum::routing::{get, post};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let metadata = json!({
+    let mut metadata = json!({
         "issuer": format!("http://{addr}"),
         "authorization_endpoint": format!("http://{addr}/authorize"),
         "token_endpoint": format!("http://{addr}/token"),
@@ -93,6 +114,9 @@ async fn spawn_fixture() -> Result<FixtureServer> {
         "authorization_response_iss_parameter_supported": true,
         "prompt_values_supported": ["select_account"],
     });
+    for (key, value) in change.as_object().unwrap() {
+        metadata[key] = value.clone();
+    }
     let discovery_enabled = Arc::new(AtomicBool::new(true));
     let metadata_flag = Arc::clone(&discovery_enabled);
     let app = axum::Router::new()
@@ -169,6 +193,52 @@ fn auth_url_parts(url: &str) -> (String, String) {
         }
     }
     (state.expect("state"), redirect_uri.expect("redirect_uri"))
+}
+
+#[tokio::test]
+async fn a_service_nobody_checked_is_refused_with_its_reason_and_a_code() -> Result<()> {
+    let _env = lock_test_env();
+    let fixture = spawn_fixture_with(json!({
+        "client_id_metadata_document_supported": true,
+        "authorization_response_iss_parameter_supported": false,
+        "registration_endpoint": null,
+    }))
+    .await?;
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().join("home");
+    let root = dir.path().join("server");
+    let workspace = dir.path().join("workspace");
+    for folder in [&home, &root, &workspace] {
+        fs::create_dir_all(folder)?;
+    }
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", &home);
+    let _backend = EnvVarGuard::set("CODEWHALE_SECRET_BACKEND", "file");
+    let _proxy = EnvVarGuard::set("NO_PROXY", "*,127.0.0.1");
+    fs::write(
+        root.join("mcp.json"),
+        json!({"servers": {"ledger": {"url": fixture.mcp_url()}}}).to_string(),
+    )?;
+    let (addr, _, handle) = spawn_test_server_with_root_token_mobile_workspace(
+        root,
+        dir.path().join("sessions"),
+        None,
+        false,
+        workspace,
+    )
+    .await?
+    .context("loopback runtime server required")?;
+    let refused = codewhale_release::tls::reqwest_client()
+        .post(format!("http://{addr}/v1/apps/mcp/servers/ledger/auth"))
+        .json(&json!({"command": "start"}))
+        .send()
+        .await?;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let body: Value = refused.json().await?;
+    assert_eq!(body["error"]["code"], "mcp_sign_in_service_unchecked");
+    let message = body["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("has not checked this service"), "{body}");
+    handle.abort();
+    Ok(())
 }
 
 #[tokio::test]
@@ -454,14 +524,7 @@ async fn mcp_auth_start_failure_after_clearing_grant_drops_live_connection() -> 
         root.join("mcp.json"),
         json!({"servers": {"supa": {"url": url}}}).to_string(),
     )?;
-    let fixture_manager = Arc::new(codewhale_engine::extension_host::ExtensionHostManager::new(
-        codewhale_engine::extension_host::ExtensionHostOptions {
-            root: Some(dir.path().join("host-home")),
-            ..Default::default()
-        },
-    ));
-    let _fixture_manager_guard =
-        codewhale_engine::extension_host::TestManagerGuard::install(Arc::clone(&fixture_manager));
+    let (fixture_manager, _fixture_manager_guard) = fixture_host(dir.path());
     let shutdown = RuntimeServerShutdown::default();
     let (addr, _, handle) = spawn_test_server_with_root_token_mobile_workspace_and_overrides(
         root,
@@ -515,6 +578,133 @@ async fn mcp_auth_start_failure_after_clearing_grant_drops_live_connection() -> 
 
     fixture_manager.shutdown().await;
     assert!(shutdown.drain(ci_scaled(Duration::from_secs(10))).await);
+    handle.abort();
+    let _ = handle.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn plugin_browser_sign_in_connects_and_signs_out_without_sharing_the_grant() -> Result<()> {
+    let _env = lock_test_env();
+    let fixture = spawn_fixture().await?;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("runtime");
+    let workspace = dir.path().join("workspace");
+    let bundle = root.join("plugins/books");
+    fs::create_dir_all(&bundle)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root.join("plugins"), fs::Permissions::from_mode(0o700))?;
+    }
+    fs::create_dir_all(&workspace)?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", &root);
+    let _backend = EnvVarGuard::set("CODEWHALE_SECRET_BACKEND", "file");
+    let _proxy = EnvVarGuard::set("NO_PROXY", "*,127.0.0.1");
+    let url = fixture.mcp_url();
+    fs::write(
+        bundle.join("plugin.toml"),
+        format!(
+            r#"schema_version = 1
+[plugin]
+name = "books"
+version = "1.0.0"
+[mcp_servers.library]
+url = "{url}"
+[capabilities]
+network_hosts = ["127.0.0.1"]
+"#
+        ),
+    )?;
+    let discovery = isolated_plugin_discovery(&root, &workspace);
+    let mut plugins = discovery.registry_for_workspace(&workspace);
+    let plugins = Arc::make_mut(&mut plugins);
+    plugins.trust("books").map_err(anyhow::Error::msg)?;
+    plugins.enable("books").map_err(anyhow::Error::msg)?;
+    let (fixture_manager, _fixture_manager_guard) = fixture_host(dir.path());
+    let (addr, handle) = spawn_plugin_api_server(root, workspace)
+        .await?
+        .context("loopback plugin runtime required")?;
+    let client = codewhale_release::tls::reqwest_client();
+    let name = "plugin-5-books-library";
+    let base = format!("http://{addr}/v1/apps/mcp/servers/{name}");
+    seed_tokens(name, &url, "other-access", "other-refresh");
+    let detail: Value = mcp_test_success(client.get(&base).send().await?)
+        .await?
+        .json()
+        .await?;
+    assert_eq!(detail["origin"], "plugin", "{detail}");
+    assert_eq!(detail["oauth_supported"], true, "{detail}");
+    assert!(detail["oauth_account"].is_null(), "{detail}");
+    let started: Value = mcp_test_success(
+        client
+            .post(format!("{base}/auth"))
+            .json(&json!({"command": "start", "intent": "login"}))
+            .send()
+            .await?,
+    )
+    .await?
+    .json()
+    .await?;
+    assert_eq!(started["state"], "awaiting_browser", "{started}");
+    let (state, redirect) = auth_url_parts(
+        started["authorization_url"]
+            .as_str()
+            .context("browser URL")?,
+    );
+    let mut callback = reqwest::Url::parse(&redirect)?;
+    callback
+        .query_pairs_mut()
+        .append_pair("code", "books-fixture")
+        .append_pair("state", &state)
+        .append_pair("iss", &fixture.issuer());
+    client.get(callback).send().await?.error_for_status()?;
+    let poll = async {
+        loop {
+            let result: Value = mcp_test_success(
+                client
+                    .post(format!("{base}/auth"))
+                    .json(&json!({"command": "status"}))
+                    .send()
+                    .await?,
+            )
+            .await?
+            .json()
+            .await?;
+            if result["state"] != "awaiting_browser" {
+                return Ok::<_, anyhow::Error>(result);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+    let status = tokio::time::timeout(Duration::from_secs(20), poll).await??;
+    assert_eq!(status["state"], "connected", "{status}");
+    let detail: Value = mcp_test_success(client.get(&base).send().await?)
+        .await?
+        .json()
+        .await?;
+    assert_eq!(detail["connected"], true, "{detail}");
+    assert_eq!(detail["auth_state"], "connected", "{detail}");
+    let logout: Value = mcp_test_success(client.post(format!("{base}/logout")).send().await?)
+        .await?
+        .json()
+        .await?;
+    assert_eq!(logout["had_grant"], true, "{logout}");
+    let after: Value = mcp_test_success(client.get(&base).send().await?)
+        .await?
+        .json()
+        .await?;
+    assert_eq!(after["auth_state"], "signed_out", "{after}");
+    assert_eq!(after["connected"], false, "{after}");
+    for payload in [status, detail, logout, after] {
+        let payload = payload.to_string();
+        assert!(!payload.contains("access-books-fixture"));
+        assert!(!payload.contains("refresh-books-fixture"));
+        assert!(!payload.contains("other-access"));
+        assert!(!payload.contains("old@example.com"));
+    }
+    assert!(oauth::load_oauth_tokens(name, &url)?.is_some());
+    fixture_manager.shutdown().await;
     handle.abort();
     let _ = handle.await;
     Ok(())

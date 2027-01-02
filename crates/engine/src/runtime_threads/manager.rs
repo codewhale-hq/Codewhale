@@ -3,6 +3,7 @@ use self::session_features::has_live_children;
 use super::*;
 use codewhale_app_server_protocol::runtime::watch_event::WatchEventReceipt;
 
+mod account_turns;
 mod agent_mail;
 pub(super) mod ask_ceiling;
 pub mod child_outcome;
@@ -43,7 +44,7 @@ use session_cost::merge_legacy;
 pub(crate) use session_cost::require_prior_spend;
 pub(super) use tool_receipts::redact_runtime_tool_history;
 pub use tool_receipts::{receipt_secret_values, tool_receipt_detail};
-use workspace_mcp::WorkspaceMcpAuth;
+use workspace_mcp::WorkspaceMcpAuths;
 
 pub(super) const EVENT_CHANNEL_CAPACITY: usize = 1024;
 pub(super) const MAX_ACTIVE_THREADS_DEFAULT: usize = 8;
@@ -1701,6 +1702,8 @@ pub struct StartTurnRequest {
     pub ask_ceiling: bool,
     #[serde(skip)]
     pub shared_control: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_connectors: Option<bool>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -2094,6 +2097,8 @@ pub struct SteerTurnRequest {
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<codewhale_app_server_protocol::runtime::RuntimeImageInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_connectors: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2168,6 +2173,8 @@ pub struct PendingApprovalRequest {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_kind: Option<codewhale_app_server_protocol::runtime::ApprovalKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_connector: Option<crate::mcp::account_connector::AccountCard>,
 }
 
 /// A session approval grant: "allow for this conversation" on one call.
@@ -3733,7 +3740,7 @@ pub struct RuntimeThreadManager {
     pub(super) manager_cfg: RuntimeThreadManagerConfig,
     runtime_mcp_servers:
         Arc<parking_lot::Mutex<HashMap<PathBuf, crate::mcp::SharedRuntimeMcpServers>>>,
-    workspace_mcp_auth: Arc<parking_lot::Mutex<HashMap<PathBuf, Arc<WorkspaceMcpAuth>>>>,
+    workspace_mcp_auth: Arc<WorkspaceMcpAuths>,
     pub(super) cancel_token: CancellationToken,
     task_manager: Arc<parking_lot::Mutex<std::sync::Weak<crate::task_manager::TaskManager>>>,
     task_execution_lease:
@@ -5408,14 +5415,13 @@ impl RuntimeThreadManager {
     )> {
         let consent = crate::tools::web::consent::consent_gated_call_id(receipt_id);
         let call_id = consent.unwrap_or(receipt_id);
-        let kind =
-            consent.map(|_| codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch);
+        let search = codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch;
         self.pending_approvals
             .lock()
             .iter()
             .find(|(_, entry)| {
                 entry.thread_id == thread_id
-                    && entry.request.approval_kind == kind
+                    && (entry.request.approval_kind == Some(search)) == consent.is_some()
                     && entry.request.tool_call_id.as_deref() == Some(call_id)
             })
             .map(|(id, entry)| (id.clone(), entry.request.approval_kind))
@@ -6122,6 +6128,7 @@ impl RuntimeThreadManager {
                 tool_call_id: Some(label.to_string()),
                 summary: None,
                 approval_kind: None,
+                account_connector: None,
             },
             None,
             false,
@@ -6146,6 +6153,7 @@ impl RuntimeThreadManager {
                 tool_call_id: Some(label.to_string()),
                 summary: None,
                 approval_kind: None,
+                account_connector: None,
             },
             None,
             true,
@@ -14961,6 +14969,7 @@ impl RuntimeThreadManager {
                 &req.images,
                 req.max_output_tokens,
             )?;
+            let request_fingerprint = account_turns::fingerprint(req.account_connectors, request_fingerprint);
             let request_fingerprint = if let Some(workspace) = expected_workspace.as_ref() {
                 codewhale_runtime::hashing::sha256_hex(codewhale_runtime::hashing::canonical_json(&json!({
                     "domain": "codewhale:selected-workspace-turn:v1",
@@ -15645,6 +15654,7 @@ source_usage_records: Default::default(),
                 policy.permission,
                 configured_sandbox_mode,
             );
+            account_turns::begin(req.account_connectors, &input_source, &engine);
             engine.send_reserved_op_with_origin(
                 permit,
                 match &input_source {
@@ -15930,6 +15940,7 @@ source_usage_records: Default::default(),
                     == crate::core::authority::auto_review::RunOrigin::Interactive
                 && !self.config.read().runtime_chat_isolated;
             let person_text = is_owner_steer.then(|| prompt.clone());
+            account_turns::steer(req.account_connectors, &engine);
             // The reserved send has no await/failure point. From here the
             // engine and durable record agree even if the API caller drops.
             let outcome_rx = permit.send_with_outcome_and_authorship_and_images(
@@ -19090,19 +19101,14 @@ source_usage_records: Default::default(),
                         .load_thread(&thread_id)
                         .ok()
                         .map(|thread| thread.workspace);
-                    let approval_kind =
-                        crate::tools::web::consent::is_consent_approval_key(&approval_key)
-                            .then_some(
-                            codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch,
-                        );
-                    if approval_kind.is_none() {
-                        crate::tools::web::consent::strip_consent_marker(&mut input);
-                    }
+                    let (approval_kind, account_connector) =
+                        permission_rules::take_own_card(&approval_key, &mut input);
                     let tool_call_id = approval_kind
                         .and_then(|_| crate::tools::web::consent::consent_gated_call_id(&id))
                         .unwrap_or(&id)
                         .to_string();
-                    let summary = crate::tools::approval_summary::approval_summary(
+                    let summary = permission_rules::approval_summary(
+                        account_connector.as_ref(),
                         &tool_name,
                         &input,
                         summary_workspace.as_deref(),
@@ -19118,6 +19124,7 @@ source_usage_records: Default::default(),
                         tool_call_id: Some(tool_call_id.clone()),
                         summary: Some(summary.clone()),
                         approval_kind,
+                        account_connector: account_connector.clone(),
                     };
 
                     use crate::core::authority::{
@@ -19275,6 +19282,9 @@ source_usage_records: Default::default(),
                     if let Some(kind) = approval_kind {
                         payload["approval_kind"] = json!(kind);
                     }
+                    if let Some(card) = &account_connector {
+                        payload["account_connector"] = json!(card);
+                    }
                     if publish_request
                         && let Err(error) = self
                             .emit_event(
@@ -19340,7 +19350,8 @@ source_usage_records: Default::default(),
                                 match decision {
                                     Ok(decision) => {
                                         proposed = Some(decision);
-                                        delivery = Some(dispatch(decision, crate::approval_log::ApprovalDecider::User, None));
+                                        let grant = permission_rules::account_grant(account_connector.as_ref(), decision);
+                                        delivery = Some(dispatch(decision, crate::approval_log::ApprovalDecider::User, grant));
                                     }
                                     Err(_) => {
                                         let engine = engine.clone();
@@ -19442,6 +19453,9 @@ source_usage_records: Default::default(),
                         payload["remember_scope"] = json!("workspace");
                         payload["standing_rules"] = json!(rules);
                     }
+                    if remember && account_connector.is_some() {
+                        payload["remember_scope"] = json!("account");
+                    }
                     if let Some(posture) = denied_posture {
                         payload["posture"] = json!(posture);
                     }
@@ -19474,7 +19488,7 @@ source_usage_records: Default::default(),
                         return Err(error);
                     }
                     drop(projection);
-                    if remember {
+                    if remember && account_connector.is_none() {
                         self.add_session_grant(
                             &thread_id,
                             &turn_id,

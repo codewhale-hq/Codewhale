@@ -983,6 +983,10 @@ pub enum McpUiAction {
         url: String,
         transport: Option<String>,
     },
+    AddCatalog {
+        connection: Box<codewhale_engine::mcp::connector_catalog::CatalogConnection>,
+    },
+    RefreshCatalog,
     Enable {
         name: String,
     },

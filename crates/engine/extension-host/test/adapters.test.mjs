@@ -51,6 +51,11 @@ test('the shipped adapter table holds the reviewed adapters, and the root still 
     'agents',
     'remote',
     'workspace',
+    'workingDirectory',
+    'sandboxPolicy',
+    'fs',
+    'subprocess',
+    'mcpManager',
     'llm',
     'credentials',
     'settings',
@@ -78,7 +83,7 @@ test('the shipped adapter table holds the reviewed adapters, and the root still 
 })
 
 test('an adapter for a service compatibility.json does not declare is refused at construction', () => {
-  assert.throws(() => new HostRoot(rpc, 'plugin', [...DSH_ADAPTERS, adapterFor('fs')]), /fs is installed but not declared in compatibility\.json/)
+  assert.throws(() => new HostRoot(rpc, 'plugin', [...DSH_ADAPTERS, adapterFor('unsupported')]), /unsupported is installed but not declared in compatibility\.json/)
 })
 
 test('an adapter may not replace a service the root already provides', () => {

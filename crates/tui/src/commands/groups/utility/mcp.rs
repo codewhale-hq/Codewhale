@@ -3,13 +3,15 @@
 use codewhale_command_contract::facets::CommandPresentationContext;
 use codewhale_command_contract::handler::{CommandCapabilities, CommandContexts, CommandHandler};
 use codewhale_command_contract::metadata::{CommandInfo, RegisterCommand};
+use codewhale_engine::mcp::connector_catalog::{self, ConnectorCatalog};
 
 use crate::commands::CommandResult;
 use crate::commands::groups::plugins::overview;
 use crate::commands::groups::plugins::render::ReviewTextContext;
 use crate::tui::app::{AppAction, McpUiAction};
 
-const GITHUB_MCP_URL: &str = "https://api.githubcopilot.com/mcp/";
+mod catalog;
+
 const CHROME_DEVTOOLS_MCP_PACKAGE: &str = "chrome-devtools-mcp@1.7.0";
 const PLAYWRIGHT_MCP_PACKAGE: &str = "@playwright/mcp@0.0.79";
 const PLAYWRIGHT_MCP_SOURCE: &str = "https://github.com/microsoft/playwright-mcp";
@@ -71,13 +73,23 @@ fn mcp(presentation: &mut dyn CommandPresentationContext, args: Option<&str>) ->
         },
         "revoke" => CommandResult::action(AppAction::Mcp(McpUiAction::ProjectRevoke)),
         "recommend" | "recommended" | "recommendations" => {
-            match parts
-                .next()
-                .and_then(|id| recommended_browser(id, cfg!(windows)))
-            {
-                Some(browser) => review_recommended_browser(presentation, &browser),
-                None => CommandResult::message(recommended_mcp_text(presentation)),
+            let query = parts.collect::<Vec<_>>().join(" ");
+            if let Some(browser) = recommended_browser(&query, cfg!(windows)) {
+                return review_recommended_browser(presentation, &browser);
             }
+            let held = connector_catalog::held().catalog;
+            if let Some(connection) = catalog::find(&held, &query) {
+                return catalog::review_service(presentation, connection);
+            }
+            let text = if query.is_empty() {
+                recommended_mcp_text(presentation, &held)
+            } else {
+                catalog::search_text(presentation, &held, &query)
+            };
+            CommandResult::with_message_and_action(
+                text,
+                AppAction::Mcp(McpUiAction::RefreshCatalog),
+            )
         }
         "add" => parse_add(presentation, parts.collect()),
         "enable" => match parse_name(parts.next(), "Usage: /mcp enable <name>") {
@@ -193,20 +205,6 @@ fn parse_add_for_platform(
             }));
         }
         return match parts.as_slice() {
-            [_, id] if id.eq_ignore_ascii_case("hugging-face") || id.eq_ignore_ascii_case("hf") => {
-                CommandResult::action(AppAction::Mcp(McpUiAction::AddHttp {
-                    name: "hugging-face".to_string(),
-                    url: "https://huggingface.co/mcp".to_string(),
-                    transport: None,
-                }))
-            }
-            [_, id] if id.eq_ignore_ascii_case("github") || id.eq_ignore_ascii_case("gh") => {
-                CommandResult::action(AppAction::Mcp(McpUiAction::AddHttp {
-                    name: "github".to_string(),
-                    url: GITHUB_MCP_URL.to_string(),
-                    transport: None,
-                }))
-            }
             [_, id]
                 if id.eq_ignore_ascii_case("container-use")
                     || id.eq_ignore_ascii_case("container") =>
@@ -217,7 +215,23 @@ fn parse_add_for_platform(
                     args: vec!["stdio".to_string()],
                 }))
             }
-            [_, _] => CommandResult::error(mcp_unknown_id(presentation)),
+            [_, id, address @ ..] if address.len() < 2 => {
+                match catalog::find(&connector_catalog::held().catalog, id) {
+                    Some(connection)
+                        if address
+                            .first()
+                            .is_some_and(|reviewed| *reviewed != connection.url) =>
+                    {
+                        catalog::review_service(presentation, connection)
+                    }
+                    Some(connection) => {
+                        CommandResult::action(AppAction::Mcp(McpUiAction::AddCatalog {
+                            connection: Box::new(connection.clone()),
+                        }))
+                    }
+                    None => CommandResult::error(mcp_unknown_id(presentation)),
+                }
+            }
             _ => CommandResult::error("Usage: /mcp add recommended <id>"),
         };
     }
@@ -260,30 +274,17 @@ fn mcp_unknown_id(presentation: &mut dyn CommandPresentationContext) -> String {
         })
 }
 
-fn recommended_mcp_text(presentation: &mut dyn CommandPresentationContext) -> String {
+fn recommended_mcp_text(
+    presentation: &mut dyn CommandPresentationContext,
+    listed: &ConnectorCatalog,
+) -> String {
     let heading = presentation
         .translate("mcp_recommendations_heading", &[])
         .unwrap_or_else(|_| "Suggested MCP servers (nothing installs automatically)".to_string());
     let safety = presentation
-        .translate(
-            "mcp_recommendations_safety",
-            &[("restart_command", "/mcp restart")],
-        )
+        .translate("mcp_recommendations_safety", &[])
         .unwrap_or_else(|_| "Viewing this list adds or enables nothing.".to_string());
-    let github = presentation
-        .translate(
-            "mcp_recommendation_github",
-            &[
-                ("endpoint", GITHUB_MCP_URL),
-                ("login_command", "/mcp login github"),
-                ("add_command", "/mcp add recommended github"),
-            ],
-        )
-        .unwrap_or_else(|_| {
-            format!(
-                "• github — GitHub's official remote MCP endpoint\n  endpoint: {GITHUB_MCP_URL}"
-            )
-        });
+    let services = catalog::suggestions_text(presentation, listed);
     let chrome = chrome_text(presentation);
     let playwright = playwright_text(presentation);
     let container_use = presentation
@@ -300,12 +301,7 @@ fn recommended_mcp_text(presentation: &mut dyn CommandPresentationContext) -> St
         "{heading}\n\
          {safety}\n\
          \n\
-         • hugging-face — remote Hugging Face MCP endpoint\n\
-           provenance: bundled Codewhale recommendation\n\
-           add explicitly: /mcp add recommended hugging-face\n\
-           then inspect: /mcp doctor · reload all configured servers: /mcp restart\n\
-         \n\
-         {github}\n\
+         {services}\n\
          \n\
          {chrome}\n\
          \n\
@@ -395,8 +391,6 @@ fn review_recommended_browser(
     presentation: &dyn CommandPresentationContext,
     browser: &RecommendedBrowser,
 ) -> CommandResult {
-    let context = ReviewTextContext::Plain;
-    let mut content = browser.name.to_string();
     let purpose = [
         overview::line(presentation, browser.about, &[]),
         overview::line(
@@ -405,13 +399,11 @@ fn review_recommended_browser(
             &[("author", browser.author)],
         ),
     ];
-    overview::section(
-        presentation,
-        &mut content,
-        "cmd_plugin_page_what_it_does",
-        &purpose,
+    let program = overview::command_line(
+        browser.program,
+        browser.args.iter().copied(),
+        ReviewTextContext::Plain,
     );
-    let program = overview::command_line(browser.program, browser.args.iter().copied(), context);
     let access = [
         overview::line(
             presentation,
@@ -422,31 +414,51 @@ fn review_recommended_browser(
         overview::line(presentation, browser.access, &[]),
         overview::line(presentation, "cmd_plugin_page_tool_approval", &[]),
     ];
-    overview::section(
-        presentation,
-        &mut content,
-        "cmd_plugin_page_what_it_can_access",
-        &access,
-    );
-    let safety = overview::line(
-        presentation,
-        "mcp_recommendations_safety",
-        &[("restart_command", "/mcp restart")],
-    );
-    content.push_str("\n\n");
-    content.push_str(&safety);
     let details = if browser.id == "playwright" {
         playwright_text(presentation)
     } else {
         chrome_text(presentation)
     };
-    let command = format!("/mcp add recommended {}", browser.id);
+    review_page(
+        presentation,
+        browser.name,
+        &purpose,
+        &access,
+        Some(details),
+        format!("/mcp add recommended {}", browser.id),
+    )
+}
+
+fn review_page(
+    presentation: &dyn CommandPresentationContext,
+    title: &str,
+    purpose: &[String],
+    access: &[String],
+    details: Option<String>,
+    command: String,
+) -> CommandResult {
+    let mut content = title.to_string();
+    overview::section(
+        presentation,
+        &mut content,
+        "cmd_plugin_page_what_it_does",
+        purpose,
+    );
+    overview::section(
+        presentation,
+        &mut content,
+        "cmd_plugin_page_what_it_can_access",
+        access,
+    );
+    let safety = overview::line(presentation, "mcp_recommendations_safety", &[]);
+    content.push_str("\n\n");
+    content.push_str(&safety);
     CommandResult::with_message_and_action(
         format!("{content}\n\n{command}"),
         AppAction::OpenCommandReview {
-            title: browser.name.to_string(),
+            title: title.to_string(),
             content,
-            details: Some(details),
+            details,
             command,
         },
     )
@@ -495,6 +507,8 @@ fn parse_scopes(parts: Vec<&str>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp_cli::catalog_entry as entry;
+    use codewhale_engine::mcp::connector_catalog::CatalogConnection;
 
     struct FakePresentation;
     impl CommandPresentationContext for FakePresentation {
@@ -507,12 +521,17 @@ mod tests {
                     "Suggested MCP servers (nothing installs automatically)".to_string()
                 }
                 "mcp_recommendations_safety" => {
-                    "Looking adds nothing. Adding writes config only — review it before {restart_command} connects anything."
+                    "Looking adds nothing. Adding one saves it to your MCP config and connects it in this session."
                         .to_string()
                 }
-                "mcp_recommendation_github" => {
-                    "• github — GitHub's official remote MCP endpoint\n  endpoint: {endpoint}\n  auth is separate: use {login_command} only when the server advertises OAuth;\n  otherwise configure a least-privilege PAT outside command history.\n  add: {add_command}".to_string()
-                }
+                "mcp_catalog_heading" => "Services: {show_command}, {add_command}".to_string(),
+                "mcp_catalog_no_sign_in" => "no sign-in".to_string(),
+                "mcp_catalog_sign_in" => "sign-in needed".to_string(),
+                "mcp_catalog_token" => "access token needed".to_string(),
+                "mcp_catalog_checked" => "checked {date}".to_string(),
+                "mcp_catalog_not_checked" => "not checked yet".to_string(),
+                "mcp_catalog_shown" => "Showing {shown} of {total}: {search_command}".to_string(),
+                "mcp_catalog_no_match" => "No match: {query}, {list_command}".to_string(),
                 "mcp_recommendation_chrome" => {
                     "• chrome-devtools — official Chrome DevTools MCP via pinned npm package\n  package: {package} ({launcher})\n  it can inspect/control Chrome and read authenticated pages.\n  add: {add_command}".to_string()
                 }
@@ -570,15 +589,17 @@ mod tests {
             .message
             .expect("recommendations text");
         assert!(recommended.contains("nothing installs automatically"));
-        assert!(recommended.contains("provenance:"));
-        assert!(recommended.contains("https://api.githubcopilot.com/mcp/"));
+        let held = connector_catalog::held().catalog;
+        for connection in held.suggested() {
+            let row = format!("\n• {} — {}. ", connection.id, connection.name);
+            assert!(recommended.contains(&row), "{row}");
+        }
         assert!(recommended.contains("chrome-devtools-mcp@1.7.0"));
         assert!(recommended.contains("@playwright/mcp@0.0.79"));
         assert!(recommended.contains("https://github.com/microsoft/playwright-mcp"));
         assert!(recommended.contains("https://github.com/dagger/container-use"));
         assert!(!recommended.contains("https://github.com/trycua/cua"));
         assert!(!recommended.to_ascii_lowercase().contains("cua-driver"));
-        assert!(recommended.contains("least-privilege PAT outside command history"));
         assert!(recommended.contains("read authenticated pages"));
 
         let unknown = mcp(&mut FakePresentation, Some("add recommended unknown"))
@@ -586,19 +607,22 @@ mod tests {
             .expect("localized unknown recommendation error");
         assert!(unknown.contains("Unknown MCP suggestion"), "{unknown}");
 
-        let add_recommended = mcp(&mut FakePresentation, Some("add recommended hugging-face"));
-        assert!(matches!(
-            add_recommended.action,
-            Some(AppAction::Mcp(McpUiAction::AddHttp { name, url, transport: None }))
-                if name == "hugging-face" && url == "https://huggingface.co/mcp"
-        ));
-
-        let add_github = mcp(&mut FakePresentation, Some("add recommended github"));
-        assert!(matches!(
-            add_github.action,
-            Some(AppAction::Mcp(McpUiAction::AddHttp { name, url, transport: None }))
-                if name == "github" && url == GITHUB_MCP_URL
-        ));
+        let first = held.connections[0].id.as_str();
+        for (typed, id) in [
+            ("hugging-face", "huggingface"),
+            ("hf", "huggingface"),
+            ("GH", "github"),
+            (first, first),
+        ] {
+            let add = mcp(
+                &mut FakePresentation,
+                Some(&format!("add recommended {typed}")),
+            );
+            let Some(AppAction::Mcp(McpUiAction::AddCatalog { connection })) = add.action else {
+                panic!("{typed}: {:?}", add.message);
+            };
+            assert_eq!(Some(&*connection), held.connection(id), "{typed}");
+        }
 
         let add_chrome = mcp(
             &mut FakePresentation,
@@ -722,6 +746,48 @@ mod tests {
         ));
     }
 
+    fn listing(connections: Vec<CatalogConnection>) -> ConnectorCatalog {
+        ConnectorCatalog {
+            connections,
+            ..connector_catalog::held().catalog
+        }
+    }
+
+    #[test]
+    fn services_show_their_check_and_a_long_list_says_how_to_search_it() {
+        let atlas = serde_json::json!({
+            "featured": true, "auth": "none", "status": "qualified",
+            "checkedAt": "2026-12-27T17:41:35.573Z", "summary": "Look up places."
+        });
+        let mut connections = vec![
+            entry("tracker", serde_json::json!({"featured": true})),
+            entry("atlas", atlas),
+        ];
+        connections
+            .extend((0..45).map(|index| entry(&format!("ledger-{index}"), serde_json::json!({}))));
+        let services = listing(connections);
+
+        assert_eq!(
+            catalog::suggestions_text(&FakePresentation, &services),
+            "Services: /mcp recommendations <id>, /mcp add recommended <id>\n\
+             • atlas — Atlas. Look up places.\n  no sign-in · checked 2026-12-27\n\
+             • tracker — Tracker. Find and update issues.\n  sign-in needed · not checked yet\n\n\
+             Showing 2 of 47: /mcp recommendations <word>"
+        );
+        let found = catalog::search_text(&FakePresentation, &services, "ledger issues");
+        assert_eq!(found.matches("\n• ledger-").count(), 40);
+        assert!(
+            found.ends_with("Showing 40 of 45: /mcp recommendations ledger issues <word>"),
+            "{found}"
+        );
+        let one = catalog::search_text(&FakePresentation, &services, "places");
+        assert!(one.ends_with("checked 2026-12-27"), "{one}");
+        assert_eq!(
+            catalog::search_text(&FakePresentation, &services, "zzz"),
+            "No match: zzz, /mcp recommendations"
+        );
+    }
+
     #[test]
     fn recommended_chrome_launcher_is_native_on_unix_and_windows() {
         assert_eq!(recommended_npx_command_for(false), "npx");
@@ -747,7 +813,11 @@ mod tests {
 
     #[test]
     fn recommendations_state_execution_and_install_boundaries() {
-        let text = recommended_mcp_text(&mut FakePresentation);
+        let services = listing(vec![entry(
+            "tracker",
+            serde_json::json!({"featured": true}),
+        )]);
+        let text = recommended_mcp_text(&mut FakePresentation, &services);
         assert!(text.contains("nothing installs automatically"));
         assert!(text.contains("Suggested MCP servers"));
         assert!(text.contains("never downloads or"));

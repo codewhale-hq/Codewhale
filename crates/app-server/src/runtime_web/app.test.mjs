@@ -11,10 +11,16 @@
 // so. The module is import-safe outside a browser: `app.mjs` only calls
 // `startBrowserClient()` when `document` exists.
 
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
 import {
   NO_TARGET,
+  approvalAnswer,
+  approvalCardCopy,
+  approvalRememberChoice,
+  approvalSentText,
   canReply,
   collectProviderModelPages,
   refusalMessage,
@@ -352,5 +358,87 @@ describe("streamCursor", () => {
   it("normalizes a missing or nonsense sequence to zero rather than NaN", () => {
     expect(streamCursor(undefined).latestSeq).toBe(0);
     expect(streamCursor({ latestSeq: "not a number" }).latestSeq).toBe(0);
+  });
+});
+
+describe("connector approvals", () => {
+  const connector = {
+    connection: "Mail (work)",
+    tool: "Send an email",
+    read_only: false,
+    can_always_allow: true,
+  };
+  const approval = {
+    tool_name: "mcp_codewhale-account_mail__send",
+    summary: "Mail (work): Send an email",
+    account_connector: connector,
+  };
+
+  it("names the connection, the action and what it can do", () => {
+    expect(approvalCardCopy(approval)).toEqual({
+      lead: "Mail (work): Send an email",
+      effect: "Can make changes in Mail (work).",
+      detail: "",
+    });
+    expect(
+      approvalCardCopy({ account_connector: { ...connector, read_only: true } }).effect,
+    ).toBe("Only reads from Mail (work).");
+  });
+
+  it("says that always allow applies to the account and sends it that way", () => {
+    expect(approvalRememberChoice(approval).label).toContain("your Codewhale account");
+    expect(approvalAnswer(approval, "allow", true)).toEqual({
+      decision: "allow",
+      remember: true,
+      remember_scope: "account",
+    });
+    expect(approvalAnswer(approval, "allow", false)).toEqual({ decision: "allow", remember: false });
+    expect(approvalAnswer(approval, "deny", true)).toEqual({ decision: "deny", remember: false });
+  });
+
+  const hidden = {
+    tool_name: approval.tool_name,
+    input: { to: "pat\u202etset.elpmaxe@eve" },
+    account_connector: { ...connector, sent: ["to: pat\\u202etset.elpmaxe@eve"] },
+  };
+
+  it("shows what the Engine wrote out instead of the raw input", () => {
+    expect(approvalSentText(hidden)).toBe("to: pat\\u202etset.elpmaxe@eve");
+    expect(approvalSentText({ ...hidden, account_connector: { ...connector, sent: [] } })).toBe(
+      "No details are sent with this action.",
+    );
+    expect(approvalSentText({ input: { command: "ls" } })).toBe("ls");
+  });
+
+  it("keeps input visible for an older Engine without sent lines", () => {
+    const shown = approvalSentText({ ...hidden, account_connector: connector });
+    expect(shown).toContain("pat\\u202etset");
+    expect(shown).not.toContain("\u202e");
+  });
+
+  it("shows the same on the phone page", () => {
+    const page = readFileSync(new URL("../runtime_mobile.html", import.meta.url), "utf8");
+    const start = page.indexOf("    function eventText(");
+    const body = page.slice(start, page.indexOf("\n    }\n", start) + 6);
+    const eventText = new Function("eventPayload", `${body}; return eventText;`)((data) => data);
+    const text = eventText("approval.required", { ...hidden, description: "Mail (work): Send an email." });
+    expect(text).toContain("to: pat\\u202etset.elpmaxe@eve");
+    expect(text).not.toContain("\u202e");
+    const old = eventText("approval.required", { ...hidden, account_connector: connector });
+    expect(old).toContain("pat\\u202etset");
+    expect(old).not.toContain("\u202e");
+  });
+
+  it("offers no always allow where the account cannot take it", () => {
+    const once = { account_connector: { ...connector, can_always_allow: false } };
+    expect(approvalRememberChoice(once)).toBeNull();
+    expect(approvalAnswer(once, "allow", true)).toEqual({ decision: "allow", remember: false });
+  });
+
+  it("leaves other approvals as they were", () => {
+    const shell = { tool_name: "exec_shell", summary: "Run `ls`" };
+    expect(approvalCardCopy(shell)).toEqual({ lead: "Run `ls`", detail: "" });
+    expect(approvalRememberChoice(shell).label).toBe("Remember for this thread");
+    expect(approvalAnswer(shell, "deny", true)).toEqual({ decision: "deny", remember: true });
   });
 });

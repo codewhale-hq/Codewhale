@@ -89,6 +89,7 @@ include!("tests/test_cases_18.rs");
 
 include!("tests/test_cases_19.rs");
 
+mod account_connectors;
 mod admission_gates;
 mod purge_preview;
 mod redacted_thinking;

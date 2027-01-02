@@ -1037,6 +1037,14 @@ approvals. One turn runs at a time, and the first answer to an approval counts.
 A prompt from the browser has the same access as one typed in the terminal,
 including Full Access.
 
+Before it connects, the terminal says what will be stored with your Codewhale
+account: recent messages, new replies, tool names and approval requests in this
+conversation, plus the folder and repository names. Turning Remote Control off
+does not delete them. It asks once for each conversation. In a small terminal,
+scroll to the end of the notice before you turn it on. Press Esc to cancel.
+If you start, clear or resume another conversation, Remote Control turns off and
+nothing from that conversation is sent. Use `/rc` there to turn it on.
+
 Codewhale relays messages and approval requests between your computer and
 devices signed in to your account. A request can include a description of the
 task. The other device shows the tool category. Check the details on your

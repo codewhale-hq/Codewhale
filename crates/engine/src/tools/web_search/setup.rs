@@ -88,3 +88,57 @@ pub async fn test_provider(config: &Config, provider: SearchProvider) -> Result<
     }
     Ok(raw.results.len())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::query_param;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn a_provider_test_reports_only_the_chosen_provider_and_never_falls_back() {
+        let _home = crate::test_support::SealedHome::new();
+        for (response, expected) in [
+            (
+                ResponseTemplate::new(200).set_body_json(
+                    json!({"results":[{"title":"Docs","url":"https://example.org/docs"}]}),
+                ),
+                Ok(1),
+            ),
+            (
+                ResponseTemplate::new(401).set_body_string("private body"),
+                Err("rejected credentials (401)"),
+            ),
+            (
+                ResponseTemplate::new(429).set_body_string("private body"),
+                Err("rate limited (429)"),
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(json!({"results":[]})),
+                Err("No usable results from the selected provider."),
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(query_param("q", "Codewhale documentation"))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let config: Config = toml::from_str(&format!(
+                "[search]\nprovider = \"searxng\"\nbase_url = \"{}\"\nthird_party = \"on\"",
+                server.uri()
+            ))
+            .unwrap();
+            let result = test_provider(&config, SearchProvider::Searxng).await;
+            match expected {
+                Ok(count) => assert_eq!(result, Ok(count)),
+                Err(reason) => {
+                    let error = result.unwrap_err();
+                    assert!(error.contains(reason), "{reason}: {error}");
+                    assert!(!error.contains("private body"), "{error}");
+                }
+            }
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        }
+    }
+}

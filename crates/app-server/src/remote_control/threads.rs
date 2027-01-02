@@ -680,7 +680,7 @@ impl Relay {
                         &approval.id,
                         &approval.turn_id,
                         &approval.tool_name,
-                        &approval.description,
+                        approval.shared_description(),
                     )
                     .await;
                 }
@@ -899,7 +899,7 @@ impl Relay {
                     &approval.id,
                     &turn_id,
                     &approval.tool_name,
-                    &approval.description,
+                    approval.shared_description(),
                 )
                 .await;
             }
@@ -928,19 +928,15 @@ impl Relay {
         approval_id: &str,
         turn_id: &str,
         tool: &str,
-        description: &str,
+        (description, whole): (String, bool),
     ) {
         if !self.controller.can_share_approval_with_web() {
             return;
         }
         self.approval_turns
             .insert(approval_id.to_string(), turn_id.to_string());
-        let (approval_id, tool, description) = (
-            approval_id.to_string(),
-            tool.to_string(),
-            description.to_string(),
-        );
-        let enabled = remote_approvals(&self.host.journal_dir, &self.host.thread_id).await;
+        let (approval_id, tool) = (approval_id.to_string(), tool.to_string());
+        let enabled = whole && remote_approvals(&self.host.journal_dir, &self.host.thread_id).await;
         self.controller
             .run_on_owner(move |controller| {
                 controller.withdraw_pending_approval(&approval_id);
@@ -1029,11 +1025,17 @@ impl Relay {
             }
             "approval.required" if current => {
                 if let Some(id) = record.payload["approval_id"].as_str() {
+                    let description = record.payload["description"].as_str().unwrap_or_default();
+                    let mut said = (description.to_string(), true);
+                    if record.payload["account_connector"].is_object() {
+                        said =
+                            AccountCard::shared_description(&record.payload["input"], description);
+                    }
                     self.share_approval(
                         id,
                         &turn_id,
                         record.payload["tool_name"].as_str().unwrap_or_default(),
-                        record.payload["description"].as_str().unwrap_or_default(),
+                        said,
                     )
                     .await;
                 }
@@ -1364,7 +1366,7 @@ impl RemoteControlController {
             && self.carried_turn.as_deref() == turn_id
             && self.active_run.is_none()
             && self.pending_local_turn_run.is_none();
-        self.has_active_run() && !carried_reply
+        self.has_left_conversation() || (self.has_active_run() && !carried_reply)
     }
 
     pub(super) fn activate_local_turn(

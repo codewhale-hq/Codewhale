@@ -14,6 +14,7 @@
 
 use crate::mcp::McpServerConfigExt;
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -197,7 +198,15 @@ impl BrokerSession {
             cmd.env_clear();
             for (key, value) in child_env::sanitized_plugin_mcp_env_from(
                 reviewed_plugin.host_environment.entries().iter().cloned(),
-                child_env::string_map_env(&expanded_env),
+                reviewed_launch
+                    .iter()
+                    .flat_map(|launch| &launch.environment)
+                    .map(|(name, value)| (OsStr::new(name), OsStr::new(value)))
+                    .chain(
+                        expanded_env
+                            .iter()
+                            .map(|(name, value)| (OsStr::new(name), OsStr::new(value))),
+                    ),
             ) {
                 cmd.env(key, value);
             }

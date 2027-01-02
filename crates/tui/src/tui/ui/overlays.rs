@@ -733,6 +733,26 @@ pub(crate) fn push_approval_request_view(
     default_selection: codewhale_runtime::config::ApprovalDefaultSelection,
     timeout: Option<std::time::Duration>,
 ) {
+    if let Some(card) = codewhale_engine::mcp::account_connector::AccountCard::from_approval(
+        approval_key,
+        tool_input,
+    ) {
+        let owner = crate::tui::pending_requests::child_agent_id(id)
+            .map(|agent_id| crate::tui::pending_requests::owner_for(app, agent_id));
+        app.view_stack.push(
+            crate::tui::views::account_card::AccountCardView::new(
+                id,
+                tool_name,
+                approval_key,
+                card,
+                tool_input,
+                app.ui_locale,
+            )
+            .with_owner(owner)
+            .with_timeout(timeout),
+        );
+        return;
+    }
     let mut request = ApprovalRequest::new_with_intent(
         id,
         tool_name,

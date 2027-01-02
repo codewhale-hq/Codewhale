@@ -79,6 +79,29 @@ enum Access {
     Overlay,
 }
 
+pub(super) fn restricted(call: BrokerCall) -> BrokerFuture {
+    Box::pin(async move {
+        let service = call.service;
+        match (service, call.method.as_str()) {
+            (DshService::Fs, "read") | (DshService::Subprocess, "exec") => {}
+            _ => {
+                return Err(BrokerRefusal::UnknownMethod {
+                    service,
+                    method: call.method,
+                });
+            }
+        }
+        serve(call).await.map_err(|error| match error {
+            BrokerRefusal::Refused { message, .. } => BrokerRefusal::Refused { service, message },
+            BrokerRefusal::Denied { message, .. } => BrokerRefusal::Denied { service, message },
+            BrokerRefusal::InvalidInput { message, .. } => {
+                BrokerRefusal::InvalidInput { service, message }
+            }
+            other => other,
+        })
+    })
+}
+
 pub(super) fn serve(call: BrokerCall) -> BrokerFuture {
     Box::pin(async move {
         let method = decode::<WorkspaceMethod>(&call)?;
@@ -490,6 +513,33 @@ mod tests {
 
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| (*arg).to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn workspace_subsets_cannot_use_other_methods_or_run_arbitrary_commands() {
+        let owner = owner();
+        for (service, method) in [
+            (DshService::Fs, "exec"),
+            (DshService::Fs, "write"),
+            (DshService::Subprocess, "read"),
+            (DshService::Subprocess, "write"),
+            (DshService::Subprocess, "list"),
+        ] {
+            let mut request = call(&owner, method, json!({}));
+            request.service = service;
+            assert!(
+                matches!(restricted(request).await, Err(BrokerRefusal::UnknownMethod { service: refused, .. }) if refused == service)
+            );
+        }
+        let mut request = call(&owner, "exec", json!({ "argv": ["echo", "hello"] }));
+        request.service = DshService::Subprocess;
+        assert!(matches!(
+            restricted(request).await,
+            Err(BrokerRefusal::Refused {
+                service: DshService::Subprocess,
+                ..
+            })
+        ));
     }
 
     #[tokio::test]

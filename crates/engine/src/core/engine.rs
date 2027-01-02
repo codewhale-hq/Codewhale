@@ -743,6 +743,7 @@ type MockApprovalPublications = Arc<
 /// Handle to communicate with the engine
 #[derive(Clone)]
 pub struct EngineHandle {
+    pub account_connectors: crate::mcp::account_connector::AccountConnectorTurns,
     run_completion: Option<tokio::sync::watch::Receiver<Option<EngineRunCompletion>>>,
     mcp_auth_context: Arc<dyn codewhale_runtime::credentials::AuthContext>,
     goal_state: SharedGoalState,
@@ -1102,6 +1103,7 @@ pub struct Engine {
     /// Read-before-edit snapshots live for the session, not for one turn's
     /// transient `ToolContext` (#4475).
     file_read_tracker: SharedFileReadTracker,
+    answered_with_grant: Option<crate::core::authority::grants::GrantRef>,
     mcp_pool: Option<Arc<AsyncMutex<McpPool>>>,
     /// The tool-surface budget the current turn's catalog was shaped with,
     /// so a mid-turn MCP refresh reshapes its slice the same way (#5939).
@@ -2994,6 +2996,7 @@ impl Engine {
             auto_review_state: Arc::clone(&auto_review_state),
             shell_manager,
             file_read_tracker,
+            answered_with_grant: None,
             mcp_pool,
             turn_tool_surface_budget: None,
             mcp_connection_errors: HashMap::new(),
@@ -3074,6 +3077,7 @@ impl Engine {
             child_host,
         };
         let handle = EngineHandle {
+            account_connectors: engine.config.runtime_services.account_connectors.clone(),
             run_completion: None,
             mcp_auth_context: Arc::clone(&engine.config.mcp_auth_context.0),
             goal_state: engine.config.goal_state.clone(),
@@ -9546,7 +9550,7 @@ impl Engine {
         .with_features(self.config.features.clone())
         .with_shell_manager(self.shell_manager.clone())
         .with_file_read_tracker(self.file_read_tracker.clone())
-        .with_runtime_services(self.config.runtime_services.clone())
+        .with_runtime_services(self.config.runtime_services.for_this_turn())
         .with_skills_config(
             self.config.skills_dir.clone(),
             self.conversation_skills_config(),
@@ -12603,6 +12607,7 @@ pub fn mock_engine_handle() -> MockEngineHandle {
     )));
     let compaction_cancellation = Arc::new(StdMutex::new(CompactionCancellationState::default()));
     let handle = EngineHandle {
+        account_connectors: Default::default(),
         run_completion: None,
         mcp_auth_context: crate::mcp::process_mcp_auth_context(),
         goal_state: new_shared_goal_state(),
@@ -12993,69 +12998,6 @@ impl McpAccess {
     }
 }
 
-/// The MCP contribution to one tool-catalog build.
-#[derive(Debug, Clone)]
-pub enum McpToolState {
-    /// MCP is off for this session; a turn would send no MCP tools.
-    Disabled,
-    /// The exact MCP tool set the next request would carry.
-    Live {
-        tools: Vec<Tool>,
-        server_count: usize,
-    },
-    /// The exact set is not knowable without connecting, which an inspection
-    /// must not do.
-    Unavailable { reason: McpUnavailable },
-}
-
-impl McpToolState {
-    pub fn tools(&self) -> &[Tool] {
-        match self {
-            Self::Live { tools, .. } => tools,
-            Self::Disabled | Self::Unavailable { .. } => &[],
-        }
-    }
-
-    /// Connected server count, or `None` when the state is unavailable.
-    pub fn server_count(&self) -> Option<usize> {
-        match self {
-            Self::Disabled => Some(0),
-            Self::Live { server_count, .. } => Some(*server_count),
-            Self::Unavailable { .. } => None,
-        }
-    }
-}
-
-/// Why a passive MCP snapshot could not describe the next turn exactly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum McpUnavailable {
-    /// No pool exists yet: the first turn of the session would create and
-    /// connect one.
-    PoolNotStarted,
-    /// An MCP config source changed since the pool last read it, so the next
-    /// turn would reload before connecting.
-    ConfigChangedSinceConnect,
-    /// Some enabled servers are configured but not connected.
-    ServersNotConnected { pending: usize },
-}
-
-impl McpUnavailable {
-    /// Short, path-free explanation for the manifest.
-    pub fn label(self) -> String {
-        match self {
-            Self::PoolNotStarted => {
-                "MCP is enabled but no server has been connected in this session yet".to_string()
-            }
-            Self::ConfigChangedSinceConnect => {
-                "an MCP configuration source changed since the last connect".to_string()
-            }
-            Self::ServersNotConnected { pending } => {
-                format!("{pending} enabled MCP server(s) are not connected yet")
-            }
-        }
-    }
-}
-
 /// Whether a tool-catalog build may establish sub-agent runtime side effects.
 ///
 /// Both variants register exactly the same tools; only the runtime plumbing
@@ -13075,6 +13017,7 @@ impl SubAgentWiring {
     }
 }
 
+mod account_calls;
 mod approval;
 mod approval_publication;
 mod compaction;
@@ -13125,6 +13068,8 @@ mod goal_state;
 use goal_state::{goal_objective_for_prompt, normalized_goal_objective, sync_goal_state_from_host};
 mod lsp_hooks;
 mod mcp_boot;
+mod mcp_tool_state;
+pub use mcp_tool_state::{McpToolState, McpUnavailable};
 mod plugin_refresh;
 pub mod review;
 pub mod reviewer;

@@ -2076,13 +2076,14 @@ impl ToolSpec for McpToolAdapter {
             input,
             &context.disallowed_tools,
             context.human_decision.as_ref(),
-            context.mcp_binding.sign_in,
+            context.mcp_binding.clone(),
             cancel,
             admit,
         )
         .await;
         match result {
-            Ok(result) => Ok(mcp_result_to_bounded_rich_tool_result_for_session(
+            Ok(result) => Ok(crate::mcp::account_connector::rich_result(
+                &self.name,
                 result,
                 Some(&context.state_namespace),
             )

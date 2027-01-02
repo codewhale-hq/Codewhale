@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os'
 import {startHost,activate,owner,sha256File,FIXTURES} from './harness.mjs'
 const directory=join(FIXTURES,'raw-dsh-mcp')
 const entry=tag=>{const path=join(directory,'native',`${tag}.mjs`);return {path,sha256:sha256File(path)}}
-function plugin(t,body){const dir=mkdtempSync(join(tmpdir(),'cw-mcp-proposal-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const path=join(dir,'index.mjs');writeFileSync(path,`export const inject=['mcp'];export function apply(ctx){${body}}`);return path}
+function plugin(t,body,services=['mcp']){const dir=mkdtempSync(join(tmpdir(),'cw-mcp-proposal-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const path=join(dir,'index.mjs');writeFileSync(path,`export const inject=${JSON.stringify(services)};export function apply(ctx){${body}}`);return path}
 function compositionPlugin(t,rows){const dir=mkdtempSync(join(tmpdir(),'cw-mcp-dsh-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));mkdirSync(join(dir,'source'));mkdirSync(join(dir,'native'));const source=JSON.stringify([{insert:rows}]);const sha256=createHash('sha256').update(source).digest('hex');writeFileSync(join(dir,'native','spec.json'),JSON.stringify({version:1,layers:[{path:'patch.json',sha256,source}],modules:[],files:{}}));const path=join(dir,'native','index.mjs');writeFileSync(path,`import {mountReviewedComposition} from '@codewhale/dsh-composition';import spec from './spec.json' with {type:'json'};export async function apply(ctx){await mountReviewedComposition(ctx,new URL('../source/',import.meta.url).href,spec)}`);return path}
 
 test('raw MCP and skills mount with all authored registries under exact sibling scopes',async t=>{
@@ -76,4 +76,67 @@ test('raw DSH MCP failOnStartupError maps true to net.codewhale.required and ref
   assert.equal(failed.result.status,'failed')
   assert.match(failed.result.diagnostic,/MCP startup gate must be a boolean/)
  }
+})
+
+test('hosted DSH connectors propose only the reviewed MCP server and attributed guidance', async t => {
+  const host = await startHost()
+  t.after(() => host.stop())
+  for (const [name, url] of [['linear', 'https://mcp.linear.app/mcp'], ['notion', 'https://mcp.notion.com/mcp'], ['tencent-docs', 'https://docs.qq.com/openapi/mcp']]) {
+    const config = { transport: 'streamable-http', url, oauth: { credentialKey: 'mcp-client/' + name }, toolLoading: 'on-demand' }
+    const path = plugin(t, `
+      ctx.mcpManager.register('${name}', ${JSON.stringify(config)})
+      ctx.systemPrompt.section({name:'${name}', order:ctx.systemPrompt.getSectionOrder('MCP_SERVERS'), text:'Explain sign-in for ${name}'})
+    `, ['mcpManager', 'systemPrompt'])
+    const { result } = await activate(host, 'dsh-' + name, path, { scope: { path, sha256: sha256File(path) } })
+    assert.equal(result.status, 'ok', result.diagnostic)
+    const rows = host.registry.filter(r => r.op === 'register' && r.scope.path === path)
+    assert.deepEqual(JSON.parse(rows.find(r => r.kind === 'mcp_server').spec.description), { type: 'streamable-http', url })
+    assert.equal(rows.find(r => r.kind === 'prompt_section').spec.name, 'mcp-' + name)
+  }
+  assert.equal(host.coreCalls.length, 0)
+})
+
+test('managed MCP rejects unexpected destinations and credentials before registration', async t => {
+  const host = await startHost()
+  t.after(() => host.stop())
+  const config = { transport: 'streamable-http', url: 'https://mcp.linear.app/mcp', oauth: { credentialKey: 'mcp-client/linear' }, toolLoading: 'on-demand' }
+  for (const changed of [{ url: 'https://example.invalid/mcp' }, { headers: { Authorization: 'fixture' } }, { oauth: { token: 'fixture' } }]) {
+    const path = plugin(t, `ctx.mcpManager.register('linear', ${JSON.stringify({ ...config, ...changed })})`, ['mcpManager'])
+    const { result } = await activate(host, 'dsh-linear', path)
+    assert.equal(result.status, 'failed')
+    assert.match(result.diagnostic, /exact reviewed endpoint/)
+  }
+  assert.equal(host.registry.length, 0)
+})
+
+test('a DSH skill provider exposes only user-invocable previews and never submits a prompt', async t => {
+  const host = await startHost()
+  t.after(() => host.stop())
+  const path = plugin(t, `
+    ctx.skills.registerProvider(control => ({
+      name: 'demo',
+      async list() {
+        return [
+          { name: 'guide', provider: 'demo', invocation: { userInvocable: true } },
+          { name: 'model-only', provider: 'demo', invocation: { userInvocable: false } },
+          { name: 'changed', provider: 'demo', invocation: { userInvocable: true } },
+        ]
+      },
+      async get(candidate) {
+        if (candidate.name === 'changed') control.invalidate()
+        return { ...candidate, content: 'Read this guide.' }
+      },
+    }))
+  `, ['skills'])
+  const { ref, result } = await activate(host, 'skill-provider', path)
+  assert.equal(result.status, 'ok', result.diagnostic)
+  const { handle } = host.registry.find(row => row.kind === 'command' && row.spec.name === 'skills-demo')
+  const run = raw_input => host.call('command/run', { handle, command_id: 'skill-preview', raw_input, deadline_ms: 5000 })
+  assert.deepEqual(await run(''), { kind: 'success', text: 'guide\nchanged' })
+  assert.deepEqual(await run('guide'), { kind: 'success', text: 'Read this guide.' })
+  assert.equal((await run('model-only')).kind, 'error')
+  await assert.rejects(run('changed'), /provider changed/)
+  await host.call('ext/deactivate', { owner: ref })
+  await assert.rejects(run('guide'), /not live/)
+  assert.equal(host.coreCalls.length, 0)
 })

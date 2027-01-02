@@ -51,6 +51,17 @@ fn drop_mcp_connection_after_auth_change(
     });
 }
 
+fn uses_the_account_sign_in(app: &mut App, name: &str) -> bool {
+    if name != codewhale_engine::mcp::account_connector::SERVER {
+        return false;
+    }
+    let notice = app
+        .tr(MessageId::AccountConnectorsSignInFirst)
+        .replace("{command}", "/login");
+    report_mcp_login(app, notice, StatusToastLevel::Info);
+    true
+}
+
 pub(crate) fn start_mcp_login(
     app: &mut App,
     config: &Config,
@@ -67,6 +78,10 @@ pub(crate) fn start_mcp_login(
                 .replace("{cancel_key}", "Esc"),
             StatusToastLevel::Info,
         );
+        return;
+    }
+
+    if uses_the_account_sign_in(app, &name) {
         return;
     }
 
@@ -165,6 +180,10 @@ pub(crate) fn start_mcp_account_switch(
                 .replace("{cancel_key}", "Esc"),
             StatusToastLevel::Info,
         );
+        return;
+    }
+
+    if uses_the_account_sign_in(app, &name) {
         return;
     }
 
@@ -396,5 +415,46 @@ pub(crate) fn cancel_mcp_login(app: &mut App, engine_handle: &EngineHandle) {
             )
         };
         report_mcp_login(app, message, level);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+    use codewhale_engine::approval_log::ApprovalDecider;
+    use codewhale_engine::core::engine::{MockApprovalEvent, mock_engine_handle};
+
+    #[tokio::test]
+    async fn always_on_a_connector_card_leaves_no_permission_behind_in_the_session() {
+        let options = crate::tui::test_support::test_tui_options("/tmp/project");
+        let mut app = crate::tui::test_support::test_app_with_options(options);
+        let mut config = Config::default();
+        let mut engine = mock_engine_handle();
+        for (id, decision) in [
+            ("call-once", ReviewDecision::Approved),
+            ("call-always", ReviewDecision::ApprovedForSession),
+        ] {
+            let key = codewhale_engine::mcp::account_connector::AccountCard::key(id);
+            let event = ApprovalDecisionEvent {
+                tool_id: id.to_string(),
+                tool_name: "mcp_codewhale-account_mail__send".to_string(),
+                decision,
+                timed_out: false,
+                approval_key: key.clone(),
+                approval_grouping_key: key,
+                persistent_rules: Vec::new(),
+                subject: None,
+            };
+            apply_approval_decision(&mut app, &mut engine.handle, &mut config, event).await;
+            let id = id.to_string();
+            assert_eq!(
+                engine.recv_approval_decision().await,
+                Some((
+                    MockApprovalEvent::Approved { id },
+                    Some(ApprovalDecider::User)
+                ))
+            );
+        }
+        assert!(app.approval_session_approved.is_empty());
     }
 }

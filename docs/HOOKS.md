@@ -185,6 +185,11 @@ This is *not* true of the command a `shell_env` hook feeds — see
 configured instead (the backend owns its base environment, and your
 `shell_env` values are transmitted to it).
 
+Hooks that come from a Claude plugin are the exception. They run in the OS sandbox
+without network access and with a filtered environment, and they receive Claude's
+JSON instead of the `DEEPSEEK_*` variables. See
+[Claude plugin hooks](CLAUDE_PLUGIN_COMPAT.md#hooks).
+
 ### Conditions
 
 | Condition | Matches | Supported on |

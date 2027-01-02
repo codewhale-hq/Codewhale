@@ -54,18 +54,22 @@ mod exec_export_args;
 mod exec_input;
 #[path = "lib/exec_posture.rs"]
 mod exec_posture;
-#[path = "lib/session_archives.rs"]
-mod session_archives;
-use exec_input::{ExecOrigin, load_exec_resume_session, resolve_exec_prompt};
 #[path = "lib/fleet_report_args.rs"]
 mod fleet_report_args;
 use fleet_report_args::FleetReportArgs;
+#[path = "lib/session_archives.rs"]
+mod session_archives;
+use exec_input::{ExecOrigin, load_exec_resume_session, resolve_exec_prompt};
 mod fleet_results;
 use codewhale_engine::fleet::executor::exec_stream_final_answer_excerpt;
 mod launch_resume;
 pub use launch_resume::{cloud_flag_refusal, names_a_cloud_session, resumes_from_the_cloud};
 use launch_resume::{refuse_resume_mode_mismatch, resolve_auto_resume, resolve_session_id};
 mod mcp_cli;
+mod plugin_cli;
+mod plugins_cli;
+use plugin_cli::PluginImportCommand;
+use plugins_cli::PluginsCommand;
 #[cfg(test)]
 mod sandbox_stay_tests;
 #[path = "lib/session_choice.rs"]
@@ -116,7 +120,7 @@ use codewhale_engine::mcp::{McpCommandAvailability, McpPool, format_mcp_tool_des
 use codewhale_engine::session_manager::create_saved_session;
 use codewhale_engine::session_manager::{SessionManager, truncate_id};
 use codewhale_integrations::commands::IntegrationsCommand;
-use codewhale_mcp::config::{McpServerConfig, McpServerOAuthConfig, is_relative_stdio_path_arg};
+use codewhale_mcp::config::{McpServerConfig, is_relative_stdio_path_arg};
 #[cfg(test)]
 use codewhale_models::Role;
 #[cfg(test)]
@@ -296,129 +300,6 @@ enum Commands {
         /// Fork the most recent session in this workspace without a picker
         #[arg(long = "last", default_value_t = false, conflicts_with = "session_id")]
         last: bool,
-    },
-}
-
-#[derive(Subcommand, Debug, Clone)]
-enum PluginsCommand {
-    #[command(
-        about = "Inspect plugin status and diagnostics",
-        visible_alias = "list"
-    )]
-    Status {
-        #[arg(value_name = "NAME")]
-        name: Option<String>,
-        #[arg(long)]
-        json: bool,
-    },
-    #[command(about = "Show a plugin's capability review without prompting or trusting")]
-    Show {
-        #[arg(value_name = "NAME", help = "Plugin bundle name")]
-        name: String,
-        #[arg(long, help = "Print the review as JSON")]
-        json: bool,
-    },
-    #[command(
-        about = "Install a local, GitHub or version-pinned npm plugin bundle without trusting or enabling it"
-    )]
-    Install {
-        #[arg(value_name = "SPEC")]
-        spec: String,
-        #[arg(long, help = "Print the result as JSON")]
-        json: bool,
-    },
-    #[command(
-        about = "Review or install a third-party plugin package (currently: DeepSeek Harness `dsh`)"
-    )]
-    Import {
-        #[command(subcommand)]
-        command: PluginImportCommand,
-    },
-    #[command(about = "Update an installed user-scope plugin bundle from its recorded source")]
-    Update {
-        #[arg(value_name = "NAME", help = "Plugin bundle name")]
-        name: String,
-        #[arg(long, help = "Print the result as JSON")]
-        json: bool,
-    },
-    #[command(
-        about = "Uninstall an installed user-scope plugin bundle (disables it first if enabled)"
-    )]
-    Uninstall {
-        #[arg(value_name = "NAME", help = "Plugin bundle name")]
-        name: String,
-        #[arg(long, short = 'y', help = "Skip the confirmation prompt")]
-        yes: bool,
-        #[arg(long, help = "Print the result as JSON; requires --yes")]
-        json: bool,
-    },
-    #[command(about = "Restore an eligible reviewed plugin snapshot")]
-    Restage {
-        #[arg(value_name = "NAME")]
-        name: String,
-        #[arg(long)]
-        json: bool,
-    },
-    #[command(
-        about = "Show a plugin's capability review, or trust the exact content a review token names",
-        long_about = "Without --review-token, prints the capability review and its bundle review token and changes nothing; in a terminal it then asks whether to trust. With --review-token, trusts only if the bundle review token still matches the installed content and capability set. That token ties trust to the exact content; it is not a record that anyone read the review, and it is not the host-service review token, which this command never asks for. A trust made with --yes is recorded as the command line, and an answered prompt as you. When the process carries the agent's mark (CODEWHALE_AGENT_PROJECT, set on every command the agent runs), the trust is the agent's, for that project only, and only for a plugin installed from a folder inside it. Trust never enables the plugin."
-    )]
-    Trust {
-        #[arg(value_name = "NAME", help = "Plugin bundle name")]
-        name: String,
-        #[arg(
-            long,
-            value_name = "TOKEN",
-            help = "The bundle review token (<content-hash>.<capability-hash>) printed by the review; trust is refused if the content or capability set has changed"
-        )]
-        review_token: Option<String>,
-        #[arg(
-            long,
-            short = 'y',
-            help = "Skip the confirmation prompt; needs --review-token"
-        )]
-        yes: bool,
-        #[arg(long, help = "Print the review or the result as JSON; never prompts")]
-        json: bool,
-    },
-    #[command(about = "Enable a trusted plugin")]
-    Enable {
-        #[arg(value_name = "NAME", help = "Plugin bundle name")]
-        name: String,
-        #[arg(long, help = "Print the result as JSON")]
-        json: bool,
-    },
-    #[command(about = "Disable a plugin; its trust is kept")]
-    Disable {
-        #[arg(value_name = "NAME", help = "Plugin bundle name")]
-        name: String,
-        #[arg(long, help = "Print the result as JSON")]
-        json: bool,
-    },
-    #[command(about = "Revoke a plugin's trust; it stays inactive until reviewed again")]
-    Revoke {
-        #[arg(value_name = "NAME", help = "Plugin bundle name")]
-        name: String,
-        #[arg(long, help = "Print the result as JSON")]
-        json: bool,
-    },
-}
-
-#[derive(Subcommand, Debug, Clone)]
-enum PluginImportCommand {
-    #[command(
-        about = "Review a DeepSeek Harness package, or approve and install an exact reviewed content hash"
-    )]
-    Dsh {
-        #[arg(
-            value_name = "ARGS",
-            required = true,
-            num_args = 1..=3,
-            help = "<package-dir> to review, or `approve <package-dir> <content-hash>` to install"
-        )]
-        args: Vec<String>,
-        #[arg(long, help = "Print the review or install result as JSON")]
-        json: bool,
     },
 }
 
@@ -1881,48 +1762,6 @@ fn validate_serve_mode_selection(
     Ok(http_selected)
 }
 
-#[derive(Args, Debug, Clone)]
-struct McpAddArgs {
-    /// Server name
-    name: String,
-    /// Command to launch stdio server
-    #[arg(long, conflicts_with = "url")]
-    command: Option<String>,
-    /// URL for streamable HTTP/SSE server
-    #[arg(long, conflicts_with = "command")]
-    url: Option<String>,
-    /// Explicit URL transport override. Use "sse" for legacy SSE endpoints.
-    #[arg(long, requires = "url")]
-    transport: Option<String>,
-    /// Environment variable containing a bearer token for URL-based servers
-    #[arg(long, requires = "url")]
-    bearer_token_env_var: Option<String>,
-    /// Pre-registered OAuth client ID, bound to --oauth-issuer
-    #[arg(long, requires_all = ["url", "oauth_issuer"])]
-    oauth_client_id: Option<String>,
-    #[arg(
-        long,
-        requires = "url",
-        help = "Exact authorization issuer bound to this OAuth client"
-    )]
-    oauth_issuer: Option<String>,
-    #[arg(
-        long,
-        requires = "url",
-        help = "HTTPS URL of a hosted OAuth client metadata document"
-    )]
-    oauth_client_metadata_url: Option<String>,
-    /// Exact OAuth resource pin checked against server discovery
-    #[arg(long, requires = "url")]
-    oauth_resource: Option<String>,
-    /// OAuth scope to request during login. Repeat or comma-separate.
-    #[arg(long = "scope", requires = "url", value_delimiter = ',')]
-    scopes: Vec<String>,
-    /// Arguments for command-based servers
-    #[arg(long = "arg", allow_hyphen_values = true)]
-    args: Vec<String>,
-}
-
 #[derive(Subcommand, Debug, Clone)]
 enum McpCommand {
     /// List configured MCP servers
@@ -1930,6 +1769,18 @@ enum McpCommand {
     List {
         /// Emit structured JSON output
         #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    #[command(about = "List services Codewhale can connect to and what the last check found")]
+    Catalog {
+        #[arg(
+            value_name = "QUERY",
+            help = "Search for services that match every word"
+        )]
+        query: Vec<String>,
+        #[arg(long, help = "List every service, not only the featured ones")]
+        all: bool,
+        #[arg(long, help = "Print the whole list, or the matches, as JSON")]
         json: bool,
     },
     /// Create a template MCP config at the configured path
@@ -1944,6 +1795,31 @@ enum McpCommand {
         /// Optional server name to connect to
         #[arg(value_name = "SERVER")]
         server: Option<String>,
+    },
+    #[command(about = "List a server's MCP resources or read an advertised URI")]
+    Resources {
+        #[arg(value_name = "SERVER")]
+        server: String,
+        #[arg(value_name = "URI")]
+        uri: Option<String>,
+        #[arg(long, help = "Print the result as JSON")]
+        json: bool,
+    },
+    #[command(about = "List a server's MCP prompts or retrieve one by name")]
+    Prompts {
+        #[arg(value_name = "SERVER")]
+        server: String,
+        #[arg(value_name = "NAME")]
+        name: Option<String>,
+        #[arg(
+            long,
+            value_name = "JSON",
+            requires = "name",
+            help = "A JSON object of string arguments"
+        )]
+        arguments: Option<String>,
+        #[arg(long, help = "Print the result as JSON")]
+        json: bool,
     },
     /// List tools discovered from MCP servers or inspect one tool's schema
     Tools {
@@ -1976,15 +1852,9 @@ enum McpCommand {
         json: bool,
     },
     /// Add an MCP server entry
-    Add(Box<McpAddArgs>),
+    Add(Box<mcp_cli::McpAddArgs>),
     /// Authenticate to a URL-based MCP server using OAuth
-    Login {
-        /// Server name
-        name: String,
-        /// OAuth scope to request. Repeat or comma-separate; defaults to config/discovery.
-        #[arg(long = "scope", value_delimiter = ',')]
-        scopes: Vec<String>,
-    },
+    Login(mcp_cli::McpLoginArgs),
     /// Delete stored OAuth credentials for a URL-based MCP server
     Logout {
         /// Server name
@@ -2550,7 +2420,9 @@ fn telemetry_command_is_read_only(command: Option<&Commands>) -> bool {
         || matches!(
             command,
             Some(Commands::Plugins {
-                command: PluginsCommand::Status { .. } | PluginsCommand::Show { .. }
+                command: PluginsCommand::Status { .. }
+                    | PluginsCommand::Show { .. }
+                    | PluginsCommand::Author(_)
             })
         )
 }
@@ -2916,6 +2788,17 @@ async fn run_async_main_dispatch(
                 .await
             }
             Commands::Plugins { command } => match command {
+                PluginsCommand::Author(author) => plugin_cli::run(author).await,
+                PluginsCommand::RefreshPolicy { json } => tokio::task::spawn_blocking(move || {
+                    plugins_cli::refresh_policy(
+                        &plugin_registry,
+                        cli.profile.as_deref(),
+                        &plugin_discovery.host_environment(),
+                        json,
+                    )
+                })
+                .await
+                .context("Plugin policy refresh failed to finish")?,
                 PluginsCommand::Install { spec, json } => {
                     let config = load_config_from_cli(&cli)?;
                     let default_workspace = resolve_workspace(&cli);
@@ -4977,6 +4860,7 @@ fn plugin_cli_record(plugin: &codewhale_plugins::types::LoadedPlugin) -> serde_j
         "enabled": plugin.enabled,
         "active": plugin.active(),
         "approved_by": plugin.approved_by,
+        "personal_review": plugin.personally_reviewed(),
         "enabled_by": plugin.enabled_by,
         "outside_reach": plugin.outside_reach,
         "staged": plugin.staged_root.is_some(),
@@ -5275,7 +5159,7 @@ fn run_plugins_cli(
                 }
                 for plugin in plugins {
                     println!(
-                        "  name={} id={} version={} scope={} origin={} state={} trust={} enabled={} active={} staged={} applicable={} compatibility={}",
+                        "  name={} id={} version={} scope={} origin={} state={} trust={} personal_review={} enabled={} active={} staged={} applicable={} compatibility={}",
                         plugin_cli_text(plugin.name()),
                         plugin_cli_text(plugin.id.as_str()),
                         plugin_cli_text(&plugin.manifest.plugin.version),
@@ -5283,6 +5167,7 @@ fn run_plugins_cli(
                         plugin.origin.as_str(),
                         plugin.state_label(),
                         plugin.trust_status.as_str(),
+                        plugin.personally_reviewed(),
                         plugin.enabled,
                         plugin.active(),
                         plugin.staged_root.is_some(),
@@ -5324,8 +5209,11 @@ fn run_plugins_cli(
             json,
             &mut headless::ProcessConsole,
         )?,
-        PluginsCommand::Install { .. } | PluginsCommand::Import { .. } => {
-            unreachable!("plugins install/import is dispatched before spawn_blocking")
+        PluginsCommand::Install { .. }
+        | PluginsCommand::Import { .. }
+        | PluginsCommand::Author(_)
+        | PluginsCommand::RefreshPolicy { .. } => {
+            unreachable!("This plugin command has its own dispatcher")
         }
         PluginsCommand::Update { name, json } => {
             let network = config
@@ -8777,14 +8665,8 @@ async fn run_mcp_command(
             Ok(())
         }
         McpCommand::List { json } => {
-            mcp_cli::list_mcp_servers(
-                &config_path,
-                workspace,
-                plugins,
-                network_policy.as_ref(),
-                json,
-            )
-            .await
+            mcp_cli::list_mcp_servers(config, workspace, plugins, network_policy.as_ref(), json)
+                .await
         }
         McpCommand::Connect { server } => {
             let mut pool = McpPool::from_config_path_with_workspace_and_plugins(
@@ -8792,7 +8674,7 @@ async fn run_mcp_command(
                 workspace,
                 std::sync::Arc::new(plugins.clone()),
             )?
-            .with_backend(config.mcp_backend());
+            .for_config(config);
             if let Some(name) = server {
                 let label = codewhale_engine::mcp::model_server_label(&name);
                 if let Err(err) = pool.get_or_connect(&name).await {
@@ -8818,13 +8700,42 @@ async fn run_mcp_command(
             }
             Ok(())
         }
+        McpCommand::Resources { server, uri, json } => {
+            mcp_cli::browse(
+                config,
+                workspace,
+                plugins,
+                network_policy,
+                &server,
+                mcp_cli::Catalog::Resources(uri),
+                json,
+            )
+            .await
+        }
+        McpCommand::Prompts {
+            server,
+            name,
+            arguments,
+            json,
+        } => {
+            mcp_cli::browse(
+                config,
+                workspace,
+                plugins,
+                network_policy,
+                &server,
+                mcp_cli::Catalog::Prompts { name, arguments },
+                json,
+            )
+            .await
+        }
         McpCommand::Tools { server, tool, json } => {
             let mut pool = McpPool::from_config_path_with_workspace_and_plugins(
                 &config_path,
                 workspace,
                 std::sync::Arc::new(plugins.clone()),
             )?
-            .with_backend(config.mcp_backend());
+            .for_config(config);
             if let Some(name) = server {
                 let label = codewhale_engine::mcp::model_server_label(&name);
                 let conn = match pool.get_or_connect(&name).await {
@@ -8859,6 +8770,7 @@ async fn run_mcp_command(
                                 "name": found.name,
                                 "description": found.description,
                                 "input_schema": found.input_schema,
+                                "annotations": found.annotations,
                             }))?
                         );
                     } else {
@@ -8891,6 +8803,7 @@ async fn run_mcp_command(
                                 "name": entry.name,
                                 "description": entry.description,
                                 "input_schema": entry.input_schema,
+                                "annotations": entry.annotations,
                             })
                         })
                         .collect();
@@ -8925,6 +8838,7 @@ async fn run_mcp_command(
                                 "name": qualified,
                                 "description": entry.description,
                                 "input_schema": entry.input_schema,
+                                "annotations": entry.annotations,
                             })
                         })
                         .collect();
@@ -8962,7 +8876,7 @@ async fn run_mcp_command(
                 workspace,
                 std::sync::Arc::new(plugins.clone()),
             )?
-            .with_backend(config.mcp_backend());
+            .for_config(config);
             {
                 let conn = match pool.get_or_connect(&server).await {
                     Ok(conn) => conn,
@@ -9002,118 +8916,20 @@ async fn run_mcp_command(
             }
             Ok(())
         }
-        McpCommand::Add(args) => {
-            let McpAddArgs {
-                name,
-                command,
-                url,
-                transport,
-                bearer_token_env_var,
-                oauth_client_id,
-                oauth_issuer,
-                oauth_client_metadata_url,
-                oauth_resource,
-                scopes,
-                args,
-            } = *args;
-            if command.is_none() && url.is_none() {
-                bail!("Provide either --command or --url for `mcp add`.");
-            }
-            if let Some(transport) = transport.as_deref()
-                && !transport.trim().eq_ignore_ascii_case("sse")
-            {
-                bail!("Unsupported MCP transport '{transport}'. Supported values: sse");
-            }
-            let added_server = McpServerConfig {
-                command,
-                args,
-                env: std::collections::HashMap::new(),
-                cwd: None,
-                url,
-                transport,
-                connect_timeout: None,
-                execute_timeout: None,
-                read_timeout: None,
-                disabled: false,
-                enabled: true,
-                required: false,
-                lazy: false,
-                enabled_tools: Vec::new(),
-                disabled_tools: Vec::new(),
-                always_allow_tools: Vec::new(),
-                headers: std::collections::HashMap::new(),
-                env_headers: std::collections::HashMap::new(),
-                bearer_token_env_var,
-                scopes,
-                oauth: (oauth_client_id.is_some()
-                    || oauth_issuer.is_some()
-                    || oauth_client_metadata_url.is_some())
-                .then_some(McpServerOAuthConfig {
-                    client_id: oauth_client_id,
-                    issuer: oauth_issuer,
-                    client_metadata_url: oauth_client_metadata_url,
-                }),
-                oauth_resource,
-                reviewed_plugin: None,
-                runtime_added: false,
-                desktop_browser_verified: false,
-                allow_private_network: false,
-            };
-            let can_suggest_oauth = added_server.url.is_some()
-                && added_server.bearer_token_env_var.is_none()
-                && added_server
-                    .headers
-                    .keys()
-                    .all(|key| !key.trim().eq_ignore_ascii_case("authorization"))
-                && added_server
-                    .env_headers
-                    .keys()
-                    .all(|key| !key.trim().eq_ignore_ascii_case("authorization"));
-            codewhale_engine::mcp::mutate_config(&config_path, None, |cfg| {
-                codewhale_engine::mcp::insert_new_server(
-                    cfg,
-                    &config_path,
-                    name.clone(),
-                    added_server.clone(),
-                )
-            })?;
-            println!("Added MCP server '{name}' in {}", config_path.display());
-            if can_suggest_oauth
-                && codewhale_engine::mcp::oauth::oauth_login_support(
-                    &added_server,
-                    network_policy.as_ref(),
-                )
-                .await
-                .is_ok_and(|support| support.is_some())
-            {
-                println!(
-                    "OAuth is available for '{name}'. Run `codewhale mcp login {name}` to authenticate."
-                );
-            }
-            Ok(())
+        McpCommand::Catalog { query, all, json } => {
+            let view = mcp_cli::CatalogView::new(&query, all, json);
+            mcp_cli::list_catalog(config, &config_path, workspace, plugins, view).await
         }
-        McpCommand::Login { name, scopes } => {
+        McpCommand::Add(args) => {
+            mcp_cli::add_mcp_server(config, &config_path, network_policy.as_ref(), *args).await
+        }
+        McpCommand::Login(args) => {
             let cfg = codewhale_engine::mcp::load_config_with_workspace_and_plugins(
                 &config_path,
                 workspace,
                 plugins,
             )?;
-            let server = cfg
-                .servers
-                .get(&name)
-                .ok_or_else(|| anyhow!("MCP server '{name}' not found"))?;
-            let explicit_scopes = (!scopes.is_empty()).then_some(scopes);
-            codewhale_engine::mcp::oauth::perform_oauth_login_for_server(
-                &name,
-                server,
-                explicit_scopes,
-                config.mcp_oauth_callback_port,
-                config.mcp_oauth_callback_url.as_deref(),
-                network_policy.as_ref(),
-            )
-            .await?;
-            println!("Stored OAuth credentials for MCP server '{name}'.");
-            Ok(())
+            args.run(config, &cfg, network_policy.as_ref()).await
         }
         McpCommand::Logout { name } => {
             let cfg = codewhale_engine::mcp::load_config_with_workspace_and_plugins(
@@ -9124,7 +8940,7 @@ async fn run_mcp_command(
             let server = cfg
                 .servers
                 .get(&name)
-                .ok_or_else(|| anyhow!("MCP server '{name}' not found"))?;
+                .ok_or_else(|| mcp_cli::no_such_server(&name))?;
             if codewhale_engine::mcp::oauth::delete_oauth_tokens_for_server(&name, server)? {
                 println!(
                     "Deleted locally stored OAuth credentials for MCP server '{name}'. That clears this machine only; the provider may keep its grant, and the next login forces the consent screen."
@@ -9155,7 +8971,7 @@ async fn run_mcp_command(
                 workspace,
                 std::sync::Arc::new(plugins.clone()),
             )?
-            .with_backend(config.mcp_backend());
+            .for_config(config);
             let errors = pool.connect_all().await;
             if errors.is_empty() {
                 println!("MCP config is valid. All enabled servers connected.");
@@ -10382,6 +10198,7 @@ async fn run_interactive_prepared(
     let janitor_workspace = workspace.clone();
     let janitor_compacts_sessions = config.compact_sessions_in_background();
     let janitor_resume_id = resume_session_id.clone();
+    let janitor_skip_session_cleanup = resume_session_id.is_some() || cli.continue_session;
     let (_stop_maintenance, maintenance_stopped) = sessions_storage::maintenance_stop();
     let startup_cleanup = startup_cleanup::StartupCleanup::new(move |housekeeping| {
         if janitor_snapshots_enabled && !housekeeping.stopped() {
@@ -10403,7 +10220,8 @@ async fn run_interactive_prepared(
             ),
         }
 
-        if !housekeeping.stopped()
+        if !janitor_skip_session_cleanup
+            && !housekeeping.stopped()
             && let Ok(manager) = session_manager::SessionManager::default_location()
         {
             let manager = manager.with_housekeeping(housekeeping.clone());
@@ -10888,7 +10706,7 @@ async fn initialize_direct_workflow_mcp_pool(
         tracing::debug!("No MCP config for direct Workflow runtime: {error:#}");
         codewhale_engine::mcp::McpPool::new(codewhale_mcp::config::McpConfig::default())
     });
-    pool = pool.with_backend(config.mcp_backend());
+    pool = pool.for_config(config);
     if let Some(policy) = network_policy {
         pool = pool.with_network_policy(policy);
     }
@@ -14701,6 +14519,24 @@ mod mcp_add_arg_tests;
 mod plugins_cli_tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn plugins_cli_refresh_policy_accepts_no_destination_or_account_override() {
+        let cli =
+            Cli::try_parse_from(["codewhale", "plugins", "refresh-policy", "--json"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Plugins {
+                command: PluginsCommand::RefreshPolicy { json: true },
+            })
+        ));
+        for option in ["--api-base", "--organization", "--user", "--policy-path"] {
+            assert!(
+                Cli::try_parse_from(["codewhale", "plugins", "refresh-policy", option, "other"])
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn plugins_cli_parses_install_uninstall_update_and_show() {

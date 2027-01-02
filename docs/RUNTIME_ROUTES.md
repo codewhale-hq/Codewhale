@@ -50,6 +50,7 @@ registration index.
 | GET / POST | `/v1/apps/marketplaces` |
 | DELETE / GET | `/v1/apps/marketplaces/{name}` |
 | POST | `/v1/apps/marketplaces/{name}/install` |
+| GET | `/v1/apps/mcp/catalog` |
 | POST | `/v1/apps/mcp/desktop-browser` |
 | GET / POST | `/v1/apps/mcp/imports` |
 | GET / POST | `/v1/apps/mcp/servers` |
@@ -315,4 +316,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 295 distinct literal paths in this table.
+The source contains 296 distinct literal paths in this table.

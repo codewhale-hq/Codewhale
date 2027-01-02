@@ -117,6 +117,14 @@ impl PluginDiscoveryContext {
         config: &DiscoveryConfig,
         host_environment: HostEnvironment,
     ) -> Arc<Self> {
+        Self::with_environment(config, host_environment)
+    }
+
+    pub(super) fn isolated_for_author(config: &DiscoveryConfig) -> Arc<Self> {
+        Self::with_environment(config, HostEnvironment::default())
+    }
+
+    fn with_environment(config: &DiscoveryConfig, host_environment: HostEnvironment) -> Arc<Self> {
         let managed_policy_path = super::managed_policy::resolve_managed_policy_path(
             &config.state_path,
             Some(&host_environment),

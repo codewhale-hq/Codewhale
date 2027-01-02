@@ -76,11 +76,11 @@ impl ConnectorAccess {
         self.expires_at
     }
 
-    pub fn bearer(&self, client: &AccountClient, target_url: &str) -> Result<&str> {
-        self.for_owner(target_url, client.connector_owner()?.as_ref())
-    }
-
-    fn for_owner(&self, target_url: &str, current: Option<&ConnectorOwner>) -> Result<&str> {
+    pub(super) fn for_owner(
+        &self,
+        target_url: &str,
+        current: Option<&ConnectorOwner>,
+    ) -> Result<&str> {
         if target_url != ACCOUNT_CONNECTOR_URL
             || current != Some(&self.owner)
             || self.expires_at <= Utc::now().timestamp()
@@ -92,28 +92,8 @@ impl ConnectorAccess {
     }
 }
 
-impl AccountClient {
-    pub fn connector_owner(&self) -> Result<Option<ConnectorOwner>> {
-        self.client()
-            .connector_slot(&self.profile, &self.api_base)
-            .map(|slot| slot.map(|(owner, _)| owner))
-            .map_err(|_| unavailable())
-    }
-
-    pub fn connector_access(
-        &self,
-        owner: &ConnectorOwner,
-        target_url: &str,
-    ) -> Result<ConnectorAccess> {
-        self.client()
-            .acquire_connector(&self.profile, &self.api_base, owner, target_url, || {
-                self.fresh_auth(None)
-            })
-    }
-}
-
 impl<T: CloudTransport> CloudClient<'_, T> {
-    fn connector_slot(
+    pub(super) fn connector_slot(
         &self,
         profile: &str,
         api_base: &str,
@@ -152,7 +132,7 @@ impl<T: CloudTransport> CloudClient<'_, T> {
         Ok(Some((owner, snapshot)))
     }
 
-    fn acquire_connector(
+    pub(super) fn acquire_connector(
         &self,
         profile: &str,
         api_base: &str,

@@ -303,7 +303,15 @@ requirements belong on executable role members and are refused on shortlist rows
 
 The operator model reads this list when it assigns sub-agents (design
 `MODEL-ROUTING-CATALOG-20260901.md` §10, slice F2).
-The `agent` tool description points to `action=roster`, which returns the
+While delegation is available, the runtime tool guidance in the conversation
+lists every fleet model with its roles, context window, known capabilities and
+price class, in Fleet order. An empty Fleet or one that cannot be read is
+stated there too. The list is recorded again only when it changes, so it never
+rewrites the cached prompt prefix. A Fleet too large for 3 KiB shows the first
+routes and counts the rest. Readiness is left out because it changes on its own.
+
+The `agent` tool description points to `action=roster`, which adds readiness and
+resolved role routes, and returns the
 selected Fleet's exact model routes in file order. Use `offset` and `limit`
 (1–20, default 20) and follow `next_offset` until it is null. Models,
 profiles and load issues share a cursor. Built-in roles repeat on each page.

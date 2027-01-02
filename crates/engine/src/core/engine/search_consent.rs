@@ -25,8 +25,8 @@ pub(super) struct SearchConsentCard {
     pub(super) approval_key: String,
 }
 
-pub(super) enum SearchConsentStep {
-    Enabled,
+pub(super) enum OwnCardStep {
+    Allowed,
     Answered(Result<ToolResult, ToolError>),
     Steered,
 }
@@ -343,7 +343,7 @@ impl Engine {
         input: &Value,
         description_prefix: &str,
         withdraw: Option<&tokio_util::sync::CancellationToken>,
-    ) -> SearchConsentStep {
+    ) -> OwnCardStep {
         let mut cleaned;
         let input = if tool_name != "web.run" && consent::has_image_query(input) {
             cleaned = input.clone();
@@ -405,7 +405,7 @@ impl Engine {
             {
                 (
                     "route_changed",
-                    SearchConsentStep::Answered(Err(ToolError::permission_denied(
+                    OwnCardStep::Answered(Err(ToolError::permission_denied(
                         "The image provider changed while awaiting permission. Request approval again.",
                     ))),
                 )
@@ -420,7 +420,7 @@ impl Engine {
                 {
                     (
                         "route_changed",
-                        SearchConsentStep::Answered(Err(ToolError::permission_denied(
+                        OwnCardStep::Answered(Err(ToolError::permission_denied(
                             "The search provider changed while awaiting permission. Request approval again.",
                         ))),
                     )
@@ -438,7 +438,7 @@ impl Engine {
                     {
                         (
                             "route_changed",
-                            SearchConsentStep::Answered(Err(ToolError::permission_denied(
+                            OwnCardStep::Answered(Err(ToolError::permission_denied(
                                 "Search provider changed during approval. Request approval again.",
                             ))),
                         )
@@ -452,7 +452,7 @@ impl Engine {
                                 });
                             });
                         }
-                        ("approved", SearchConsentStep::Enabled)
+                        ("approved", OwnCardStep::Allowed)
                     }
                 }
             }
@@ -465,7 +465,7 @@ impl Engine {
                 };
                 (
                     "denied",
-                    SearchConsentStep::Answered(Ok(ToolResult::success(message))),
+                    OwnCardStep::Answered(Ok(ToolResult::success(message))),
                 )
             }
             Ok(
@@ -474,18 +474,14 @@ impl Engine {
                 | ApprovalResult::RetryWithPolicy(_),
             ) => (
                 "refused",
-                SearchConsentStep::Answered(Err(ToolError::permission_denied(
-                    CONSENT_NEEDS_PERSON,
-                ))),
+                OwnCardStep::Answered(Err(ToolError::permission_denied(CONSENT_NEEDS_PERSON))),
             ),
             Ok(ApprovalResult::TimedOut) => (
                 "timeout",
-                SearchConsentStep::Answered(Err(super::turn_loop::approval_timed_out_error(
-                    tool_name,
-                ))),
+                OwnCardStep::Answered(Err(super::turn_loop::approval_timed_out_error(tool_name))),
             ),
-            Ok(ApprovalResult::Steered) => ("cancelled", SearchConsentStep::Steered),
-            Err(error) => ("cancelled", SearchConsentStep::Answered(Err(error))),
+            Ok(ApprovalResult::Steered) => ("cancelled", OwnCardStep::Steered),
+            Err(error) => ("cancelled", OwnCardStep::Answered(Err(error))),
         };
         super::tool_execution::emit_tool_audit(json!({
             "event": "tool.approval_decision",

@@ -17,10 +17,11 @@ use codewhale_skill_install::install::is_safe_path;
 use codewhale_util::utils::read_response_body_capped;
 use regex::Regex;
 use semver::{Version, VersionReq};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 
 use super::dsh::{Value, presets};
+use super::npm_cache::NpmCache;
 
 const NPM_REGISTRY: &str = "https://registry.npmjs.org";
 const NPM_REGISTRY_HOST: &str = "registry.npmjs.org";
@@ -54,10 +55,19 @@ pub(crate) fn network_approval_message(host: &str, purpose: Option<&str>) -> Str
     )
 }
 
+/// One npm package carried in the plugin's reviewed files.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct NpmDependency {
+    pub name: String,
+    pub version: String,
+    /// The registry's sha512 digest, checked against the downloaded bytes.
+    pub integrity: String,
+}
+
 #[derive(Debug)]
 pub(crate) struct NpmStage {
     pub(crate) dir: tempfile::TempDir,
-    pub(crate) fetched: Vec<String>,
+    pub(crate) fetched: Vec<NpmDependency>,
 }
 
 impl NpmStage {
@@ -101,6 +111,8 @@ struct PackumentDist {
 struct PackumentVersion {
     #[serde(default)]
     dependencies: BTreeMap<String, String>,
+    #[serde(rename = "peerDependencies", default)]
+    peer_dependencies: BTreeMap<String, String>,
     dist: PackumentDist,
 }
 
@@ -120,8 +132,17 @@ fn tarball_cache() -> &'static Mutex<CachedTarballs> {
     TARBALL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Packages the plugin host answers for: its shared modules and the rows it implements itself.
 fn is_host_package(name: &str) -> bool {
-    name == "cosmokit" || name.starts_with("@deepseek-ai/")
+    name == "@deepseek-ai/dsh" || crate::activation::dsh_host_module(name) || {
+        name.starts_with("@deepseek-ai/") && crate::activation::dsh_row_bridge(name)
+    }
+}
+
+/// Upstream names a DSH library as a peer when the runtime usually brings it.
+/// One that this host does not bring has to come with the plugin.
+fn is_runtime_library(name: &str) -> bool {
+    name.starts_with("@deepseek-ai/")
 }
 
 fn is_valid_npm_name(name: &str) -> bool {
@@ -171,14 +192,17 @@ fn bare_package_name(specifier: &str) -> Option<String> {
 
 fn declared_dependencies(manifest: &Value) -> BTreeMap<String, String> {
     let mut deps = BTreeMap::new();
-    let Some(Value::Map(entries)) = manifest.get("dependencies") else {
-        return deps;
-    };
-    for (name, val) in entries {
-        if let Some(range) = val.str()
-            && !is_host_package(name)
-        {
-            deps.insert(name.clone(), range.to_string());
+    for field in ["peerDependencies", "dependencies"] {
+        let Some(Value::Map(entries)) = manifest.get(field) else {
+            continue;
+        };
+        for (name, val) in entries {
+            if let Some(range) = val.str()
+                && !is_host_package(name)
+                && (field == "dependencies" || is_runtime_library(name))
+            {
+                deps.insert(name.clone(), range.to_string());
+            }
         }
     }
     deps
@@ -429,16 +453,63 @@ fn strip_tar_package_prefix(raw_path: &Path) -> Option<PathBuf> {
     Some(rest)
 }
 
-async fn fetch_packument(package_name: &str, network: &NetworkPolicy) -> Result<Arc<Packument>> {
-    ensure_registry_allowed(network)?;
+/// Answer from the cache folder when the registry is not allowed.
+fn cached_offline(
+    network: &NetworkPolicy,
+    cache: Option<&NpmCache>,
+    kind: &str,
+    key: &str,
+    limit: usize,
+) -> Result<Option<Vec<u8>>> {
+    match ensure_registry_allowed(network) {
+        Ok(()) => Ok(None),
+        Err(refused) => match cache.and_then(|cache| cache.read(kind, key, limit)) {
+            Some(bytes) => Ok(Some(bytes)),
+            None => Err(refused),
+        },
+    }
+}
+
+async fn fetch_packument(
+    package_name: &str,
+    network: &NetworkPolicy,
+    cache: Option<&NpmCache>,
+) -> Result<Arc<Packument>> {
     if !is_valid_npm_name(package_name) {
         bail!("invalid npm package name `{package_name}`");
     }
+    let offline = cached_offline(
+        network,
+        cache,
+        "metadata",
+        package_name,
+        MAX_PACKUMENT_BYTES,
+    )?;
     if let Ok(guard) = packument_cache().lock()
         && let Some(cached) = guard.get(package_name)
     {
         return Ok(Arc::clone(cached));
     }
+    let bytes = match offline {
+        Some(bytes) => bytes,
+        None => {
+            let bytes = download_packument(package_name, network).await?;
+            if let Some(cache) = cache {
+                cache.write("metadata", package_name, &bytes)?;
+            }
+            bytes
+        }
+    };
+    let parsed: Packument = serde_json::from_slice(&bytes)
+        .with_context(|| format!("failed to parse npm packument for `{package_name}`"))?;
+    let arc = Arc::new(parsed);
+    if let Ok(mut guard) = packument_cache().lock() {
+        guard.insert(package_name.to_string(), Arc::clone(&arc));
+    }
+    Ok(arc)
+}
+
+async fn download_packument(package_name: &str, network: &NetworkPolicy) -> Result<Vec<u8>> {
     let encoded = package_name.replace('/', "%2f");
     let url = format!("{NPM_REGISTRY}/{encoded}");
     let redirect_check = |next: &reqwest::Url| -> Result<()> {
@@ -457,16 +528,9 @@ async fn fetch_packument(package_name: &str, network: &NetworkPolicy) -> Result<
         .with_context(|| format!("failed to fetch npm metadata for `{package_name}`"))?
         .error_for_status()
         .with_context(|| format!("npm registry returned error for `{package_name}`"))?;
-    let bytes = read_response_body_capped(resp, MAX_PACKUMENT_BYTES)
+    read_response_body_capped(resp, MAX_PACKUMENT_BYTES)
         .await
-        .with_context(|| format!("failed to read npm metadata body for `{package_name}`"))?;
-    let parsed: Packument = serde_json::from_slice(&bytes)
-        .with_context(|| format!("failed to parse npm packument for `{package_name}`"))?;
-    let arc = Arc::new(parsed);
-    if let Ok(mut guard) = packument_cache().lock() {
-        guard.insert(package_name.to_string(), Arc::clone(&arc));
-    }
-    Ok(arc)
+        .with_context(|| format!("failed to read npm metadata body for `{package_name}`"))
 }
 
 async fn fetch_verified_tarball(
@@ -474,14 +538,40 @@ async fn fetch_verified_tarball(
     version: &str,
     dist: &PackumentDist,
     network: &NetworkPolicy,
+    cache: Option<&NpmCache>,
 ) -> Result<Arc<Vec<u8>>> {
-    ensure_registry_allowed(network)?;
+    let cache_key = format!("{package_name}@{version}");
+    let offline = cached_offline(network, cache, "tarballs", &cache_key, MAX_TARBALL_BYTES)?;
     let key = (package_name.to_string(), version.to_string());
     if let Ok(guard) = tarball_cache().lock()
         && let Some(cached) = guard.get(&key)
     {
+        verify_tarball_integrity(dist.integrity.as_deref(), cached, package_name, version)?;
         return Ok(Arc::clone(cached));
     }
+    let bytes = match offline {
+        Some(bytes) => bytes,
+        None => download_tarball(package_name, version, dist, network).await?,
+    };
+    verify_tarball_integrity(dist.integrity.as_deref(), &bytes, package_name, version)?;
+    if let Some(cache) = cache
+        && network.decide(NPM_REGISTRY_HOST) == Decision::Allow
+    {
+        cache.write("tarballs", &cache_key, &bytes)?;
+    }
+    let arc = Arc::new(bytes);
+    if let Ok(mut guard) = tarball_cache().lock() {
+        guard.insert(key, Arc::clone(&arc));
+    }
+    Ok(arc)
+}
+
+async fn download_tarball(
+    package_name: &str,
+    version: &str,
+    dist: &PackumentDist,
+    network: &NetworkPolicy,
+) -> Result<Vec<u8>> {
     validate_registry_tarball_url(&dist.tarball, package_name, version)?;
     let redirect_check = |next: &reqwest::Url| -> Result<()> {
         if next.scheme() != "https" || next.host_str() != Some("registry.npmjs.org") {
@@ -503,15 +593,9 @@ async fn fetch_verified_tarball(
     .with_context(|| format!("failed to fetch tarball for `{package_name}@{version}`"))?
     .error_for_status()
     .with_context(|| format!("tarball download returned error for `{package_name}@{version}`"))?;
-    let bytes = read_response_body_capped(resp, MAX_TARBALL_BYTES)
+    read_response_body_capped(resp, MAX_TARBALL_BYTES)
         .await
-        .with_context(|| format!("failed to read tarball for `{package_name}@{version}`"))?;
-    verify_tarball_integrity(dist.integrity.as_deref(), &bytes, package_name, version)?;
-    let arc = Arc::new(bytes);
-    if let Ok(mut guard) = tarball_cache().lock() {
-        guard.insert(key, Arc::clone(&arc));
-    }
-    Ok(arc)
+        .with_context(|| format!("failed to read tarball for `{package_name}@{version}`"))
 }
 
 fn read_capped_scan_text(path: &Path, max_bytes: usize) -> Result<String> {
@@ -1037,6 +1121,51 @@ fn unpack_tarball(
     Ok(())
 }
 
+/// What an unpacked package still needs. A third-party package brings all its
+/// dependencies; a DSH library names many that it uses only as types, so only
+/// the ones its code imports count.
+fn needed_by(
+    name: &str,
+    version: PackumentVersion,
+    unpacked: &Path,
+) -> Result<BTreeMap<String, String>> {
+    let mut needed = version.dependencies;
+    if is_runtime_library(name) {
+        for (peer, range) in version.peer_dependencies {
+            if is_runtime_library(&peer) {
+                needed.entry(peer).or_insert(range);
+            }
+        }
+    }
+    needed.retain(|child, _| !is_host_package(child));
+    if is_runtime_library(name) && !needed.is_empty() {
+        let referenced = referenced_packages(unpacked, &needed, &[])?;
+        needed.retain(|child, _| referenced.contains(child));
+    }
+    Ok(needed)
+}
+
+fn referenced_packages(
+    package_root: &Path,
+    declared: &BTreeMap<String, String>,
+    entries: &[Value],
+) -> Result<BTreeSet<String>> {
+    let mut referenced = BTreeSet::new();
+    visit_composition_entries(entries, &mut referenced);
+    let import_re = Regex::new(IMPORT_SPECIFIER_PATTERN)?;
+    let mut state = ScanState {
+        base: package_root,
+        declared,
+        has_roster: presets::has_roster(entries),
+        import_re: &import_re,
+        referenced: &mut referenced,
+        file_count: 0,
+        total_bytes: 0,
+    };
+    scan_dir(package_root, 0, &mut state)?;
+    Ok(referenced)
+}
+
 pub(crate) type UnresolvedSeed = (PathBuf, String, String);
 pub(crate) type UnresolvedSeeds = (BTreeMap<String, String>, Vec<UnresolvedSeed>);
 
@@ -1049,20 +1178,7 @@ pub(crate) fn collect_unresolved_seeds(
     if declared.is_empty() {
         return Ok((declared, Vec::new()));
     }
-    let mut referenced = BTreeSet::new();
-    visit_composition_entries(entries, &mut referenced);
-    let import_re = Regex::new(IMPORT_SPECIFIER_PATTERN)?;
-    let has_roster = presets::has_roster(entries);
-    let mut state = ScanState {
-        base: package_root,
-        declared: &declared,
-        has_roster,
-        import_re: &import_re,
-        referenced: &mut referenced,
-        file_count: 0,
-        total_bytes: 0,
-    };
-    scan_dir(package_root, 0, &mut state)?;
+    let referenced = referenced_packages(package_root, &declared, entries)?;
     let mut seeds = Vec::new();
     for (name, range) in &declared {
         if !is_host_package(name)
@@ -1080,6 +1196,22 @@ pub(crate) fn maybe_stage_with_dependencies(
     manifest: &Value,
     entries: &[Value],
     network: &NetworkPolicy,
+) -> Result<Option<NpmStage>> {
+    stage_with_cache(
+        package_root,
+        manifest,
+        entries,
+        network,
+        NpmCache::configured(),
+    )
+}
+
+fn stage_with_cache(
+    package_root: &Path,
+    manifest: &Value,
+    entries: &[Value],
+    network: &NetworkPolicy,
+    cache: Option<NpmCache>,
 ) -> Result<Option<NpmStage>> {
     let (declared, seeds) = collect_unresolved_seeds(package_root, manifest, entries)?;
     let materialize_only = seeds.is_empty() && node_modules_has_symlinks(package_root)?;
@@ -1104,7 +1236,9 @@ pub(crate) fn maybe_stage_with_dependencies(
             fetched: Vec::new(),
         }));
     }
-    ensure_registry_allowed(network)?;
+    if cache.is_none() {
+        ensure_registry_allowed(network)?;
+    }
     let root = package_root.to_path_buf();
     let network = network.clone();
     std::thread::spawn(move || -> Result<Option<NpmStage>> {
@@ -1149,7 +1283,7 @@ pub(crate) fn maybe_stage_with_dependencies(
             {
                 continue;
             }
-            let packument = rt.block_on(fetch_packument(&name, &network))?;
+            let packument = rt.block_on(fetch_packument(&name, &network, cache.as_ref()))?;
             let (resolved_ver_str, version_meta) = select_version(&packument, &name, &range)?;
             let resolved_ver = Version::parse(&resolved_ver_str)?;
 
@@ -1168,7 +1302,11 @@ pub(crate) fn maybe_stage_with_dependencies(
             if !unpacked_at.insert((target_dir.clone(), resolved_ver_str.clone())) {
                 continue;
             }
-            fetched.push(format!("{name}@{resolved_ver_str}"));
+            fetched.push(NpmDependency {
+                name: name.clone(),
+                version: resolved_ver_str.clone(),
+                integrity: version_meta.dist.integrity.clone().unwrap_or_default(),
+            });
             package_count += 1;
             if package_count > MAX_UNPACKED_PACKAGES {
                 bail!("resolved npm dependencies exceed the {MAX_UNPACKED_PACKAGES}-package limit");
@@ -1178,13 +1316,12 @@ pub(crate) fn maybe_stage_with_dependencies(
                 &resolved_ver_str,
                 &version_meta.dist,
                 &network,
+                cache.as_ref(),
             ))?;
             unpack_tarball(&bytes, &target_dir, &mut file_count, &mut total_bytes)?;
 
-            for (child_name, child_range) in version_meta.dependencies {
-                if !is_host_package(&child_name) {
-                    queue.push_back((target_dir.clone(), child_name, child_range));
-                }
+            for (child_name, child_range) in needed_by(&name, version_meta, &target_dir)? {
+                queue.push_back((target_dir.clone(), child_name, child_range));
             }
         }
 
@@ -1417,6 +1554,132 @@ mod tests {
             deny_err.downcast_ref::<NpmDepsNetworkError>(),
             Some(&NpmDepsNetworkError::Denied("registry.npmjs.org"))
         );
+    }
+
+    fn npm_tarball(files: &[(&str, &str)]) -> Vec<u8> {
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut builder = tar::Builder::new(encoder);
+        for (path, text) in files {
+            let mut header = tar::Header::new_ustar();
+            header.as_mut_bytes()[..path.len()].copy_from_slice(path.as_bytes());
+            header.set_size(text.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder.append(&header, text.as_bytes()).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn offline_plugin(package: &str, bytes: &[u8]) -> (tempfile::TempDir, Value, NpmCache) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("plugin")).unwrap();
+        fs::write(
+            dir.path().join("plugin/index.js"),
+            format!("import x from '{package}';\nexport function apply() {{ return x; }}\n"),
+        )
+        .unwrap();
+        let manifest = Value::Map(vec![(
+            "dependencies".to_string(),
+            Value::Map(vec![(package.to_string(), Value::Str("^1.0.0".into()))]),
+        )]);
+        let integrity = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(bytes));
+        let packument = serde_json::json!({
+            "dist-tags": {"latest": "1.2.3"},
+            "versions": {"1.2.3": {"dist": {
+                "tarball": format!("https://registry.npmjs.org/{package}/-/{package}-1.2.3.tgz"),
+                "integrity": format!("sha512-{integrity}"),
+            }}},
+        });
+        let cache = NpmCache::at(&dir.path().join("cache"));
+        cache
+            .write("metadata", package, packument.to_string().as_bytes())
+            .unwrap();
+        (dir, manifest, cache)
+    }
+
+    fn deny_registry() -> NetworkPolicy {
+        NetworkPolicy {
+            default: Decision::Deny.into(),
+            ..NetworkPolicy::default()
+        }
+    }
+
+    #[test]
+    fn a_cached_package_is_carried_offline_without_running_or_escaping() {
+        let package = "cw-offline-carried";
+        let bytes = npm_tarball(&[
+            (
+                "package/package.json",
+                r#"{"name":"cw-offline-carried","version":"1.2.3","scripts":{"postinstall":"touch ran"}}"#,
+            ),
+            ("package/index.js", "export default 1"),
+            ("package/../../../escaped.js", "bad"),
+            ("/absolute/escaped.js", "bad"),
+            ("package/build/addon.node", "bad"),
+        ]);
+        let (dir, manifest, cache) = offline_plugin(package, &bytes);
+        cache
+            .write("tarballs", "cw-offline-carried@1.2.3", &bytes)
+            .unwrap();
+        let stage = stage_with_cache(
+            &dir.path().join("plugin"),
+            &manifest,
+            &[],
+            &deny_registry(),
+            Some(cache),
+        )
+        .unwrap()
+        .unwrap();
+        let carried = stage.path().join("node_modules").join(package);
+        let mut files = fs::read_dir(&carried)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        files.sort();
+        assert_eq!(files, ["index.js", "package.json"]);
+        assert!(!stage.path().parent().unwrap().join("escaped.js").exists());
+        assert!(!stage.path().join("escaped.js").exists());
+        assert_eq!(stage.fetched.len(), 1);
+        assert_eq!(stage.fetched[0].version, "1.2.3");
+        assert!(stage.fetched[0].integrity.starts_with("sha512-"));
+    }
+
+    #[test]
+    fn a_changed_or_missing_cached_tarball_is_refused() {
+        for (package, cached) in [
+            (
+                "cw-offline-changed",
+                Some(npm_tarball(&[("package/index.js", "bad")])),
+            ),
+            ("cw-offline-missing", None),
+        ] {
+            let bytes = npm_tarball(&[("package/index.js", "good")]);
+            let (dir, manifest, cache) = offline_plugin(package, &bytes);
+            if let Some(cached) = &cached {
+                cache
+                    .write("tarballs", &format!("{package}@1.2.3"), cached)
+                    .unwrap();
+            }
+            let error = stage_with_cache(
+                &dir.path().join("plugin"),
+                &manifest,
+                &[],
+                &deny_registry(),
+                Some(cache),
+            )
+            .unwrap_err();
+            if cached.is_some() {
+                assert!(
+                    error.to_string().contains("failed sha512 integrity"),
+                    "{error}"
+                );
+            } else {
+                assert_eq!(
+                    error.downcast_ref::<NpmDepsNetworkError>(),
+                    Some(&NpmDepsNetworkError::Denied("registry.npmjs.org"))
+                );
+            }
+        }
     }
 
     #[cfg(unix)]

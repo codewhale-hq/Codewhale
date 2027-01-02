@@ -1373,11 +1373,9 @@ async fn killed_host_fails_calls_once_and_replays_with_fresh_owners() {
     engine.sync().await.unwrap();
     assert_eq!(manager.spawn_attempts(), 1);
     let pid = manager.host_pid().unwrap();
-    let generation = manager
-        .shared
-        .ready_host(&HostCohort::reviewed())
-        .unwrap()
-        .generation;
+    let host = manager.only_plugin_host().unwrap();
+    let plugin = manager.shared.cohort_runtime(&host.cohort).unwrap();
+    let generation = host.generation;
     let tool = host_tool(&engine, fixture.workspace(), "slow_wait");
     let context = ToolContext::new(fixture.workspace()).with_plugin_registry(engine.plugin_view());
     let call = tokio::spawn(async move { tool.execute(json!({}), &context).await });
@@ -1408,25 +1406,8 @@ async fn killed_host_fails_calls_once_and_replays_with_fresh_owners() {
     })
     .await;
     assert!(matches!(manager.status(), HostStatus::Ready { .. }));
-    assert!(
-        manager
-            .shared
-            .ready_host(&HostCohort::reviewed())
-            .unwrap()
-            .generation
-            > generation
-    );
-    assert_eq!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .crashes
-            .len(),
-        1
-    );
+    assert!(manager.only_plugin_host().unwrap().generation > generation);
+    assert_eq!(plugin.supervision.lock().unwrap().crashes.len(), 1);
     manager.shutdown().await;
 }
 
@@ -1616,6 +1597,11 @@ async fn sandboxed_host_boundary(
 ) {
     let _policy = TestPolicyGuard::extension_host(true);
     let fixture = FixturePlugins::new(&["secret-probe"]).await;
+    let own_data = super::supervisor::plugin_data_dir(
+        &fixture.root,
+        &plugin_id(&fixture, "secret-probe"),
+        "secret-probe",
+    );
     // Synthetic credential stores created before launch remain outside read grants.
     let secrets = fixture.root.join("secrets");
     std::fs::create_dir_all(&secrets).unwrap();
@@ -1648,8 +1634,8 @@ async fn sandboxed_host_boundary(
             pointer.to_string_lossy().as_bytes(),
         )
         .unwrap();
-        let data = fixture.root.join("extension-host/data");
-        std::fs::create_dir_all(&data).unwrap();
+        let data = &own_data;
+        codewhale_plugins::registry::ensure_private_plugin_state_directory(data).unwrap();
         std::os::unix::fs::symlink(&pointer, data.join(".git")).unwrap();
         metadata
     };
@@ -1723,13 +1709,21 @@ async fn sandboxed_host_boundary(
         assert_eq!(codex["ok"], false, "code: {}", codex["code"]);
     }
 
-    let data = fixture.root.join("extension-host/data/probe.txt");
+    let peer =
+        super::supervisor::plugin_data_dir(&fixture.root, "another-plugin", "another-plugin");
+    std::fs::create_dir_all(&peer).unwrap();
+    let peer_file = peer.join("probe.txt");
+    std::fs::write(&peer_file, "peer data").unwrap();
+    assert_eq!(probe(&read, &peer_file, &context).await["ok"], false);
+    assert_eq!(probe(&write, &peer_file, &context).await["ok"], false);
+    assert_eq!(std::fs::read_to_string(&peer_file).unwrap(), "peer data");
+    let data = own_data.join("probe.txt");
     assert_eq!(probe(&write, &data, &context).await["ok"], true);
     assert_eq!(
         probe(&read, &data, &context).await,
         json!({"ok": true, "text": "probe"})
     );
-    let scratch = fixture.root.join("extension-host/data/tmp/probe.txt");
+    let scratch = own_data.join("tmp/probe.txt");
     assert_eq!(probe(&write, &scratch, &context).await["ok"], true);
     assert_eq!(probe(&read, &scratch, &context).await["ok"], true);
     #[cfg(unix)]
@@ -1741,7 +1735,7 @@ async fn sandboxed_host_boundary(
         let escaped = external_metadata.join("native-write-escape");
         assert_eq!(probe(&write, &escaped, &context).await["ok"], false);
         assert!(!escaped.exists());
-        let linked = fixture.root.join("extension-host/data/project-secret");
+        let linked = own_data.join("project-secret");
         std::os::unix::fs::symlink(&dotenv, &linked).unwrap();
         assert_eq!(probe(&read, &linked, &context).await["ok"], false);
         if choice == NODE {
@@ -2084,9 +2078,10 @@ fn owner_reports_keep_bounded_attributed_logs_and_ignore_stale_hosts() {
     use super::supervisor::HostEvents;
 
     let manager = ExtensionHostManager::new(ExtensionHostOptions::default());
-    manager
+    let plugin = manager
         .shared
-        .plugin
+        .get_or_create_cohort_runtime(&HostCohort::reviewed());
+    plugin
         .host_generation
         .store(2, std::sync::atomic::Ordering::SeqCst);
     {
@@ -2371,16 +2366,10 @@ async fn engines_in_one_process_never_revoke_each_others_plugins() {
         let late_id = plugin_id(&late, "clash-script");
         let late_engine = manager.attach(late.registry());
         late_engine.sync().await.unwrap();
-        assert!(
-            matches!(manager.owner_state(&late_id), Some(OwnerState::Failed(ref reason))
-                if reason.contains("Native snapshot store was not granted to this host")
-                    && reason.contains("restart Codewhale")),
-            "{:?}",
-            manager.owner_state(&late_id)
-        );
+        assert_eq!(manager.owner_state(&late_id), Some(OwnerState::Active));
         assert_eq!(manager.owner_state(&slow_id), Some(OwnerState::Active));
         assert_eq!(manager.owner_state(&deps_id), Some(OwnerState::Active));
-        assert_eq!(manager.spawn_attempts(), 1);
+        assert_eq!(manager.spawn_attempts(), if cfg!(windows) { 2 } else { 3 });
     }
 
     // Detaching does not revoke by itself; the next reconcile revokes only
@@ -2390,7 +2379,7 @@ async fn engines_in_one_process_never_revoke_each_others_plugins() {
     first.sync().await.unwrap();
     assert_eq!(manager.owner_state(&deps_id), None);
     assert_eq!(manager.owner_state(&slow_id), Some(OwnerState::Active));
-    assert_eq!(manager.spawn_attempts(), 1);
+    assert_eq!(manager.spawn_attempts(), if cfg!(windows) { 2 } else { 3 });
     manager.shutdown().await;
 }
 
@@ -2520,7 +2509,18 @@ async fn a_call_past_its_method_deadline_is_cancelled_and_the_host_stays_usable(
     }));
     let engine = manager.attach(fixture.registry());
     engine.sync().await.unwrap();
-    let pid = manager.host_pid();
+    let host = |name: &str| {
+        let cohort = HostCohort::owner(
+            super::PluginCohort::Reviewed,
+            &plugin_id(&fixture, name),
+            name,
+        );
+        manager.shared.ready_host(&cohort).unwrap()
+    };
+    let slow_host = host("slow-tool");
+    let quick_host = host("clash-script");
+    assert_ne!(slow_host.pid, quick_host.pid);
+    assert_eq!(manager.spawn_attempts(), 2);
     let context = ToolContext::new(fixture.workspace()).with_plugin_registry(engine.plugin_view());
     // `slow_wait` answers after 30 s unless it is cancelled.
     let slow = host_tool(&engine, fixture.workspace(), "slow_wait");
@@ -2534,12 +2534,16 @@ async fn a_call_past_its_method_deadline_is_cancelled_and_the_host_stays_usable(
         "{outcome:?}"
     );
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
-    // The same host takes the next call.
+    slow_host
+        .call(protocol::CoreRequest::Ping, None)
+        .await
+        .unwrap();
     let quick = host_tool(&engine, fixture.workspace(), "fixture_script_tool");
     let result = quick.execute(json!({}), &context).await.unwrap();
     assert!(result.success, "{}", result.content);
-    assert_eq!(manager.host_pid(), pid);
-    assert_eq!(manager.spawn_attempts(), 1);
+    assert!(Arc::ptr_eq(&slow_host, &host("slow-tool")));
+    assert!(Arc::ptr_eq(&quick_host, &host("clash-script")));
+    assert_eq!(manager.spawn_attempts(), 2);
     // `slow-tool`'s disposer awaits its in-flight call, so a clean teardown
     // proves the host received `$/cancel` and aborted the timed-out call
     // (uncancelled, it outlives the host's 2 s dispose deadline).
@@ -2605,7 +2609,7 @@ async fn ordinary_exit_rejects_requests_from_a_drained_calls_waker() {
     }));
     let engine = manager.attach(fixture.registry());
     engine.sync().await.unwrap();
-    let host = manager.shared.ready_host(&HostCohort::reviewed()).unwrap();
+    let host = manager.only_plugin_host().unwrap();
     let registration = manager.shared.registry.lock().unwrap().live_tools()[0].clone();
     let (_, mut call) = host
         .start_request(
@@ -2673,7 +2677,7 @@ async fn idle_retirement_seals_admission_and_does_not_wait_for_heartbeat() {
     let manager = supervised_manager(&fixture, node);
     let engine = manager.attach(fixture.registry());
     engine.sync().await.unwrap();
-    let host = manager.shared.ready_host(&HostCohort::reviewed()).unwrap();
+    let host = manager.only_plugin_host().unwrap();
     let registration = manager.shared.registry.lock().unwrap().live_tools()[0].clone();
     let (_, call) = host
         .start_request(
@@ -2708,7 +2712,7 @@ async fn idle_retirement_seals_admission_and_does_not_wait_for_heartbeat() {
         .unwrap();
     assert!(host.terminate_if_idle(super::DIRTY_RESTART_REASON));
     assert!(matches!(
-        manager.shared.ready_host(&HostCohort::reviewed()),
+        manager.shared.ready_host(&host.cohort),
         Err(HostStatus::Restarting { .. })
     ));
     assert!(matches!(manager.status(), HostStatus::Restarting { .. }));
@@ -2717,7 +2721,7 @@ async fn idle_retirement_seals_admission_and_does_not_wait_for_heartbeat() {
     // a valid receipt before replay.
     assert!(
         manager
-            .ensure_host(&HostCohort::reviewed(), true)
+            .ensure_host(&host.cohort, true)
             .now_or_never()
             .unwrap()
             .is_err()
@@ -2735,7 +2739,7 @@ async fn idle_retirement_seals_admission_and_does_not_wait_for_heartbeat() {
 }
 
 #[tokio::test]
-async fn two_dirty_teardowns_wait_for_a_live_call_then_replay_without_spending_crash_budget() {
+async fn dirty_teardown_leaves_an_unrelated_live_call_and_owner_intact() {
     let Some(node) = node_for_tests("dirty teardown") else {
         return;
     };
@@ -2743,132 +2747,55 @@ async fn two_dirty_teardowns_wait_for_a_live_call_then_replay_without_spending_c
     let fixture = FixturePlugins::new(&["dirty-dispose", "slow-tool"]).await;
     let manager = supervised_manager(&fixture, node);
     let engine = manager.attach(fixture.registry());
+    let editor = manager.attach(fixture.registry());
     engine.sync().await.unwrap();
-    // An existing unexpected crash must survive planned maintenance.
-    manager
-        .shared
-        .plugin
-        .supervision
-        .lock()
-        .unwrap()
-        .record_crash(Instant::now(), &manager.shared.options.supervision);
-    engine.set_plugins(fixture.disable("dirty-dispose"));
-    engine.sync().await.unwrap();
-    assert_eq!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .dirty_teardowns
-            .len(),
-        1
+    let stale_tool = host_tool(&editor, fixture.workspace(), "slow_wait");
+    let stale_context =
+        ToolContext::new(fixture.workspace()).with_plugin_registry(editor.plugin_view());
+    let slow = HostCohort::owner(
+        super::PluginCohort::Reviewed,
+        &plugin_id(&fixture, "slow-tool"),
+        "slow-tool",
     );
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(
-        manager.spawn_attempts(),
-        1,
-        "one dirty event is insufficient"
+    let dirty = HostCohort::owner(
+        super::PluginCohort::Reviewed,
+        &plugin_id(&fixture, "dirty-dispose"),
+        "dirty-dispose",
     );
-
-    let mut enabled = discover_with_config(&fixture.config);
-    enabled.enable("dirty-dispose").unwrap();
-    engine.set_plugins(Arc::new(enabled));
-    engine.sync().await.unwrap();
-    let old = host_tool(&engine, fixture.workspace(), "slow_wait");
-    let host = manager.shared.ready_host(&HostCohort::reviewed()).unwrap();
-    let registration = manager.shared.registry.lock().unwrap().live_tools()[0].clone();
-    let (_, call) = host
-        .start_request(
-            protocol::CoreRequest::ToolCall(protocol::ToolCallParams {
-                handle: registration.handle,
-                call_id: "survives-dirty-teardown".into(),
-                input: json!({"ms": 4000}),
-                deadline_ms: 10000,
-                workspace: None,
-                ticket: None,
-                checkpoint_ticket: None,
-                question_ticket: None,
-                subagent_ticket: None,
-                broker_tickets: None,
-                caller_tools: None,
-                model: None,
-                team_active_members: Vec::new(),
-                team_roster_approved: None,
-                session_id: None,
-                agent_id: None,
-                origin_turn_id: None,
-            }),
-            Some(registration.owner.plugin_id.clone()),
-        )
-        .unwrap();
-    engine.set_plugins(fixture.disable("dirty-dispose"));
-    engine.sync().await.unwrap();
-    assert!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .dirty_restart_pending
-    );
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(manager.spawn_attempts(), 1, "a live call defers retirement");
-    let completed = tokio::time::timeout(Duration::from_secs(10), call)
+    let host = manager.shared.ready_host(&slow).unwrap();
+    let plugin = manager.shared.cohort_runtime(&dirty).unwrap();
+    let slow_tool = host_tool(&engine, fixture.workspace(), "slow_wait");
+    let context = ToolContext::new(fixture.workspace()).with_plugin_registry(engine.plugin_view());
+    let started = host.requests_started();
+    let pending =
+        tokio::spawn(async move { slow_tool.execute(json!({"ms": 2800}), &context).await });
+    wait_host(&manager, || host.requests_started() > started).await;
+    editor.set_plugins(fixture.disable("dirty-dispose"));
+    editor.sync().await.unwrap();
+    assert!(matches!(
+        stale_tool.execute(json!({"ms": 1}), &stale_context).await,
+        Err(ToolError::NotAvailable { .. })
+    ));
+    assert_eq!(installed(&engine, fixture.workspace()), ["slow_wait"]);
+    assert_eq!(installed(&editor, fixture.workspace()), ["slow_wait"]);
+    wait_host(&manager, || manager.shared.cohort_runtime(&dirty).is_none()).await;
+    assert_eq!(plugin.supervision.lock().unwrap().dirty_teardowns.len(), 1);
+    assert!(plugin.supervision.lock().unwrap().crashes.is_empty());
+    let result = tokio::time::timeout(Duration::from_secs(10), pending)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(completed["structured"]["waited"], 4000);
-    wait_host(&manager, || {
-        manager.spawn_attempts() == 2 && manager.live_tool_names().contains(&"slow_wait".into())
-    })
-    .await;
-    assert_eq!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .crashes
-            .len(),
-        1
-    );
     assert!(
-        !manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .dirty_restart_pending
+        result.success && result.content.contains("2800"),
+        "{}",
+        result.content
     );
-    let replayed = manager.shared.registry.lock().unwrap().live_tools()[0].clone();
-    assert_ne!(registration.owner, replayed.owner);
-    assert_ne!(registration.handle, replayed.handle);
-    assert!(matches!(
-        old.execute(
-            json!({"ms": 1}),
-            &ToolContext::new(fixture.workspace()).with_plugin_registry(engine.plugin_view())
-        )
-        .await,
-        Err(ToolError::NotAvailable { .. })
+    assert_eq!(manager.spawn_attempts(), 2);
+    assert!(Arc::ptr_eq(
+        &host,
+        &manager.shared.ready_host(&slow).unwrap()
     ));
-    // A delayed outcome from the retired process cannot dirty its replacement.
-    manager.shared.record_dirty_teardown(&host);
-    assert!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .dirty_teardowns
-            .is_empty()
-    );
     manager.shutdown().await;
 }
 
@@ -2902,28 +2829,17 @@ async fn failed_activation_cleanup_also_records_a_dirty_teardown() {
         manager.owner_state(&plugin_id(&fixture, "failed-disposal")),
         Some(OwnerState::Failed(_))
     ));
-    assert_eq!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .dirty_teardowns
-            .len(),
-        1
-    );
-    assert!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .crashes
-            .is_empty()
-    );
-    assert_eq!(manager.spawn_attempts(), 1);
+    let plugin = manager
+        .shared
+        .cohort_runtime(&HostCohort::owner(
+            super::PluginCohort::Reviewed,
+            &plugin_id(&fixture, "failed-disposal"),
+            "failed-disposal",
+        ))
+        .unwrap();
+    assert_eq!(plugin.supervision.lock().unwrap().dirty_teardowns.len(), 1);
+    assert!(plugin.supervision.lock().unwrap().crashes.is_empty());
+    assert_eq!(manager.spawn_attempts(), 2);
     assert!(
         manager
             .live_tool_names()
@@ -2992,40 +2908,24 @@ fn host_exit_preserves_failed_receipts_and_blames_only_the_activating_owner() {
 #[test]
 fn opening_an_engine_never_resets_a_crash_budget() {
     let manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions::default()));
+    let plugin = manager
+        .shared
+        .get_or_create_cohort_runtime(&HostCohort::reviewed());
     {
-        *manager.shared.plugin.host.lock().unwrap() = super::HostSlot::Failed {
+        *plugin.host.lock().unwrap() = super::HostSlot::Failed {
             reason: "budget".into(),
             stderr_tail: String::new(),
         };
-        let mut state = manager.shared.plugin.supervision.lock().unwrap();
+        let mut state = plugin.supervision.lock().unwrap();
         for _ in 0..3 {
             state.record_crash(Instant::now(), &manager.shared.options.supervision);
         }
     }
     let _engine = manager.attach(Arc::new(PluginRegistry::empty(Path::new("/fixture"))));
-    assert_eq!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .crashes
-            .len(),
-        3
-    );
+    assert_eq!(plugin.supervision.lock().unwrap().crashes.len(), 3);
     assert!(matches!(manager.status(), HostStatus::Failed { .. }));
     manager.retry();
-    assert!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .crashes
-            .is_empty()
-    );
+    assert!(plugin.supervision.lock().unwrap().crashes.is_empty());
     assert_eq!(manager.status(), HostStatus::Idle);
 }
 
@@ -3069,7 +2969,12 @@ async fn a_host_that_is_down_names_why_in_plugin_status_and_tool_errors() {
         ),
         (super::HostSlot::Idle, "not started".to_string()),
     ] {
-        *manager.shared.plugin.host.lock().unwrap() = slot;
+        *manager
+            .shared
+            .get_or_create_cohort_runtime(&HostCohort::reviewed())
+            .host
+            .lock()
+            .unwrap() = slot;
         let report = super::render_status(&manager);
         assert!(
             report.starts_with(&format!("Plugin host (experimental): {why}")),
@@ -3108,6 +3013,14 @@ async fn three_crashes_stop_replay_until_explicit_retry() {
     let manager = supervised_manager(&fixture, node);
     let engine = manager.attach(fixture.registry());
     engine.sync().await.unwrap();
+    let plugin = manager
+        .shared
+        .cohort_runtime(&HostCohort::owner(
+            super::PluginCohort::Reviewed,
+            &plugin_id(&fixture, "crash-tool"),
+            "crash-tool",
+        ))
+        .unwrap();
     let failed_id = plugin_id(&fixture, "refuses-approval");
     let mut previous = None;
     for crash in 1..=3 {
@@ -3134,7 +3047,7 @@ async fn three_crashes_stop_replay_until_explicit_retry() {
         assert!(matches!(outcome, Err(ToolError::NotAvailable { .. })));
         if crash < 3 {
             wait_host(&manager, || {
-                manager.spawn_attempts() == crash + 1
+                manager.spawn_attempts() == crash + 2
                     && manager.live_tool_names().contains(&"crash_probe".into())
             })
             .await;
@@ -3149,23 +3062,14 @@ async fn three_crashes_stop_replay_until_explicit_retry() {
             .await;
         }
     }
-    assert_eq!(manager.spawn_attempts(), 3);
+    assert_eq!(manager.spawn_attempts(), 4);
     let _another = manager.attach(fixture.registry());
     engine.sync().await.ok();
-    assert_eq!(manager.spawn_attempts(), 3);
+    assert_eq!(manager.spawn_attempts(), 4);
     manager.retry();
     engine.sync().await.unwrap();
-    assert_eq!(manager.spawn_attempts(), 4);
-    assert!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .crashes
-            .is_empty()
-    );
+    assert_eq!(manager.spawn_attempts(), 5);
+    assert!(plugin.supervision.lock().unwrap().crashes.is_empty());
     manager.shutdown().await;
 }
 
@@ -3180,7 +3084,9 @@ async fn an_activation_crash_does_not_prevent_other_receipts_replaying() {
     let engine = manager.attach(fixture.registry());
     engine.sync().await.unwrap();
     wait_host(&manager, || {
-        manager.spawn_attempts() == 2
+        manager
+            .owner_state(&plugin_id(&fixture, "crash-activation"))
+            .is_some_and(|s| matches!(s, OwnerState::Failed(_)))
             && manager
                 .live_tool_names()
                 .contains(&"fixture_script_tool".into())
@@ -3190,17 +3096,19 @@ async fn an_activation_crash_does_not_prevent_other_receipts_replaying() {
         manager.owner_state(&plugin_id(&fixture, "crash-activation")),
         Some(OwnerState::Failed(_))
     ));
-    assert_eq!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .crashes
-            .len(),
-        1
-    );
+    let plugin = manager
+        .shared
+        .cohort_runtime(&HostCohort::owner(
+            super::PluginCohort::Reviewed,
+            &plugin_id(&fixture, "crash-activation"),
+            "crash-activation",
+        ))
+        .unwrap();
+    wait_host(&manager, || {
+        !plugin.supervision.lock().unwrap().crashes.is_empty()
+    })
+    .await;
+    assert_eq!(plugin.supervision.lock().unwrap().crashes.len(), 1);
     manager.shutdown().await;
 }
 
@@ -3260,17 +3168,8 @@ async fn heartbeat_recovers_a_delayed_pong_then_kills_a_hung_host() {
         manager.spawn_attempts() == 2 && manager.live_tool_names().contains(&"hang_probe".into())
     })
     .await;
-    assert_eq!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .crashes
-            .len(),
-        1
-    );
+    let plugin = manager.class_runtime(&HostCohort::reviewed()).unwrap();
+    assert_eq!(plugin.supervision.lock().unwrap().crashes.len(), 1);
     manager.shutdown().await;
 }
 
@@ -3278,9 +3177,10 @@ async fn heartbeat_recovers_a_delayed_pong_then_kills_a_hung_host() {
 fn old_host_callbacks_cannot_fault_or_remove_a_new_owner() {
     use super::supervisor::HostEvents;
     let manager = ExtensionHostManager::new(ExtensionHostOptions::default());
-    manager
+    let plugin = manager
         .shared
-        .plugin
+        .get_or_create_cohort_runtime(&HostCohort::reviewed());
+    plugin
         .host_generation
         .store(2, std::sync::atomic::Ordering::SeqCst);
     let owner = {
@@ -3310,35 +3210,28 @@ fn old_host_callbacks_cannot_fault_or_remove_a_new_owner() {
     old.exited(1, "stale exit".into(), String::new());
     assert_eq!(manager.owner_state("fixture"), Some(OwnerState::Active));
     assert_eq!(manager.live_tool_names(), ["fixture_probe"]);
-    assert!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .crashes
-            .is_empty()
-    );
+    assert!(plugin.supervision.lock().unwrap().crashes.is_empty());
 }
 
 #[test]
 fn a_new_attachment_retries_only_cooled_down_launch_failures() {
     let manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions::default()));
-    *manager.shared.plugin.host.lock().unwrap() = super::HostSlot::Failed {
+    let plugin = manager
+        .shared
+        .get_or_create_cohort_runtime(&HostCohort::reviewed());
+    *plugin.host.lock().unwrap() = super::HostSlot::Failed {
         reason: "missing Node".into(),
         stderr_tail: String::new(),
     };
     {
-        let mut state = manager.shared.plugin.supervision.lock().unwrap();
+        let mut state = plugin.supervision.lock().unwrap();
         state.launch_failed = true;
         state.last_start = Some(Instant::now());
     }
     let plugins = Arc::new(PluginRegistry::empty(Path::new("/fixture")));
     let _first = manager.attach(Arc::clone(&plugins));
     assert!(matches!(manager.status(), HostStatus::Failed { .. }));
-    manager.shared.plugin.supervision.lock().unwrap().last_start =
-        Some(Instant::now() - Duration::from_secs(61));
+    plugin.supervision.lock().unwrap().last_start = Some(Instant::now() - Duration::from_secs(61));
     let _later = manager.attach(plugins);
     assert_eq!(manager.status(), HostStatus::Idle);
 }
@@ -3378,13 +3271,12 @@ async fn replay_rechecks_persisted_disable_and_keeps_workspace_tools_separate() 
     })
     .await;
     assert!(!first.selection_settled());
-    assert!(!second.selection_settled());
-    assert!(!second.sync_within(Duration::from_millis(5)).await);
-    assert_eq!(manager.spawn_attempts(), 1);
+    assert!(second.selection_settled());
+    assert_eq!(manager.spawn_attempts(), 2);
     // Keep the engine's snapshot stale deliberately. Replay must consult the
     // persisted state rather than restoring the previous owner's authority.
     a.disable("crash-tool");
-    assert!(second.sync_within(Duration::from_secs(60)).await);
+    assert!(first.sync_within(Duration::from_secs(60)).await);
     assert!(second.selection_settled());
     wait_host(&manager, || {
         manager.spawn_attempts() == 2
@@ -4594,7 +4486,12 @@ async fn a_command_from_a_dead_host_reports_host_down() {
         ),
         (super::HostSlot::Idle, "not started".to_string()),
     ] {
-        *manager.shared.plugin.host.lock().unwrap() = slot;
+        *manager
+            .shared
+            .get_or_create_cohort_runtime(&HostCohort::reviewed())
+            .host
+            .lock()
+            .unwrap() = slot;
         let started = Instant::now();
         let error = super::command::run(&manager.shared, &reference, "", None)
             .await
@@ -4835,10 +4732,6 @@ fn owners_are_bound_to_their_tier() {
     assert_eq!(registry.tier_of(&builtin), Some(HostTier::Builtin));
     assert!(registry.authority_for(&builtin).is_none());
     assert!(registry.authority_for(&plugin).is_some());
-    // Plugins share a process with each other; a built-in module does not
-    // share one with any plugin.
-    assert_eq!(registry.other_active_owners(plugin_id), 1);
-    assert_eq!(registry.other_active_owners("host:mcp"), 0);
 
     let plugin_tool = register(&mut registry, &plugin, "zz_plugin_probe").unwrap();
     let builtin_tool = register(&mut registry, &builtin, "zz_builtin_probe").unwrap();
@@ -4897,6 +4790,9 @@ fn owners_are_bound_to_their_tier() {
 fn a_host_registers_and_logs_only_for_owners_of_its_own_tier() {
     use super::supervisor::HostEvents;
     let manager = ExtensionHostManager::new(ExtensionHostOptions::default());
+    manager
+        .shared
+        .get_or_create_cohort_runtime(&HostCohort::reviewed());
     let (plugin, builtin) = {
         let mut registry = manager.shared.registry.lock().unwrap();
         let plugin = registry
@@ -5248,6 +5144,7 @@ async fn a_tier_zero_host_runs_apart_from_the_plugin_host_and_its_tool_approval_
     engine.sync().await.unwrap();
 
     // Two hosts, two processes, each launched once.
+    let plugin = manager.class_runtime(&HostCohort::reviewed()).unwrap();
     let plugin_pid = manager.host_pid().expect("plugin host running");
     let builtin_pid = manager
         .shared
@@ -5385,17 +5282,7 @@ async fn a_tier_zero_host_runs_apart_from_the_plugin_host_and_its_tool_approval_
             .crashes
             .is_empty()
     );
-    assert_eq!(
-        manager
-            .shared
-            .plugin
-            .supervision
-            .lock()
-            .unwrap()
-            .crashes
-            .len(),
-        1
-    );
+    assert_eq!(plugin.supervision.lock().unwrap().crashes.len(), 1);
     assert!(listed.execute(json!({}), &context).await.unwrap().success);
 
     // The status page shows the builtin host and keeps its tools off the

@@ -24,7 +24,9 @@ pub fn is_safe_mcp_name(name: &str) -> bool {
 }
 
 pub(crate) fn mcp_server_name_is_valid(name: &str, reviewed_plugin: bool) -> bool {
-    is_safe_mcp_name(name) && (reviewed_plugin || !name.starts_with("plugin-"))
+    is_safe_mcp_name(name)
+        && !name.starts_with("codewhale-account_")
+        && (reviewed_plugin || !name.starts_with("plugin-"))
 }
 
 pub(super) fn shown_mcp_name(name: &str) -> String {
@@ -37,7 +39,7 @@ pub(super) fn shown_mcp_name(name: &str) -> String {
 
 pub(super) fn mcp_server_name_rule() -> String {
     format!(
-        "use 1-{MAX_MCP_NAME_BYTES} ASCII letters, digits, '.', '_' or '-', start with a letter, digit or '_', and do not use the reserved 'plugin-' prefix"
+        "use 1-{MAX_MCP_NAME_BYTES} ASCII letters, digits, '.', '_' or '-', start with a letter, digit or '_', and do not use the reserved 'plugin-' or 'codewhale-account_' prefix"
     )
 }
 
@@ -59,6 +61,7 @@ pub(super) fn ensure_added_server_names(
     for (name, server) in &config.servers {
         if existing.and_then(|servers| servers.get(name)).is_none() {
             ensure_server_name(name, server.reviewed_plugin.is_some())?;
+            super::account_connector::refuse_new_entry(name, server)?;
         }
     }
     Ok(())

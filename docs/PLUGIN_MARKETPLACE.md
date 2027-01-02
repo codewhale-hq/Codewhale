@@ -145,6 +145,7 @@ until you review it.
 | Content | Authoritative source | Copies to check |
 | --- | --- | --- |
 | Catalog, WhaleWiki, Whalesong, Cloudflare Docs | `codewhale-hq/codewhale-plugin-marketplace` | Core catalog snapshot |
+| Connector catalog | `connections/` in `codewhale-hq/codewhale-plugin-marketplace` | `crates/engine/assets/connector-catalog.json`, and the copy the account service serves |
 | Six starter skills | Engine `crates/skills/assets/skills` | Shared marketplace copies listed in `skills/upstream.json` |
 | Optional skills | Marketplace `skills/` and plugin skill directories | Engine marketplace catalog snapshot |
 | Computer Use | `codewhale-hq/codewhale-cu-plugin` | Versioned release archive and checksum in the catalog; no current runtime mirror |
@@ -173,6 +174,8 @@ revision (the generator never copies an uncommitted marketplace document):
 # From codewhale:
 python3 scripts/sync-marketplace.py --marketplace ../codewhale-plugin-marketplace
 python3 scripts/sync-marketplace.py --marketplace ../codewhale-plugin-marketplace --check
+python3 scripts/sync-connector-catalog.py --marketplace ../codewhale-plugin-marketplace
+python3 scripts/sync-connector-catalog.py --marketplace ../codewhale-plugin-marketplace --check
 npm test && npm run check:web
 ```
 

@@ -1024,6 +1024,7 @@ mod handlers;
 mod human_requests;
 mod launch_action;
 pub(crate) mod mcp_account;
+mod mcp_catalog;
 pub(crate) mod model_list;
 mod preference_reset;
 mod provider_refresh;

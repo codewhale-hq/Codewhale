@@ -422,7 +422,7 @@ impl Engine {
                             if self.cancel_token.is_cancelled() || withdraw.is_some_and(CancellationToken::is_cancelled) {
                                 return Err(ToolError::cancelled("Request cancelled after its approval was committed; tool execution blocked"));
                             }
-                            return Ok(ApprovalResult::Approved(by));
+                            return Ok(ApprovalResult::Approved(self.note_answer(by, grant)));
                         }
                         ApprovalDecision::Denied { id, by, grant } if id == tool_id => {
                             self.commit_published_approval_decision(tool_id, ApprovalOutcome::Denied, Some(by), grant.as_ref(), publication).await?;

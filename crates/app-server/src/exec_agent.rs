@@ -779,7 +779,10 @@ pub async fn run_exec_agent(
         allow_shell: exec_allow_shell,
         trust_mode,
         mcp_config_path: execution_config.mcp_config_path(),
-        mcp_auth_context: Default::default(),
+        mcp_auth_context: codewhale_engine::mcp::McpAuthContext::for_workspace(
+            &execution_config,
+            &workspace,
+        ),
         // Non-interactive exec has no user-level MCP OAuth callback
         // overrides; the loopback default applies.
         mcp_oauth_callback_port: None,

@@ -14,6 +14,9 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::time::sleep;
 use uuid::Uuid;
 
+mod account_connectors;
+mod artifact_root;
+use artifact_root::test_artifact_root;
 mod authority;
 mod catalog_parity;
 mod chatgpt;
@@ -35,6 +38,7 @@ mod headless_catalog;
 mod image_search_config;
 #[cfg(any(unix, windows))]
 mod mcp_account_switch;
+mod mcp_catalog;
 mod member_operations;
 mod native_runtime;
 #[cfg(unix)]
@@ -23955,30 +23959,6 @@ async fn session_artifacts_list_and_bounded_read() -> Result<()> {
 
     handle.abort();
     Ok(())
-}
-
-/// Restores the process-wide test artifact root on drop.
-struct TestArtifactRoot {
-    previous: Option<PathBuf>,
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-impl Drop for TestArtifactRoot {
-    fn drop(&mut self) {
-        codewhale_runtime::artifacts::set_test_artifact_sessions_root(self.previous.take());
-    }
-}
-
-fn test_artifact_root(root: &Path) -> TestArtifactRoot {
-    let guard = codewhale_runtime::artifacts::TEST_ARTIFACT_SESSIONS_GUARD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    TestArtifactRoot {
-        previous: codewhale_runtime::artifacts::set_test_artifact_sessions_root(Some(
-            root.to_path_buf(),
-        )),
-        _guard: guard,
-    }
 }
 
 /// The documented file ref id: `file_` plus 32 hex of SHA-256(path).

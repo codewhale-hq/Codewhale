@@ -13,6 +13,11 @@ use super::activation::{
     CAPABILITY_HASH_DOMAIN_V1, PluginActivationCapability, PluginActivationPolicy,
 };
 use super::host_services::HostService;
+use super::import::{
+    Folder, ImportNote, ImportedPlugin, check_endpoint_query, check_environment_value,
+    check_fixed_header, folder_path, leaves_plugin_folders,
+};
+use codewhale_config::hooks::ImportedHook;
 use codewhale_mcp::config::{McpServerConfig, is_relative_stdio_path_arg};
 use codewhale_util::path_identity::metadata_is_link_or_reparse;
 #[cfg(windows)]
@@ -20,7 +25,7 @@ use codewhale_util::path_identity::windows_file_identity;
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_PLUGIN_NAME_CHARS: usize = 64;
-const MAX_COMPONENT_PATHS: usize = 64;
+pub(crate) const MAX_COMPONENT_PATHS: usize = 64;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_HASHED_FILES: usize = 16_384;
 const MAX_HASHED_BYTES: u64 = 256 * 1024 * 1024;
@@ -29,7 +34,7 @@ const MAX_MCP_ENV: usize = 64;
 const MAX_MCP_HEADERS: usize = 64;
 const MAX_MCP_SCOPES: usize = 64;
 const MAX_MCP_TOOL_FILTERS: usize = 256;
-const MAX_MCP_TIMEOUT_SECS: u64 = 3_600;
+pub(crate) const MAX_MCP_TIMEOUT_SECS: u64 = 3_600;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -368,6 +373,28 @@ pub struct ValidatedManifest {
     pub capability_hash: String,
     pub applicable: bool,
     pub warnings: Vec<String>,
+    pub imported_hooks: Vec<ImportedHook>,
+    pub reviewed_hooks: Vec<super::hook_review::ReviewedHook>,
+    pub settings: Vec<super::import::PluginSetting>,
+    pub import_notes: Vec<ImportNote>,
+    pub is_foreign: bool,
+}
+
+impl ValidatedManifest {
+    #[must_use]
+    pub fn review_warnings(&self) -> Vec<String> {
+        self.warnings
+            .iter()
+            .cloned()
+            .chain(self.import_notes.iter().map(ImportNote::message))
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectorRules {
+    Native,
+    Imported,
 }
 
 /// On-disk manifest encoding, detected from the file name. `plugin.json`
@@ -400,6 +427,13 @@ impl ManifestFormat {
         }
     }
 
+    fn connector_rules(self) -> ConnectorRules {
+        match self {
+            Self::Toml => ConnectorRules::Native,
+            Self::Json | Self::KimiJson | Self::ClaudeJson => ConnectorRules::Imported,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Json => super::agent_plugin::PLUGIN_JSON_NAME,
@@ -410,72 +444,32 @@ impl ManifestFormat {
     }
 }
 
-/// Parse manifest text in either encoding. For `plugin.json` this also reads
-/// the sibling `mcp.json` (whose bytes are returned so callers can re-read and
-/// detect mid-validation drift); Codewhale-specific data arrives through
-/// `extensions["net.codewhale"]` and unknown namespaces are ignored.
+/// Parse manifest text in either encoding. A JSON manifest goes through the
+/// importer, which also reads the files it names and returns their digests so
+/// validation can bind them to the reviewed bundle bytes.
 fn parse_manifest(
     format: ManifestFormat,
+    path: &Path,
     text: &str,
     root: &Path,
-) -> Result<(PluginManifest, Option<Vec<u8>>), String> {
+) -> Result<ImportedPlugin, String> {
     match format {
         ManifestFormat::Toml => {
             validate_nested_mcp_schema(text)?;
-            let manifest = toml::from_str(text).map_err(|error| safe_toml_parse_error(&error))?;
-            Ok((manifest, None))
+            toml::from_str(text)
+                .map(ImportedPlugin::native)
+                .map_err(|error| safe_toml_parse_error(&error))
         }
-        ManifestFormat::Json => {
-            let standard = super::agent_plugin::parse_plugin_json(text)?;
-            let mcp_bytes = read_sibling_mcp_json(root, super::agent_plugin::MCP_JSON_NAME)?;
-            let mcp_servers = match &mcp_bytes {
-                Some(bytes) => {
-                    let text = std::str::from_utf8(bytes)
-                        .map_err(|_| "mcp.json must be valid UTF-8".to_string())?;
-                    Some(super::agent_plugin::parse_mcp_json(text)?)
-                }
-                None => None,
-            };
-            let manifest = super::agent_plugin::standard_to_manifest(standard, mcp_servers, root)?;
-            Ok((manifest, mcp_bytes))
-        }
+        ManifestFormat::Json => super::import::read_agent_plugin(text, root),
         ManifestFormat::ClaudeJson => {
-            let bytes = read_sibling_mcp_json(root, ".mcp.json")?;
-            let manifest =
-                super::agent_plugin::parse_claude_plugin_json(text, root, bytes.as_deref())?;
-            Ok((manifest, bytes))
+            let location = super::agent_plugin::LEGACY_METADATA_MANIFESTS
+                .into_iter()
+                .find(|location| path.ends_with(location))
+                .unwrap_or(super::agent_plugin::LEGACY_METADATA_MANIFESTS[0]);
+            super::import::read_claude_plugin(text, root, location)
         }
-        ManifestFormat::KimiJson => Ok((
-            super::agent_plugin::parse_kimi_plugin_json(text, root)?,
-            None,
-        )),
+        ManifestFormat::KimiJson => super::import::read_kimi_plugin(text, root),
     }
-}
-
-/// Read a `plugin.json` bundle's sibling `mcp.json` under the same rules as
-/// the manifest itself: a regular file, never a link, size-bounded.
-fn read_sibling_mcp_json(root: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
-    let path = root.join(name);
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("failed to inspect mcp.json: {error}")),
-    };
-    if metadata_is_link_or_reparse(&metadata) || !metadata.is_file() {
-        return Err("mcp.json must be a regular file, not a symbolic link".to_string());
-    }
-    let file = codewhale_util::bundle_file::open_bundle_file(&path)
-        .map_err(|e| format!("failed to open mcp.json without following links: {e}"))?;
-    let mut bytes = Vec::new();
-    file.take(MAX_MANIFEST_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("failed to read mcp.json: {e}"))?;
-    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(format!(
-            "mcp.json exceeds the {MAX_MANIFEST_BYTES}-byte review limit"
-        ));
-    }
-    Ok(Some(bytes))
 }
 
 impl PluginManifest {
@@ -492,7 +486,7 @@ impl PluginManifest {
             std::str::from_utf8(&bytes).map_err(|_| format!("{label} must be valid UTF-8"))?;
         let root = super::agent_plugin::plugin_root_for_manifest(path)
             .ok_or_else(|| format!("{label} has no parent directory"))?;
-        Ok(parse_manifest(format, content, root)?.0)
+        Ok(parse_manifest(format, path, content, root)?.manifest)
     }
 
     pub fn validate_from_path(path: &Path) -> Result<ValidatedManifest, String> {
@@ -522,7 +516,14 @@ impl PluginManifest {
         let manifest_bytes = read_manifest_bytes(path, label)?;
         let manifest_text = std::str::from_utf8(&manifest_bytes)
             .map_err(|_| format!("{label} must be valid UTF-8"))?;
-        let (mut manifest, mcp_bytes) = parse_manifest(format, manifest_text, &canonical_root)?;
+        let ImportedPlugin {
+            mut manifest,
+            hooks: imported_hooks,
+            settings,
+            notes: import_notes,
+            files: imported_files,
+            is_foreign,
+        } = parse_manifest(format, path, manifest_text, &canonical_root)?;
         let warnings = if manifest.schema_version == 0 && format == ManifestFormat::Toml {
             let mut warnings = vec![format!(
                 "legacy manifest: add `schema_version = {CURRENT_SCHEMA_VERSION}`"
@@ -541,9 +542,17 @@ impl PluginManifest {
         manifest.validate_metadata(format)?;
 
         let components = manifest.resolve_components(&canonical_root)?;
-        manifest.validate_mcp_servers(&canonical_root)?;
+        manifest.validate_mcp_servers_with(&canonical_root, format.connector_rules())?;
         super::providers::validate_declarations(&manifest.providers)?;
-        let inventory = manifest.inventory(&components)?;
+        let mut inventory = manifest.inventory(&components)?;
+        inventory.hooks += imported_hooks.len();
+        let reviewed_hooks =
+            super::hook_review::reviewed_hooks(&components.hooks, &imported_hooks)?;
+        if inventory.declared_capabilities().is_empty()
+            && let Some(reasons) = super::import::nothing_usable(&import_notes)
+        {
+            return Err(reasons);
+        }
         let (content_hash, bundle_hashes) =
             hash_bundle(&canonical_root, &manifest_bytes, label, &components.native)?;
         let capability_hash = hash_inventory(&inventory);
@@ -553,17 +562,13 @@ impl PluginManifest {
                 "{label} changed while it was being validated; retry discovery"
             ));
         }
-        let mcp_name = match format {
-            ManifestFormat::Json => Some(super::agent_plugin::MCP_JSON_NAME),
-            ManifestFormat::ClaudeJson => Some(".mcp.json"),
-            _ => None,
-        };
-        if let Some(name) = mcp_name
-            && read_sibling_mcp_json(&canonical_root, name)? != mcp_bytes
-        {
-            return Err(
-                "mcp.json changed while it was being validated; retry discovery".to_string(),
-            );
+        for (file, digest) in &imported_files {
+            if bundle_hashes.file_hashes.get(file) != Some(digest) {
+                return Err(format!(
+                    "{} changed while it was being validated; retry discovery",
+                    file.display()
+                ));
+            }
         }
 
         Ok(ValidatedManifest {
@@ -577,6 +582,11 @@ impl PluginManifest {
             capability_hash,
             applicable,
             warnings,
+            imported_hooks,
+            reviewed_hooks,
+            settings,
+            import_notes,
+            is_foreign,
         })
     }
 
@@ -697,6 +707,10 @@ impl PluginManifest {
     }
 
     pub fn validate_mcp_servers(&self, root: &Path) -> Result<(), String> {
+        self.validate_mcp_servers_with(root, ConnectorRules::Native)
+    }
+
+    fn validate_mcp_servers_with(&self, root: &Path, rules: ConnectorRules) -> Result<(), String> {
         let Some(servers) = &self.mcp_servers else {
             return Ok(());
         };
@@ -707,213 +721,7 @@ impl PluginManifest {
             ));
         }
         for (name, server) in servers {
-            validate_component_name("MCP server", name)?;
-            if server.args.len() > MAX_MCP_ARGS {
-                return Err(format!(
-                    "MCP server `{name}` declares too many arguments; maximum is {MAX_MCP_ARGS}"
-                ));
-            }
-            if server.env.len() > MAX_MCP_ENV {
-                return Err(format!(
-                    "MCP server `{name}` declares too many environment mappings; maximum is {MAX_MCP_ENV}"
-                ));
-            }
-            if server.env_headers.len() > MAX_MCP_HEADERS {
-                return Err(format!(
-                    "MCP server `{name}` declares too many environment-backed headers; maximum is {MAX_MCP_HEADERS}"
-                ));
-            }
-            if server.scopes.len() > MAX_MCP_SCOPES {
-                return Err(format!(
-                    "MCP server `{name}` declares too many OAuth scopes; maximum is {MAX_MCP_SCOPES}"
-                ));
-            }
-            if server.enabled_tools.len() > MAX_MCP_TOOL_FILTERS
-                || server.disabled_tools.len() > MAX_MCP_TOOL_FILTERS
-            {
-                return Err(format!(
-                    "MCP server `{name}` declares too many tool filters; maximum is {MAX_MCP_TOOL_FILTERS} per list"
-                ));
-            }
-            for (label, timeout) in [
-                ("connect_timeout", server.connect_timeout),
-                ("execute_timeout", server.execute_timeout),
-                ("read_timeout", server.read_timeout),
-            ] {
-                if timeout.is_some_and(|seconds| !(1..=MAX_MCP_TIMEOUT_SECS).contains(&seconds)) {
-                    return Err(format!(
-                        "MCP server `{name}` {label} must be 1-{MAX_MCP_TIMEOUT_SECS} seconds"
-                    ));
-                }
-            }
-            if server.required && !server.enabled {
-                return Err(format!(
-                    "MCP server `{name}` cannot be required while disabled"
-                ));
-            }
-            for arg in &server.args {
-                validate_text("MCP argument", arg, 4_096)?;
-            }
-            validate_unique_texts("enabled MCP tool", &server.enabled_tools, 256)?;
-            validate_unique_texts("disabled MCP tool", &server.disabled_tools, 256)?;
-            if server.enabled_tools.iter().any(|tool| {
-                server
-                    .disabled_tools
-                    .iter()
-                    .any(|disabled| disabled == tool)
-            }) {
-                return Err(format!(
-                    "MCP server `{name}` declares a tool in both enabled_tools and disabled_tools"
-                ));
-            }
-            match (server.command.as_deref(), server.url.as_deref()) {
-                (Some(command), None) => {
-                    validate_text("MCP command", command, 512)?;
-                    if server.transport.is_some()
-                        || !server.headers.is_empty()
-                        || !server.env_headers.is_empty()
-                        || server.bearer_token_env_var.is_some()
-                        || !server.scopes.is_empty()
-                        || server.oauth.is_some()
-                        || server.oauth_resource.is_some()
-                    {
-                        return Err(format!(
-                            "stdio MCP server `{name}` may not declare remote transport or authentication fields"
-                        ));
-                    }
-                    if command.contains('/') || command.contains('\\') {
-                        let resolved = resolve_contained_path(root, command, "MCP command")?;
-                        if !resolved.is_file() {
-                            return Err(format!(
-                                "MCP server `{name}` command is not a regular file"
-                            ));
-                        }
-                    } else {
-                        validate_bare_executable(command)?;
-                    }
-                    if let Some(cwd) = server.cwd.as_deref() {
-                        let raw = cwd.to_string_lossy();
-                        let resolved = resolve_contained_path(root, &raw, "MCP cwd")?;
-                        if !resolved.is_dir() {
-                            return Err(format!(
-                                "MCP server `{name}` cwd is not a directory: {}",
-                                resolved.display()
-                            ));
-                        }
-                    }
-                    validate_mcp_argv_has_no_literal_credentials(name, &server.args)?;
-                    for (index, arg) in server.args.iter().enumerate() {
-                        if Path::new(arg).is_absolute() || looks_windows_absolute(arg) {
-                            return Err(format!(
-                                "MCP server `{name}` argument #{} must not use an absolute path",
-                                index + 1
-                            ));
-                        }
-                        if is_relative_stdio_path_arg(arg)
-                            && Path::new(arg)
-                                .components()
-                                .any(|part| matches!(part, Component::ParentDir))
-                        {
-                            return Err(format!(
-                                "MCP server `{name}` argument #{} escapes the plugin root",
-                                index + 1
-                            ));
-                        }
-                    }
-                    for (destination, source) in &server.env {
-                        validate_environment_name("MCP environment destination", destination)?;
-                        let source = exact_environment_placeholder(source).ok_or_else(|| {
-                            format!(
-                                "MCP server `{name}` environment values must be exact `${{SOURCE_ENV}}` references"
-                            )
-                        })?;
-                        validate_environment_name("MCP environment source", source)?;
-                    }
-                }
-                (None, Some(url)) => {
-                    if !server.scopes.is_empty()
-                        || server.oauth.is_some()
-                        || server.oauth_resource.is_some()
-                    {
-                        return Err(format!(
-                            "remote MCP server `{name}` may not declare OAuth fields because plugin OAuth is disabled; use env_headers or bearer_token_env_var"
-                        ));
-                    }
-                    let parsed = reqwest::Url::parse(url)
-                        .map_err(|e| format!("MCP server `{name}` URL is invalid: {e}"))?;
-                    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                        return Err(format!(
-                            "MCP server `{name}` URL must use http or https and include a host"
-                        ));
-                    }
-                    if parsed.scheme() == "http"
-                        && !parsed.host_str().is_some_and(|host| {
-                            host.eq_ignore_ascii_case("localhost")
-                                || host
-                                    .parse::<std::net::IpAddr>()
-                                    .is_ok_and(|address| address.is_loopback())
-                        })
-                    {
-                        return Err(format!(
-                            "MCP server `{name}` URL must use HTTPS unless it targets loopback"
-                        ));
-                    }
-                    if !parsed.username().is_empty() || parsed.password().is_some() {
-                        return Err(format!(
-                            "MCP server `{name}` URL must not embed credentials; use environment-backed authentication"
-                        ));
-                    }
-                    if parsed.query().is_some() || parsed.fragment().is_some() {
-                        return Err(format!(
-                            "MCP server `{name}` URL may not contain a query or fragment"
-                        ));
-                    }
-                    if server.cwd.is_some() || !server.args.is_empty() || !server.env.is_empty() {
-                        return Err(format!(
-                            "remote MCP server `{name}` may not declare stdio cwd, args, or env"
-                        ));
-                    }
-                    if !server.headers.is_empty() {
-                        return Err(format!(
-                            "remote MCP server `{name}` may not contain literal headers; use env_headers or bearer_token_env_var"
-                        ));
-                    }
-                    if let Some(transport) = server.transport.as_deref() {
-                        validate_text("MCP transport", transport, 32)?;
-                        if !transport.eq_ignore_ascii_case("sse") {
-                            return Err(format!(
-                                "MCP server `{name}` transport must be `sse` when explicitly set"
-                            ));
-                        }
-                    }
-                    for (header, env_var) in &server.env_headers {
-                        validate_http_header_name(header)?;
-                        validate_environment_name("MCP header environment source", env_var)?;
-                    }
-                    if let Some(env_var) = server.bearer_token_env_var.as_deref() {
-                        validate_environment_name("MCP bearer environment source", env_var)?;
-                    }
-                    validate_unique_texts("OAuth scope", &server.scopes, 256)?;
-                    if let Some(oauth) = &server.oauth
-                        && let Some(client_id) = oauth.client_id.as_deref()
-                    {
-                        validate_text("OAuth client id", client_id, 512)?;
-                    }
-                    if let Some(resource) = server.oauth_resource.as_deref() {
-                        validate_safe_oauth_resource(resource)?;
-                    }
-                }
-                (Some(_), Some(_)) => {
-                    return Err(format!(
-                        "MCP server `{name}` must declare exactly one of command or url"
-                    ));
-                }
-                (None, None) => {
-                    return Err(format!(
-                        "MCP server `{name}` must declare exactly one of command or url"
-                    ));
-                }
-            }
+            validate_mcp_server(name, server, root, rules)?;
         }
         Ok(())
     }
@@ -1030,6 +838,249 @@ impl PluginManifest {
     }
 }
 
+pub(crate) fn validate_mcp_server(
+    name: &str,
+    server: &McpServerConfig,
+    root: &Path,
+    rules: ConnectorRules,
+) -> Result<(), String> {
+    validate_component_name("MCP server", name)?;
+    if server.args.len() > MAX_MCP_ARGS {
+        return Err(format!(
+            "MCP server `{name}` declares too many arguments; maximum is {MAX_MCP_ARGS}"
+        ));
+    }
+    if server.env.len() > MAX_MCP_ENV {
+        return Err(format!(
+            "MCP server `{name}` declares too many environment mappings; maximum is {MAX_MCP_ENV}"
+        ));
+    }
+    if server.env_headers.len() > MAX_MCP_HEADERS {
+        return Err(format!(
+            "MCP server `{name}` declares too many environment-backed headers; maximum is {MAX_MCP_HEADERS}"
+        ));
+    }
+    if server.scopes.len() > MAX_MCP_SCOPES {
+        return Err(format!(
+            "MCP server `{name}` declares too many OAuth scopes; maximum is {MAX_MCP_SCOPES}"
+        ));
+    }
+    if server.enabled_tools.len() > MAX_MCP_TOOL_FILTERS
+        || server.disabled_tools.len() > MAX_MCP_TOOL_FILTERS
+    {
+        return Err(format!(
+            "MCP server `{name}` declares too many tool filters; maximum is {MAX_MCP_TOOL_FILTERS} per list"
+        ));
+    }
+    for (label, timeout) in [
+        ("connect_timeout", server.connect_timeout),
+        ("execute_timeout", server.execute_timeout),
+        ("read_timeout", server.read_timeout),
+    ] {
+        if timeout.is_some_and(|seconds| !(1..=MAX_MCP_TIMEOUT_SECS).contains(&seconds)) {
+            return Err(format!(
+                "MCP server `{name}` {label} must be 1-{MAX_MCP_TIMEOUT_SECS} seconds"
+            ));
+        }
+    }
+    if server.required && !server.enabled {
+        return Err(format!(
+            "MCP server `{name}` cannot be required while disabled"
+        ));
+    }
+    for arg in &server.args {
+        validate_text("MCP argument", arg, 4_096)?;
+    }
+    validate_unique_texts("enabled MCP tool", &server.enabled_tools, 256)?;
+    validate_unique_texts("disabled MCP tool", &server.disabled_tools, 256)?;
+    if server.enabled_tools.iter().any(|tool| {
+        server
+            .disabled_tools
+            .iter()
+            .any(|disabled| disabled == tool)
+    }) {
+        return Err(format!(
+            "MCP server `{name}` declares a tool in both enabled_tools and disabled_tools"
+        ));
+    }
+    match (server.command.as_deref(), server.url.as_deref()) {
+        (Some(command), None) => {
+            validate_text("MCP command", command, 512)?;
+            if server.transport.is_some()
+                || !server.headers.is_empty()
+                || !server.env_headers.is_empty()
+                || server.bearer_token_env_var.is_some()
+                || !server.scopes.is_empty()
+                || server.oauth.is_some()
+                || server.oauth_resource.is_some()
+            {
+                return Err(format!(
+                    "stdio MCP server `{name}` may not declare remote transport or authentication fields"
+                ));
+            }
+            if command.contains('/') || command.contains('\\') {
+                let command = match folder_path(command) {
+                    Some((Folder::Plugin, path)) if rules == ConnectorRules::Imported => path,
+                    _ => command,
+                };
+                let resolved = resolve_contained_path(root, command, "MCP command")?;
+                if !resolved.is_file() {
+                    return Err(format!("MCP server `{name}` command is not a regular file"));
+                }
+            } else {
+                validate_bare_executable(command)?;
+            }
+            let starts_in_data = rules == ConnectorRules::Imported
+                && server
+                    .cwd
+                    .as_deref()
+                    .and_then(Path::to_str)
+                    .is_some_and(|cwd| {
+                        matches!(folder_path(cwd), Some((Folder::Data, _)))
+                            && !leaves_plugin_folders(cwd)
+                    });
+            if let Some(cwd) = server.cwd.as_deref().filter(|_| !starts_in_data) {
+                let raw = cwd.to_string_lossy();
+                let resolved = resolve_contained_path(root, &raw, "MCP cwd")?;
+                if !resolved.is_dir() {
+                    return Err(format!(
+                        "MCP server `{name}` cwd is not a directory: {}",
+                        resolved.display()
+                    ));
+                }
+            }
+            validate_mcp_argv_has_no_literal_credentials(name, command, &server.args)?;
+            for (index, arg) in server.args.iter().enumerate() {
+                if Path::new(arg).is_absolute() || looks_windows_absolute(arg) {
+                    return Err(format!(
+                        "MCP server `{name}` argument #{} must not use an absolute path",
+                        index + 1
+                    ));
+                }
+                let leaves_folder = rules == ConnectorRules::Imported && leaves_plugin_folders(arg);
+                if leaves_folder
+                    || is_relative_stdio_path_arg(arg)
+                        && Path::new(arg)
+                            .components()
+                            .any(|part| matches!(part, Component::ParentDir))
+                {
+                    return Err(format!(
+                        "MCP server `{name}` argument #{} escapes the plugin root",
+                        index + 1
+                    ));
+                }
+            }
+            for (destination, source) in &server.env {
+                validate_environment_name("MCP environment destination", destination)?;
+                if rules == ConnectorRules::Imported {
+                    check_environment_value(destination, source)
+                        .map_err(|reason| format!("MCP server `{name}` {reason}"))?;
+                    continue;
+                }
+                let source = exact_environment_placeholder(source).ok_or_else(|| {
+                    format!(
+                        "MCP server `{name}` environment values must be exact `${{SOURCE_ENV}}` references"
+                    )
+                })?;
+                validate_environment_name("MCP environment source", source)?;
+            }
+        }
+        (None, Some(url)) => {
+            if !server.scopes.is_empty()
+                || server.oauth.is_some()
+                || server.oauth_resource.is_some()
+            {
+                return Err(format!(
+                    "remote MCP server `{name}` may not declare OAuth fields because the host manages OAuth. Declare the URL alone for browser sign-in"
+                ));
+            }
+            let parsed = reqwest::Url::parse(url)
+                .map_err(|e| format!("MCP server `{name}` URL is invalid: {e}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                return Err(format!(
+                    "MCP server `{name}` URL must use http or https and include a host"
+                ));
+            }
+            if parsed.scheme() == "http"
+                && !parsed.host_str().is_some_and(|host| {
+                    host.eq_ignore_ascii_case("localhost")
+                        || host
+                            .parse::<std::net::IpAddr>()
+                            .is_ok_and(|address| address.is_loopback())
+                })
+            {
+                return Err(format!(
+                    "MCP server `{name}` URL must use HTTPS unless it targets loopback"
+                ));
+            }
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                return Err(format!(
+                    "MCP server `{name}` URL must not embed credentials; use environment-backed authentication"
+                ));
+            }
+            if rules == ConnectorRules::Imported && parsed.fragment().is_none() {
+                check_endpoint_query(&parsed)
+                    .map_err(|reason| format!("MCP server `{name}` {reason}"))?;
+            } else if parsed.query().is_some() || parsed.fragment().is_some() {
+                return Err(format!(
+                    "MCP server `{name}` URL may not contain a query or fragment"
+                ));
+            }
+            if server.cwd.is_some() || !server.args.is_empty() || !server.env.is_empty() {
+                return Err(format!(
+                    "remote MCP server `{name}` may not declare stdio cwd, args, or env"
+                ));
+            }
+            if rules == ConnectorRules::Imported {
+                for (header, value) in &server.headers {
+                    validate_http_header_name(header)?;
+                    check_fixed_header(header, value)
+                        .map_err(|reason| format!("MCP server `{name}` {reason}"))?;
+                }
+            } else if !server.headers.is_empty() {
+                return Err(format!(
+                    "remote MCP server `{name}` may not contain literal headers; use env_headers or bearer_token_env_var"
+                ));
+            }
+            if let Some(transport) = server.transport.as_deref() {
+                validate_text("MCP transport", transport, 32)?;
+                if !transport.eq_ignore_ascii_case("sse") {
+                    return Err(format!(
+                        "MCP server `{name}` transport must be `sse` when explicitly set"
+                    ));
+                }
+            }
+            for (header, env_var) in &server.env_headers {
+                validate_http_header_name(header)?;
+                validate_environment_name("MCP header environment source", env_var)?;
+            }
+            if let Some(env_var) = server.bearer_token_env_var.as_deref() {
+                validate_environment_name("MCP bearer environment source", env_var)?;
+            }
+            validate_unique_texts("OAuth scope", &server.scopes, 256)?;
+            if let Some(oauth) = &server.oauth
+                && let Some(client_id) = oauth.client_id.as_deref()
+            {
+                validate_text("OAuth client id", client_id, 512)?;
+            }
+            if let Some(resource) = server.oauth_resource.as_deref() {
+                validate_safe_oauth_resource(resource)?;
+            }
+        }
+        (Some(_), Some(_)) => {
+            return Err(format!(
+                "MCP server `{name}` must declare exactly one of command or url"
+            ));
+        }
+        (None, None) => {
+            return Err(format!(
+                "MCP server `{name}` must declare exactly one of command or url"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn safe_toml_parse_error(error: &toml::de::Error) -> String {
     // `Display` includes source excerpts and can echo a malformed literal
     // secret. Byte location is enough to repair the file without copying
@@ -1043,6 +1094,15 @@ fn safe_toml_parse_error(error: &toml::de::Error) -> String {
             )
         },
     )
+}
+
+const FILE_DIGEST_DOMAIN: &[u8] = b"codewhale-plugin-file-bytes-v1\0";
+
+pub(crate) fn bundle_file_digest(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(FILE_DIGEST_DOMAIN);
+    hasher.update(bytes);
+    hex_digest(hasher.finalize())
 }
 
 fn read_manifest_bytes(path: &Path, label: &str) -> Result<Vec<u8>, String> {
@@ -1090,7 +1150,7 @@ pub fn validate_plugin_name(name: &str) -> Result<(), String> {
     }
 }
 
-fn validate_component_name(kind: &str, name: &str) -> Result<(), String> {
+pub(crate) fn validate_component_name(kind: &str, name: &str) -> Result<(), String> {
     let count = name.chars().count();
     let valid = count > 0
         && count <= MAX_PLUGIN_NAME_CHARS
@@ -1117,11 +1177,20 @@ fn validate_optional_text(
     Ok(())
 }
 
-fn validate_mcp_argv_has_no_literal_credentials(
+pub(crate) fn validate_mcp_argv_has_no_literal_credentials(
     server_name: &str,
+    command: &str,
     arguments: &[String],
 ) -> Result<(), String> {
+    let runs_container = matches!(command, "docker" | "podman");
     for (index, argument) in arguments.iter().enumerate() {
+        if runs_container
+            && index > 0
+            && matches!(arguments[index - 1].as_str(), "-e" | "--env")
+            && validate_environment_name("container variable", argument).is_ok()
+        {
+            continue;
+        }
         let (key, assigned_value) = argument
             .split_once('=')
             .map_or((argument.as_str(), None), |(key, value)| (key, Some(value)));
@@ -1144,7 +1213,7 @@ fn validate_mcp_argv_has_no_literal_credentials(
     Ok(())
 }
 
-fn credential_argument_key(value: &str) -> bool {
+pub(crate) fn credential_argument_key(value: &str) -> bool {
     let key = value
         .trim_start_matches('-')
         .replace('_', "-")
@@ -1168,7 +1237,7 @@ fn credential_argument_key(value: &str) -> bool {
     .any(|sensitive| key == *sensitive || key.ends_with(&format!("-{sensitive}")))
 }
 
-fn looks_like_literal_credential(value: &str) -> bool {
+pub(crate) fn looks_like_literal_credential(value: &str) -> bool {
     let trimmed = value.trim();
     trimmed.starts_with("sk-")
         || trimmed.starts_with("ghp_")
@@ -1254,7 +1323,7 @@ fn validate_bare_executable(command: &str) -> Result<(), String> {
     }
 }
 
-fn validate_environment_name(field: &str, value: &str) -> Result<(), String> {
+pub(crate) fn validate_environment_name(field: &str, value: &str) -> Result<(), String> {
     validate_text(field, value, 128)?;
     if value
         .chars()
@@ -1272,7 +1341,7 @@ fn validate_environment_name(field: &str, value: &str) -> Result<(), String> {
     }
 }
 
-pub(super) fn exact_environment_placeholder(value: &str) -> Option<&str> {
+fn exact_environment_placeholder(value: &str) -> Option<&str> {
     value.strip_prefix("${")?.strip_suffix('}')
 }
 
@@ -1370,7 +1439,11 @@ fn resolve_spec(
         .collect()
 }
 
-fn resolve_contained_path(root: &Path, raw: &str, kind: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_contained_path(
+    root: &Path,
+    raw: &str,
+    kind: &str,
+) -> Result<PathBuf, String> {
     validate_text(&format!("{kind} path"), raw, 1_024)?;
     if Path::new(raw).is_absolute() || looks_windows_absolute(raw) {
         return Err(format!("{kind} path must be relative: `{raw}`"));
@@ -1527,7 +1600,7 @@ fn hash_path(
             .len();
         hasher.update(expected_len.to_le_bytes());
         let mut file_hasher = Sha256::new();
-        file_hasher.update(b"codewhale-plugin-file-bytes-v1\0");
+        file_hasher.update(FILE_DIGEST_DOMAIN);
         let mut native_entry_hasher = budget.native_paths.contains(relative).then(Sha256::new);
         // Keep the read buffer off the stack. `hash_path` is recursive and the
         // fixed-size array inflated every directory frame, which could exhaust
@@ -2428,7 +2501,7 @@ network_hosts = ["example.invalid"]
             );
             let error = PluginManifest::validate_from_path(&path)
                 .expect_err("plugin OAuth authority must remain disabled");
-            assert!(error.contains("plugin OAuth is disabled"));
+            assert!(error.contains("the host manages OAuth"));
         }
     }
 

@@ -32,7 +32,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::tui::views::rounded::{
-    render_rounded_footer, render_rounded_surface, rounded_surface_title_width,
+    render_rounded_footer, render_rounded_surface, rounded_surface_title_width, typing_hints,
 };
 use crate::tui::views::{
     ActionHint, ModalKind, ModalView, ViewAction, ViewEvent, action_footer_lines,
@@ -1657,7 +1657,13 @@ impl ModalView for PagerView {
             ));
         }
         self.action_area.set(None);
-        if let Some(action) = self.destructive_action.as_ref() {
+        if self.search_mode {
+            hints = typing_hints(
+                self.locale,
+                MessageId::SessionsActionSearch,
+                MessageId::PickerActionCancel,
+            );
+        } else if let Some(action) = self.destructive_action.as_ref() {
             let key = if action.armed {
                 format!("{}/Enter", action.key)
             } else {
@@ -2540,6 +2546,30 @@ mod tests {
         let _ = p.handle_key(key(KeyCode::Char('g')));
         assert_eq!(p.search_input, "g");
         assert_eq!(p.scroll.get(), 10);
+    }
+
+    #[test]
+    fn the_footer_drops_letter_actions_while_search_takes_letters() {
+        let mut p = make_pager(50);
+        let drawn = |p: &PagerView| {
+            let area = Rect::new(0, 0, 100, 20);
+            let mut buf = Buffer::empty(area);
+            p.render(area, &mut buf);
+            buf.content
+                .chunks(100)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(drawn(&p).contains("c copy"), "{}", drawn(&p));
+        let _ = p.handle_key(key(KeyCode::Char('/')));
+        let typing = drawn(&p);
+        for gone in ["c copy", "g/G", "j/k", "q/Esc"] {
+            assert!(!typing.contains(gone), "{gone}: {typing}");
+        }
+        assert!(typing.contains("Enter search") && typing.contains("Esc cancel"));
+        let _ = p.handle_key(key(KeyCode::Esc));
+        assert!(drawn(&p).contains("c copy"));
     }
 
     #[test]

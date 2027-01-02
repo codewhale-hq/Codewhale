@@ -65,6 +65,7 @@ pub(super) fn default_runtime_capabilities() -> RuntimeCapabilities {
         session_roles: true,
         memory: true,
         mcp_server_management: true,
+        account_connectors: true,
         skill_lifecycle: true,
         skill_detail: true,
         plugin_management: true,

@@ -863,6 +863,10 @@ pub(crate) async fn handle_mcp_ui_action(
         );
         return;
     }
+    if matches!(&action, crate::tui::app::McpUiAction::RefreshCatalog) {
+        mcp_catalog::refresh_connector_catalog(config).await;
+        return;
+    }
     let snapshot_live_pool = matches!(&action, crate::tui::app::McpUiAction::Show);
     let discover = mcp_ui_action_refreshes_discovery(&action);
 
@@ -1017,6 +1021,14 @@ pub(crate) async fn handle_mcp_ui_action(
             mcp::add_server_config(&path, name.clone(), None, Some(url), Vec::new(), transport)
                 .map(|()| message = Some(format!("Added MCP HTTP/SSE server '{name}'")))
         }
+        crate::tui::app::McpUiAction::AddCatalog { connection } => {
+            mcp_catalog::add_catalog_connection(app.ui_locale, &path, &connection).map(
+                |(text, added)| {
+                    changed = added;
+                    message = Some(text);
+                },
+            )
+        }
         // Write where the server actually lives. `path` is the user's global
         // file; a workspace-scoped server is declared in the trusted
         // workspace's own file and overrides a same-named global entry, so
@@ -1118,6 +1130,7 @@ pub(crate) async fn handle_mcp_ui_action(
         // Dispatched before this match.
         crate::tui::app::McpUiAction::Retry { .. }
         | crate::tui::app::McpUiAction::Reconnect { .. }
+        | crate::tui::app::McpUiAction::RefreshCatalog
         | crate::tui::app::McpUiAction::SwitchAccount { .. } => Ok(()),
     };
 
@@ -1233,6 +1246,7 @@ pub(crate) async fn handle_mcp_ui_action(
             app.mcp_reload_required,
             std::sync::Arc::clone(&app.plugin_registry),
             config.mcp_backend(),
+            mcp::account_connector::auth_context(config, &app.workspace),
         )
         .await
         .map(|snapshot| (snapshot, None))
@@ -3598,6 +3612,9 @@ pub(crate) async fn handle_view_events(
                     update_backtrack_overlay_selection(app, idx);
                 }
             }
+            ViewEvent::RemoteControlAccepted(asked) => {
+                accept_remote_control(app, config, asked).await
+            }
             ViewEvent::LaunchResumeConfirmed { session_id } => {
                 if handle_launch_resume_confirmed(terminal, app, config, engine_handle, &session_id)
                     .await?
@@ -3752,6 +3769,9 @@ pub(crate) fn handle_view_events_boxed<'a>(
                     if run_selected_command(terminal, app, engine_handle, config, &command).await? {
                         return Ok(true);
                     }
+                }
+                ViewEvent::RemoteControlAccepted(asked) => {
+                    accept_remote_control(app, config, asked).await
                 }
                 ViewEvent::LaunchResumeConfirmed { session_id } => {
                     if handle_launch_resume_confirmed(

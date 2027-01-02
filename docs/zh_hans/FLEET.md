@@ -135,6 +135,8 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 使用 `offset` 和 `limit`（1 至 20，默认 20）分页，按 `next_offset` 继续读取，直到其值为 `null`。模型、配置和加载问题共用一个游标，每页都会列出内置角色。`inventory_eligible` 表示当前模型清单是否满足托管任务的要求。工具调用和图片输入能力可能未知。
 
+只要可以委派，对话中的运行时工具指引就会按 Fleet 顺序列出每个 Fleet 模型，并注明角色、上下文窗口、已知能力和价格类别。Fleet 为空或无法读取时也会说明。列表只在内容变化时重新记录，因此不会改写已缓存的提示词前缀。超过 3 KiB 时，只显示前面的路由，并给出其余数量。就绪状态会自行变化，因此不在此列出。
+
 `agent` 工具说明指向 `action=roster`：它按文件顺序返回所选 Fleet 的确切模型路由（`model_total_count` 表示路由总数），使用与启动相同的 route 解析器，确保披露的路由与实际派发一致。每行给出来源（`source`）、能力标签与目录来源、成本类别、缓存的 `readiness`、`verified_access` 以及 `reachability_note`。已配置的路由不等于已验证的可用访问：`configured` 表示当前会话路由，`verified_previously` 表示该确切路由曾通过检查，`configured_unprobed` 表示未进行实时探测，`unavailable` 表示缓存的就绪状态当前无法尝试。离线回退使用缓存的就绪快照，发现阶段不会探测提供商。显式配置与手动的角色固定项仍然具有权威性；一个唯一的已保存角色固定项也适用于只指名该角色的启动。对于未固定的角色，可以选择任务级 model，但限于选中的模型加上会话 route。候选模型行各自独立地披露其确切 route，与任何角色固定项无关。
 
 在 `/fleet workers`（`/subagents`）中，对某个已观察到确切路由（非回退、operator 替换或已保存 profile 的固定项）的 worker 按 `S`，即可把该 provider 与 model 保存到所选 Fleet 文件中对应的角色。保存复用 `/fleet add` 的同一 Fleet 写入器：检查已配置的提供商与目录，比对读取时的 Fleet 文件内容以防止覆盖并发编辑，并拒绝已经固定不同路由的角色。回退、operator 替换以及已保存 profile 的路由会被拒绝，不会写成过时的专家身份。现有 `/fleet setup` 角色分配和已保存 profile 文档保持不变。

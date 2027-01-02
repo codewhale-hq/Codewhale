@@ -5,185 +5,22 @@
  */
 import { Context, Service, type Fiber } from '@deepseek-ai/cordis'
 import { FiberState } from './fiber-state.ts'
-import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Loader, EntryTree, Group, type EntryOptions } from './upstream/loader/src/index.ts'
-import { applyEntryPatches, entryListSchema, type PatchOptions } from './upstream/include/src/index.ts'
-import { load as loadYaml } from 'js-yaml'
+import { Loader, EntryTree, Group, type Entry, type EntryGroup, type EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
+import type { InactivePart } from '../protocol.generated.ts'
+import { ownerStorage } from '../owner-storage.ts'
 import {reviewedMcpModule} from './mcp.ts'
 import {reviewedSkillModule} from './skill-filesystem.ts'
 import {reviewedHookModule} from './shell-hooks.ts'
 import {admitReviewedClosure,explainImportError,importReviewedModule} from './resolve-hooks.ts'
-import { describeMissingServices } from './missing-services.ts'
+import { describeMissingServices, PROVIDED_SERVICES, REFUSED_SERVICES } from './missing-services.ts'
 import { PERSONA, reviewedPersonaModule } from './persona.ts'
 import { AGENT_PRESETS, defineReviewedAgentPresets, issuePresetReceipt, revokePresetReceipt, type PresetCatalog, type PreparedPreset } from './agent-presets.ts'
+import { digest, MAX_ROWS, plainRelative, reviewComposition, SHA256, UNSUPPORTED_ROWS, type CompositionReview, type ReviewedComposition, type ReviewedModule } from './composition-review.ts'
 import { reviewedCotTranslationModule } from './cot-translation.ts'
 import compatibility from './compatibility.json' with { type: 'json' }
-
-const MAX_LAYERS = 64
-const MAX_SOURCE_BYTES = 1024 * 1024
-const MAX_DATA_BYTES = 4 * 1024 * 1024
-const MAX_DATA_NODES = 100_000
-const MAX_ROWS = 1024
-const MAX_DEPTH = 32
-const SHA256 = /^[a-f0-9]{64}$/
-
-export interface ReviewedLayer {
-  /** Original selected layer, for nonexecuting diagnostics. */
-  path: string
-  sha256: string
-  /** Exact UTF-8 source; include's schema retains unevaluated !!js nodes. */
-  source: string
-}
-
-export interface ReviewedModule {
-  /** Exact row name; relative names are resolved during Rust staging. */
-  name: string
-  /** Path relative to the immutable Codewhale bundle root. */
-  path: string
-  sha256: string
-}
-
-export interface ReviewedComposition {
-  version: 1
-  layers: ReviewedLayer[]
-  modules: ReviewedModule[]
-  /** Original source/asset closure. Rust additionally hashes generated files. */
-  files: Record<string, string>
-}
-
-export interface CompositionReview {
-  version: 1
-  /** Upstream's exact effective data. Expression nodes are still data. */
-  entries: EntryOptions[]
-  warnings: string[]
-  skipped: {row?:string;package?:string;reason:string;layer:string;patch:number}[]
-  layers: { path: string; sha256: string }[]
-}
-
-function digest(bytes: string | Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex')
-}
-
-function plainRelative(path: string): boolean {
-  return typeof path === 'string' && path.length > 0 && path.length <= 4096 && !isAbsolute(path)
-    && !path.startsWith('/') && !/[\\:\u0000-\u001f\u007f]/u.test(path)
-    && path.split('/').every(part => part !== '' && part !== '.' && part !== '..')
-}
-
-/** Bound traversal before clone/stringification, including repeated YAML aliases. */
-function boundData(root: unknown): void {
-  let nodes = 0
-  let bytes = 0
-  const ancestors = new Set<object>()
-  function visit(value: unknown, depth: number) {
-    if (++nodes > MAX_DATA_NODES || depth > MAX_DEPTH) throw new Error('composition data exceeds its resource limit')
-    if (typeof value === 'string') bytes += Buffer.byteLength(value)
-    if (bytes > MAX_DATA_BYTES) throw new Error('composition expanded text exceeds 4 MiB')
-    if (value === null || typeof value !== 'object') return
-    if (ancestors.has(value)) throw new Error('cyclic configuration data is unsupported')
-    ancestors.add(value)
-    if (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) {
-      throw new Error('composition configuration must be plain data')
-    }
-    for (const [key, child] of Object.entries(value)) {
-      bytes += Buffer.byteLength(key)
-      visit(child, depth + 1)
-    }
-    ancestors.delete(value)
-  }
-  visit(root, 0)
-}
-
-function assignmentSafe(value: object): void {
-  // Patch/entry fields are assigned onto helper objects. Nested configuration
-  // remains literal data; ordinary constructor/prototype config keys are valid.
-  if (Object.hasOwn(value, '__proto__')) throw new Error('prototype-mutating entry field is unsupported')
-}
-
-function checkRows(rows: EntryOptions[], depth = 0, count = { value: 0 }): void {
-  if (depth > MAX_DEPTH) throw new Error('composition entry nesting exceeds 32 levels')
-  for (const row of rows) {
-    if (++count.value > MAX_ROWS) throw new Error('composition exceeds 1024 entry rows')
-    if (row === null || typeof row !== 'object' || Array.isArray(row)) throw new Error('entry row must be an object')
-    assignmentSafe(row)
-    if (row.id !== undefined && (typeof row.id !== 'string' || row.id.length > 512)) throw new Error('entry id must be a bounded string')
-    const isolate = (row as { isolate?: unknown }).isolate
-    if (isolate !== undefined && isolate !== null && (typeof isolate !== 'object' || Array.isArray(isolate) || Object.hasOwn(isolate, 'translator'))) {
-      throw new Error('composition row cannot override translator isolation')
-    }
-    if (!(row.group===true && row.name===undefined) && (typeof row.name !== 'string' || row.name.length === 0 || row.name.length > 4096)) throw new Error('entry name must be a bounded string')
-    if ((row.group || row.name==='cordis:group' || row.name==='@deepseek-ai/cordis-plugin-group') && Array.isArray(row.config)) checkRows(row.config, depth + 1, count)
-  }
-}
-
-/** Raw preset files are entry lists; apply the same bounded data/row guards
- * before the borrowed recursive discovery/inventory code sees them. */
-export function parsePresetComposition(source: string): EntryOptions[] {
-  if (Buffer.byteLength(source) > MAX_SOURCE_BYTES) throw new Error('preset source exceeds its limit')
-  const rows = loadYaml(source, {schema:entryListSchema})
-  boundData(rows)
-  if (!Array.isArray(rows)) throw new Error('preset composition must be an entry list')
-  checkRows(rows as EntryOptions[])
-  return rows as EntryOptions[]
-}
-
-/** Trusted pure reviewer: never imports row modules or evaluates expressions. */
-export function reviewComposition(spec: ReviewedComposition): CompositionReview {
-  if (!spec || spec.version !== 1 || !Array.isArray(spec.layers) || spec.layers.length === 0 || spec.layers.length > MAX_LAYERS) {
-    throw new Error('composition needs 1–64 reviewed layers')
-  }
-  let sourceBytes = 0
-  const patches: PatchOptions[] = []
-  const locations: {layer:string;patch:number}[] = []
-  const layers: CompositionReview['layers'] = []
-  for (const layer of spec.layers) {
-    if (!layer || !plainRelative(layer.path) || typeof layer.source !== 'string' || typeof layer.sha256 !== 'string' || !SHA256.test(layer.sha256)) throw new Error('invalid reviewed layer')
-    sourceBytes += Buffer.byteLength(layer.source)
-    if (sourceBytes > MAX_SOURCE_BYTES || digest(layer.source) !== layer.sha256) throw new Error('layer source changed or exceeds 1 MiB')
-    let parsed: unknown
-    try { parsed = loadYaml(layer.source, { schema: entryListSchema }) } catch { throw new Error('invalid DSH patch data') }
-    if (!Array.isArray(parsed)) throw new Error('DSH patch layer must be a list')
-    boundData(parsed)
-    for (const patch of parsed) {
-      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('patch must be an object')
-      assignmentSafe(patch)
-      if (patch.insert !== undefined && patch.insert !== null) {
-        if (!Array.isArray(patch.insert)) throw new Error('patch insert must be a list')
-        checkRows(patch.insert)
-      }
-    }
-    patches.push(...parsed)
-    locations.push(...parsed.map((_,i)=>({layer:layer.path,patch:i+1})))
-    layers.push({ path: layer.path, sha256: layer.sha256 })
-  }
-  boundData(patches)
-  const warnings: string[] = []
-  const skipped: CompositionReview['skipped'] = []
-  let entries: EntryOptions[] = []
-  for (const [i,patch] of patches.entries()) {
-    entries = applyEntryPatches(entries,[patch],(message,...args)=>{
-      let index=0
-      const reason=message.replace(/%C/g,()=>JSON.stringify(args[index++]))
-      warnings.push(reason)
-      skipped.push({...(typeof patch.id==='string'?{row:patch.id}:{}),...(typeof patch.name==='string'?{package:patch.name}:{}),reason,...locations[i]})
-    })
-  }
-  boundData(entries)
-  checkRows(entries)
-  return { version: 1, entries, warnings, skipped, layers }
-}
-
-/** Known DSH rows that need an unavailable broker/service or replace core authority. */
-const UNSUPPORTED_ROWS = new Map<string,string>()
-
-/** These fixed Core adapters resolve without a package-provided module. */
-export function hasReviewedRowBridge(name:string): boolean { return Object.hasOwn(compatibility.row_bridges, name) }
-
-/** Readiness uses the same known Core service boundary as final import. */
-export function compositionRowProblem(name:string): string | undefined { return UNSUPPORTED_ROWS.get(name) }
 
 /** Upstream Group needs its existing Loader during child creation. Declare
  * that dependency for the host's strict Cordis service access checks. */
@@ -291,6 +128,7 @@ export interface CompositionMount {
 interface ReviewedMountConfig {
   baseUrl: string
   spec: ReviewedComposition
+  inactive: InactivePart[]
   review: CompositionReview
   releaseClosure: () => void
 }
@@ -299,7 +137,7 @@ const mountedTrees = new WeakMap<ReviewedMountConfig, CompositionMount>()
 
 /** Validate configured rows too: upstream logs a failed create before it can
  * enter tree.store, so iterating only the store would acknowledge no work. */
-function validateInventory(group: import('./upstream/loader/src/config/group.ts').EntryGroup): void {
+function validateInventory(group: EntryGroup): void {
   for (const row of group.data) {
     const entry = group.tree.store[row.id]
     if (!entry || entry.parent !== group || entry.options !== row) {
@@ -309,6 +147,22 @@ function validateInventory(group: import('./upstream/loader/src/config/group.ts'
     if (entry.subgroup) validateInventory(entry.subgroup)
     if (entry.subtree) validateInventory(entry.subtree.root)
   }
+}
+
+function rowLabel(entry: Entry): string {
+  return String(entry.options.id ?? entry.options.name)
+}
+
+/** Take out the rows whose module the closure does not hold, naming each. */
+function withoutAbsentRows(rows: EntryOptions[], absent: ReadonlySet<string>, inactive: InactivePart[]): EntryOptions[] {
+  return rows.filter((row) => {
+    if (typeof row.name === 'string' && absent.has(row.name)) {
+      if (row.disabled !== true) inactive.push({ part: String(row.id ?? row.name), reason: `\`${row.name}\` is not part of this plugin and Codewhale has no replacement for it` })
+      return false
+    }
+    if (Array.isArray(row.config) && (row.group === true || row.name === 'cordis:group' || row.name === '@deepseek-ai/cordis-plugin-group')) row.config = withoutAbsentRows(row.config, absent, inactive)
+    return true
+  })
 }
 
 function describeCause(error: unknown): string {
@@ -351,48 +205,96 @@ class ReviewedCarrier {
     } finally { this.config.releaseClosure() }
   }
 
+  /** Why a row is not running, once it had its chance to start. */
+  private async rowProblem(entry: Entry): Promise<Error | undefined> {
+    const row = `composition row ${JSON.stringify(rowLabel(entry))}`
+    if (!entry.fiber || entry.fiber.uid === null) {
+      const failure = this.tree.importFailure(entry.options.name)
+      return new Error(failure !== undefined
+        ? `${row} failed activation: ${describeCause(explainImportError(failure.error))}`
+        : `${row} failed activation (${entry.fiber ? `fiber ${fiberStateName(entry.fiber.state)}` : 'no fiber'}); see the logged error above`, failure !== undefined ? { cause: failure.error } : undefined)
+    }
+    try {
+      await entry.fiber.await()
+    } catch (error) {
+      return new Error(`${row} failed activation: ${describeCause(error)}`, { cause: error })
+    }
+    const missing = Object.keys(entry.fiber.inject).filter(name => entry.fiber!.ctx.get(name) === undefined)
+    if (missing.length) return new Error(`${row} requires ${describeMissingServices(missing)}`)
+    if (entry.fiber.state !== FiberState.ACTIVE) return new Error(`${row} is not active (fiber ${fiberStateName(entry.fiber.state)})`)
+    return undefined
+  }
+
   async *[Service.init]() {
     yield () => this.dispose()
     await this.tree.root.update(this.config.review.entries)
     await this.tree.await()
     validateInventory(this.tree.root)
-    for (const entry of this.tree.entries()) {
-      if (entry.disabled) continue
-      const row = `composition row ${JSON.stringify(entry.options.id ?? entry.options.name)}`
-      if (!entry.fiber || entry.fiber.uid === null) {
-        const failure = this.tree.importFailure(entry.options.name)
-        throw new Error(failure !== undefined
-          ? `${row} failed activation: ${describeCause(explainImportError(failure.error))}`
-          : `${row} failed activation (${entry.fiber ? `fiber ${fiberStateName(entry.fiber.state)}` : 'no fiber'}); see the logged error above`, failure !== undefined ? { cause: failure.error } : undefined)
+    const stopped = new Set<Entry>()
+    let first: Error | undefined
+    for (let settled = false; !settled;) {
+      settled = true
+      for (const entry of [...this.tree.entries()]) {
+        if (entry.disabled || stopped.has(entry)) continue
+        const problem = await this.rowProblem(entry)
+        if (problem === undefined) continue
+        first ??= problem
+        stopped.add(entry)
+        settled = false
+        this.config.inactive.push({ part: rowLabel(entry), reason: problem.message })
+        await entry.fiber?.dispose()
+        await this.tree.await()
       }
-      await entry.fiber.await()
-      const missing = Object.keys(entry.fiber.inject).filter(name => entry.fiber!.ctx.get(name) === undefined)
-      if (missing.length) throw new Error(`${row} requires ${describeMissingServices(missing)}`)
-      if (entry.fiber.state !== FiberState.ACTIVE) throw new Error(`${row} is not active (fiber ${fiberStateName(entry.fiber.state)})`)
     }
+    const running = [...this.tree.entries()].some(entry => !entry.disabled && !entry.subgroup && !stopped.has(entry))
+    if (first !== undefined && !running) throw first
     const leaked = leakedServices(this.ctx, this.ctx.fiber)
     if (leaked.length) throw new Error(`composition published shared-root services: ${leaked.join(', ')}`)
   }
 }
 
+/** A service the host does not know is the composition's own. It gets a label that no other plugin can name, where
+ * upstream would publish it to every plugin; the host's own services keep the shared label. */
+function ownServiceScope(shared: Record<string, symbol>): Record<string, symbol> {
+  const labels = new Map<string, symbol>()
+  return new Proxy(Object.create(shared) as Record<string, symbol>, {
+    get(target, name) {
+      if (typeof name !== 'string' || PROVIDED_SERVICES.has(name) || REFUSED_SERVICES.has(name)) return Reflect.get(target, name)
+      let label = labels.get(name)
+      if (label === undefined) labels.set(name, label = Symbol(name))
+      return label
+    },
+  })
+}
+
 /** Called only from the reviewed generated native entry, under its owner. */
 export async function mountReviewedComposition(ctx: Context, baseUrl: string, spec: ReviewedComposition): Promise<CompositionMount> {
   const review = reviewComposition(spec)
+  const owner = ownerStorage.getStore()
+  const inactive: InactivePart[] = []
+  if (spec.dsh_version !== undefined) {
+    if (typeof spec.dsh_version !== 'string' || !/^[0-9A-Za-z.-]{1,64}$/.test(spec.dsh_version)) throw new Error('invalid DSH version in the reviewed composition')
+    if (owner) owner.dshVersion = spec.dsh_version
+  }
+  if (spec.absent !== undefined) {
+    if (!Array.isArray(spec.absent) || spec.absent.length > MAX_ROWS || spec.absent.some(name => typeof name !== 'string')) throw new Error('invalid absent rows in the reviewed composition')
+    review.entries = withoutAbsentRows(review.entries, new Set(spec.absent), inactive)
+  }
   // Anonymous legacy structural groups are explicit Group fibers; preserve the
   // source patch identity comparison and normalize only the mounted projection.
   function groups(rows: EntryOptions[]) { for (const row of rows) { if (row.group===true && row.name===undefined) row.name='cordis:group'; if (row.name===AGENT_PRESETS) row.isolate = { ...row.isolate, agentPresets: true }; if ((row.group===true || row.name==='cordis:group' || row.name==='@deepseek-ai/cordis-plugin-group') && Array.isArray(row.config)) groups(row.config) } }
   groups(review.entries)
-  const installed = loaders.get(ctx.root)
+  const installed = loaders.get(ctx[Context.root])
   if (!installed) throw new Error('composition loader was not installed by this host')
   await installed.fiber.await()
   const loaderCtx = ctx.extend({
     baseUrl,
-    [Context.isolate]: Object.assign(Object.create(ctx[Context.isolate]), {
+    [Context.isolate]: Object.assign(Object.create(ownServiceScope(ctx[Context.isolate])), {
       loader: installed.ctx[Context.isolate].loader,
       translator: Symbol('translator'),
     }),
   })
-  const config: ReviewedMountConfig = { baseUrl, spec, review, releaseClosure: admitReviewedClosure(baseUrl, spec.files) }
+  const config: ReviewedMountConfig = { baseUrl, spec, review, inactive, releaseClosure: admitReviewedClosure(baseUrl, spec.files) }
   const carrier = loaderCtx.plugin(ReviewedCarrier, config)
   let disposed = false
   const dispose = async () => {
@@ -408,6 +310,7 @@ export async function mountReviewedComposition(ctx: Context, baseUrl: string, sp
     await carrier.await()
     const mount = mountedTrees.get(config)
     if (!mount || carrier.state !== FiberState.ACTIVE) throw new Error('reviewed composition carrier did not activate')
+    owner?.inactive.push(...inactive)
     return { tree: mount.tree, dispose }
   } catch (error) {
     await dispose().catch(() => undefined)
@@ -417,7 +320,7 @@ export async function mountReviewedComposition(ctx: Context, baseUrl: string, sp
 
 /** Reused fiber-identity/root-realm audit from DSH agent-presets/src/mount.ts. */
 function leakedServices(ctx: Context, mount: Fiber): string[] {
-  const rootIsolate = ctx.root[Context.isolate]
+  const rootIsolate = ctx[Context.root][Context.isolate]
   const leaked: string[] = []
   for (const key of Object.getOwnPropertySymbols(ctx.reflect.store)) {
     const impl = ctx.reflect.store[key]

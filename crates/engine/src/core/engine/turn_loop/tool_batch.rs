@@ -123,6 +123,7 @@ impl Engine {
             authority_changed: false,
             prune_anchor: progress.prune_anchor.as_mut(),
             prune_applied: false,
+            account_call: None,
         };
         let (outcomes, authority_changed_during_tools) = self
             .execute_planned_tools(

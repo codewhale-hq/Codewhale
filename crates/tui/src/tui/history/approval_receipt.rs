@@ -12,6 +12,7 @@ pub enum ApprovalReceiptOutcome {
     AllowedOnce,
     AllowedInConversation,
     AlwaysAllowedInRepo,
+    AlwaysAllowedOnAccount,
     Denied,
 }
 
@@ -22,6 +23,7 @@ impl ApprovalReceiptOutcome {
             Self::AllowedOnce => "Allowed once",
             Self::AllowedInConversation => "Allowed in this conversation",
             Self::AlwaysAllowedInRepo => "Always allowed in this repo",
+            Self::AlwaysAllowedOnAccount => "Always allowed on your account",
             Self::Denied => "Denied",
         }
     }

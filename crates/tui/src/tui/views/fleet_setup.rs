@@ -1976,20 +1976,21 @@ impl FleetSetupView {
                     tr(locale, MessageId::AutomationNextLabel),
                 ));
             }
-            Step::Composition => {
-                hints.push(ActionHint::new(
-                    "a/Enter",
-                    tr(locale, MessageId::FleetSetupActionAccept),
-                ));
-                hints.push(ActionHint::new(
-                    "e",
-                    tr(locale, MessageId::FleetSetupActionEdit),
-                ));
-                hints.push(ActionHint::new(
-                    "r",
-                    tr(locale, MessageId::FleetSetupActionReject),
-                ));
-                hints.push(ActionHint::new("←", tr(locale, MessageId::SetupActionBack)));
+            Step::Composition => hints.extend(
+                [
+                    ("a/Enter", MessageId::FleetSetupActionAccept),
+                    ("e", MessageId::FleetSetupActionEdit),
+                    ("r", MessageId::FleetSetupActionReject),
+                    ("←", MessageId::SetupActionBack),
+                ]
+                .map(|(key, id)| ActionHint::new(key, tr(locale, id))),
+            ),
+            Step::Model if self.model_filter_active => {
+                return crate::tui::views::rounded::typing_hints(
+                    locale,
+                    MessageId::AgentViewHintDone,
+                    MessageId::PickerActionClearSearch,
+                );
             }
             Step::Model => {
                 hints.push(ActionHint::new(
@@ -2037,18 +2038,13 @@ impl FleetSetupView {
                     tr(locale, MessageId::PagerActionScroll),
                 ));
                 hints.push(ActionHint::new("t", tr(locale, MessageId::PhaseReasoning)));
-                if self.assignment.is_some() {
-                } else if self.model_draft.is_some() {
-                    hints.push(ActionHint::new(
-                        "m",
-                        tr(locale, MessageId::FleetSetupActionRedraft),
-                    ));
-                } else if self.snapshot.provider_ready {
-                    hints.push(ActionHint::new(
-                        "m",
-                        tr(locale, MessageId::FleetSetupActionModelDraft),
-                    ));
-                }
+                let draft = match (&self.assignment, &self.model_draft) {
+                    (Some(_), _) => None,
+                    (None, Some(_)) => Some(MessageId::FleetSetupActionRedraft),
+                    (None, None) => (self.snapshot.provider_ready)
+                        .then_some(MessageId::FleetSetupActionModelDraft),
+                };
+                hints.extend(draft.map(|id| ActionHint::new("m", tr(locale, id))));
                 hints.push(ActionHint::new("←", tr(locale, MessageId::SetupActionBack)));
             }
         }
@@ -4222,7 +4218,11 @@ approval_required = true
         view.handle_key(key(KeyCode::Enter));
         assert!(!view.model_filter_active);
         assert_eq!(view.step_len(), 3);
+        let drawn = |view: &FleetSetupView| rendered_text(view, 100, 30);
+        assert!(drawn(&view).contains("/ filter"), "{}", drawn(&view));
         view.handle_key(key(KeyCode::Char('/')));
+        assert!(!drawn(&view).contains("/ filter"), "{}", drawn(&view));
+        assert!(drawn(&view).contains("Esc clear search"));
         view.handle_key(key(KeyCode::Esc));
         assert_eq!(
             view.step_len(),

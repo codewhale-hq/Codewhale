@@ -88,12 +88,14 @@ fn mcp_list_and_doctor_name_skipped_servers_with_their_file() {
     });
     let listed = codewhale(root, servers.clone(), &["mcp", "list", "--json"]);
     let rows: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("list JSON");
-    assert_eq!(rows.as_array().map(Vec::len), Some(2), "{rows}");
-    assert_eq!(rows[0]["name"], "good");
-    assert_eq!(rows[1]["name"], "Brave Search");
-    assert_eq!(rows[1]["enabled"], false);
+    assert_eq!(rows.as_array().map(Vec::len), Some(3), "{rows}");
+    assert_eq!(rows[0]["name"], "codewhale-account");
+    assert_eq!(rows[0]["account"]["state"], "signed_out");
+    assert_eq!(rows[1]["name"], "good");
+    assert_eq!(rows[2]["name"], "Brave Search");
+    assert_eq!(rows[2]["enabled"], false);
     assert!(
-        rows[1]["skipped"]
+        rows[2]["skipped"]
             .as_str()
             .is_some_and(|reason| reason.starts_with(skipped)),
         "{rows}"

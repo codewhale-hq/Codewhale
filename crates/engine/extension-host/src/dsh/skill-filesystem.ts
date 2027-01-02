@@ -1,7 +1,7 @@
 /** The explicit reviewed-root subset of the raw DSH filesystem row. */
 import type { Context } from '@deepseek-ai/cordis'
 import { normalizeSkillRoot } from '../shims/skills.ts'
-export interface ReviewedSkillContext extends Context { skills:{registerRoot(definition:{path:string}):()=>void} }
+export interface ReviewedSkillContext extends Omit<Context, 'skills'> { skills:{registerRoot(definition:{path:string}):()=>void} }
 export function reviewedSkillModule() {
   return {name:'codewhale-reviewed-skills',inject:['skills'],apply(ctx:ReviewedSkillContext,config:Record<string,unknown>) {
     if(!config||Array.isArray(config)||Object.keys(config).some(k=>!['providerName','includeDefaultRoots','customSkillDirs','watch'].includes(k)))throw new Error('filesystem row requires reviewed roots; ambient roots and watcher controls are unsupported')

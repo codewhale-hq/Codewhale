@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use codewhale_agent_contract::role::FleetRole as FleetRuntimeRole;
 use codewhale_config::{
     FleetConfigToml, FleetDelegationHints, FleetLoadout, FleetProfile, FleetProfilePermissions,
     FleetRole, FleetSlot,
@@ -350,15 +351,35 @@ impl FleetRoster {
             }
             for source in sources {
                 match load_plugin_agent_profiles_from_component(&source.path, &source.authority) {
-                    Ok((profiles, issues)) => {
-                        for issue in &issues {
+                    Ok((profiles, mut issues)) => {
+                        for issue in &mut issues {
                             tracing::warn!(
                                 plugin = %source.plugin_name,
                                 "fleet roster: skipping invalid plugin Agent profile: {issue}"
                             );
+                            if is_markdown(&issue.source) {
+                                issue.id = plugin_agent_id(&source.plugin_name, &issue.id);
+                            }
                         }
                         profile_load_issues.extend(issues);
-                        for member in profiles {
+                        let staged_root = codewhale_plugins::agent_plugin::plugin_root_for_manifest(
+                            &source.authority.staged_manifest,
+                        );
+                        for mut member in profiles {
+                            if let Some(root) = staged_root
+                                && let Some(text) = &mut member.profile.role.instructions
+                            {
+                                *text =
+                                    codewhale_plugins::import::fill_staged_text(text, root, None);
+                            }
+                            let is_taken = FleetRuntimeRole::parse(&member.id).is_some()
+                                || built_ins
+                                    .iter()
+                                    .chain(&extras)
+                                    .any(|other| other.id.eq_ignore_ascii_case(&member.id));
+                            if is_taken && is_markdown(&member.source) {
+                                member.id = plugin_agent_id(&source.plugin_name, &member.id);
+                            }
                             record_shadow(
                                 merge_member(&mut built_ins, &mut extras, member),
                                 &mut shadowed,
@@ -887,6 +908,16 @@ fn same_profile_file(left: (ProfileOrigin, &Path), right: (ProfileOrigin, &Path)
             (left.1.canonicalize(), right.1.canonicalize()),
             (Ok(left), Ok(right)) if left == right
         )
+}
+
+fn is_markdown(source: &Path) -> bool {
+    source
+        .extension()
+        .is_some_and(|extension| extension == "md")
+}
+
+pub(super) fn plugin_agent_id(plugin_name: &str, id: &str) -> String {
+    format!("{plugin_name}.{id}")
 }
 
 /// Fold a displaced layer (if any) into the shadow log.
@@ -1705,6 +1736,9 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[path = "tests/plugin_agents.rs"]
+mod plugin_agent_tests;
 #[cfg(test)]
 #[path = "tests/roster_shadow_and_trust.rs"]
 mod shadow_and_trust_tests;

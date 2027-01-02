@@ -1,6 +1,7 @@
 use super::*;
-use crate::core::authority::grants::{GrantEffect, GrantScope, GrantState};
+use crate::core::authority::grants::{GrantEffect, GrantRef, GrantScope, GrantState};
 use crate::core::authority::persistent_rules::persistent_rule_candidates;
+use crate::mcp::account_connector::{AccountCard, always_grant};
 use crate::tools::subagent::SubAgentManager;
 use codewhale_execpolicy::{PermissionAction, Ruleset, RulesetLayer, ToolAskRule};
 
@@ -104,8 +105,24 @@ impl RuntimeThreadManager {
                 || (self.owner_surface_attached
                     && responder.is_some_and(ApprovalResponder::is_owner_surface))
         };
-        if !permitted {
+        let allows = matches!(decision, ExternalApprovalDecision::Allow { .. });
+        let shown_whole = !allows
+            || responder != Some(ApprovalResponder::LinkedDevice)
+            || entry.request.shared_description().1;
+        if !permitted || !shown_whole {
             return Err(ApprovalOwnerRequired.into());
+        }
+        if decision == (ExternalApprovalDecision::Allow { remember: true })
+            && entry
+                .request
+                .account_connector
+                .as_ref()
+                .is_some_and(|card| !card.can_always_allow)
+        {
+            return Err(StandingRuleIneligible {
+                reason: "this connector action can only be allowed once from here",
+            }
+            .into());
         }
         if matches!(entry.standing_rules, Some(StandingRuleState::Claimed)) {
             return Err(io::Error::new(
@@ -115,6 +132,14 @@ impl RuntimeThreadManager {
             .into());
         }
         Ok(())
+    }
+
+    #[must_use]
+    pub fn approval_is_for_account_connector(&self, approval_id: &str) -> bool {
+        self.pending_approvals
+            .lock()
+            .get(approval_id)
+            .is_some_and(|entry| entry.request.account_connector.is_some())
     }
 
     fn require_owner_responder(&self, responder: Option<ApprovalResponder>) -> Result<()> {
@@ -393,6 +418,12 @@ impl RuntimeThreadManager {
             }
             .into());
         }
+        if request.account_connector.is_some() {
+            return Err(StandingRuleIneligible {
+                reason: "a connector action is remembered on the account, not as a rule in this workspace",
+            }
+            .into());
+        }
         let Some(input) = request.input.as_ref() else {
             return Err(StandingRuleIneligible {
                 reason: "this approval carries no captured tool input to build a rule from",
@@ -502,6 +533,54 @@ impl RuntimeThreadManager {
     }
 }
 
+impl PendingApprovalRequest {
+    #[must_use]
+    pub fn shared_description(&self) -> (String, bool) {
+        match (&self.account_connector, &self.input) {
+            (Some(_), Some(input)) => AccountCard::shared_description(input, &self.description),
+            (Some(_), None) => (self.description.clone(), false),
+            (None, _) => (self.description.clone(), true),
+        }
+    }
+}
+
+pub(super) fn take_own_card(
+    approval_key: &str,
+    input: &mut Value,
+) -> (
+    Option<codewhale_app_server_protocol::runtime::ApprovalKind>,
+    Option<AccountCard>,
+) {
+    use codewhale_app_server_protocol::runtime::ApprovalKind;
+    if crate::tools::web::consent::is_consent_approval_key(approval_key) {
+        return (Some(ApprovalKind::ThirdPartySearch), None);
+    }
+    crate::tools::web::consent::strip_consent_marker(input);
+    let card = AccountCard::from_approval(approval_key, input);
+    AccountCard::take_off(input);
+    (card.as_ref().map(|_| ApprovalKind::AccountConnector), card)
+}
+
+pub(super) fn approval_summary(
+    card: Option<&AccountCard>,
+    tool_name: &str,
+    input: &Value,
+    workspace: Option<&Path>,
+) -> String {
+    card.map(AccountCard::headline).unwrap_or_else(|| {
+        crate::tools::approval_summary::approval_summary(tool_name, input, workspace)
+    })
+}
+
+#[must_use]
+pub(super) fn account_grant(
+    card: Option<&AccountCard>,
+    decision: ExternalApprovalDecision,
+) -> Option<GrantRef> {
+    (card.is_some() && decision == (ExternalApprovalDecision::Allow { remember: true }))
+        .then(always_grant)
+}
+
 #[must_use]
 pub(super) fn standing_rule_candidates(
     tool_call_id: Option<&str>,
@@ -570,6 +649,7 @@ impl RuntimeThreadManager {
                 tool_call_id: Some(tool_call_id.to_string()),
                 summary: None,
                 approval_kind: None,
+                account_connector: None,
             },
             None,
             false,
@@ -596,9 +676,47 @@ impl RuntimeThreadManager {
                 approval_kind: Some(
                     codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch,
                 ),
+                account_connector: None,
             },
             None,
             owner_only,
+        )
+    }
+
+    pub fn register_pending_connector_approval_for_test(
+        &self,
+        thread_id: &str,
+        can_always_allow: bool,
+    ) -> (String, oneshot::Receiver<ExternalApprovalDecision>) {
+        let input = json!({"to": "pat@example.test"});
+        self.register_connector_approval_with_input_for_test(thread_id, can_always_allow, input)
+    }
+
+    pub fn register_connector_approval_with_input_for_test(
+        &self,
+        thread_id: &str,
+        can_always_allow: bool,
+        input: Value,
+    ) -> (String, oneshot::Receiver<ExternalApprovalDecision>) {
+        let card = AccountCard::for_tests(can_always_allow).with_input(&input);
+        self.register_pending_approval_with_policy(
+            thread_id,
+            PendingApprovalRequest {
+                id: String::new(),
+                turn_id: "test-turn".to_string(),
+                tool_name: "mcp_codewhale-account_mail__send".to_string(),
+                input: Some(input),
+                description: card.description(),
+                intent_summary: None,
+                tool_call_id: Some("call-mail".to_string()),
+                summary: Some(card.headline()),
+                approval_kind: Some(
+                    codewhale_app_server_protocol::runtime::ApprovalKind::AccountConnector,
+                ),
+                account_connector: Some(card),
+            },
+            None,
+            false,
         )
     }
 

@@ -61,7 +61,7 @@ export interface CredentialsBroker {
   fetch(input: string, init?: RequestInit): Promise<Response>
 }
 
-interface TranslatorHostContext extends Context {
+interface TranslatorHostContext extends Omit<Context, 'llm' | 'credentials'> {
   credentials: CredentialsBroker
   llm: unknown
 }

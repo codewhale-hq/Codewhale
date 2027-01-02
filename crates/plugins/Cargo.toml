@@ -26,8 +26,10 @@ codewhale-secrets = { path = "../secrets", version = "0.10.7" }
 codewhale-skill-install = { path = "../skill-install", version = "0.10.7" }
 codewhale-util = { path = "../util", version = "0.10.7" }
 fd-lock = "4.0.4"
+flate2 = "1.1"
 regex = "1.11"
 reqwest = { workspace = true, features = ["blocking", "stream", "form", "http2"] }
+ring = "0.17.14"
 semver.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }

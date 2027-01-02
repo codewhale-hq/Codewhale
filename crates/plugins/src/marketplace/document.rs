@@ -88,6 +88,7 @@ pub fn load_catalog_document(
     }
 
     let entry = StoredMarketplaceCatalog {
+        signed: None,
         added_at: chrono::Utc::now().to_rfc3339(),
         source_path: path.display().to_string(),
         catalog,
@@ -127,6 +128,16 @@ pub fn resolve_candidate_install<'a>(
     candidate: &MarketplaceCandidate,
     registry: &'a crate::PluginRegistry,
 ) -> CatalogInstallResolution<'a> {
+    if entry.source_path.starts_with("signed:")
+        && entry
+            .signed
+            .as_ref()
+            .is_none_or(|receipt| receipt.expires <= chrono::Utc::now().timestamp())
+    {
+        return CatalogInstallResolution::Unsupported {
+            reason: "Refresh this signed catalog before installing".to_owned(),
+        };
+    }
     if candidate.has_errors() {
         return CatalogInstallResolution::HasErrors {
             diagnostics: render_diagnostics_inline(&candidate.diagnostics),
@@ -188,6 +199,11 @@ fn resolve_spec(
     source: &MarketplaceSourceSpec,
     spec: &str,
 ) -> Result<String, String> {
+    if super::remote::is_remote(source_path)
+        && let MarketplaceSourceSpec::LocalPath { path } = source
+    {
+        return super::remote::resolve_directory(source_path, path);
+    }
     if let MarketplaceSourceSpec::LocalPath { path } = source
         && !path
             .components()

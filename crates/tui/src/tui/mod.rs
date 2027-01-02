@@ -11,6 +11,7 @@
 
 // === Submodules ===
 
+pub(crate) mod account_connectors;
 pub(crate) mod account_login;
 pub(crate) mod account_sync;
 pub mod active_cell;

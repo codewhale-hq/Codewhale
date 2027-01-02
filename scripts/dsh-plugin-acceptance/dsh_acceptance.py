@@ -415,6 +415,10 @@ def trust_and_enable(engine: Engine, name: str) -> list[dict]:
         hs_token = (review.get("host_services") or {}).get("token")
         if hs_token:
             payload["host_services_token"] = hs_token
+            services = review["host_services"]
+            if services.get("selectable") is True:
+                payload["host_services"] = [line["service"] for line in services["lines"] if line["offered"]
+                                            and (line["service"] != "mcp_manager" or services.get("mcp_endpoint"))]
         code, answer = engine.request("POST", base + "/trust", payload)
         rounds.append({"trust_http": code})
         if code != 200:

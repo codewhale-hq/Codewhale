@@ -13,6 +13,7 @@ use super::*;
 
 mod cloud_login;
 mod compute_region;
+mod plugin_policy;
 
 #[derive(Debug, Parser)]
 #[command(name = "codewhale", bin_name = "codewhale")]

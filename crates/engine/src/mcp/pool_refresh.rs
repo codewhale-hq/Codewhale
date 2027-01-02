@@ -1,9 +1,10 @@
 use super::*;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct McpCallBinding {
     pub always: Option<u64>,
     pub sign_in: Option<u64>,
+    pub account: Option<account_connector::AccountCall>,
 }
 
 #[derive(Debug, Default)]
@@ -117,11 +118,18 @@ impl McpPool {
         self.config = config.clone();
         self.skipped_servers.clone_from(&fresh.skipped_servers);
         self.abort_background_connects();
-        let generation = self.catalog_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.advance_catalog();
+        true
+    }
+
+    pub(super) fn advance_catalog(&mut self) {
+        let generation = self
+            .catalog_generation
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
         for connection in self.connections.values_mut() {
             connection.catalog_generation = generation;
         }
-        true
     }
 
     pub fn can_refresh_reviewed_plugin(&self, config: &McpConfig, server: &str) -> bool {

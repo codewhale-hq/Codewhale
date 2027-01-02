@@ -116,6 +116,7 @@ mod tests {
         for mode in [RenderMode::Live, RenderMode::Transcript] {
             let shown = text(open, mode, Locale::En);
             assert!(shown.contains("waiting for you"), "{shown}");
+            assert_eq!(shown.matches("Which one?").count(), 1, "{shown}");
             assert!(!shown.contains("running"), "{shown}");
         }
         assert_eq!(

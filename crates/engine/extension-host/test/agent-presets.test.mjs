@@ -1,14 +1,23 @@
 // Source-focused Node host/fake Core acceptance. Rust admission/selection is separate.
-import {test} from 'node:test'
+import {before,test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs'
 import {join,dirname} from 'node:path'
 import {tmpdir} from 'node:os'
-import {fileURLToPath} from 'node:url'
-import {reviewAgentPresets,containedPackageModule,defineReviewedAgentPresets} from '../dist/agent-presets.mjs'
+import {fileURLToPath,pathToFileURL} from 'node:url'
+import {build} from 'esbuild'
 import {spawnSync} from 'node:child_process'
 import {activate,startHost} from './harness.mjs'
+const root=join(dirname(fileURLToPath(import.meta.url)),'..')
+let reviewAgentPresets,containedPackageModule,defineReviewedAgentPresets
+before(async()=>{
+  const dir=mkdtempSync(join(root,'node_modules','.cw-agent-presets-'))
+  process.on('exit',()=>rmSync(dir,{recursive:true,force:true}))
+  const outfile=join(dir,'agent-presets.mjs')
+  await build({entryPoints:[join(root,'src/dsh/agent-presets.ts')],outfile,bundle:true,platform:'node',format:'esm',packages:'external',absWorkingDir:root,logLevel:'silent'})
+  ;({reviewAgentPresets,containedPackageModule,defineReviewedAgentPresets}=await import(pathToFileURL(outfile).href))
+})
 const hash=s=>createHash('sha256').update(s).digest('hex')
 function request(config,contents,extraDirs=[]) {
   const layer=JSON.stringify([{insert:[{id:'raw-roster',name:'@deepseek-ai/dsh-agent-presets',config}]}])

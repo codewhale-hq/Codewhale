@@ -10,12 +10,16 @@ use crate::mcp::wire::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[path = "mcp_parameters.rs"]
+mod parameters;
+
 const MAX_RESPONSES: usize = 4;
 const CHUNK: usize = 32 * 1024;
 pub(super) struct HttpSession {
     client: McpHttpClient,
     url: String,
     legacy: AtomicBool,
+    discovery_retried: AtomicBool,
     started: Mutex<bool>,
     get_opened: Mutex<bool>,
     endpoint: Mutex<Option<String>>,
@@ -23,6 +27,7 @@ pub(super) struct HttpSession {
     responses: Mutex<HashMap<String, Arc<AsyncMutex<Body>>>>,
     slots: Arc<std::sync::atomic::AtomicUsize>,
     failure: Mutex<Option<HttpFailure>>,
+    tool_headers: Mutex<parameters::ToolHeaders>,
 }
 impl HttpSession {
     pub(super) fn new(client: McpHttpClient, url: &str, legacy: bool) -> Self {
@@ -30,6 +35,7 @@ impl HttpSession {
             client,
             url: url.to_string(),
             legacy: AtomicBool::new(legacy),
+            discovery_retried: AtomicBool::new(false),
             started: Mutex::new(false),
             get_opened: Mutex::new(false),
             endpoint: Mutex::new(None),
@@ -37,8 +43,14 @@ impl HttpSession {
             responses: Mutex::new(HashMap::new()),
             slots: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             failure: Mutex::new(None),
+            tool_headers: Mutex::default(),
         }
     }
+    pub(super) fn admit_tools(&self, tools: &mut Vec<crate::mcp::McpTool>) {
+        let headers = parameters::ToolHeaders::admit(tools);
+        *self.tool_headers.lock().expect("MCP tool header lock") = headers;
+    }
+
     pub(super) async fn preflight(&self, session: &Session, shared: &ManagerShared) -> Result<()> {
         if self.legacy() {
             return Ok(());
@@ -362,7 +374,16 @@ async fn fetch(
             if frame["method"] == "initialize" && !http.legacy() {
                 http.preflight(session, shared).await?;
             }
-            http.client.post(&url).body(serde_json::to_vec(&frame)?)
+            let mut request = http.client.post(&url).body(serde_json::to_vec(&frame)?);
+            if modern && frame["method"] == "tools/call" {
+                let headers = http
+                    .tool_headers
+                    .lock()
+                    .expect("MCP tool header lock")
+                    .for_call(&frame["params"])?;
+                request = request.headers(headers);
+            }
+            request
         }
         "GET" => {
             anyhow::ensure!(
@@ -503,10 +524,52 @@ async fn fetch(
     {
         bail!("MCP HTTP body exceeds bound");
     }
-    // Only a parsed, explicit transport refusal admits a fresh exact grant.
-    // Never negotiate on auth, cancellation, partial writes, malformed replies
-    // or JSON-RPC errors. A stale session is a typed Rust refusal instead.
+    if modern
+        && status == 400
+        && let Some(frame) = params
+            .frame
+            .as_ref()
+            .filter(|frame| frame["method"] == "server/discover")
+    {
+        let refusal = tokio::select! { biased;
+            _ = cx.cancel.cancelled() => bail!("MCP discovery refusal cancelled"),
+            _ = session.cancel.cancelled() => bail!("MCP discovery refusal revoked"),
+            refusal = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),
+                discovery_refusal(response, frame)) => refusal.context("MCP discovery refusal expired")??,
+        };
+        session.validate(shared, generation, &params.owner)?;
+        anyhow::ensure!(
+            !cx.cancel.is_cancelled() && Instant::now() < deadline,
+            "MCP discovery expired or cancelled"
+        );
+        let reply = match refusal {
+            DiscoveryRefusal::Retry => {
+                let operation = original.context("discovery refusal has no semantic operation")?;
+                let grant = renegotiate(
+                    shared,
+                    generation,
+                    session,
+                    http,
+                    &params.owner,
+                    operation,
+                    deadline,
+                )?;
+                json!({"status":status,"headers":headers,"discovery_grant":grant})
+            }
+            DiscoveryRefusal::Legacy => {
+                session.legacy_allowed.store(true, Ordering::SeqCst);
+                json!({"status":status,"headers":headers,"legacy_handshake":true})
+            }
+        };
+        guard.armed = false;
+        return Ok(reply);
+    }
     if params.method == "POST" && !(200..300).contains(&status) {
+        let challenge = if status == 403 && http.client.sign_in().is_some() {
+            crate::mcp::oauth::scope_challenge(response.headers(), response.url())
+        } else {
+            None
+        };
         let had_session = http
             .server_session
             .lock()
@@ -543,8 +606,7 @@ async fn fetch(
                 .frame
                 .as_ref()
                 .is_some_and(|frame| frame["method"] == "server/discover")
-            && (matches!(status, 404 | 405 | 406 | 415)
-                || (status == 400 && crate::mcp::wire::is_json_rpc_error_body(&excerpt)))
+            && matches!(status, 404 | 405 | 406 | 415)
         {
             session.legacy_allowed.store(true, Ordering::SeqCst);
             guard.armed = false;
@@ -598,7 +660,7 @@ async fn fetch(
                 )
             };
             *http.failure.lock().expect("MCP HTTP failure lock") =
-                Some(HttpFailure::Detail(detail));
+                Some(HttpFailure::Detail(challenge.unwrap_or(detail)));
         }
         guard.armed = false;
         return Ok(json!({"status":status,"headers":headers}));
@@ -632,6 +694,70 @@ async fn fetch(
     guard.armed = false;
     Ok(json!({"response_id":response_id,"status":status,"headers":headers}))
 }
+#[derive(Debug, PartialEq, Eq)]
+enum DiscoveryRefusal {
+    Retry,
+    Legacy,
+}
+
+async fn discovery_refusal(
+    mut response: reqwest::Response,
+    request: &Value,
+) -> Result<DiscoveryRefusal> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(
+            body.len() + chunk.len() <= 8192,
+            "MCP discovery refusal exceeds bound"
+        );
+        body.extend_from_slice(&chunk);
+    }
+    let reply = serde_json::from_slice(&body).context("invalid MCP discovery refusal")?;
+    classify_discovery_refusal(&reply, request)
+}
+
+fn classify_discovery_refusal(reply: &Value, request: &Value) -> Result<DiscoveryRefusal> {
+    let code = reply["error"]["code"]
+        .as_i64()
+        .context("missing MCP discovery refusal code")?;
+    anyhow::ensure!(
+        reply["jsonrpc"] == "2.0" && reply.get("result").is_none() && reply.get("method").is_none(),
+        "invalid MCP discovery refusal"
+    );
+    if code != -32022 {
+        return Ok(DiscoveryRefusal::Legacy);
+    }
+    let data = &reply["error"]["data"];
+    let versions = data["supported"]
+        .as_array()
+        .context("missing MCP version list")?;
+    anyhow::ensure!(
+        request["method"] == "server/discover"
+            && request["id"].is_string()
+            && request["id"] == reply["id"]
+            && data["requested"] == crate::mcp::MCP_MODERN_PROTOCOL_VERSION
+            && reply["error"]["message"].is_string()
+            && !versions.is_empty()
+            && versions.iter().all(Value::is_string),
+        "invalid MCP version refusal"
+    );
+    if versions
+        .iter()
+        .any(|version| version == crate::mcp::MCP_MODERN_PROTOCOL_VERSION)
+    {
+        return Ok(DiscoveryRefusal::Retry);
+    }
+    anyhow::ensure!(
+        versions
+            .iter()
+            .all(|version| version.as_str().is_some_and(|version| {
+                crate::mcp::MCP_CLIENT_ACCEPTED_PROTOCOL_VERSIONS.contains(&version)
+            })),
+        "no supported MCP protocol version"
+    );
+    Ok(DiscoveryRefusal::Legacy)
+}
+
 fn renegotiate(
     shared: &ManagerShared,
     generation: u64,
@@ -645,11 +771,12 @@ fn renegotiate(
     let ttl = deadline
         .checked_duration_since(Instant::now())
         .context("MCP negotiation expired")?;
-    if operation.target["method"] != "initialize"
-        || ttl.is_zero()
-        || http.legacy.swap(true, Ordering::SeqCst)
-    {
-        bail!("MCP negotiation unavailable");
+    anyhow::ensure!(!ttl.is_zero(), "MCP negotiation expired");
+    match operation.target["method"].as_str() {
+        Some("initialize") if !http.legacy.swap(true, Ordering::SeqCst) => {}
+        Some("server/discover")
+            if !http.legacy() && !http.discovery_retried.swap(true, Ordering::SeqCst) => {}
+        _ => bail!("MCP negotiation unavailable"),
     }
     let operation_id = operation.target["operation_id"]
         .as_str()
@@ -660,7 +787,7 @@ fn renegotiate(
         .context("MCP operation method absent")?
         .to_string();
     let params = operation.target["params"].clone();
-    let id = operation.target["wire_id"].as_str().map(str::to_string);
+    let mut id = operation.target["wire_id"].as_str().map(str::to_string);
     if let Some(id) = &id {
         let mut pending = session.pending.lock().expect("MCP pending lock");
         let key = wire_id(&json!(id))?;
@@ -671,6 +798,10 @@ fn renegotiate(
             bail!("MCP negotiation target changed");
         }
         pending.remove(&key);
+    }
+    if method == "server/discover" {
+        id = Some(uuid::Uuid::new_v4().to_string());
+        operation.target["wire_id"] = json!(id);
     }
     let ticket = shared.core_calls.tickets.mint(Grant {
         kind: TicketKind::McpOperation,
@@ -689,9 +820,11 @@ fn renegotiate(
         bail!("MCP negotiation operation unavailable");
     }
     operations.insert(operation_id.clone(), operation);
-    *http.get_opened.lock().expect("MCP GET state lock") = false;
-    *http.server_session.lock().expect("MCP session lock") = None;
-    http.close();
+    if method == "initialize" {
+        *http.get_opened.lock().expect("MCP GET state lock") = false;
+        *http.server_session.lock().expect("MCP session lock") = None;
+        http.close();
+    }
     Ok(McpOperationGrant {
         ticket: ticket.expose().to_string(),
         operation_id,

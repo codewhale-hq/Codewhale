@@ -133,6 +133,16 @@ pub struct RuntimeToolServices {
     /// disables persistence so unit tests never touch the real state dir;
     /// production wiring points it at `<codewhale home>/media-originals`.
     pub media_originals_dir: Option<PathBuf>,
+    pub account_connectors: crate::mcp::account_connector::AccountConnectorTurns,
+}
+
+impl RuntimeToolServices {
+    pub(crate) fn for_this_turn(&self) -> Self {
+        Self {
+            account_connectors: self.account_connectors.of_this_turn(),
+            ..self.clone()
+        }
+    }
 }
 
 impl Default for RuntimeToolServices {
@@ -158,6 +168,7 @@ impl Default for RuntimeToolServices {
             handle_store: new_shared_handle_store(),
             rlm_sessions: new_shared_rlm_session_store(),
             media_originals_dir: None,
+            account_connectors: Default::default(),
         }
     }
 }

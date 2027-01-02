@@ -640,6 +640,7 @@ fn make_plan_at(
         creator_gate: None,
         search_consent: false,
         goal_preference_eligible: false,
+        account_ask: None,
     }
 }
 

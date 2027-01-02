@@ -236,8 +236,9 @@ it with a newer downloaded list and write that source's cache as before.
 | `CODEWHALE_DISABLE_MODELS_DEV_FETCH` | Truthy → never hit the network for either list (`1` / `true` / `yes` / `on`) |
 
 Setting `[catalog] auto_refresh = false` or `DO_NOT_TRACK=1` suppresses automatic
-network checks for model lists. You can still run `/model refresh`.
-In CI, automatic checks are disabled.
+network checks for model lists, the provider registry and the
+[connector catalog](MCP.md#connector-catalog). You can still run
+`/model refresh`. In CI, automatic checks and provider downloads are disabled.
 
 Defaults:
 

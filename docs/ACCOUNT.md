@@ -5,7 +5,8 @@
 You do not need an account to use Codewhale. Local use with your own provider
 key or a local model works signed out; see [Providers](PROVIDERS.md). An
 account adds things that live outside one machine: cloud computers, account
-conversations, named agents, saved provider keys and machine tokens for CI.
+conversations, named agents, connectors, saved provider keys and machine tokens
+for CI.
 Which of these your account has depends on the account and the deployed
 service.
 
@@ -65,6 +66,15 @@ connections, settings and conversations stay.
 provider sign-in and account session on this machine. It asks first; `--yes`
 skips the question and is required when the command is not run from a
 terminal.
+
+## Use your connectors here
+
+Account connectors need an enrolled device and a separate approval for the
+exact project configuration. Each action also asks for your approval. Turning
+off the account connector with `codewhale mcp disable codewhale-account` stops
+future calls on this computer. Enabling it again preserves the enrollment and
+project checks. See
+[Connectors on your Codewhale account](MCP.md#connectors-on-your-codewhale-account).
 
 ## What stays on this machine
 

@@ -24671,6 +24671,17 @@ var OperationFrames = class {
     if (value.wire_id !== void 0 && (!value.wire_id || value.wire_id.length > 256)) throw new Error("invalid Rust wire ID");
     this.grants.set(value.method, structuredClone(value));
   }
+  retryDiscovery(original, grant) {
+    const { frame } = original;
+    if (!("id" in frame) || !("method" in frame) || frame.method !== "server/discover" || grant.method !== frame.method || grant.operation_id !== original.operation_id || !jsonEqual(grant.params, frame.params ?? {}) || !grant.ticket || grant.ticket === original.ticket || !grant.wire_id || grant.wire_id.length > 256 || this.wireToSdk.has(JSON.stringify(grant.wire_id))) throw new Error("MCP discovery grant mismatch");
+    const key = this.wireToSdk.get(JSON.stringify(frame.id));
+    const pending = key === void 0 ? void 0 : this.pending.get(key);
+    if (key === void 0 || !pending || pending.operation !== grant.operation_id) throw new Error("MCP discovery request is no longer pending");
+    this.wireToSdk.delete(JSON.stringify(frame.id));
+    this.wireToSdk.set(JSON.stringify(grant.wire_id), key);
+    pending.wire = grant.wire_id;
+    return { frame: { ...frame, id: grant.wire_id }, ticket: grant.ticket, operation_id: grant.operation_id };
+  }
   incoming(value) {
     const frame = parseJSONRPCMessage(value);
     if ("id" in frame && !("method" in frame)) {
@@ -24907,7 +24918,14 @@ var HttpBrokerTransport = class {
       if (!["accept", "content-type", "mcp-session-id", "mcp-protocol-version", "mcp-method", "mcp-name"].includes(name) || value.length > 8192) throw new Error("MCP framing header unavailable");
       headers[name.replaceAll("-", "_")] = value;
     }
-    const reply = await this.rpc.request("net/fetch", { owner: this.owner, session_id: this.session, url: url2, method, headers, ...admitted ?? {} }, signal);
+    const send = (operation) => this.rpc.request("net/fetch", { owner: this.owner, session_id: this.session, url: url2, method, headers, ...operation ?? {} }, signal);
+    let reply = await send(admitted);
+    if (reply.discovery_grant !== void 0) {
+      if (!admitted || this.legacy || reply.status !== 400 || reply.response_id !== void 0 || reply.legacy_grant || reply.legacy_handshake || this.closed || signal.aborted) throw new Error("MCP discovery retry unavailable");
+      admitted = this.frames.retryDiscovery(admitted, reply.discovery_grant);
+      reply = await send(admitted);
+      if (reply.discovery_grant !== void 0) throw new Error("MCP discovery retry exhausted");
+    }
     if (reply.legacy_handshake === true) {
       if (!admitted || !("method" in admitted.frame) || admitted.frame.method !== "server/discover" || reply.response_id !== void 0 || ![400, 404, 405, 406, 415].includes(reply.status)) throw new Error("MCP handshake refusal unavailable");
       this.legacyHandshake = true;

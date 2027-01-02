@@ -21,26 +21,34 @@ impl StallRecords {
         Self(dir)
     }
 
-    fn assert_compaction_timeout(&self, id: &str, turn_id: Option<&str>) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        let body = loop {
-            let paths = fs::read_dir(&self.0)
-                .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
-                .unwrap_or_else(|_| Vec::new());
-            assert!(paths.len() <= 1, "{paths:?}");
-            let body = paths
-                .first()
-                .map(|path| fs::read_to_string(path).unwrap())
-                .unwrap_or_default();
-            if body.contains("Phase bound: ") {
-                break body;
+    async fn assert_compaction_timeout(&self, id: &str, turn_id: Option<&str>) {
+        let dir = self.0.clone();
+        let body = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                match fs::read_dir(&dir) {
+                    Ok(entries) => {
+                        let entries = entries.collect::<std::io::Result<Vec<_>>>().unwrap();
+                        if let Some(entry) = entries.first() {
+                            assert_eq!(entries.len(), 1);
+                            let body = fs::read_to_string(entry.path()).unwrap();
+                            if body.contains("\nPhase bound: ") && body.ends_with('\n') {
+                                break body;
+                            }
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => panic!("cannot read stall records: {error}"),
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "missing complete stall record in {dir:?}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timeout wrote no complete stall record: {body}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        };
+        })
+        .await
+        .unwrap();
         assert!(
             body.contains("Kind: turn-stall\nSource: engine\n"),
             "{body}"
@@ -204,7 +212,7 @@ async fn auto_compaction_deadline_stops_turn_waiting_for_provider_permit() {
     let events = drain(&handle).await;
     let (id, message) = failure_receipt(&events, true);
     assert_eq!(error.as_deref(), Some(message));
-    records.assert_compaction_timeout(id, Some(&turn.id));
+    records.assert_compaction_timeout(id, Some(&turn.id)).await;
     assert_eq!(provider.active_provider_requests(), 1);
     assert!(
         server
@@ -278,7 +286,7 @@ async fn auto_compaction_deadline_releases_lifecycle_before_stalled_audit() {
     assert!(engine.session.compaction_summary_prompt.is_none());
     let (id, message) = failure_receipt(&events, true);
     assert_eq!(error, message);
-    records.assert_compaction_timeout(id, Some(&turn.id));
+    records.assert_compaction_timeout(id, Some(&turn.id)).await;
 
     release_audit
         .send(())
@@ -342,7 +350,7 @@ async fn auto_compaction_deadline_covers_topology_capture_after_the_summary() {
     );
     let events = drain(&handle).await;
     let (id, _) = failure_receipt(&events, true);
-    records.assert_compaction_timeout(id, Some(&turn.id));
+    records.assert_compaction_timeout(id, Some(&turn.id)).await;
     drop(topology_guard);
 }
 
@@ -584,7 +592,7 @@ async fn manual_compaction_settles_while_the_todo_list_is_locked() {
             assert!(!records.0.exists());
         } else {
             assert_eq!(failure_receipt(&events, false).0, id);
-            records.assert_compaction_timeout(id, None);
+            records.assert_compaction_timeout(id, None).await;
         }
         assert_eq!(engine.session.messages.as_slice(), before.as_slice());
     }
@@ -623,7 +631,7 @@ async fn manual_compaction_deadline_fails_the_operation_without_replacing_histor
         tokio::time::timeout(Duration::from_secs(1), run)
             .await
             .expect("manual compaction must settle while checkpoint is blocked");
-        records.assert_compaction_timeout(id, None);
+        records.assert_compaction_timeout(id, None).await;
     }
     assert_eq!(engine.session.messages.as_slice(), before.as_slice());
     assert!(engine.session.compaction_summary_prompt.is_none());
@@ -767,7 +775,7 @@ async fn automatic_compaction_settles_while_the_todo_list_is_locked() {
         }
         let events = drain(&handle).await;
         let (id, _) = failure_receipt(&events, true);
-        records.assert_compaction_timeout(id, Some(&turn.id));
+        records.assert_compaction_timeout(id, Some(&turn.id)).await;
         fs::remove_dir_all(&records.0).unwrap();
         assert_eq!(client.call_count(), 0);
         assert_eq!(engine.session.messages.as_slice(), before.as_slice());
