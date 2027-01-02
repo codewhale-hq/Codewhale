@@ -648,9 +648,6 @@ declare
   pub timestamptz := date_trunc('second', now() - interval '1 minute');
   reg_payload jsonb;
   large_reg_payload jsonb;
-  rows_seen int;
-  served_version bigint;
-  rejected boolean;
 begin
   set local role service_role;
   insert into public.facts_channel (scope, slug, visibility)
@@ -675,50 +672,66 @@ begin
   perform public.tst_release('registry', 2, pub, pub + interval '1 day', '*', 'cwf-test-registry',
     large_reg_payload || jsonb_build_object('not_after', public.tst_ts(pub + interval '1 day')));
 
-  rejected := false;
-  begin
-    perform public.tst_release('stable', 99, pub, null, '*', 'cwf-test-registry',
-      reg_payload || jsonb_build_object('revision', 99));
-  exception when check_violation then
-    rejected := true;
-  end;
-  if not rejected then
-    raise exception 'stable channel accepted a codewhale.registry.v1 payload';
-  end if;
-
-  rejected := false;
-  begin
-    perform public.tst_release('registry', 3, pub, null, '*', 'cwf-test-registry',
-      public.tst_payload('registry', 3, pub));
-  exception when check_violation then
-    rejected := true;
-  end;
-  if not rejected then
-    raise exception 'registry channel accepted a non-registry facts payload';
-  end if;
-
-  rejected := false;
-  begin
-    perform public.tst_release('registry', 3, pub, null, '>=99.0.0', 'cwf-test-registry',
-      reg_payload || jsonb_build_object('revision', 3));
-  exception when check_violation then
-    rejected := true;
-  end;
-  if not rejected then
-    raise exception 'registry channel accepted tampered outer applies_to';
-  end if;
   reset role;
-
-  set local role anon;
-  select count(*), max(f.facts_version) into rows_seen, served_version
-    from public.facts_current f where f.channel = 'registry' and f.scope = 'global';
-  reset role;
-  if rows_seen <> 1 or served_version <> 2 then
-    raise exception 'expected registry head v2 for anon, saw % row(s) at %', rows_seen, served_version;
-  end if;
-  raise notice 'ok 8: registry channel accepts >512 KiB codewhale.registry.v1 releases and isolates channel schemas';
 end
 $registry_channel$;
+
+\ir ../migrations/20261231000115_retire_provider_registry.sql
+
+do $retirement$
+declare
+  pub timestamptz := date_trunc('second', now() - interval '1 minute');
+  original jsonb;
+  original_id uuid;
+  actor text;
+  attempt text;
+begin
+  set local role service_role;
+  select c.id, r.payload into strict original_id, original
+    from public.facts_channel c join public.facts_release r on r.channel_id = c.id
+   where c.slug = 'registry' and c.visibility = 'private' and c.max_facts_version = 2
+     and r.facts_version = 1;
+  if (select count(*) from public.facts_release where channel_id = original_id) <> 2 then
+    raise exception 'retirement lost historical registry releases';
+  end if;
+  if exists (select 1 from public.facts_current where channel = 'registry') then
+    raise exception 'the retired channel is still in the public view';
+  end if;
+  begin
+    perform public.tst_release('registry', 3, pub, null, '*', 'cwf-test-registry',
+      original || jsonb_build_object('revision', 3));
+    raise exception 'the retired registry accepted another release';
+  exception when check_violation then null;
+  end;
+  foreach attempt in array array[
+    $sql$update public.facts_channel set visibility = 'public' where slug = 'registry'$sql$,
+    $sql$update public.facts_channel set slug = 'old-list' where slug = 'registry'$sql$,
+    $sql$insert into public.facts_channel (scope, slug) values ('org-test', 'registry')$sql$
+  ] loop
+    begin
+      execute attempt;
+      raise exception 'unexpected change to the retired channel: %', attempt;
+    exception when check_violation then null;
+    end;
+  end loop;
+  perform public.tst_release('stable', 100);
+  reset role;
+
+  foreach actor in array array['anon', 'authenticated'] loop
+    execute format('set local role %I', actor);
+    if exists (select 1 from public.facts_channel where slug = 'registry')
+       or exists (select 1 from public.facts_release where channel_id = original_id)
+       or exists (select 1 from public.facts_current where channel = 'registry') then
+      raise exception 'retired channel still visible to %', actor;
+    end if;
+    if not exists (select 1 from public.facts_current where channel = 'stable' and facts_version = 100) then
+      raise exception 'stable channel missing for %', actor;
+    end if;
+    reset role;
+  end loop;
+  raise notice 'ok 8: registry history retained privately and stable publication still works';
+end
+$retirement$;
 
 select 'cloud facts storage: all assertions passed' as result;
 

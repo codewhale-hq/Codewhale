@@ -3,7 +3,7 @@
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { validateSource, verifyEnvelope, parseTsKeys, validateTrustedKeys, deriveBundledRegistryTrust, readBoundedFile } from "./facts-publish.mjs";
+import { validateSource, verifyEnvelope, parseTsKeys, validateTrustedKeys, readBoundedFile } from "./facts-publish.mjs";
 
 const WEB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(WEB_ROOT, "..");
@@ -43,11 +43,6 @@ export function checkCloudFacts() {
   const rustKeys = parseRustKeys(text(resolve(REPO_ROOT, "crates/config/src/cloud_facts/keys.rs")));
   const tsKeys = parseTsKeys(text(resolve(WEB_ROOT, "lib/cloud-facts/keys.ts")));
   if (JSON.stringify(rustKeys) !== JSON.stringify(tsKeys)) failures.push("Rust and web pinned key tables diverge");
-  const expectedBundled = deriveBundledRegistryTrust(json(resolve(REPO_ROOT, "crates/config/assets/provider_descriptors.json")));
-  const committedBundled = json(resolve(WEB_ROOT, "lib/cloud-facts/bundled-providers.json"));
-  if (JSON.stringify(expectedBundled) !== JSON.stringify(committedBundled)) {
-    failures.push("crates/config/assets/provider_descriptors.json and web/lib/cloud-facts/bundled-providers.json diverge");
-  }
   const crateFixtures = resolve(REPO_ROOT, "crates/cloud-facts/fixtures");
   const docsFixtures = resolve(REPO_ROOT, "docs/cloud-facts/fixtures");
   const testOnlyPub = text(resolve(crateFixtures, "test-only.pub")).trim();
