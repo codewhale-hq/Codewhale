@@ -258,49 +258,47 @@ fn parse_invoke_block(content: &str, id_counter: &mut u32) -> Option<ParsedToolC
 
 /// Parse XML-style parameters like <parameter name="foo">value</parameter>
 fn parse_xml_parameters(content: &str) -> Value {
-    let param_regex = Regex::new(
-        "(?s)<(?:parameter|param)\\s+name\\s*=\\s*\"([^\"]+)\"[^>]*>(.*?)</(?:parameter|param)>",
+    let open_tag_regex = Regex::new(
+        r#"<(?:(parameter|param)\s+name\s*=\s*"([^"]+)"[^>]*|([a-zA-Z_][a-zA-Z0-9_]*))>"#,
     )
     .ok();
-    let simple_tag_regex =
-        Regex::new("(?s)<([a-zA-Z_][a-zA-Z0-9_]*)>(.*?)</([a-zA-Z_][a-zA-Z0-9_]*)>").ok();
 
     let mut map = serde_json::Map::new();
 
-    // Try parsing <parameter name="...">value</parameter>
-    if let Some(regex) = param_regex {
-        for cap in regex.captures_iter(content) {
-            if let (Some(name), Some(value)) = (cap.get(1), cap.get(2)) {
-                let name_str = name.as_str();
-                let value_str = value.as_str().trim();
-
-                // Try to parse as JSON, otherwise use as string
-                let json_value = serde_json::from_str(value_str)
-                    .unwrap_or_else(|_| Value::String(value_str.to_string()));
-                map.insert(name_str.to_string(), json_value);
-            }
-        }
-    }
-
-    // Also try parsing <tagname>value</tagname> format
-    if let Some(regex) = simple_tag_regex {
-        for cap in regex.captures_iter(content) {
-            if let (Some(name), Some(value), Some(close)) = (cap.get(1), cap.get(2), cap.get(3)) {
-                if name.as_str() != close.as_str() {
-                    continue;
-                }
-                let name_str = name.as_str();
-                // Skip known wrapper tags
-                if ["invoke", "tool_call", "parameter", "param"].contains(&name_str) {
-                    continue;
-                }
-                let value_str = value.as_str().trim();
-                if !map.contains_key(name_str) {
+    if let Some(regex) = open_tag_regex {
+        let mut cursor = 0;
+        while let Some(cap) = regex.captures(&content[cursor..]) {
+            let Some(full) = cap.get(0) else {
+                break;
+            };
+            let body_start = cursor + full.end();
+            if let (Some(tag), Some(name)) = (cap.get(1), cap.get(2)) {
+                let close_tag = format!("</{}>", tag.as_str());
+                if let Some(rel_end) = content[body_start..].find(&close_tag) {
+                    let value_str = content[body_start..body_start + rel_end].trim();
                     let json_value = serde_json::from_str(value_str)
                         .unwrap_or_else(|_| Value::String(value_str.to_string()));
-                    map.insert(name_str.to_string(), json_value);
+                    map.insert(name.as_str().to_string(), json_value);
+                    cursor = body_start + rel_end + close_tag.len();
+                    continue;
+                }
+            } else if let Some(name) = cap.get(3) {
+                let name_str = name.as_str();
+                if !["invoke", "tool_call", "parameter", "param"].contains(&name_str) {
+                    let close_tag = format!("</{name_str}>");
+                    if let Some(rel_end) = content[body_start..].find(&close_tag) {
+                        let value_str = content[body_start..body_start + rel_end].trim();
+                        if !map.contains_key(name_str) {
+                            let json_value = serde_json::from_str(value_str)
+                                .unwrap_or_else(|_| Value::String(value_str.to_string()));
+                            map.insert(name_str.to_string(), json_value);
+                        }
+                        cursor = body_start + rel_end + close_tag.len();
+                        continue;
+                    }
                 }
             }
+            cursor = body_start;
         }
     }
 
@@ -608,6 +606,47 @@ mod tests {
             );
             assert!(result.clean_text.is_empty());
         }
+    }
+
+    #[test]
+    fn xml_parameter_values_do_not_create_extra_tag_arguments() {
+        let text = r#"<invoke name="write_file"><parameter name="path">index.html</parameter><parameter name="content"><div>hello</div></parameter></invoke>"#;
+        let result = parse_tool_calls(text);
+        assert_eq!(result.tool_calls.len(), 1);
+        assert_eq!(
+            result.tool_calls[0].args,
+            json!({"path": "index.html", "content": "<div>hello</div>"})
+        );
+
+        let mixed = r#"<invoke name="write_file"><parameter name="content"><div>hello</div></parameter><path>index.html</path></invoke>"#;
+        let result = parse_tool_calls(mixed);
+        assert_eq!(result.tool_calls.len(), 1);
+        assert_eq!(
+            result.tool_calls[0].args,
+            json!({"path": "index.html", "content": "<div>hello</div>"})
+        );
+
+        let nested_param = "<invoke name=\"write_file\"><parameter name=\"content\">/// <param name=\"x\">docs</param>\n<div>body</div></parameter></invoke>";
+        let result = parse_tool_calls(nested_param);
+        assert_eq!(result.tool_calls.len(), 1);
+        assert_eq!(
+            result.tool_calls[0].args,
+            json!({"content": "/// <param name=\"x\">docs</param>\n<div>body</div>"})
+        );
+
+        let simple_nested = "<invoke name=\"write_file\"><content><div>hello</div><span>world</span></content><path>index.html</path></invoke>";
+        let result = parse_tool_calls(simple_nested);
+        assert_eq!(result.tool_calls.len(), 1);
+        assert_eq!(
+            result.tool_calls[0].args,
+            json!({"content": "<div>hello</div><span>world</span>", "path": "index.html"})
+        );
+
+        let unclosed_leading =
+            "<invoke name=\"read_file\">\nVec<String>\n<path>src/lib.rs</path>\n</invoke>";
+        let result = parse_tool_calls(unclosed_leading);
+        assert_eq!(result.tool_calls.len(), 1);
+        assert_eq!(result.tool_calls[0].args, json!({"path": "src/lib.rs"}));
     }
 
     #[test]
