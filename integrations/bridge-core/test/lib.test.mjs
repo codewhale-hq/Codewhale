@@ -1083,8 +1083,10 @@ test("ThreadStore handles direct save, duplicate ordering, rollback precondition
     assert.equal((await secondTake)?.threadId, "t2");
     assert.equal(await store.getAction(a2, { chatId: "chat-a" }), null);
 
+    // Deep, but within what Node 22's recursive JSON.stringify can walk on
+    // Windows, where 2200 levels overflowed the stack.
     let deep = { leaf: 1 };
-    for (let i = 0; i < 2200; i += 1) deep = { next: deep };
+    for (let i = 0; i < 1000; i += 1) deep = { next: deep };
     await store.setChat("chat-deep", deep);
     const reopenedDeep = await ThreadStore.open(statePath, { messageLimit: 2 });
     let getterReads = 0;
