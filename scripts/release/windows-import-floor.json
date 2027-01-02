@@ -6,7 +6,7 @@
       "osArchitecture": "x64",
       "qualification": {
         "result": "PASS",
-        "kind": "reporter exact-OS export resolution plus 34 documented Microsoft named API minima",
+        "kind": "reporter exact-OS export resolution plus 39 documented Microsoft named API minima",
         "evidence": {
           "issue": "https://github.com/codewhale-hq/Codewhale/issues/6953",
           "binary": "https://github.com/codewhale-hq/Codewhale/releases/download/v0.10.1/codewhale-windows-x64.exe",
@@ -16,7 +16,7 @@
           "previous_sha256": "f7b35a1e928f67884637f36b01fc72854f50690130f191bac3bcf62ece3c1d84"
         },
         "runtimeAcceptance": "Final 0.10.2 release bytes on 14393 not run",
-        "qualifiedPairs": 490,
+        "qualifiedPairs": 495,
         "namedApiContracts": [
           {
             "dll": "advapi32.dll",
@@ -221,6 +221,36 @@
             "symbol": "CoTaskMemFree",
             "minimumClient": "Windows 2000 Professional",
             "source": "https://learn.microsoft.com/en-us/windows/win32/api/combaseapi/nf-combaseapi-cotaskmemfree"
+          },
+          {
+            "dll": "api-ms-win-crt-math-l1-1-0.dll",
+            "symbol": "_hypotf",
+            "minimumClient": "Exact API-set pair introduced in 10.0.10240",
+            "source": "https://learn.microsoft.com/en-us/uwp/win32-and-com/win32-extension-apis"
+          },
+          {
+            "dll": "api-ms-win-crt-math-l1-1-0.dll",
+            "symbol": "acosf",
+            "minimumClient": "Exact API-set pair introduced in 10.0.10240",
+            "source": "https://learn.microsoft.com/en-us/uwp/win32-and-com/win32-extension-apis"
+          },
+          {
+            "dll": "api-ms-win-crt-math-l1-1-0.dll",
+            "symbol": "atanf",
+            "minimumClient": "Exact API-set pair introduced in 10.0.10240",
+            "source": "https://learn.microsoft.com/en-us/uwp/win32-and-com/win32-extension-apis"
+          },
+          {
+            "dll": "api-ms-win-crt-math-l1-1-0.dll",
+            "symbol": "logf",
+            "minimumClient": "Exact API-set pair introduced in 10.0.10240",
+            "source": "https://learn.microsoft.com/en-us/uwp/win32-and-com/win32-extension-apis"
+          },
+          {
+            "dll": "kernel32.dll",
+            "symbol": "CreateSymbolicLinkW",
+            "minimumClient": "Windows Vista",
+            "source": "https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createsymboliclinkw"
           }
         ],
         "namedApiContractEvidence": {
@@ -312,6 +342,20 @@
                 "ole32.dll!CoTaskMemFree"
               ],
               "scope": "windows 0.101 (#7684) links CoTaskMemFree from ole32.dll, where earlier versions used combase.dll; documented Microsoft API minimum below the unchanged 14393 floor. The candidate failed only on this pair (454 imports). Not a native x64 export probe, 14393 startup or installer run."
+            },
+            {
+              "candidateRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/53227195672",
+              "source": "1e053a1bd95f5f4f9ba97a39503ab02dee07d65b",
+              "binarySha256": "d67e5749d9d0506d2f1f93e4c8c07266eeb70de6cc6d221a3e9ea4c425654631",
+              "importReceiptSha256": "9a2a7e01b3b81c9637a925c2d9a747632b6579bd85ce25e00804c7a8c3fdefbe",
+              "pairs": [
+                "api-ms-win-crt-math-l1-1-0.dll!_hypotf",
+                "api-ms-win-crt-math-l1-1-0.dll!acosf",
+                "api-ms-win-crt-math-l1-1-0.dll!atanf",
+                "api-ms-win-crt-math-l1-1-0.dll!logf",
+                "kernel32.dll!CreateSymbolicLinkW"
+              ],
+              "scope": "Four UCRT single-precision math functions and CreateSymbolicLinkW, all documented below the unchanged 14393 floor. The candidate failed only on these five pairs (459 imports). Not a native x64 export probe, 14393 startup or installer run."
             }
           ]
         }
@@ -392,12 +436,15 @@
           "_dclass",
           "_dsign",
           "_hypot",
+          "_hypotf",
           "acos",
+          "acosf",
           "acosh",
           "asin",
           "asinh",
           "atan",
           "atan2",
+          "atanf",
           "atanh",
           "cbrt",
           "cbrtf",
@@ -426,6 +473,7 @@
           "log10f",
           "log1p",
           "log2",
+          "logf",
           "lrint",
           "modf",
           "pow",
@@ -559,6 +607,7 @@
           "CreateNamedPipeW",
           "CreatePipe",
           "CreateProcessW",
+          "CreateSymbolicLinkW",
           "CreateThread",
           "CreateToolhelp32Snapshot",
           "CreateWaitableTimerExW",
@@ -1239,6 +1288,28 @@
             "ole32Sha256": "1dace9bbd5c978547237ad9d6e18aa27ea5143e514a5a7b82df221eded73b983",
             "resolved": 442,
             "unresolved": 0
+          },
+          {
+            "pairs": [
+              "api-ms-win-crt-math-l1-1-0.dll!_hypotf",
+              "api-ms-win-crt-math-l1-1-0.dll!acosf",
+              "api-ms-win-crt-math-l1-1-0.dll!atanf",
+              "api-ms-win-crt-math-l1-1-0.dll!logf",
+              "kernel32.dll!CreateSymbolicLinkW"
+            ],
+            "time": "2027-01-02T01:53:10.2364448Z",
+            "osBuild": "26200.10251",
+            "processArchitecture": "ARM64",
+            "source": "1e053a1bd95f5f4f9ba97a39503ab02dee07d65b",
+            "buildRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/53227195672",
+            "probeRun": "https://github.com/codewhale-hq/Codewhale/actions/runs/53232155980",
+            "binarySha256": "427ce6915d16fc3f7680720ab334f64eb76b93b720f7fe8c3aef96852d1417f4",
+            "importReceiptSha256": "732de353f010ac3fd43931c48dcd7715bb9f455815b0e5974c1c8d17681e72d8",
+            "probeReceiptArtifactSha256": "e2dd0d88b7c6e309399f11e56c504af0605d2d0c41c223b2f86f3141651a7bde",
+            "ucrtbaseSha256": "99453d3c81b386903ad217b4d0a16ebc5c62cae2e9eb00bfcd5537fedea0c7df",
+            "kernel32Sha256": "0e487d16d700a5d3bb000caa339075c29caa34a89b6730c2c7ec001198bd8d4f",
+            "resolved": 447,
+            "unresolved": 0
           }
         ]
       },
@@ -1320,13 +1391,16 @@
           "_dsign",
           "_fdsign",
           "_hypot",
+          "_hypotf",
           "_ldsign",
           "acos",
+          "acosf",
           "acosh",
           "asin",
           "asinh",
           "atan",
           "atan2",
+          "atanf",
           "atanh",
           "cbrt",
           "cbrtf",
@@ -1349,6 +1423,7 @@
           "log10f",
           "log1p",
           "log2",
+          "logf",
           "lrint",
           "modf",
           "pow",
@@ -1482,6 +1557,7 @@
           "CreateNamedPipeW",
           "CreatePipe",
           "CreateProcessW",
+          "CreateSymbolicLinkW",
           "CreateThread",
           "CreateToolhelp32Snapshot",
           "CreateWaitableTimerExW",
