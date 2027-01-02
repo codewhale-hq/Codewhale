@@ -152,7 +152,9 @@ mod remote_pairings;
 pub(crate) mod review;
 mod secrets;
 mod snapshot_restore;
+mod state;
 pub use self::secrets::{SetAccountModelAccessRequest, install_account_model_access};
+pub use self::state::{RuntimeApiContext, RuntimeApiState};
 pub(crate) mod sessions;
 mod targets;
 mod terminal;
@@ -280,64 +282,6 @@ fn runtime_token_alias_warning(
 ) -> Option<&'static str> {
     let cli_token_is_used = cli_token.is_some_and(|token| !token.trim().is_empty());
     (!cli_token_is_used && environment.legacy_alias_used).then_some(LEGACY_RUNTIME_TOKEN_WARNING)
-}
-
-#[derive(Clone)]
-pub struct RuntimeApiState {
-    config: Arc<parking_lot::RwLock<Config>>,
-    workspace: PathBuf,
-    plugin_discovery: Arc<codewhale_plugins::PluginDiscoveryContext>,
-    plugin_ui_grants: Arc<plugins::PluginUiGrants>,
-    task_manager: SharedTaskManager,
-    runtime_threads: SharedRuntimeThreadManager,
-    cors_origins: Vec<String>,
-    sessions_dir: PathBuf,
-    /// Original `--config` path (if any) used to load the initial config.
-    /// Passed to `Config::load` on reload and to persistence helpers so
-    /// GUI-driven config changes target the same file the server was
-    /// started with, instead of falling back to the default discovery.
-    config_path: Option<PathBuf>,
-    /// Effective initial profile (`--profile` or `DEEPSEEK_PROFILE`).
-    /// Reload must retain this overlay so profile-scoped routes do not vanish.
-    config_profile: Option<String>,
-    automations: SharedAutomationManager,
-    sub_agent_manager: SharedSubAgentManager,
-    runtime_token: Option<String>,
-    desktop_browser_owner: Option<String>,
-    skill_state: Arc<Mutex<SkillStateStore>>,
-    auth_required: bool,
-    bind_host: String,
-    bind_port: u16,
-    mobile_enabled: bool,
-    mobile: Option<mobile::RuntimeMobileState>,
-    web: Option<web::RuntimeWebState>,
-    /// Executable used by Runtime API-owned Fleet manager loops. Stored on
-    /// state so tests and embedded callers can provide a hermetic worker.
-    fleet_codewhale_binary: String,
-    /// Held by the actual owner, shared by all matching listener scopes.
-    workspace_scopes: Arc<RuntimeWorkspaceScopes>,
-    workspace_scope: Arc<RuntimeWorkspaceScope>,
-    /// The computer this Engine runs on: display socket, human control
-    /// lease, device client tokens and `computer.*` events (§3.3).
-    computer: computer_display::ComputerState,
-    /// Fires when the server stops on purpose, so open thread event streams
-    /// end with a typed `stream.end` rather than a bare EOF.
-    shutdown: RuntimeServerShutdown,
-    /// Serializes this runtime's git writes (stage/unstage/discard/commit/
-    /// branch) so a precondition check and its write are atomic with respect
-    /// to other windows on the same server (#6647).
-    git_writes: Arc<tokio::sync::Mutex<()>>,
-    /// Serializes provider switches: each one saves, applies and, when the
-    /// apply is refused, takes back its own save before the next one starts.
-    provider_switches: Arc<tokio::sync::Mutex<()>>,
-    provider_connect: secrets::ProviderConnect,
-    mcp_auth: Arc<mcp_auth::McpAuthRegistry>,
-    remote_control: Arc<crate::remote_control::threads::ThreadRemoteControls>,
-    remote_computer: Arc<crate::remote_control::computer::ComputerRemote>,
-    #[cfg(test)]
-    compat_stream_test_hook: Option<tokio::sync::mpsc::UnboundedSender<CompatStreamTestPoint>>,
-    #[cfg(test)]
-    automation_admission_test_hook: Arc<parking_lot::Mutex<Option<AutomationAdmissionTestHook>>>,
 }
 
 // This is a cache bound inside the existing owner, matching the daemon's
@@ -2636,7 +2580,7 @@ pub async fn run_http_server(
         }
     });
 
-    let state = RuntimeApiState {
+    let state = RuntimeApiState(Arc::new(crate::runtime_api::RuntimeApiContext {
         config: Arc::new(parking_lot::RwLock::new(config.clone())),
         workspace,
         plugin_discovery,
@@ -2673,7 +2617,7 @@ pub async fn run_http_server(
         compat_stream_test_hook: None,
         #[cfg(test)]
         automation_admission_test_hook: Default::default(),
-    };
+    }));
     tokio::spawn(catalog_refresh::keep_current(Arc::downgrade(&state.config)));
     #[cfg(any(unix, windows))]
     let (owner_endpoint, control_state) = bind_captured_runtime_frontends(
@@ -13169,15 +13113,17 @@ async fn list_providers(
     let claude_org_available = state.provider_connect.claude_org_available();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let shared_config = Arc::clone(&state.config);
+    let runtime_threads = Arc::clone(&state.runtime_threads);
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let config = state.config.read().clone();
+        let config = shared_config.read().clone();
         let (live_generation, cloud_generation) = codewhale_engine::provider_lake::catalog_revision();
         secrets::invalidate_stale_account_catalog(&config);
         let active_identity = config.active_provider_identity().ok();
         let current = active_identity.as_ref().map_or_else(|| config.provider.clone().unwrap_or_else(|| "unavailable".into()), |identity| identity.persisted_kind().to_string());
-        let mut providers = config.provider_identities().iter().filter(|identity| identity.provider != ProviderKind::Antigravity).map(|identity| provider_entry_for_api(&config, identity, state.runtime_threads.provider_last_check(identity), claude_org_available)).collect::<Vec<_>>();
+        let mut providers = config.provider_identities().iter().filter(|identity| identity.provider != ProviderKind::Antigravity).map(|identity| provider_entry_for_api(&config, identity, runtime_threads.provider_last_check(identity), claude_org_available)).collect::<Vec<_>>();
         providers.extend(config.unadmitted_provider_keys().into_iter().map(|key| ProviderEntry {
             id: key.to_string(), model_provider_id: Some(key.to_string()), display_name: format!("{key} (unavailable)"),
             default_model: String::new(), has_model_catalog: false, model_list_refresh: "manual",
@@ -13310,16 +13256,18 @@ async fn list_provider_models(
 ) -> Result<Json<ProviderModelsResponse>, ApiError> {
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let shared_config = Arc::clone(&state.config);
+    let runtime_threads = Arc::clone(&state.runtime_threads);
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let config = state.config.read().clone();
+        let config = shared_config.read().clone();
         secrets::invalidate_stale_account_catalog(&config);
         let identity = provider_models_identity(&config, &id, params.model_provider_id.as_deref())?;
         let inventory = codewhale_engine::model_inventory::exact_route_inventory(
             &config,
             &identity,
-            &state.runtime_threads.provider_readiness_snapshot(),
+            &runtime_threads.provider_readiness_snapshot(),
             &[],
         )
         .map_err(ApiError::bad_request)?;
@@ -13376,10 +13324,11 @@ async fn refresh_provider_models(
     let runtime = tokio::runtime::Handle::current();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let shared_config = Arc::clone(&state.config);
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let config = state.config.read().clone();
+        let config = shared_config.read().clone();
         let identity = provider_models_identity(&config, &id, params.model_provider_id.as_deref())?;
         Ok(Json(runtime.block_on(async {
             let before = public_catalog_status();
@@ -15226,7 +15175,8 @@ async fn list_memory(
     Query(query): Query<ListMemoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let store = native_store_for_state(&state);
-    tokio::task::spawn_blocking(move || list_memory_sync(store, state.workspace, query))
+    let workspace = state.workspace.clone();
+    tokio::task::spawn_blocking(move || list_memory_sync(store, workspace, query))
         .await
         .map_err(|error| ApiError::internal(format!("memory list worker stopped: {error}")))?
 }
@@ -15863,7 +15813,7 @@ base_url = "http://127.0.0.1:9/v1"
         let workspace_scopes =
             RuntimeWorkspaceScopes::new(runtime_threads.clone(), sub_agent_manager.clone());
         let workspace_scope = workspace_scopes.admit(workspace.clone()).await?;
-        let state = RuntimeApiState {
+        let state = RuntimeApiState(Arc::new(crate::runtime_api::RuntimeApiContext {
             config: Arc::new(parking_lot::RwLock::new(config)),
             workspace: workspace.clone(),
             plugin_discovery: codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv(),
@@ -15903,7 +15853,7 @@ base_url = "http://127.0.0.1:9/v1"
             compat_stream_test_hook: None,
             #[cfg(test)]
             automation_admission_test_hook: Default::default(),
-        };
+        }));
         let router = build_router(state.clone());
         let server = tokio::spawn(async move {
             axum::serve(
