@@ -324,6 +324,7 @@ pub fn resolve_reviewer_model(configured: Option<&str>, client: &dyn ModelClient
         "deepseek" | "deepseek-anthropic" => &["deepseek-v4-pro"],
         "google" => &["gemini-3.1-pro-preview", "gemini-4-argon"],
         "openrouter" => &["deepseek/deepseek-v4-pro"],
+        "opencode-go" => &["deepseek-v4-pro"],
         "xai" => &["grok-4.7"],
         "zai" => &["GLM-5.3"],
         "moonshot" => &["kimi-k3.1-pro"],
@@ -1267,6 +1268,9 @@ async fn consult_decision_reviewer(
 }
 
 #[cfg(test)]
+mod live_eval;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::llm_client::mock::MockLlmClient;
@@ -1662,6 +1666,7 @@ mod tests {
             ("deepseek-anthropic", "deepseek-v4-pro"),
             ("google", "gemini-3.1-pro-preview"),
             ("openrouter", "deepseek/deepseek-v4-pro"),
+            ("opencode-go", "deepseek-v4-pro"),
             ("xai", "grok-4.7"),
             ("zai", "GLM-5.3"),
             ("moonshot", "kimi-k3.1-pro"),

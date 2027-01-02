@@ -6,6 +6,7 @@
 
 pub use crate::core::authority::RunOrigin;
 
+mod credential_commands;
 mod option_values;
 mod routine;
 
@@ -7594,10 +7595,8 @@ fn invocation_is_print_credentials(argv: &[String]) -> bool {
                 .filter(|arg| !arg.starts_with('-'))
                 .map(String::as_str)
                 .collect();
-            names.is_empty()
-                || names
-                    .iter()
-                    .any(|name| codewhale_sanitize::sanitize::is_sensitive_key_name(name))
+            let secret = codewhale_sanitize::sanitize::is_sensitive_key_name;
+            names.is_empty() || names.iter().any(|name| secret(name))
         }
         "export" => {
             let positionals: Vec<&str> = args
@@ -7636,7 +7635,7 @@ fn invocation_is_print_credentials(argv: &[String]) -> bool {
             let target = arg.split_once('=').map_or(arg.as_str(), |(_, rhs)| rhs);
             names_credential_file(target)
         }),
-        _ => false,
+        _ => credential_commands::prints_token(&cmd, args),
     }
 }
 
