@@ -119,6 +119,7 @@ Codewhale v0.10.7 brings the combined terminal, Fleet, session and provider work
 
 ### Fixed
 
+- `codewhale --continue` opens the conversation you were last in. A conversation cut off in the middle of a reply no longer comes back ahead of a newer one. It stays in `/resume`, marked Recovery.
 - Refreshing the conversation index now includes turns added since startup. After a restart, opening another conversation skips those turn files ([#7900](https://github.com/codewhale-hq/Codewhale/issues/7900)).
 - The work line clears a failed file read, search or directory listing when the same call succeeds on retry. A different call with the same label leaves the failure visible ([#8049](https://github.com/codewhale-hq/Codewhale/issues/8049)).
 - With motion reduced or turned off, the whale now rests in the fully curled logo pose both at the pier and beside the composer ([#8052](https://github.com/codewhale-hq/Codewhale/issues/8052)).

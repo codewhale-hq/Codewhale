@@ -9474,6 +9474,17 @@ fn recover_interrupted_checkpoint_for_resume(launch_workspace: &Path) -> Option<
 
     let session_id = best.metadata.id.clone();
 
+    // `--continue` means the conversation the person was last in. An older
+    // interrupted one stays where it is, listed in `/resume`.
+    let newer = manager
+        .get_latest_session_for_workspace(launch_workspace)
+        .ok()
+        .flatten()
+        .is_some_and(|saved| saved.id != session_id && saved.updated_at > best.metadata.updated_at);
+    if newer {
+        return None;
+    }
+
     // Hold the session's live lease while promoting or clearing anything:
     // the liveness filter above is a check, and another terminal can attach
     // between it and these writes. Losing the race leaves every file alone.
@@ -13604,6 +13615,51 @@ mod setup_helper_tests {
                 "--continue should consume the per-session checkpoint"
             );
             assert!(manager.load_session(&session_id).is_ok());
+        });
+    }
+
+    #[test]
+    fn continue_prefers_a_newer_conversation_over_an_older_interrupted_one() {
+        let _guard = crate::test_support::lock_test_env();
+        let tmp = TempDir::new().unwrap();
+        let workspace = tmp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        with_home(tmp.path(), || {
+            let manager = SessionManager::default_location().expect("manager");
+            let session = |text: &str, minutes: i64| {
+                let messages = vec![Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: text.to_string(),
+                        cache_control: None,
+                    }],
+                }];
+                let mut session =
+                    create_saved_session(&messages, "test-model", &workspace, 0, None);
+                session.metadata.updated_at -= chrono::Duration::minutes(minutes);
+                session
+            };
+            let finished = session("finished before", 30);
+            manager.save_session(&finished).expect("save finished");
+            let interrupted = session("interrupted", 20);
+            manager
+                .save_checkpoint(&interrupted)
+                .expect("save checkpoint");
+            let newer = session("newer", 5);
+            manager.save_session(&newer).expect("save newer");
+
+            assert_eq!(
+                resolve_continue_session_id(&workspace, true),
+                Some(newer.metadata.id)
+            );
+            assert!(
+                manager
+                    .load_session_checkpoint(&interrupted.metadata.id)
+                    .expect("load checkpoint")
+                    .is_some(),
+                "the interrupted conversation is still there to resume"
+            );
         });
     }
 
