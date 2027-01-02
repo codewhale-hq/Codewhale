@@ -214,13 +214,140 @@ fn render_environment(env_name: &str, content: &str) -> String {
     }
 }
 
+fn is_latex_length_command(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "jot"
+            | "baselineskip"
+            | "normalbaselineskip"
+            | "smallskipamount"
+            | "medskipamount"
+            | "bigskipamount"
+            | "parskip"
+    )
+}
+
+fn is_single_latex_dimen(s: &str) -> bool {
+    let s = s.trim();
+    let s = s.strip_prefix(['+', '-']).unwrap_or(s).trim_start();
+    if s.is_empty() {
+        return false;
+    }
+    if let Some(cmd) = s.strip_prefix('\\') {
+        return is_latex_length_command(cmd);
+    }
+    let bytes = s.as_bytes();
+    let mut idx = 0;
+    let mut has_digit = false;
+    let mut has_sep = false;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'0'..=b'9' => {
+                has_digit = true;
+                idx += 1;
+            }
+            b'.' | b',' if !has_sep => {
+                has_sep = true;
+                idx += 1;
+            }
+            _ => break,
+        }
+    }
+    if !has_digit {
+        return false;
+    }
+    let unit = s[idx..].trim();
+    if unit.is_empty() {
+        return false;
+    }
+    if let Some(cmd) = unit.strip_prefix('\\') {
+        return is_latex_length_command(cmd);
+    }
+    matches!(
+        unit.to_ascii_lowercase().as_str(),
+        "pt" | "pc" | "in" | "bp" | "cm" | "mm" | "dd" | "cc" | "sp" | "em" | "ex" | "mu" | "px"
+    )
+}
+
+fn split_glue_keyword(s: &str) -> (&str, Option<(&'static str, &str)>) {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let prev_ws = i > 0 && bytes[i - 1].is_ascii_whitespace();
+        if prev_ws {
+            for kw in ["plus", "minus"] {
+                let end = i + kw.len();
+                if s[i..].starts_with(kw) && end < bytes.len() && bytes[end].is_ascii_whitespace() {
+                    return (&s[..i], Some((kw, &s[end..])));
+                }
+            }
+        }
+        i += 1;
+    }
+    (s, None)
+}
+
+fn is_latex_dimen(s: &str) -> bool {
+    let rest = s.trim();
+    if rest.is_empty() {
+        return false;
+    }
+    let (base, tail) = split_glue_keyword(rest);
+    if !is_single_latex_dimen(base) {
+        return false;
+    }
+    match tail {
+        None => true,
+        Some(("plus", after_plus)) => {
+            let (stretch, after_stretch) = split_glue_keyword(after_plus);
+            if !is_single_latex_dimen(stretch) {
+                return false;
+            }
+            match after_stretch {
+                None => true,
+                Some(("minus", shrink)) => is_single_latex_dimen(shrink),
+                Some(_) => false,
+            }
+        }
+        Some(("minus", shrink)) => is_single_latex_dimen(shrink),
+        Some(_) => false,
+    }
+}
+
+fn consume_optional_row_spacing(chars: &mut std::iter::Peekable<std::str::Chars>) {
+    const MAX_SPACING_ARG_LEN: usize = 64;
+    let mut lookahead = chars.clone();
+    if lookahead.next_if_eq(&'[').is_none() {
+        return;
+    }
+    let mut arg = String::new();
+    let mut closed = false;
+    for c in lookahead.by_ref() {
+        if c == ']' {
+            closed = true;
+            break;
+        }
+        if arg.len() >= MAX_SPACING_ARG_LEN
+            || !matches!(
+                c,
+                'a'..='z' | 'A'..='Z' | '0'..='9' | ' ' | '\t' | '.' | ',' | '+' | '-' | '\\'
+            )
+        {
+            return;
+        }
+        arg.push(c);
+    }
+    if closed && is_latex_dimen(&arg) {
+        *chars = lookahead;
+    }
+}
+
 /// Split a multi-row env content into rows (`\\` separator), each rendered.
 /// `row_fn` is called for each parsed row (list of cell strings).
 fn parse_rows<F>(content: &str, mut row_fn: F)
 where
     F: FnMut(Vec<String>),
 {
-    // Split by \\ (but be careful: \\\\ is an escaped backslash, not a line break)
     let mut current = String::new();
     let mut chars = content.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -228,30 +355,16 @@ where
             if chars.peek() == Some(&'\\') {
                 // Line break marker
                 chars.next(); // consume second \
-                // If followed by optional whitespace and an optional * (\\*)
                 while matches!(chars.peek(), Some(&' ') | Some(&'\t')) {
                     chars.next();
                 }
                 if chars.peek() == Some(&'*') {
                     chars.next();
-                }
-                row_fn(parse_row_cells(&current));
-                current.clear();
-            } else if chars.peek() == Some(&'[') || chars.peek() == Some(&'{') {
-                // --- Spacing ---
-                // --- Spacing ---
-                if chars.peek() == Some(&'[') {
-                    chars.next();
-                    while let Some(&c) = chars.peek() {
-                        if c == ']' {
-                            chars.next();
-                            break;
-                        }
+                    while matches!(chars.peek(), Some(&' ') | Some(&'\t')) {
                         chars.next();
                     }
-                } else if chars.peek() == Some(&'{') {
-                    let _ = read_braced_chars(&mut chars);
                 }
+                consume_optional_row_spacing(&mut chars);
                 row_fn(parse_row_cells(&current));
                 current.clear();
             } else {
@@ -1818,5 +1931,72 @@ mod tests {
         let result = render_latex_to_string(input);
         assert!(result.contains("x\u{00b2}"));
         assert!(result.contains("ln"));
+    }
+
+    #[test]
+    fn parse_rows_consumes_row_spacing_and_preserves_escaped_braces_and_brackets() {
+        let mut rows = Vec::new();
+        parse_rows(
+            r"a &= b \\[6pt] c &= d \\*[1.5em] e &= f \\* [2PT] g &= h",
+            |cells| rows.push(cells),
+        );
+        assert_eq!(
+            rows,
+            vec![
+                vec!["a".to_string(), "= b".to_string()],
+                vec!["c".to_string(), "= d".to_string()],
+                vec!["e".to_string(), "= f".to_string()],
+                vec!["g".to_string(), "= h".to_string()],
+            ]
+        );
+
+        let mut spacing_cmd_rows = Vec::new();
+        parse_rows(
+            r"x &= 1 \\[-\jot] y &= 2 \\ [2\baselineskip] z &= 3 \\[1,5pt] w &= 4 \\[6pt plus 2pt minus 1pt] u &= 5",
+            |c| spacing_cmd_rows.push(c),
+        );
+        assert_eq!(spacing_cmd_rows.len(), 5);
+        assert_eq!(spacing_cmd_rows[1], vec!["y", "= 2"]);
+        assert_eq!(spacing_cmd_rows[2], vec!["z", "= 3"]);
+        assert_eq!(spacing_cmd_rows[3], vec!["w", "= 4"]);
+        assert_eq!(spacing_cmd_rows[4], vec!["u", "= 5"]);
+
+        let mut brace_rows = Vec::new();
+        parse_rows(r"\{x, y\} & x > 0 \\ \[a, b\] & x \le 0", |c| {
+            brace_rows.push(c)
+        });
+        assert_eq!(
+            brace_rows,
+            vec![
+                vec![r"\{x, y\}".to_string(), "x > 0".to_string()],
+                vec![r"\[a, b\]".to_string(), r"x \le 0".to_string()],
+            ]
+        );
+
+        let mut bracket_cell_rows = Vec::new();
+        parse_rows(
+            r"a & b \\ [-1] & c \\ [\alpha] & d \\ [2\pi] & e \\ [0, 1] & f \\ [x] & g \\ [unclosed",
+            |c| bracket_cell_rows.push(c),
+        );
+        assert_eq!(
+            bracket_cell_rows,
+            vec![
+                vec!["a".to_string(), "b".to_string()],
+                vec!["[-1]".to_string(), "c".to_string()],
+                vec![r"[\alpha]".to_string(), "d".to_string()],
+                vec![r"[2\pi]".to_string(), "e".to_string()],
+                vec!["[0, 1]".to_string(), "f".to_string()],
+                vec!["[x]".to_string(), "g".to_string()],
+                vec!["[unclosed".to_string()],
+            ]
+        );
+
+        let aligned = render_latex_to_string(
+            r"\begin{aligned} a &= \{1, 2\} \\[6pt] b &= \{3, 4\} \end{aligned}",
+        );
+        assert!(!aligned.contains("[6pt]"), "{aligned}");
+        assert!(aligned.contains("{1, 2}"), "{aligned}");
+        assert!(aligned.contains("{3, 4}"), "{aligned}");
+        assert_eq!(aligned.lines().count(), 2, "{aligned}");
     }
 }
