@@ -1376,8 +1376,7 @@ async fn a_refused_sign_in_closes_the_connection_and_an_unreachable_one_does_not
     }
 }
 
-#[cfg(test)]
-mod tests {
+mod enrollment {
     use super::*;
     use crate::mcp::project_authority::{
         approve_project_mcp_for_profile, review_project_mcp, revoke_project_mcp,

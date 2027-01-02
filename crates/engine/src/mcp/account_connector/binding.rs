@@ -64,7 +64,7 @@ impl Selection {
 
 enum Origin {
     Granted(Arc<HeldGrant>),
-    Account(Box<AccountConnectors>, ConnectorSource),
+    Account(Box<(AccountConnectors, ConnectorSource)>),
 }
 
 struct Resolved {
@@ -207,7 +207,7 @@ impl AccountConnector {
                 enabled_tools,
                 disabled_tools,
             },
-            origin: Origin::Account(Box::new(accounts), source),
+            origin: Origin::Account(Box::new((accounts, source))),
         }))
     }
 
@@ -337,7 +337,8 @@ impl McpAccountConnector for AccountConnector {
         let token = match &resolved.origin {
             Origin::Granted(grant) if rejected.is_none() => grant.token.clone(),
             Origin::Granted(_) => return Err(AccountConnectorError::from_grant_refusal().into()),
-            Origin::Account(accounts, source) => {
+            Origin::Account(account) => {
+                let (accounts, source) = account.as_ref();
                 let rejected = rejected
                     .and_then(|value| value.to_str().ok())
                     .and_then(|value| value.strip_prefix("Bearer "));

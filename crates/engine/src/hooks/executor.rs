@@ -14,9 +14,11 @@ mod child;
 mod imported;
 
 #[cfg(test)]
+use child::spawn_failure_message;
+#[cfg(all(test, unix))]
 use child::{
     HOOK_PIPE_CAPTURE_MAX_BYTES, HOOK_REAP_TIMEOUT, kill_and_reap_immediate_child,
-    spawn_failure_message, wait_for_helper_status,
+    wait_for_helper_status,
 };
 use child::{spawn_hook_child, spawn_stdin_writer, terminate_and_reap};
 

@@ -1083,6 +1083,9 @@ fn walk_confined_dir(
     };
 
     for entry in std::fs::read_dir(&pinned.directory)? {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let entry = entry?;
         let file_type = entry.file_type()?;
         let is_reparse = file_type.is_symlink()

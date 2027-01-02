@@ -69,6 +69,21 @@ fn endpoint(issuer: &str, endpoint: &str) -> Result<()> {
     Ok(())
 }
 
+/// The only server-supplied codes repeated in an error. Anything else is
+/// reported as `grant_refused`, so a server cannot put its own text there.
+const REPORTED_REFUSALS: [&str; 10] = [
+    "invalid_grant",
+    "invalid_scope",
+    "unauthorized_client",
+    "invalid_client",
+    "invalid_request",
+    "unsupported_grant_type",
+    "access_denied",
+    "invalid_target",
+    "temporarily_unavailable",
+    "invalid_resource",
+];
+
 async fn exchange(
     client: &McpHttpClient,
     url: &str,
@@ -93,21 +108,10 @@ async fn exchange(
     let value = serde_json::from_slice::<Value>(&body)
         .map_err(|_| anyhow!("Invalid MCP grant response (HTTP {})", status.as_u16()))?;
     if !status.is_success() || value.get("error").is_some() {
-        let code = match value["error"].as_str() {
-            Some(
-                s @ ("invalid_grant"
-                | "invalid_scope"
-                | "unauthorized_client"
-                | "invalid_client"
-                | "invalid_request"
-                | "unsupported_grant_type"
-                | "access_denied"
-                | "invalid_target"
-                | "temporarily_unavailable"
-                | "invalid_resource"),
-            ) => s,
-            _ => "grant_refused",
-        };
+        let code = value["error"]
+            .as_str()
+            .filter(|code| REPORTED_REFUSALS.contains(code))
+            .unwrap_or("grant_refused");
         bail!("MCP OAuth grant refused ({code}, HTTP {})", status.as_u16());
     }
     Ok(value)

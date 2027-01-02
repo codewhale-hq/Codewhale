@@ -228,7 +228,8 @@ mod tests {
     fn a_grant_that_does_not_look_right_changes_nothing() {
         let grants = AccountGrants::default();
         grants.put(request(|_| {})).unwrap();
-        let changes: Vec<Box<dyn FnOnce(&mut AccountGrantRequest)>> = vec![
+        type Change = Box<dyn FnOnce(&mut AccountGrantRequest)>;
+        let changes: Vec<Change> = vec![
             Box::new(|r| r.url = "http://api.example/api/plugins/mcp".into()),
             Box::new(|r| r.url = "https://api.example/api/connectors/mcp".into()),
             Box::new(|r| r.url = "https://api.example/api/plugins/mcp/".into()),

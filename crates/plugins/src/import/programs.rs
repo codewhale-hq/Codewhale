@@ -127,7 +127,7 @@ impl Launch<'_> {
         }
         while let Some(arg) = args.next() {
             if !arg.starts_with('-') {
-                return Some(arg).filter(|_| program != "bun" || looks_like_file(arg));
+                return (program != "bun" || looks_like_file(arg)).then_some(arg);
             }
             if FLAGS_WITH_VALUE.contains(&arg) {
                 args.next();
