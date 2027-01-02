@@ -771,9 +771,12 @@ async fn recover_last_seq(path: &Path) -> Result<u64> {
 /// arguments, environment, or full transcript text), the same discipline the
 /// desktop notification payloads enforce.
 pub fn bounded_text(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
     let cleaned: String = text
         .chars()
-        .filter(|ch| !ch.is_control())
+        .filter(|ch| ch.is_whitespace() || !ch.is_control())
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -782,7 +785,7 @@ pub fn bounded_text(text: &str, max_chars: usize) -> String {
     let mut out = String::new();
     let mut char_count = 0usize;
     for ch in cleaned.chars() {
-        if char_count + 1 > max_chars {
+        if char_count == max_chars {
             truncated = true;
             break;
         }
@@ -790,13 +793,15 @@ pub fn bounded_text(text: &str, max_chars: usize) -> String {
         char_count += 1;
     }
     if truncated {
-        // Make room for the marker while staying under the character ceiling.
         let marker_chars = OUTBOX_TRUNCATION_MARKER.chars().count();
-        while char_count + marker_chars > max_chars {
-            out.pop();
-            char_count -= 1;
+        if marker_chars <= max_chars {
+            // Make room for the marker while staying under the character ceiling.
+            while char_count > max_chars - marker_chars {
+                out.pop();
+                char_count -= 1;
+            }
+            out.push_str(OUTBOX_TRUNCATION_MARKER);
         }
-        out.push_str(OUTBOX_TRUNCATION_MARKER);
     }
     out
 }
@@ -1276,8 +1281,35 @@ mod tests {
             bounded_text("line\x1b[31m one\n\n  two\t", 80),
             "line[31m one two"
         );
+        assert_eq!(
+            bounded_text("one\ntwo\r\nthree\tfour", 80),
+            "one two three four"
+        );
+        assert_eq!(bounded_text("a\x00b\x07c\x7fd", 80), "abcd");
         assert_eq!(bounded_text("", 80), "");
         assert_eq!(bounded_text("   \n\t  ", 80), "");
+    }
+
+    #[test]
+    fn bounded_text_handles_small_limits_without_panicking() {
+        assert_eq!(bounded_text("", 0), "");
+        assert_eq!(bounded_text("hello", 0), "");
+        assert_eq!(bounded_text("a", 1), "a");
+        assert_eq!(bounded_text("ab", 1), OUTBOX_TRUNCATION_MARKER);
+        assert_eq!(bounded_text("ab", 2), "ab");
+        assert_eq!(
+            bounded_text("abc", 2),
+            format!("a{OUTBOX_TRUNCATION_MARKER}")
+        );
+        assert_eq!(
+            bounded_text("a\nb\tc", 3),
+            format!("a {OUTBOX_TRUNCATION_MARKER}")
+        );
+        assert_eq!(
+            bounded_text("🦈🦈🦈", 2),
+            format!("🦈{OUTBOX_TRUNCATION_MARKER}")
+        );
+        assert_eq!(bounded_text("short", usize::MAX), "short");
     }
 
     #[test]
