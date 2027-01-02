@@ -439,5 +439,5 @@ jobs:
           set -euo pipefail
           gh release list --repo "${GITHUB_REPOSITORY}" --limit 200 --json tagName,isPrerelease,isDraft,createdAt > releases.json
           python3 scripts/release/nightly.py prune --releases releases.json --keep 14 > prune.sh
-          cat prune.sh | tee -a "${GITHUB_STEP_SUMMARY}"
+          tee -a "${GITHUB_STEP_SUMMARY}" < prune.sh
           bash -euo pipefail prune.sh
