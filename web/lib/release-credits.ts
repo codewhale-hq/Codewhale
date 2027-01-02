@@ -50,7 +50,7 @@ export const RELEASE_CONTRIBUTORS: string[] = [
   "@yunshu0909",
 ];
 
-export const RELEASE_UNLINKED_CONTRIBUTORS: string[] = ["Inanna Malick"];
+export const RELEASE_UNLINKED_CONTRIBUTORS: string[] = [];
 
 /**
  * Contributors whose work landed after the latest release and before the next
