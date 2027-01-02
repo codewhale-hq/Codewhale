@@ -250,75 +250,32 @@ fn spacer_rows_after_cell(cache: &TranscriptViewCache, target_cell: usize) -> us
 }
 
 #[test]
-fn cache_highlights_only_the_newest_user_turn() {
-    let cells = vec![
+fn every_prompt_keeps_its_band_when_a_newer_one_lands() {
+    let mut cells = vec![
         user_cell("first prompt"),
         assistant_cell("first answer", false),
-        user_cell("second prompt"),
     ];
-    let revisions = vec![1u64, 1, 1];
-
     let mut cache = TranscriptViewCache::new();
-    cache.ensure(&cells, &revisions, 40, TranscriptRenderOptions::default());
+    cache.ensure(&cells, &[1, 1], 40, TranscriptRenderOptions::default());
+    cells.push(user_cell("second prompt"));
+    cache.ensure(&cells, &[1, 1, 1], 40, TranscriptRenderOptions::default());
 
     let texts = plain_lines(&cache);
-    let first = texts
-        .iter()
-        .position(|line| line.contains("first prompt"))
-        .expect("first prompt renders");
-    let second = texts
-        .iter()
-        .position(|line| line.contains("second prompt"))
-        .expect("second prompt renders");
-    let lines = cache.lines();
-    assert_eq!(
-        lines[first].style.bg, None,
-        "an older prompt renders on the bare ground"
-    );
-    assert!(
-        lines[first]
-            .spans
+    for (text, band) in [
+        ("first prompt", Some(palette::SURFACE_ELEVATED)),
+        ("first answer", None),
+        ("second prompt", Some(palette::SURFACE_ELEVATED)),
+    ] {
+        let row = texts
             .iter()
-            .all(|span| span.style.bg.is_none()),
-        "an older prompt paints no background block"
-    );
-    assert_eq!(
-        lines[second].style.bg,
-        Some(palette::SURFACE_ELEVATED),
-        "only the newest prompt carries the background"
-    );
-    assert_eq!(lines[second].width(), 40);
-}
-
-#[test]
-fn cache_unhighlights_the_previous_prompt_when_a_new_one_lands() {
-    let first = vec![user_cell("first prompt")];
-    let revisions = vec![1u64];
-
-    let mut cache = TranscriptViewCache::new();
-    cache.ensure(&first, &revisions, 40, TranscriptRenderOptions::default());
-    assert_eq!(
-        cache.lines()[0].style.bg,
-        Some(palette::SURFACE_ELEVATED),
-        "a lone prompt is the newest turn"
-    );
-
-    // The first cell's own revision never moves; supersession alone must
-    // re-render it without the block.
-    let both = vec![user_cell("first prompt"), user_cell("second prompt")];
-    let revisions = vec![1u64, 1];
-    cache.ensure(&both, &revisions, 40, TranscriptRenderOptions::default());
-    let lines = cache.lines();
-    assert_eq!(
-        lines[0].style.bg, None,
-        "the previous newest loses the background"
-    );
-    let texts = plain_lines(&cache);
-    let second = texts
-        .iter()
-        .position(|line| line.contains("second prompt"))
-        .expect("second prompt renders");
-    assert_eq!(lines[second].style.bg, Some(palette::SURFACE_ELEVATED));
+            .position(|line| line.contains(text))
+            .unwrap_or_else(|| panic!("{text} renders"));
+        let line = &cache.lines()[row];
+        assert_eq!(line.style.bg, band, "{text}");
+        if band.is_some() {
+            assert_eq!(line.width(), 40, "{text}: the band spans the row");
+        }
+    }
 }
 
 #[test]
@@ -3001,7 +2958,7 @@ fn a_new_prompt_refreshes_only_answers_whose_file_links_changed() {
     let before = cache.cells_rendered;
     cache.ensure(&cells, &revisions, 120, options);
     assert_eq!(cache.line_links().iter().flatten().count(), 2);
-    assert_eq!(cache.cells_rendered - before, 3);
+    assert_eq!(cache.cells_rendered - before, 2);
     let mut cold = TranscriptViewCache::new();
     cold.set_workspace(Some(&workspace));
     cold.ensure(&cells, &revisions, 120, options);

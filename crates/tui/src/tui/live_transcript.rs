@@ -1644,26 +1644,21 @@ mod tests {
             "123456789\nend",
         ] {
             for width in [3, 12, 34, 111] {
-                for newest_user_turn in [false, true] {
-                    let options = TranscriptRenderOptions {
-                        newest_user_turn,
-                        ..Default::default()
-                    };
-                    for cell in [
-                        user(text),
-                        HistoryCell::Answer {
-                            content: text.into(),
-                        },
-                    ] {
-                        let live = cell.live_transcript_lines(width, options);
-                        let plain = cell.lines_with_copy_metadata(width, options);
-                        assert!(
-                            live.iter()
-                                .map(|r| &r.line)
-                                .eq(plain.iter().map(|r| &r.line)),
-                            "text={text:?} width={width} newest={newest_user_turn}"
-                        );
-                    }
+                let options = TranscriptRenderOptions::default();
+                for cell in [
+                    user(text),
+                    HistoryCell::Answer {
+                        content: text.into(),
+                    },
+                ] {
+                    let live = cell.live_transcript_lines(width, options);
+                    let plain = cell.lines_with_copy_metadata(width, options);
+                    assert!(
+                        live.iter()
+                            .map(|r| &r.line)
+                            .eq(plain.iter().map(|r| &r.line)),
+                        "text={text:?} width={width}"
+                    );
                 }
             }
         }

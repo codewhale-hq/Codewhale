@@ -2336,7 +2336,11 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     }
     if !pet_main {
         let light = crate::tui::work_surface::frame_light(app, size, bar_layout, tip);
+        let yours = crate::tui::shore::yours::open(app, &look, f.buffer_mut());
         crate::tui::ocean::finish(app, &look, light, f.buffer_mut());
+        if let Some(yours) = yours {
+            yours.lift(&look, f.buffer_mut());
+        }
         crate::tui::shore::illuminate(app, &look, water, cursor_pos, f.buffer_mut());
     }
     if app.view_stack.is_empty() {

@@ -780,6 +780,7 @@ fn buf_ground(buf: &Buffer, at: (u16, u16)) -> Option<Color> {
 pub(crate) mod depths;
 #[cfg(test)]
 mod tests;
+pub(super) mod yours;
 
 #[cfg(test)]
 impl ShoreView {

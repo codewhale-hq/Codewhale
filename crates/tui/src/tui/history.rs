@@ -295,17 +295,12 @@ pub struct TranscriptRenderOptions {
     /// transcript; the full card stays in the transcript overlay and in the
     /// tool detail record, because the receipt that the tool ran is evidence.
     pub(crate) superseded_work_receipt: bool,
-    /// This cell is the newest user turn in the transcript. Only it carries
-    /// the elevated-surface background; every older prompt renders on the
-    /// bare ground, so the eye lands on the turn in play.
-    pub(crate) newest_user_turn: bool,
 }
 
 impl Default for TranscriptRenderOptions {
     fn default() -> Self {
         Self {
             superseded_work_receipt: false,
-            newest_user_turn: false,
             locale: Locale::En,
             show_thinking: true,
             thinking_checkpoints: Default::default(),
@@ -638,7 +633,7 @@ impl HistoryCell {
                 cell.lines_with_motion_and_locale(width, options.low_motion, options.locale)
             }
             HistoryCell::User { content } | HistoryCell::Answer { content } => {
-                render_user_message(content, width, options.newest_user_turn)
+                render_user_message(content, width, true)
             }
             HistoryCell::Assistant { content, streaming } => {
                 let mut lines: Vec<Line<'static>> = render_message_with_copy_metadata_for_palette(
@@ -701,11 +696,7 @@ impl HistoryCell {
     ) -> Vec<RenderedTranscriptLine> {
         match self {
             Self::User { content } | Self::Answer { content } => {
-                message::prompt_for_live_transcript(
-                    content,
-                    options.prose_width(width),
-                    options.newest_user_turn,
-                )
+                message::prompt_for_live_transcript(content, options.prose_width(width), true)
             }
             _ => self.lines_with_copy_metadata(width, options),
         }
@@ -745,7 +736,7 @@ impl HistoryCell {
                 hard_break_copy_lines(render_user_message(
                     content,
                     options.prose_width(width),
-                    options.newest_user_turn,
+                    true,
                 ))
             }
             HistoryCell::Assistant { content, streaming } => {

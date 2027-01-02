@@ -142,10 +142,8 @@ pub struct TranscriptViewCache {
     /// in the last pass. When a new one lands the previous newest must
     /// re-render collapsed, and its revision alone would not say so.
     newest_work_receipt: Option<usize>,
-    /// Index of the newest user turn in the last pass. Only it carries the
-    /// elevated-surface background; when a new prompt lands the previous
-    /// newest must re-render on the bare ground, and its revision alone
-    /// would not say so.
+    /// Index of the newest user turn in the last pass. A new prompt is when
+    /// the file links in settled answers are checked again.
     newest_user_turn: Option<usize>,
     fold_action_target: Option<CellFoldActionTarget>,
     transcript_action_owner: Option<TranscriptActionOwner>,
@@ -478,9 +476,6 @@ impl TranscriptViewCache {
         );
         let previous_work_receipt =
             std::mem::replace(&mut self.newest_work_receipt, newest_work_receipt);
-        // Same supersession shape as the work receipt: the highlight lives on
-        // the newest user turn only, so a newly sent prompt must un-highlight
-        // its predecessor even though that cell's own revision never moved.
         let newest_user_turn = newest_matching_cell(
             total_cells,
             unchanged,
@@ -488,7 +483,8 @@ impl TranscriptViewCache {
             &cell_at,
             |cell| matches!(cell, HistoryCell::User { .. }),
         );
-        let previous_user_turn = std::mem::replace(&mut self.newest_user_turn, newest_user_turn);
+        let prompt_landed =
+            std::mem::replace(&mut self.newest_user_turn, newest_user_turn) != newest_user_turn;
         let workspace = self.workspace.clone();
         let mut link_memo: HashMap<
             String,
@@ -522,15 +518,13 @@ impl TranscriptViewCache {
                     unchanged = unchanged.min(index);
                 }
             };
-            let mut recheck_links = folded_changed;
-            for (previous, newest) in [
-                (previous_work_receipt, newest_work_receipt),
-                (previous_user_turn, newest_user_turn),
-            ] {
-                if previous != newest {
-                    recheck_links = true;
-                    previous.into_iter().chain(newest).for_each(&mut invalidate);
-                }
+            let mut recheck_links = folded_changed || prompt_landed;
+            if previous_work_receipt != newest_work_receipt {
+                recheck_links = true;
+                previous_work_receipt
+                    .into_iter()
+                    .chain(newest_work_receipt)
+                    .for_each(&mut invalidate);
             }
             if folded_changed {
                 for (index, cached) in self.per_cell.iter().enumerate().take(total_cells) {
@@ -708,8 +702,6 @@ impl TranscriptViewCache {
                 HistoryCell::Tool(tool) if tool.is_durable_work_receipt()
             ) && newest_work_receipt
                 .is_some_and(|newest| newest != idx);
-            cell_options.newest_user_turn = matches!(cell, HistoryCell::User { .. })
-                && newest_user_turn.is_some_and(|newest| newest == idx);
             let rendered = render_cached_cell(
                 cell,
                 current_rev,

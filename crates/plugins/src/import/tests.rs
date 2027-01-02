@@ -830,7 +830,8 @@ fn a_plugin_turns_on_although_one_of_its_skills_is_unusable() {
         .iter()
         .map(|diagnostic| diagnostic.message.as_str())
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+        .replace(std::path::MAIN_SEPARATOR, "/");
     for expected in [
         "Not used: skill `skills/broken/SKILL.md`.",
         "Not used: skill `skills/zz-copy/SKILL.md`. `skills/review/SKILL.md` already uses its name",

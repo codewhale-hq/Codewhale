@@ -296,11 +296,9 @@ fn render_plain_message(
     lines
 }
 
-/// A user turn is marked by its `▎` rail.
-/// Only the newest one also carries the elevated-surface background, so the
-/// eye lands on the turn in play; every older prompt renders on the bare
-/// ground. (A fill behind *every* user row read as striping on every theme,
-/// which is why the block is newest-only rather than per-role.)
+/// A user turn is marked by its `▎` rail and, in the transcript, by a band
+/// behind every row, so a person can find what they wrote on any theme.
+/// `shore::yours` lifts the band from the ground the row really has.
 pub(super) fn render_user_message(
     content: &str,
     width: u16,
