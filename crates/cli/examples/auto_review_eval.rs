@@ -21,7 +21,8 @@ async fn main() -> Result<()> {
         anyhow::bail!("usage: auto_review_eval <docs> <out> <repeats> <provider[=model]>...");
     };
     let repeats: usize = repeats.parse()?;
-    let docs: Vec<Value> = std::fs::read_to_string(docs)?
+    let docs: Vec<Value> = tokio::fs::read_to_string(docs)
+        .await?
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
@@ -107,7 +108,7 @@ async fn main() -> Result<()> {
         for row in results {
             rows.push_str(&format!("{row}\n"));
         }
-        std::fs::write(out, &rows)?;
+        tokio::fs::write(out, &rows).await?;
     }
     Ok(())
 }
