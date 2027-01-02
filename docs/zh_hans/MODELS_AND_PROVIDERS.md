@@ -21,7 +21,7 @@
 
 ## 1. 当前内置数据的存放位置
 
-在 Platform 数据库切换（[第 6 节](#6-已规划尚未发布)）完成之前，Engine 仓库中签入的资产文件是离线与构建时的权威来源：
+构建引擎时会用到下表中已检入仓库的资产，引擎离线运行时也会使用这些资产。
 
 | 资产 / 脚本 | 作用 | 编译 / 校验方式 |
 | --- | --- | --- |
@@ -34,7 +34,7 @@
 下游各界面直接从这些文件派生数据，而不维护平行的模型清单：
 
 - **官网（`web/`）：** `web/scripts/derive-facts.mjs`（经由 `web/scripts/facts-lib.mjs` 和 `web/lib/provider-descriptors.mjs`）在预构建阶段生成 `web/lib/facts.generated.ts` 和 `web/data/agent-docs.generated.json`；`web/scripts/check-facts.mjs` 会在出现漂移时使 CI 失败。
-- **桌面端与浏览器客户端：** 通过 Engine 的 Runtime API（`GET /v1/providers`、`GET /v1/providers/{id}/models`）读取提供商、模型、限制与就绪状态，不单独维护模型表。
+- **桌面端与浏览器客户端：** 通过引擎的运行时 API（`GET /v1/providers`、`GET /v1/providers/{id}/models`）读取提供商、模型、限制与就绪状态，不单独维护模型表。
 
 ---
 
@@ -140,7 +140,7 @@
 
 ## 4. 签名提供商注册表（已退役）
 
-签名提供商注册表（`codewhale.registry.v1`）已在 #8008 中移除。Engine 不再下载、校验或应用它，`CODEWHALE_REGISTRY_URL` / `CODEWHALE_REGISTRY_PATH` 也已删除。遗留的 `$CODEWHALE_HOME/facts/registry-cache.json` 会被忽略，不会读取或写入。
+签名提供商注册表（`codewhale.registry.v1`）已在 #8008 中移除。引擎不再下载、校验或应用它，`CODEWHALE_REGISTRY_URL` / `CODEWHALE_REGISTRY_PATH` 也已删除。遗留的 `$CODEWHALE_HOME/facts/registry-cache.json` 会被忽略，不会读取或写入。
 
 提供商及其地址、登录方式与线协议随发行版一起编译，模型来自公共模型列表或内置目录。模型列表不能新增提供商、端点、登录方式或路由归属。已保存的 `[cloud_facts]` 配置仍可解析，但其中已退役的 `channel = "registry"` 与旧版 `https://codewhale.net/api/facts/v1/registry` URL 会被拒绝，而不会悄悄替换为需主动启用的 `stable` 通道；参见[签名云端事实（Signed cloud facts）](../CLOUD_FACTS.md)。
 
@@ -173,9 +173,3 @@
 ### 何时需要修改 Rust 代码
 
 只有当提供商引入独立的线协议、认证机制（例如 OAuth PKCE 或设备码登录）或提供商专属计费/分时段计算规则时，才应编写 Rust 代码——并且应以描述符或目录字段为依据驱动行为，而不是在多个 crate 中散落提供商名称匹配分支。
-
----
-
-## 6. 已规划，尚未发布
-
-Platform 注册表切换（`CW-8249`、`CW-8253`、`CW-8255`）描述的是签名提供商订阅源，已被 #8008 退役。Engine 保留单一解析器、统一的已配置模型选择链与路由派生事实；模型继续来自公共模型列表与内置资产，提供商路由仍随发行版编译。

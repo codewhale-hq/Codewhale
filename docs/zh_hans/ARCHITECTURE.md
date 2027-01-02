@@ -16,10 +16,8 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
 - `crates/dependencies` 负责外部工具解析与受限子进程探测；`crates/snapshot` 负责回合前后的侧仓库快照；`crates/lsp` 负责语言服务器客户端；`crates/repl` 负责 Python REPL 运行时及其 stdin 协议。
 - `crates/plugins` 拥有插件清单、发现、信任审查、安装与市场解析。其仅用于测试的构造函数与策略守卫位于仅限开发依赖的 `test-support` 特性之后；DSH 组合审查器由 TUI 在启动时注册。
 - `crates/skill-install` 拥有社区技能安装器（GitHub 与压缩包来源、精选注册表、受限解压、安装与信任标记）、包内容摘要以及共享的 `SKILL.md` 前置元数据读取器。其 SSRF DNS 固定与缩短的超时仅在仅限开发依赖的 `test-support` 特性下放宽。
-- `crates/tui` 正按照 `docs/design/TUI_DECONSTRUCTION.md` 记录的顺序拆分为以智能体
-  工作分区为单位的 crate：契约、工具库、服务、提供商、运行时、叶子功能 crate、TUI 视图
-  与宿主。TUI 始终是唯一写终端的 crate。在某个模块迁走之前，
-  它仍位于 `crates/tui/src` 下的原路径。
+- `crates/tui` 负责终端渲染。在 crate 之间移动代码前，请参阅
+  [运行时与终端的边界](../design/TUI_DECONSTRUCTION.md)。
 - LSP 子系统（`crates/lsp/src/`）已完整接入引擎的工具执行后路径
   （`core/engine/lsp_hooks.rs`），在 `File` 写入、编辑和补丁动作之后提供内联诊断。
 - swarm 智能体（agent）系统已在 v0.8.5 移除。当前生效的子智能体（sub-agent）接口面
@@ -152,12 +150,8 @@ Codewhale Engine 是现有 Rust 执行运行时。[Runtime API](RUNTIME_API.md) 
   在不开该 feature 时也能编译，运行时就是这样链接它的。
 - **`crates/paths`** - 用户作用域的运行时路径权威（`CODEWHALE_HOME` 与平台 home 解析）。
 - **`crates/protocol`** - 请求/响应分帧与协议类型。
-- **`crates/runtime`** - `codewhale-runtime`，正在从 `crates/tui` 拆出的无头运行时
-  （`docs/design/TUI_DECONSTRUCTION.md`）。目前它承载最先迁走的叶子模块（重试状态、
-  安全标签、休眠守卫、会话树……）以及 `host_terminal`——运行时代码通过这唯一的
-  端口向终端 UI 索取终端效果。它从不依赖 TUI、`ratatui` 或 `crossterm`；
-  `scripts/check-command-crate-boundaries.py` 强制这一点，并对 `crates/tui` 中
-  残留的 runtime -> UI 引用做棘轮式收敛。
+- **`crates/runtime`** - 无头运行时服务通过 `host_terminal` 请求终端操作。
+  [边界检查](../../scripts/check-command-crate-boundaries.py)确保运行时不依赖终端 UI。
 - **`crates/secrets`** - API key 存储用的 OS 密钥环集成，外加 UI 与运行时代码共用的
   输出净化器（`sanitize`）和脱敏（`redact`）。
 - **`crates/state`** - SQLite 线程/会话持久化层。

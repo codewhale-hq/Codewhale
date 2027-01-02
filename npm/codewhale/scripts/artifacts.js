@@ -119,7 +119,7 @@ function unsupportedBuildHint() {
     "No prebuilt binary is available for this platform/architecture combo.",
     "You can still run codewhale by building from source with Cargo (single binary):",
     "",
-    "  # Requires Rust 1.89+ (https://rustup.rs)",
+    "  # Use current stable Rust (https://rustup.rs)",
     "  cargo install codewhale-cli --locked   # provides `codewhale`",
     "",
     "Or build from a checkout:",

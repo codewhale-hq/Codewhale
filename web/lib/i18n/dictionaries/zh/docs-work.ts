@@ -97,5 +97,5 @@ export const docsWork: DocsWorkDict = {
     },
   ],
   sourceNote:
-    "来源文档：docs/GUIDE.md、docs/MODES.md、docs/TOOL_SURFACE.md、docs/TOOL_LIFECYCLE.md · 修改时同步更新 docs-map.ts。",
+    "来源文档：docs/GUIDE.md、docs/MODES.md、docs/TOOL_SURFACE.md · 修改时同步更新 docs-map.ts。",
 };

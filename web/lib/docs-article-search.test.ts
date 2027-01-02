@@ -47,37 +47,35 @@ describe("article section search", () => {
     expect(ranked.excerpt).toContain("hedef-kelime");
   });
 
-  it("finds body-only content on every custom documentation destination at existing anchors", () => {
-    for (const locale of ["en", "zh"] as const) {
-      const sections = getDocSearchSections(locale);
-      const desktopFirst = desktopDownloads().length > 0;
-      const searches = [
-        ["winget install --id", desktopFirst ? "/install#terminal" : "/install#install-overview"],
-        ...(desktopFirst ? [[INSTALL_COPY.desktopStep5[locale], "/install#desktop"]] : []),
-        ["codewhale --version", "/install#install-verify"],
-        ["DEEPSEEK_API_KEY", "/models#providers-title"],
-        ["/plugin trust <name>", "/plugins#safe-title"],
-        ["extension_host", "/plugins#reference-title"],
-        [".codewhale/constitution.json", "/constitution#constitution-rank"],
-        [CONSTITUTION_SCENES[2].trace, "/constitution#constitution-trace"],
-      ];
-      for (const [query, href] of searches) {
-        expect(searchDocSections(sections, query), `${locale}: ${query}`)
-          .toEqual(expect.arrayContaining([expect.objectContaining({ href })]));
-      }
-      for (const model of FACTS.models) {
-        expect(searchDocSections(sections, model.id)).toEqual(expect.arrayContaining([expect.objectContaining({ href: "/models#models-title" })]));
-      }
-      for (const provider of FACTS.providers) {
-        expect(searchDocSections(sections, provider.env)).toEqual(expect.arrayContaining([expect.objectContaining({ href: "/models#providers-title" })]));
-      }
-      for (const path of ["install", "models", "plugins", "constitution"]) {
-        const source = readFileSync(new URL(`../app/[locale]/${path === "constitution" ? "docs/constitution" : path}/page.tsx`, import.meta.url), "utf8");
-        const ids = new Set([...source.matchAll(/(?:id|titleId)="([^"]+)"/g)].map(match => match[1]));
-        const pageSections = sections.filter(section => section.href.startsWith(`/${path}#`));
-        expect(pageSections.length).toBeGreaterThan(0);
-        for (const section of pageSections) expect(ids.has(section.href.split("#")[1]), section.href).toBe(true);
-      }
+  it.each(["en", "zh"] as const)("finds body-only content on every custom documentation destination at existing anchors in %s", (locale) => {
+    const sections = getDocSearchSections(locale);
+    const desktopFirst = desktopDownloads().length > 0;
+    const searches = [
+      ["winget install --id", desktopFirst ? "/install#terminal" : "/install#install-overview"],
+      ...(desktopFirst ? [[INSTALL_COPY.desktopStep5[locale], "/install#desktop"]] : []),
+      ["codewhale --version", "/install#install-verify"],
+      ["DEEPSEEK_API_KEY", "/models#providers-title"],
+      ["/plugin trust <name>", "/plugins#safe-title"],
+      ["extension_host", "/plugins#reference-title"],
+      [".codewhale/constitution.json", "/constitution#constitution-rank"],
+      [CONSTITUTION_SCENES[2].trace, "/constitution#constitution-trace"],
+    ];
+    for (const [query, href] of searches) {
+      expect(searchDocSections(sections, query), `${locale}: ${query}`)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ href })]));
+    }
+    for (const model of FACTS.models) {
+      expect(searchDocSections(sections, model.id)).toEqual(expect.arrayContaining([expect.objectContaining({ href: "/models#models-title" })]));
+    }
+    for (const provider of FACTS.providers) {
+      expect(searchDocSections(sections, provider.env)).toEqual(expect.arrayContaining([expect.objectContaining({ href: "/models#providers-title" })]));
+    }
+    for (const path of ["install", "models", "plugins", "constitution"]) {
+      const source = readFileSync(new URL(`../app/[locale]/${path === "constitution" ? "docs/constitution" : path}/page.tsx`, import.meta.url), "utf8");
+      const ids = new Set([...source.matchAll(/(?:id|titleId)="([^"]+)"/g)].map(match => match[1]));
+      const pageSections = sections.filter(section => section.href.startsWith(`/${path}#`));
+      expect(pageSections.length).toBeGreaterThan(0);
+      for (const section of pageSections) expect(ids.has(section.href.split("#")[1]), section.href).toBe(true);
     }
   });
 

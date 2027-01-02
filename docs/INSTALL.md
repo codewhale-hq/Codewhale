@@ -99,13 +99,20 @@ cargo build --release --locked -p codewhale-cli
 target/release/codewhale --version
 ```
 
-See the Cargo section for build prerequisites; use the repository's pinned Rust
-1.100.0 (declared minimum 1.89). Windows uses `target/release/codewhale.exe`
+Use rustup to select the [repository toolchain](../rust-toolchain.toml).
+See [Cargo.toml](../Cargo.toml) for `workspace.package.rust-version`, the
+minimum compiler for this checkout. Windows uses `target/release/codewhale.exe`
 and needs MSVC. A development build is separate from a signed release package.
 For mainland-China downloads and source validation, see [CNB mirror](CNB_MIRROR.md).
 The [Tencent Lighthouse bootstrap](../scripts/tencent-lighthouse/README.md) is
 bilingual. An npm registry mirror serves the wrapper; native binary downloads
-still need an available release asset source. If a Lighthouse or
+still need an available release asset source.
+
+`codewhale remote-setup` generates a private deployment bundle containing a
+runtime token. Follow its `RUNBOOK.md` to provision the host manually.
+`--apply` is unsupported.
+
+If a Lighthouse or
 `codewhale remote-setup` runtime service was installed with an earlier release,
 reinstall its unit and rotate `CODEWHALE_RUNTIME_TOKEN`: the older units passed the
 token on the command line, and upgrading the binary does not change them. The
@@ -171,7 +178,7 @@ These sections cover the terminal app. The desktop app is covered in
 11. [Terminal notes (Ghostty and others)](#11-terminal-notes)
 12. [Uninstalling and what Codewhale leaves behind](#12-uninstalling)
 13. [Troubleshooting](#13-troubleshooting)
-14. [Appendix: other platforms (not re-tested in this revision)](#appendix-other-platforms-not-re-tested-in-this-revision)
+14. [Other platforms](#other-platforms)
 
 ---
 
@@ -356,8 +363,8 @@ The three-line block is marked so `codewhale uninstall` can remove exactly it. A
 ```bash
 # Choose the directory (must be absolute; created if missing)
 curl -fsSL https://codewhale.net/install.sh | CODEWHALE_INSTALL_DIR="$HOME/.local/codewhale/bin" sh
-# Install a specific release
-curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 sh
+# Replace X.Y.Z with a published version
+curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=vX.Y.Z sh
 # Show help
 curl -fsSL https://codewhale.net/install.sh | sh -s -- --help
 ```
@@ -522,19 +529,14 @@ command -v codewhale codew     # ~/.npm-global/bin/codewhale, ~/.npm-global/bin/
 
 ### Notes
 
-* npm hides the download progress. Add `--foreground-scripts` to see it
-  (`codewhale: selected GitHub Releases for v0.10.0 … done.`). The chosen
-  source is also written to
-  `$(npm prefix -g)/lib/node_modules/codewhale/bin/downloads/codewhale.source`.
-* The package uses 157 MB on disk.
-* On macOS 26.1 (Apple silicon, Homebrew Node 25) an install into a user-owned
-  prefix (`npm install -g --prefix <dir> codewhale`) took 3 s and linked
-  `codewhale` and `codew`, both `codewhale 0.10.0 (1be1a703b975)`.
+* Add `--foreground-scripts` to see the download progress. On Unix, check
+  `$(npm prefix -g)/lib/node_modules/codewhale/bin/downloads/codewhale.source`
+  for the selected source.
 * **Upgrade:** `npm install -g codewhale@latest`. `codewhale update` refuses
   on npm installs. It prints the one command that updates it, ends with
   `Not updated: use the command above.` and exits 1 (`codewhale uninstall` does
   the same for these copies: `Not removed: use the command above.`, exit 1)
-* **Specific version:** `npm install -g codewhale@0.9.13`.
+* **Specific version:** `npm install -g codewhale@X.Y.Z` (replace X.Y.Z with a published version).
 * **Uninstall:** `npm uninstall -g codewhale`. This removes only the program,
   not your data (§12).
 
@@ -555,10 +557,10 @@ want the short name.
 
 ```bash
 sudo apt-get install -y build-essential pkg-config libdbus-1-dev git
-# Rust via rustup (the distro's cargo is too old for this edition-2024 workspace)
+# Rust via rustup
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 source "$HOME/.cargo/env"
-rustc --version            # the workspace declares rust-version = 1.89
+rustc --version
 ```
 
 `libdbus-1-dev` **is required**. Without it the build fails after about a
@@ -579,50 +581,21 @@ cargo install codewhale-cli --locked
 codewhale --version
 ```
 
-Tested result: **works**, with current stable Rust (1.98.1).
-* It took **25 min 31 s** on 4 vCPU and 15 GB RAM, and pulled about 470 MB
-  into `~/.cargo/registry`.
-* It installs one 122 MB file, `~/.cargo/bin/codewhale`. That's a normal
-  glibc-linked binary, and it needs `libdbus-1` at runtime.
-* `codewhale --version` prints `codewhale 0.10.0`, with no commit hash.
-* Headless and TUI smoke tests passed.
-
-> **v0.10.0 declared "Rust 1.88+", which was wrong.** The workspace now
-> declares 1.89, the version CI's MSRV job builds. With 1.88.0 the v0.10.0
-> install fails in seconds:
-> `rustc 1.88.0 is not supported by the following package: serde-saphyr@1.3.0 requires rustc 1.89`.
-> Use current stable (`rustup update stable`).
+For a specific release, add `--version X.Y.Z`. If the package needs a
+newer compiler, run `rustup update stable` and `cargo +stable install codewhale-cli --locked`.
 
 ### 5b. From a git checkout
 
 ```bash
-git clone --depth 1 --branch v0.10.0 https://github.com/codewhale-hq/Codewhale.git
+git clone --depth 1 https://github.com/codewhale-hq/Codewhale.git
 cd Codewhale
 cargo install --path crates/cli --locked      # installs ~/.cargo/bin/codewhale
 ```
 
-Things to know (observed):
-
-* The repo contains `rust-toolchain.toml` (`channel = "1.100.0"`). With rustup,
-  the first `cargo` command inside the checkout **silently downloads Rust
-  1.100.0** (about 250 MB) if you do not have it, whatever your default is.
-* The workspace treats every compiler warning as an error. The declared
-  minimum is Rust 1.89, which CI's MSRV job checks, but release binaries and
-  the repository's own checks use 1.100.0. Without rustup, use rustc 1.89 or
-  newer.
-* The workspace release profile uses thin LTO. On a 4-vCPU / 15 GB VM, the
-  `codewhale-tui` crate alone compiled for more than an hour, peaking at
-  6–8 GB of RAM. Budget 16 GB or more, and expect this to be the slowest install
-  path by far. `target/` grew past 1.2 GB.
-
-Tested result: **works** on Rust 1.98.1, the version the repository selected when this was measured.
-* `Finished release profile … in 83m 12s`. A Nix build competed for CPU and
-  memory for most of that time, so treat it as an upper bound.
-* `target/` ended at **3.1 GB**. Delete it afterwards with `cargo clean`.
-* The binary reports `codewhale 0.10.0 (dev)`, and `exec` worked.
-* Cargo prints `warning: default toolchain implicitly overridden with
-  1.100.0-x86_64-unknown-linux-gnu by rustup toolchain file`, which is harmless.
-* **Cargo builds provide no `codew`.**
+With rustup, the first Cargo invocation downloads the checkout's pinned
+toolchain if needed. When building a tag, check that tag's manifests. A local
+release build can take substantial time and memory. For constrained machines
+see [build settings](BUILD_PERFORMANCE.md).
 
 **Upgrade:** re-run the same `cargo install … --force` (for crates.io, you can
 add `--version X.Y.Z`). `codewhale update` refuses Cargo installs.
@@ -632,7 +605,7 @@ add `--version X.Y.Z`). `codewhale update` refuses Cargo installs.
 
 ## 6. Homebrew on Linux and Nix
 
-### Homebrew on Linux: works, but not with the command the old docs gave
+### Homebrew on Linux
 
 Prerequisite: Homebrew itself. Its installer needs sudo **once**, to create
 `/home/linuxbrew/.linuxbrew`. Without sudo rights it stops with
@@ -657,13 +630,9 @@ Run `brew trust --formula hmbown/deepseek-tui/codewhale` or `brew trust hmbown/d
 
 Run `brew trust hmbown/deepseek-tui` first, or use the full name above.
 
-Tested with Homebrew 7.0.6 against the v0.10.0 tap formula: the install took
-73 s. The tap formula tracks the latest release and downloads the official
-release binaries, so there's no compile. It provides **both** `codewhale` and
-`codew`. The `Hmbown/deepseek-tui` tap formula also depends on `node`, which
-pulled in 31 bottles (~560 MB) on Linux. That `node` dependency belongs to
-this tap formula only. The core TUI runs without Node; the JS execution tool
-uses it when it is on PATH.
+The tap installs the release binaries as `codewhale` and `codew`. Run
+`brew info Hmbown/deepseek-tui/codewhale` to see its current dependencies.
+The core TUI can run without Node. The JS execution tool uses Node on PATH.
 
 * **Upgrade:** `brew upgrade codewhale`. (`codewhale update` refuses, and
   suggests migrating.)
@@ -683,23 +652,10 @@ nix run github:codewhale-hq/Codewhale -- --version
 # one-off alternative (untested on this VM): nix --extra-experimental-features 'nix-command flakes' run github:codewhale-hq/Codewhale -- --version
 ```
 
-Nix 2.35 installed fine; single-user mode needs `/nix` created by root once.
-Flakes resolved. What I learned before stopping:
-
-* There's **no binary cache**, so this is a full source build of the
-  **main branch**, not the v0.10.0 release. The binary reports
-  `codewhale 0.10.0 (dev)`.
-* The build step took 30 min on 4 cores. The package then runs its **test
-  suite** (`doCheck`), which recompiles the workspace in test mode. That took
-  over 70 minutes and more than 8 GB of RAM for one rustc process, and I
-  stopped it at 105 minutes. So `nix run` completing, `nix build`, and
-  `nix profile install/remove` are **(untested on this VM: build did not
-  finish in the time budget; the VM's proxy also required an
-  `--override-input fenix …` workaround)**.
-* Nix provides only `codewhale`; there's no `codew` (it builds just the
-  `codewhale-cli` package).
-
-Unless you already live in Nix, use §2 instead.
+The unpinned flake follows the default branch. Allow time for a full
+source build and checks on a cache miss. The [Nix package](../packaging/nix/package.nix)
+builds `codewhale-cli`. The original install test stopped during checks,
+so it did not verify a complete Nix installation.
 
 ---
 
@@ -766,24 +722,14 @@ the notice names their own command instead.
 
 ```bash
 codewhale update --check
-#   Current binary: /home/you/.local/bin/codewhale
-#   Current version: v0.9.13
-#   Latest stable release: v0.10.0
-#   Update available. Run `/home/you/.local/bin/codewhale update` to install v0.10.0.
 codewhale update
-#   Downloading codewhale-linux-x64...
-#   SHA256 checksum verified against codewhale-artifacts-sha256.txt from GitHub Releases.
-#   ✅ Successfully updated to v0.10.0!
-#   Updated binaries:
-#     - /home/you/.local/bin/codewhale (codewhale-linux-x64)
-#     - /home/you/.local/bin/codew (codewhale-linux-x64)
 ```
 
 It updates `codewhale` **and** `codew` together. If `codew` is a different
 Codewhale build than `codewhale`, the old `codew` moves to the recovery folder
 and is replaced, instead of the update refusing. An install from before
 receipts gets one (`.codewhale-install.sha256`), so `codewhale uninstall` can
-remove it later. It took 10 s here. Run it again and you get
+remove it later. Run it again and you get
 `Already up to date; no download needed.` Other options: `--beta` and
 `--proxy <URL>`.
 
@@ -795,47 +741,32 @@ reporting "Already up to date" forever.
 
 <a id="roll-back-to-a-previous-release"></a>
 
-### Rolling back (e.g. to v0.9.13)
+### Rolling back
 
-Every update, automatic or manual, keeps the version it replaced in
-`~/.codewhale/updates/previous/`. To go back one version:
+An update to a direct binary saves the previous version under
+`~/.codewhale/updates/previous/` by default. Run `codewhale doctor` first.
+Proceed only if it offers the command below. Rollback is blocked when
+compatibility with migrated workspace state cannot be verified.
 
 ```bash
 codewhale update --rollback
-#   Rolled back to v0.10.4. v0.10.5 will not be installed automatically again; the next newer release will.
 ```
 
-Run it again to swap forward. `codewhale update` never downgrades, and
-`CODEWHALE_VERSION=0.9.13 codewhale update` just says "Already up to date". To
-go back further than one version, run the installer with the release you want.
-It moves your current `codewhale` and `codew` to
-`~/.codewhale/recovery/<UTC stamp>/` and puts them back if the install fails:
+A regular update never downgrades. To inspect an older release, replace
+X.Y.Z with a published version. This example keeps the binaries and state
+in separate temporary directories and leaves your PATH alone. Keep older
+versions away from migrated workspaces. For package-managed installs,
+use the same manager to switch versions.
 
 ```bash
-dir="$(dirname "$(command -v codewhale)")"
-curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$dir" sh
-hash -r; codewhale --version
+(
+  trial="$(mktemp -d)" || exit 1
+  export CODEWHALE_HOME="$trial/state" CODEWHALE_NO_MODIFY_PATH=1
+  curl -fsSL https://codewhale.net/install.sh | \
+    CODEWHALE_VERSION=vX.Y.Z CODEWHALE_INSTALL_DIR="$trial/bin" sh
+  "$trial/bin/codewhale" --version
+)
 ```
-
-`dir` is the install your PATH selects. The last line prints
-`codewhale 0.9.13 (a0b81f619b66)`. The undo command the installer prints
-(`doctor --restore`) needs 0.10.3 or later; from an older release, run
-`codewhale update` to return to the latest. Use this only for installer, manual
-or archive installs, never for an npm, Cargo or Homebrew directory.
-
-Or keep both versions side by side, and put the old one first on PATH:
-
-```bash
-curl -fsSL https://codewhale.net/install.sh | CODEWHALE_VERSION=v0.9.13 CODEWHALE_INSTALL_DIR="$HOME/.local/codewhale-0.9.13" sh
-export PATH="$HOME/.local/codewhale-0.9.13:$PATH"; hash -r
-```
-
-To return to the latest after an in-place rollback, run `codewhale update`.
-(Tested: 0.9.13 → 0.10.0.)
-
-npm: `npm install -g codewhale@0.9.13`. Cargo:
-`cargo install codewhale-cli --version 0.9.13 --locked --force` **(untested on
-this VM: only 0.10.0 was built)**.
 
 <a id="clean-up-old-copies"></a>
 
@@ -942,10 +873,7 @@ The file-based message prints the resolved secret-store path; an explicit
 
 On Linux, the key is stored in **plaintext** in
 `~/.codewhale/secrets/secrets.json`, with mode 0600. It is not in an OS
-keyring. Note that in v0.10.0, `auth set` also writes
-`default_text_model = "deepseek-v4-pro"` into your config, switching you from
-the default `deepseek-flash` to the pricier Pro model. Change it back with
-`/model` in the TUI, or edit `~/.codewhale/config.toml`.
+keyring. Use `/model` in the TUI to check or change the active model.
 
 **Inside the TUI.** Type `/connect deepseek`, paste the key (masked), pick a
 model, and confirm. This also writes the
@@ -1015,17 +943,7 @@ codewhale completion fish > ~/.config/fish/completions/codewhale.fish
 Each script registers both `codewhale` and `codew`. `codewhale completions` is
 an alias. Open a new shell afterwards. Regenerate after upgrading.
 
-How well they work in v0.10.0 (tested interactively):
-
-* **bash:** fully works (`codewhale comp<Tab>`, `codew auth <Tab><Tab>`).
-* **fish:** sub-commands complete with descriptions, but
-  `codewhale completion <Tab>` offers files instead of shell names.
-* **zsh:** only the first word completes. After a sub-command
-  (`codewhale auth <Tab>`), zsh wrongly lists the top-level commands again
-  (same on macOS zsh 5.9, where it offers all 126 top-level entries).
-
-PowerShell and Elvish scripts are generated too **(untested on this VM: shells
-not installed)**.
+Test completion in a new shell with `codewhale auth <Tab>`. PowerShell and Elvish scripts are also available.
 
 ---
 
@@ -1248,7 +1166,7 @@ Don't use sudo.
 No key anywhere. Follow the printed steps, or see §8.
 
 **The TUI shows your message but never answers.**
-No key (v0.10.0 doesn't say so). Press F3 → DeepSeek → Enter → paste the key.
+Check your provider and key with `/provider` before retrying.
 
 **`error: Responses API request failed … Authentication Fails, Your api key: ****dead is invalid`.**
 The key is wrong or revoked. Run `codewhale auth status --provider deepseek`
@@ -1334,40 +1252,23 @@ exec runs are saved only if conversation compaction starts; use
 `--output-format stream-json` to always save them.
 TUI sessions and exec runs that offer tools are saved in every output format.
 
-**zsh completion suggests the wrong things after the first word.**
-Known v0.10.0 bug. bash and fish are fine.
-
 **Getting help:** `codewhale doctor --json` produces a diagnostics bundle
 without secrets.
 
 ---
 
-## Appendix: other platforms (not re-tested in this revision)
+<a id="appendix-other-platforms-not-re-tested-in-this-revision"></a>
 
-The sections below are carried over unchanged from the previous revision of
-this page. They were **not re-run** for the v0.10.0 install test above
-(out of scope: Windows, macOS, Android/Termux, FreeBSD, mainland-China
-mirrors), apart from the macOS paths noted in [macOS notes](#macos-notes).
-Known contradictions with the published v0.10.0 assets, found by inspecting
-them ([details](https://github.com/codewhale-hq/Codewhale/blob/37ecdfcc49bc68a9b0d058b97c3946e62c34bd31/docs/install-report/v0.10.0-2026-09-23/DOC_DEFECTS.md), D15 and D16):
-
-* v0.10.0 publishes both `codewhale-windows-x64.zip` (with an `install.bat`
-  that copies to `%USERPROFILE%\bin`) and `codewhale-windows-x64-portable.zip`;
-  the sections below mention only the first.
-* The standalone `codewhale.bat` launcher works only next to the x64 exe.
+## Other platforms
 
 ### Supported platforms and assets
 
-The [latest stable release](https://github.com/codewhale-hq/Codewhale/releases/latest)
-publishes Linux x64/arm64, macOS x64/arm64, Windows x64/arm64, and Android arm64
-assets. A release that includes the OpenHarmony leg also publishes a native
-HarmonyOS/OpenHarmony arm64 tarball. Artifact presence is distinct from platform
-qualification.
-The table below describes the current source tree's platform and secondary
-packaging support; `latest` installation still selects the published release.
-Android/Termux is preview pending real-device QA. Linux ARM64 is available from
-v0.8.8 onward. Linux RISC-V prebuilts are temporarily paused because the locked
-`rquickjs-sys` dependency does not ship `riscv64gc-unknown-linux-gnu` bindings.
+Check the [latest stable release](https://github.com/codewhale-hq/Codewhale/releases/latest)
+for available downloads. The table describes the [source inventory](../npm/codewhale/scripts/artifacts.js).
+A published archive alone does not establish device support. Android/Termux
+remains in preview pending device QA. Linux RISC-V prebuilts are paused
+because the locked `rquickjs-sys` dependency lacks
+`riscv64gc-unknown-linux-gnu` bindings.
 
 | Platform | Architecture | GitHub release asset | npm install | `cargo install` |
 | ------------ | ------------ | ----------------------------------------------------- | :---------: | :-------------: |
@@ -1764,13 +1665,10 @@ codewhale --version
 codewhale doctor
 ```
 
-The `rquickjs` FreeBSD bindings are generated at build time via `bindgen` (see
-`1582ba965`/`5eb0385e8`). No separate `pkg install codewhale` port exists yet —
-a native port is tracked as the follow-up to #1097 under `packaging/freebsd/`
-(contributions welcome). Validate with `cargo check --target x86_64-unknown-freebsd -p codewhale-cli --locked`
-on the release branch; the 8×1 release matrix (Linux musl x64/arm64,
-Android arm64, macOS x64/arm64, Windows x64/arm64, OpenHarmony arm64) stays 8 targets — FreeBSD is a
-source-build target, not a prebuilt asset.
+FreeBSD is a source-build target. `bindgen` generates the `rquickjs` bindings
+during the build. See the [FreeBSD packaging notes](../packaging/freebsd/README.md)
+and check the release branch with
+`cargo check --target x86_64-unknown-freebsd -p codewhale-cli --locked`.
 
 #### Cross-compiling from x64 to ARM64 Linux
 
@@ -1824,7 +1722,7 @@ Building on Windows requires the **MSVC C toolchain** from
 
 1. Install Visual Studio 2022 Build Tools — select the **"Desktop development
    with C++"** workload.
-2. Install [Rust](https://rustup.rs) 1.89+ (see the
+2. Install [Rust with rustup](https://rustup.rs) (see the
    [China mirror instructions](#china--mirror-friendly-install) above if
    downloading from mainland China).
 3. Install [Git for Windows](https://git-scm.com/download/win) (provides `git`

@@ -11,6 +11,9 @@ const {
   allAssetNames,
   allReleaseAssetNames,
   BUNDLE_ASSET_NAMES,
+  BUNDLE_CHECKSUM_MANIFEST,
+  CHECKSUM_MANIFEST,
+  WINDOWS_INSTALLER_ASSET,
   LEGACY_TUI_BRIDGE_ASSET_NAMES,
 } = require(path.join(repoRoot, "npm", "codewhale", "scripts", "artifacts"));
 
@@ -501,9 +504,9 @@ const builtAssetNames = [
   ...valuesForKey(artifacts, "shim_artifact"),
   ...valuesForKey(artifacts, "compat_tui_artifact"),
 ];
-assert.equal(builtAssetNames.length, 24);
+assert.equal(new Set(builtAssetNames).size, builtAssetNames.length, "duplicate binary in release matrix");
 assert.deepEqual(
-  [...new Set(builtAssetNames)].sort(),
+  builtAssetNames.slice().sort(),
   [
     ...allAssetNames().filter((name) => name !== "codewhale.bat"),
     ...LEGACY_TUI_BRIDGE_ASSET_NAMES,
@@ -688,7 +691,17 @@ const parityRustCache = [...parity[1].matchAll(/uses: Swatinem\/rust-cache@[\s\S
 assert.equal(parityRustCache.length, 1, "parity must pin exactly one rust-cache");
 assert.doesNotMatch(parityRustCache[0], /github\.(event|ref|sha)|inputs\./);
 
-assert.equal(allReleaseAssetNames().length, 38);
+const releaseInventory = allReleaseAssetNames();
+assert.deepEqual(
+  releaseInventory.slice().sort(),
+  [
+    ...builtAssetNames, "codewhale.bat", ...bundleInvocations, WINDOWS_INSTALLER_ASSET,
+    BUNDLE_CHECKSUM_MANIFEST, CHECKSUM_MANIFEST,
+    ...require(path.join(repoRoot, "npm/codewhale/scripts/compiled-hosts")).assets(),
+  ].sort(),
+  "the release inventory must cover the built binaries, archives, installer and manifests",
+);
+assert.equal(new Set(releaseInventory).size, releaseInventory.length);
 assert.match(release, /^  artifacts:\n/m);
 assert.match(release, /uses: \.\/\.github\/workflows\/release-artifacts\.yml/);
 assert.doesNotMatch(release, /^  (build|bundle|windows-installer):/m);
@@ -881,7 +894,6 @@ assert.doesNotMatch(
 
 assert.match(runbook, /release[- ]candidate/i);
 assert.match(runbook, /expected_sha/);
-assert.match(runbook, /38/);
 assert.match(runbook, /does not create a tag/i);
 assert.match(runbook, /explicit.*approval/i);
 assert.match(runbook, /last[- ]useful[- ]log/i, "runbook must document the last-useful-log rule (#5496)");
@@ -1679,5 +1691,5 @@ assert.match(
 );
 
 console.log(
-  "Workflow contracts OK: 6-target dispatch-only nightly and exact-head 8-target/38-asset release candidate.",
+  `Workflow contracts OK: dispatch-only nightly and release candidate for the selected commit with ${releaseInventory.length} release assets.`,
 );

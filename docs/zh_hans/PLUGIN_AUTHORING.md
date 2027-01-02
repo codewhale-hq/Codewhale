@@ -152,7 +152,7 @@ LSP 可以列入清单，但目前没有可执行的适配器。`native` 原生�
 ES 模块文件，由 TypeScript 插件宿主运行，`/plugin validate` 会拒绝其他入口。
 其工具始终使用 `Required` 审批要求，不采信插件自行声明的只读提示；
 Full Access（完全访问）、Bypass，或针对该已审查构建的精确会话授权，都可以满足这一要求而不再弹出审批
-（[设计文档](../design/TS_EXTENSION_HOST.md#as-built-phase-1-2026-09-25)）。
+（[工具规则](EXTENSIONS.md#工具规则)）。
 可运行的类型化示例、生命周期和按插件归属显示的诊断见
 [插件编写指南](./EXTENSIONS.md)。`.mts` 只支持 Node 可直接擦除的类型语法，无需单独的编译器；需要转换的语法不受支持。
 
@@ -320,8 +320,7 @@ TypeScript 插件宿主运行（`[features] extension_host`，默认关闭），
 也可以来自导入器生成并经过审查的组合。生成的 Native 组合在显式启用 `extension_host`、且已安装的包
 经过审查、信任并启用之前保持不活动；宿主在加载前校验其源文件闭包，Rust 保留工具审批和会话权限。
 工具、命令、提示词片段、技能、钩子和 owner 本地存储沿用 Codewhale 现有的消费者与审批规则。
-这是受支持的兼容子集：导入成功并不表示每个上游 DSH 服务都可用。参见[插件编写指南](./EXTENSIONS.md)与
-[宿主设计](../design/TS_EXTENSION_HOST.md)。
+这是受支持的兼容子集：导入成功并不表示每个上游 DSH 服务都可用。参见[宿主服务](EXTENSIONS.md#宿主服务)。
 
 ### 本地 Node MCP 服务器
 

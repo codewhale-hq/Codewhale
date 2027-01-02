@@ -5,7 +5,10 @@ import { createHash } from "node:crypto";
 export function readDocTopics(webDir) {
   const path = resolve(webDir, "lib", "docs-map.ts");
   if (!existsSync(path)) throw new Error(`missing docs registry: ${path}`);
-  const source = readFileSync(path, "utf8");
+  return parseDocTopics(readFileSync(path, "utf8"));
+}
+
+export function parseDocTopics(source) {
   const topics = [];
   const pattern = /\{\s*id:\s*"(\w[^"]*)",\s*slug:\s*"(\w[^"]*)",[\s\S]*?repoSource:\s*(\[[^\]]+\]|"[^"]+")/g;
   for (const match of source.matchAll(pattern)) {

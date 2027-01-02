@@ -114,20 +114,6 @@ Codewhale 应当在**形态**上与 Claude Code 收敛，而不是在品牌上�
 
 检验任何新智能体表面的试金石是：*它是启动并观察那唯一的运行时，还是另造了一个？* 只有前者被允许。
 
-## 历史说明：v0.9.0 之后还剩什么
-
-已归档的路线图快照——实时状态以 issue 跟踪器为准，而不是这份列表。2026-08-17 根据对较早的 0.9 时代文档的全面审计刷新。这些计划是证据，不是第二个真相来源。v0.9.0 整合了水下 shell（underwater shell）、消息优先的 Operate、权限姿态（permission postures）、已接通的 Workflow 引擎和持久运行日志、Lane CLI/运行时、带 `operate_ready` 的设置流程、宪章（constitution）再平衡，以及 ProviderLake/Models.dev。剩余工作属于后续版本：
-
-1. **品牌重塑收尾**：`deepseek`/`deepseek-tui` 二进制 shim 及其 shim 发布资源已在 v0.9.0 移除；剩下的义务是 Homebrew `codewhale` formula 的推出（`docs/REBRAND.md`）。
-2. **把 Operate 做成价值流**：在水下 shell 之上做一个控制面板表面（WIP、队列年龄、瓶颈）；阶段历史（#4039）；以 Workrooms Phase 2（#3209/#3210）作为收件箱底座；回执对账。
-3. **流量控制**：真正的 WIP 上限和可见的队列（#4015、#4016），与已发布的 16 并发/1k 运行访问模型（#4292）协调一致。
-4. **Fleet 身份与 Runtime/Workflow 收敛的遗留项**：实时 tmux/verifier-gate 自用验证，以关闭 #4175/#4177/#4178/#4179；Fleet 使用规范的 AgentProfiles 并选择成员，而由 Runtime 负责执行；Conductor/topology（#4010、#4012）作为延伸目标。
-5. **TTC 设计实现**（设计文档在 `codewhale-ops` 中）：已批准，v0.9.0 之后不再受阻。
-6. **HarnessProfile 收尾**：状态/UX 展示线（`docs/rfcs/HARNESS_PROFILE_CUTLINE.md`）。
-7. **文件拆分，已落地**：v0.9.0 时代的超大文件已拆开：`main.rs` 现在只是一个薄桩，`ui.rs` 已拆分成 `crates/tui/src/tui/` 下职责集中的模块（如今约 3.9k 行；`docs/rfcs/FILE_DECOMPOSITION_0_9_0.md` 中的数字是 0.9.0 时代的快照）。剩下的工作是 `docs/design/POST_0_9_1_SEAMS.md` 中跟踪的"核心之上的薄 TUI"这一北极星目标。
-
-这些文档自己明确推迟的事项：外部工作流记忆（仅定边界）、自动 harness 演化、托管 workroom、`constitution_modules`（需要签字确认）、权限配置（#3211，需要设计），以及 plan 上限探测（需要产品决策）。
-
 ## 外部 harness 的公开启动契约（#4641）
 
 外部评测 harness（例如未来 Verifiers v1 的内置 harness）通过启动公开的 `codewhale exec` 入口来嵌入 Codewhale，并让它指向自己拥有的拦截端点。Codewhale 只拥有自己的**启动契约**；拦截、轨迹、模型调用计时、token 计量、重试、rollout 限制和运行时编排都归 harness。不要往 Codewhale 里添加 harness 运行时、轨迹解析器或回执 schema。
