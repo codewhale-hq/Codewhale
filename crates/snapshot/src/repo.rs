@@ -582,16 +582,16 @@ impl SnapshotRepo {
         let (mut parent, repaired) = self.repaired_head()?;
         // Guard against disk blowup (#1112): if the snapshot directory has
         // grown beyond the limit, prune aggressively before adding more.
-        let pressure = self.prune_size_pressure(
+        let pressure = self.prune_size_pressure_inner(
             MAX_SNAPSHOT_SIZE_MB * BYTES_PER_MB,
             PRUNE_TARGET_MB * BYTES_PER_MB,
         );
-        if let Ok(removed) = pressure
+        if let Ok((removed, _)) = pressure
             && removed > 0
         {
             notify_snapshot_history_pruned_once(&self.work_tree, removed);
         }
-        if !matches!(pressure, Ok(0)) {
+        if !matches!(pressure, Ok((0, false))) {
             parent = self.repaired_head()?.0;
         }
 
@@ -764,14 +764,24 @@ impl SnapshotRepo {
     /// whose side repo sat above the cap lost all undo history on every
     /// snapshot.
     fn prune_size_pressure(&self, max_bytes: u64, target_bytes: u64) -> io::Result<usize> {
+        self.prune_size_pressure_inner(max_bytes, target_bytes)
+            .map(|(removed, _)| removed)
+    }
+
+    fn prune_size_pressure_inner(
+        &self,
+        max_bytes: u64,
+        target_bytes: u64,
+    ) -> io::Result<(usize, bool)> {
         self.with_write_lock(|| {
+            let mut head_moved = false;
             let mut current_bytes = self.measure_store_size()?;
             if current_bytes > max_bytes && self.reclaim_is_pending() {
-                self.reclaim_unreachable();
+                head_moved |= self.flush_pending_reclaim_locked();
                 current_bytes = self.measure_store_size()?;
             }
             if current_bytes <= max_bytes {
-                return Ok(0);
+                return Ok((0, head_moved));
             }
             tracing::warn!(
                 target: "snapshot",
@@ -791,6 +801,7 @@ impl SnapshotRepo {
                     break;
                 }
                 self.rebuild_survivor_chain(&survivors, &snapshots[0].id)?;
+                head_moved = true;
                 self.reclaim_unreachable();
                 removed_total = removed_total.saturating_add(snapshots.len() - survivors.len());
                 let new_size = self.measure_store_size()?;
@@ -803,7 +814,7 @@ impl SnapshotRepo {
                     break;
                 }
             }
-            Ok(removed_total)
+            Ok((removed_total, head_moved))
         })
     }
 
@@ -1702,6 +1713,17 @@ impl SnapshotRepo {
 
     /// List up to `limit` most-recent snapshots, newest first.
     pub fn list(&self, limit: usize) -> io::Result<Vec<Snapshot>> {
+        let pending = self.pending_prune();
+        let fetch_limit = if pending.is_some() { usize::MAX } else { limit };
+        let mut out = self.list_raw(fetch_limit)?;
+        if let Some(pending) = pending {
+            pending.filter_live(&mut out);
+            out.truncate(limit);
+        }
+        Ok(out)
+    }
+
+    pub(super) fn list_raw(&self, limit: usize) -> io::Result<Vec<Snapshot>> {
         // `git log -<n>` is the short form of `--max-count=<n>`; if `limit`
         // is `usize::MAX` (caller asked for "everything") we pass an empty
         // count so git defaults to no upper bound.
@@ -1805,6 +1827,7 @@ impl SnapshotRepo {
             // Every snapshot is older than the cutoff: unset HEAD so the next
             // snapshot starts a fresh history and gc reclaims the old one.
             self.move_head(None, Some(snapshots[0].id.as_str()))?;
+            self.clear_pending_prune_payload();
         } else {
             // Keep the newest `cut` snapshots (indices [0..cut], newest-first)
             // and drop the older tail. This MUST rebuild the survivors as a
@@ -1929,6 +1952,7 @@ impl SnapshotRepo {
 
         if let Some(final_sha) = prev_sha {
             self.move_head(Some(&final_sha), Some(listed_head.as_str()))?;
+            self.clear_pending_prune_payload();
         }
         Ok(())
     }
@@ -1996,57 +2020,22 @@ impl SnapshotRepo {
     #[cfg(any(test, feature = "test-support"))]
     pub fn prune_keep_last_n(&self, max_count: usize) -> io::Result<usize> {
         self.with_write_lock(|| {
-            let removed = self.prune_keep_last_n_locked(max_count, 1)?;
-            if removed > 0 {
+            let snapshots = self.list(usize::MAX)?;
+            if snapshots.len() > max_count {
+                let (survivors, dropped) =
+                    reclaim::select_count_prune_survivors(&snapshots, max_count);
+                if !dropped.is_empty() && !survivors.is_empty() {
+                    self.rebuild_survivor_chain(&survivors, &snapshots[0].id)?;
+                    self.reclaim_unreachable();
+                    return Ok(dropped.len());
+                }
+            }
+            if self.pending_prune().is_some() {
+                self.apply_pending_prune_locked()?;
                 self.reclaim_unreachable();
             }
-            Ok(removed)
+            Ok(0)
         })
-    }
-
-    /// `Self::prune_keep_last_n` for the prune that follows every snapshot:
-    /// it waits until half a window of snapshots is due to go and drops them
-    /// together. Rebuilding the survivor chain costs two git processes per
-    /// survivor, and doing that after every snapshot past the cap put seconds
-    /// in front of every later turn's provider request. The store then holds
-    /// at most half a window more than `Self::prune_keep_last_n` would keep.
-    pub fn prune_keep_last_n_batched(&self, max_count: usize) -> io::Result<usize> {
-        self.with_write_lock(|| {
-            let removed = self.prune_keep_last_n_locked(max_count, (max_count / 2).max(1))?;
-            if removed > 0 {
-                self.defer_reclaim();
-            }
-            Ok(removed)
-        })
-    }
-
-    fn prune_keep_last_n_locked(&self, max_count: usize, min_removed: usize) -> io::Result<usize> {
-        let snapshots = self.list(usize::MAX)?;
-        if snapshots.len() <= max_count {
-            return Ok(0);
-        }
-        // Newest first: keep the first `max_count` of every kind, and the
-        // first `max_count` turn boundaries wherever they sit.
-        let mut boundaries_kept = 0usize;
-        let survivors: Vec<Snapshot> = snapshots
-            .iter()
-            .enumerate()
-            .filter(|(index, snapshot)| {
-                let boundary = is_turn_boundary_label(&snapshot.label);
-                let keep = *index < max_count || (boundary && boundaries_kept < max_count);
-                if keep && boundary {
-                    boundaries_kept += 1;
-                }
-                keep
-            })
-            .map(|(_, snapshot)| snapshot.clone())
-            .collect();
-        let removed = snapshots.len() - survivors.len();
-        if removed < min_removed || survivors.is_empty() {
-            return Ok(0);
-        }
-        self.rebuild_survivor_chain(&survivors, &snapshots[0].id)?;
-        Ok(removed)
     }
 
     /// Whether a snapshot of the workspace would leave `rel` out: it is
