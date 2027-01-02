@@ -213,6 +213,7 @@ Codewhale v0.10.7 brings the combined terminal, Fleet, session and provider work
 - Long model names shorten to keep the panel buttons within reach. Alt+1 through Alt+8 and the panel shortcuts work while the terminal panel has focus. Hover over Notes to see the count.
 - When the parent session closes, running workers with a saved checkpoint can continue later. They keep their original write scope, receive unread parent messages in order and see which tool calls had no recorded result. Each Codewhale process leaves workers running in other processes alone. If a worker cannot confirm it has stopped, it keeps its write claim until its owner exits.
 - Simplified Chinese text now uses the glossary terms for ChatGPT account, verification gate and runtime preset. The guides explain when a partial answer continues and when to queue a new Fleet task after a provider change. Search, model preferences, workbar settings and automation recovery have updated wording. The glossary covers continuation and settling an abandoned run. Both Chinese translations explain when a request with an unknown outcome can be sent again ([#7927](https://github.com/codewhale-hq/Codewhale/issues/7927)).
+- An automation or reminder that delivers into a conversation now runs in that conversation's own folder when no folder was named. It used the open project's folder, so a conversation kept elsewhere never received its run.
 
 ### Security
 
