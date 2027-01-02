@@ -22981,6 +22981,30 @@ fn hook_rewritten_message_returns_to_the_queue_and_composer_as_typed() {
 }
 
 #[test]
+fn queued_echo_places_the_user_cell_after_in_flight_activity() {
+    let mut app = create_test_app();
+    app.push_history_cell(HistoryCell::System {
+        content: "earlier".into(),
+    });
+    let mut active = ActiveCell::new();
+    active.push_tool("tool-1", running_generic_tool_cell("exec_shell"));
+    app.active_cell = Some(active);
+    let mut message = QueuedMessage::new("new message".to_string(), None);
+    echo_queued_user_turn(&mut app, &mut message);
+    assert!(
+        matches!(app.history.last(), Some(HistoryCell::User { content }) if content == "new message"),
+        "queued user cell must be newest: {:?}",
+        app.history.last()
+    );
+    assert!(
+        app.history
+            .iter()
+            .any(|cell| matches!(cell, HistoryCell::Tool(_))),
+        "in-flight tool activity must be flushed above the user cell"
+    );
+}
+
+#[test]
 fn steer_reuses_queued_echo_cell_instead_of_doubling() {
     let mut app = create_test_app();
     let mut message = QueuedMessage::new("queued text".to_string(), None);

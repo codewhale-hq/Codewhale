@@ -86,6 +86,7 @@ pub(crate) fn echo_queued_user_turn(app: &mut App, message: &mut QueuedMessage) 
     if message.history_echoed {
         return;
     }
+    app.flush_active_cell();
     app.add_message(HistoryCell::User {
         content: message.authored_text().to_string(),
     });
@@ -114,6 +115,7 @@ pub(crate) fn paint_user_turn_cell(
         app.bump_history_cell(idx);
         idx
     } else {
+        app.flush_active_cell();
         app.add_message(HistoryCell::User { content });
         app.history.len().saturating_sub(1)
     };

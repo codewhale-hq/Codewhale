@@ -62,8 +62,10 @@ Changes made while combining them:
       (`7d7fcb22f72`), merged into the 0.10.7 branch via PR #8122. Eval over 49 train / 16 held-out:
       deepseek-v4-pro 0 missed, 2/21 wrong train, 0/7 held-out; glm-5.4 2/21
       plus 1 no-verdict; kimi-k3.1-pro 3/21; grok-4.7 4/21; gpt-6-luna 6/21.
-      Added deepseek-v4-pro as the OpenCode Go reviewer preference. 165
-      auto_review tests, 1 live_eval test, 1 resolution test, clippy clean.
+      The evaluation stays opt-in; no hard-coded OpenCode Go reviewer
+      preference (reverted after review: deepseek-v4.1-flash is the stronger
+      model but the name is confusing). 165 auto_review tests, 1 live_eval
+      test, 1 resolution test, clippy clean.
 - [x] Hunter decisions: clear CompletedActions.writes after a new mutating
       batch (`36fb1294adb`, keeping provider_ids turn-wide); keep
       stream.unknown_outcome_retries default 0. Audit: close #5915 after
