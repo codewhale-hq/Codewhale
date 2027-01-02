@@ -5,12 +5,12 @@
   changelog    --plan plan.json --output DIR
   manifest     --plan plan.json --dir DIR [--qualification URL] [--run URL] [--dry-run]
   verify       --dir DIR [--binary-version "codewhale X (sha)"]
-  publish-plan --dir DIR [--accepted URL]
+  publish-plan --dir DIR [--accepted URL] [--allow-unsigned] [--command-file F]
   prune        --releases releases.json [--keep 14]
 
 Nothing here publishes, tags, signs or deletes. `publish-plan` and `prune`
-print the commands a maintainer would run after approval. docs/CI_AND_RELEASES.md
-describes the channel.
+print commands; nightly.yml runs them only once a maintainer has turned
+publishing on. docs/CI_AND_RELEASES.md describes the channel.
 """
 from __future__ import annotations
 
@@ -231,8 +231,9 @@ def write_changelog(data: dict, output: Path) -> dict:
         f"Built from [`{commit[:12]}`](https://github.com/{REPO}/commit/{commit}). "
         f"[{commits} commits since {since}]({data['compare_url']}).",
         "",
-        "Nightlies are automatic snapshots of `main` for testing. They install beside the stable "
-        "release under the name `codewhale-nightly` and keep their own settings and sessions.",
+        "**This is an unsigned pre-release, not a stable version.** Nightlies are automatic snapshots "
+        "of `main` for testing. They install beside the stable release under the name "
+        "`codewhale-nightly` and keep their own settings and sessions.",
         "",
     ]
     if highlights:
@@ -254,15 +255,18 @@ def write_changelog(data: dict, output: Path) -> dict:
     lines += [
         "## Install, update and roll back",
         "",
+        "Download `install-nightly.sh` (macOS and Linux) from this release, then:",
+        "",
         "```bash",
-        f"bash install-nightly.sh --version {data['tag']}",
+        f"bash install-nightly.sh --version {data['tag']} --allow-unsigned",
         "codewhale-nightly --version",
         "codewhale-nightly update",
         "codewhale-nightly rollback",
         "codewhale-nightly uninstall",
         "```",
         "",
-        "On Windows use `install-nightly.ps1` with the same commands. See "
+        "On Windows download `install-nightly.ps1` and run "
+        f"`.\\install-nightly.ps1 -Version {data['tag']} -AllowUnsigned`. See "
         f"[the nightly guide](https://github.com/{REPO}/blob/main/docs/CI_AND_RELEASES.md#the-nightly-channel).",
         "",
     ]
@@ -309,9 +313,9 @@ def write_manifest(data: dict, directory: Path, qualification: str, run: str, dr
         "profile": "release, LTO off",
         "qualification": qualification or "none",
         "workflow_run": run or "local",
-        "signature_status": "unsigned: signing nightlies needs Hunter's approval",
+        "signature_status": "unsigned: nightlies are not signed",
         "signature_asset": SIGNATURE,
-        "provenance_status": "not attested: build attestations need Hunter's approval",
+        "provenance_status": "not attested: nightlies carry no build attestation",
         "changes": changes,
         "artifacts": [
             {
@@ -362,7 +366,7 @@ def verify(directory: Path, binary_version: str | None = None) -> dict:
     return manifest
 
 
-def publish_plan(directory: Path, accepted: str) -> tuple[list[str], list[str]]:
+def publish_plan(directory: Path, accepted: str, allow_unsigned: bool = False) -> tuple[list[str], list[str]]:
     manifest = verify(directory)
     blocked = []
     if manifest["dry_run"]:
@@ -371,7 +375,7 @@ def publish_plan(directory: Path, accepted: str) -> tuple[list[str], list[str]]:
         blocked.append("the commit has no green full CI receipt")
     if not accepted.startswith("https://"):
         blocked.append("no run is named whose install acceptance passed (--accepted URL)")
-    if not (directory / SIGNATURE).is_file():
+    if not (directory / SIGNATURE).is_file() and not allow_unsigned:
         blocked.append(f"{SIGNATURE} is absent; signing needs approval")
     files = [str(directory / name) for name in [*published_names(), CHECKSUMS]]
     if (directory / SIGNATURE).is_file():
@@ -387,7 +391,7 @@ def publish_plan(directory: Path, accepted: str) -> tuple[list[str], list[str]]:
 def prune(releases: list[dict], keep: int) -> list[str]:
     if keep < 1:
         raise NightlyError("--keep must be at least 1")
-    nightlies = [r for r in releases if TAG_RE.match(r["tagName"]) and r.get("isPrerelease") is True]
+    nightlies = [r for r in releases if TAG_RE.match(r["tagName"]) and r.get("isPrerelease") is True and not r.get("isDraft")]
     nightlies.sort(key=lambda r: (TAG_RE.match(r["tagName"]).group(1), r.get("createdAt", "")), reverse=True)
     return [
         shlex.join(["gh", "release", "delete", r["tagName"], "--repo", REPO, "--cleanup-tag", "--yes"])
@@ -417,6 +421,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("publish-plan")
     p.add_argument("--dir", type=Path, required=True)
     p.add_argument("--accepted", default="", help="URL of the run whose acceptance jobs passed for this set")
+    p.add_argument("--allow-unsigned", action="store_true", help="publishing an unsigned set has been approved")
+    p.add_argument("--command-file", type=Path, help="write the command here, only when nothing blocks it")
     p = sub.add_parser("prune")
     p.add_argument("--releases", type=Path, required=True)
     p.add_argument("--keep", type=int, default=14)
@@ -436,15 +442,17 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "verify":
             print(f"verified {verify(args.dir, args.binary_version)['build']}")
         elif args.command == "publish-plan":
-            blocked, commands = publish_plan(args.dir, args.accepted)
-            print("Nothing was published. Hunter must approve publication; then a maintainer runs:")
+            blocked, commands = publish_plan(args.dir, args.accepted, args.allow_unsigned)
+            if args.command_file and not blocked:
+                args.command_file.write_text("\n".join(commands) + "\n", encoding="utf-8")
+            print("This step published nothing. The command that publishes this set is:")
             print("\n".join(commands))
             for reason in blocked:
                 print(f"BLOCKED: {reason}")
             return 1 if blocked else 0
         else:
             commands = prune(json.loads(args.releases.read_text(encoding="utf-8")), args.keep)
-            print("\n".join(commands) if commands else "Nothing to prune.")
+            print("\n".join(commands) if commands else "# Nothing to prune.")
     except (NightlyError, OSError, ValueError, KeyError) as error:
         print(f"nightly: {error}", file=sys.stderr)
         return 1

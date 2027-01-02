@@ -25,7 +25,7 @@ const terminalRoot = path.join(root, 'terminal');
 const title = `Codewhale clipboard ${randomUUID()}`;
 const expected = Array.from({ length: 24 }, (_, n) => `cw-clipboard-${String(n + 1).padStart(2, '0')} 漢字 🐳 line ${n + 1}`).join('\n');
 const stashFile = path.join(qaHome, '.codewhale', 'composer_stash.jsonl');
-const receipt = { source: process.env.GITHUB_SHA, binary, result: 'failed', scope: 'Windows Terminal clipboard-to-stashed-draft', lineCount: 24, harnessSubmitKeys: 0, title };
+const receipt = { source: process.env.CODEWHALE_BUILD_SHA || process.env.GITHUB_SHA, binary, result: 'failed', scope: 'Windows Terminal clipboard-to-stashed-draft', lineCount: 24, harnessSubmitKeys: 0, title };
 let desktop;
 let desktopClosed;
 let desktopEnv;

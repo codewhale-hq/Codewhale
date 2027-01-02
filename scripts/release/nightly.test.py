@@ -227,12 +227,32 @@ class NightlyTests(unittest.TestCase):
         done = self.repo.nightly("publish-plan", "--dir", output, "--accepted", "https://example.invalid/run")
         self.assertEqual((done.returncode, "BLOCKED" in done.stdout), (0, False), done.stdout)
 
+    def test_an_approved_unsigned_set_writes_its_command_only_when_unblocked(self) -> None:
+        self.repo.commit("Work")
+        plan = self.repo.plan()
+        command = Path(self.repo.temp.name) / "publish.sh"
+        accepted = ("--accepted", "https://example.invalid/run", "--allow-unsigned", "--command-file", command)
+        output = self.repo.assemble(plan)
+        self.assertEqual(self.repo.nightly("publish-plan", "--dir", output, *accepted).returncode, 1)
+        self.assertFalse(command.exists(), "a blocked set must leave nothing to run")
+        output = self.repo.assemble(plan, "--qualification", "https://example.invalid/run")
+        done = self.repo.nightly("publish-plan", "--dir", output, *accepted)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        written = command.read_text(encoding="utf-8")
+        self.assertIn(f"gh release create {plan['tag']} ", written)
+        self.assertIn(f"--target {plan['commit']} --prerelease --latest=false", written)
+        self.assertNotIn(".sig", written)
+        notes = (output / "NIGHTLY.md").read_text(encoding="utf-8")
+        self.assertIn("unsigned pre-release, not a stable version", notes)
+        self.assertIn(f"--version {plan['tag']} --allow-unsigned", notes)
+
     def test_prune_keeps_the_newest_and_never_names_a_stable_release(self) -> None:
         releases = [{"tagName": f"nightly-202701{day:02d}-{'a' * 12}", "isPrerelease": True} for day in range(1, 5)]
         releases += [
             {"tagName": "v1.2.3", "isPrerelease": False},
             {"tagName": "v1.3.0-beta.1", "isPrerelease": True},
             {"tagName": "nightly-20200101-" + "b" * 12, "isPrerelease": False},
+            {"tagName": "nightly-20200102-" + "c" * 12, "isPrerelease": True, "isDraft": True},
         ]
         path = Path(self.repo.temp.name) / "releases.json"
         path.write_text(json.dumps(releases))
@@ -240,41 +260,82 @@ class NightlyTests(unittest.TestCase):
         self.assertEqual(len(out), 1)
         self.assertIn("nightly-20270101-", out[0])
         self.assertEqual(self.repo.nightly("prune", "--releases", path, "--keep", "0").returncode, 1)
+        self.assertEqual(self.repo.nightly("prune", "--releases", path, "--keep", "4").stdout, "# Nothing to prune.\n")
 
-    def test_decide_builds_only_qualified_commits_once(self) -> None:
-        sha = "c" * 40
+    def decide(self, head: str, **env):
         fake = Path(self.repo.temp.name) / "gh"
         fake.write_text(
             "#!/usr/bin/env bash\n"
             "case \"$2\" in\n"
-            "*ci.yml/runs*) [[ \"$CI\" == green ]] && printf '5\\tsuccess\\thttps://x.invalid/ci/5\\n'; exit 0 ;;\n"
+            "*ci.yml/runs*) sha=\"${2#*head_sha=}\"; sha=\"${sha%%&*}\"; [[ \"$CI\" == green || \" $GREEN \" == *\" $sha \"* ]] "
+            "&& printf '5\\tsuccess\\thttps://x.invalid/ci/5\\n'; exit 0 ;;\n"
             "*runs/5/jobs*) echo full ;;\n"
             "*nightly.yml/runs*) [[ \"$RUNS\" == error ]] && exit 1; [[ \"$RUNS\" == yes ]] && printf '9\\thttps://x.invalid/nightly/9\\n'; exit 0 ;;\n"
-            "*runs/9/artifacts*) echo \"$ARTIFACTS\" ;;\n"
+            "*runs/9/artifacts*) [[ -z \"$BUILT\" ]] || echo \"codewhale-nightly-1.2.4-nightly.20270101-${BUILT:0:12}\" ;;\n"
+            "*/releases?*) [[ \"$RELEASES\" == error ]] && exit 1; [[ -z \"$RELEASES\" ]] || printf '%s\\thttps://x.invalid/release\\n' \"${RELEASES:0:12}\" ;;\n"
             "*) echo unexpected \"$2\" >&2; exit 1 ;;\n"
             "esac\n"
         )
         fake.chmod(0o755)
+        done = subprocess.run(
+            ["bash", str(self.repo.root / "scripts/release/nightly-decide.sh"), "o/r", head],
+            cwd=self.repo.root,
+            env={**os.environ, "NIGHTLY_GH": str(fake), "CI": "red", "GREEN": "", "RUNS": "no", "BUILT": "",
+                 "RELEASES": "", **env},
+            capture_output=True, text=True,
+        )
+        return done.returncode, dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
 
-        def decide(**env):
-            done = subprocess.run(
-                ["bash", str(self.repo.root / "scripts/release/nightly-decide.sh"), "o/r", sha],
-                env={**os.environ, "NIGHTLY_GH": str(fake), "CI": "red", "RUNS": "no", "ARTIFACTS": "0", **env},
-                capture_output=True, text=True,
-            )
-            return done.returncode, dict(line.split("=", 1) for line in done.stdout.splitlines())
-
-        code, result = decide()
+    @unittest.skipIf(os.name == "nt", "the fake gh is a shell script")
+    def test_decide_builds_only_qualified_commits_once(self) -> None:
+        sha = "c" * 40
+        code, result = self.decide(sha)
         self.assertEqual((code, result["decision"], result["qualification"]), (0, "skip", ""))
         self.assertIn("no green full CI run", result["reason"])
-        code, result = decide(CI="green")
-        self.assertEqual((code, result["decision"], result["qualification"]), (0, "build", "https://x.invalid/ci/5"))
-        self.assertEqual(decide(CI="green", RUNS="yes", ARTIFACTS="1")[1]["decision"], "skip")
-        self.assertEqual(decide(CI="green", RUNS="yes", ARTIFACTS="0")[1]["decision"], "build", "a plan-only run is not a build")
-        self.assertEqual(decide(CI="green", RUNS="yes", ARTIFACTS="1", NIGHTLY_REBUILD="true")[1]["decision"], "build")
-        code, result = decide(NIGHTLY_UNQUALIFIED="true")
+        code, result = self.decide(sha, CI="green")
+        self.assertEqual((code, result["decision"], result["sha"], result["qualification"]),
+                         (0, "build", sha, "https://x.invalid/ci/5"))
+        self.assertEqual(self.decide(sha, CI="green", RUNS="yes", BUILT=sha)[1]["decision"], "skip")
+        self.assertEqual(self.decide(sha, CI="green", RUNS="yes")[1]["decision"], "build", "a plan-only run is not a build")
+        self.assertEqual(self.decide(sha, CI="green", RUNS="yes", BUILT=sha, NIGHTLY_REBUILD="true")[1]["decision"], "build")
+        code, result = self.decide(sha, NIGHTLY_UNQUALIFIED="true")
         self.assertEqual((code, result["decision"], result["qualification"]), (0, "build", ""))
-        self.assertEqual(decide(CI="green", RUNS="error")[0], 1, "an unreadable API answer must not build")
+        self.assertEqual(self.decide(sha, CI="green", RUNS="error")[0], 1, "an unreadable API answer must not build")
+
+    @unittest.skipIf(os.name == "nt", "the fake gh is a shell script")
+    def test_a_published_channel_ignores_unpublished_builds(self) -> None:
+        sha = "c" * 40
+        publish = {"CI": "green", "NIGHTLY_CHANNEL": "publish"}
+        self.assertEqual(self.decide(sha, RUNS="yes", BUILT=sha, **publish)[1]["decision"], "build")
+        self.assertEqual(self.decide(sha, RELEASES=sha, **publish)[1]["decision"], "skip")
+        self.assertEqual(self.decide(sha, RELEASES="error", **publish)[0], 1)
+
+    @unittest.skipIf(os.name == "nt", "the fake gh is a shell script")
+    def test_decide_walks_back_to_the_newest_green_commit_and_never_further_back(self) -> None:
+        older = self.repo.commit("Older work")
+        green = self.repo.commit("Green work")
+        head = self.repo.commit("Unqualified head")
+        walk = {"GREEN": f"{older} {green}", "NIGHTLY_SEARCH": "10", "NIGHTLY_CHANNEL": "publish"}
+        result = self.decide(head, **walk)[1]
+        self.assertEqual((result["decision"], result["sha"]), ("build", green))
+        self.assertEqual(self.decide(head, **{**walk, "NIGHTLY_SEARCH": "1"})[1]["decision"], "skip")
+        for published in (green, head):
+            result = self.decide(head, RELEASES=published, **walk)[1]
+            self.assertEqual((result["decision"], result["sha"]), ("skip", head), published)
+        self.assertEqual(self.decide(head, RELEASES=older, **walk)[1]["sha"], green)
+        (self.repo.root / ".github/workflows").mkdir()
+        self.repo.write(".github/workflows/other.yml", "changed\n")
+        edits_workflows = self.repo.commit("Edit a workflow")
+        head = self.repo.commit("Unqualified head")
+        walk["GREEN"] = f"{green} {edits_workflows}"
+        self.assertEqual(self.decide(head, **walk)[1]["sha"], green, "the workflow token cannot tag that commit")
+        self.assertEqual(self.decide(head, **{**walk, "NIGHTLY_CHANNEL": "artifact"})[1]["sha"], edits_workflows)
+        self.assertEqual(self.decide(edits_workflows, **walk)[1]["sha"], edits_workflows, "a branch head can be tagged")
+        self.repo.write("scripts/release/nightly.py", "changed\n")
+        newer = self.repo.commit("Change the nightly tooling")
+        result = self.decide(newer, **walk)[1]
+        self.assertEqual(result["decision"], "skip", "an older commit would run older scripts")
+        self.assertIn("among the 1 newest eligible commits", result["reason"])
 
     @unittest.skipIf(os.name == "nt", "the shell installer is for macOS and Linux")
     def test_installer_acceptance_with_a_stand_in_binary(self) -> None:

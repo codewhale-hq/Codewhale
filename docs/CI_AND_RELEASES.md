@@ -12,7 +12,7 @@ hold the release steps themselves.
 | Pull request | Triage labels and the [zh-Hans review gate](../AGENTS.md#current-contracts). No tests run on their own. | The review status `zh-hans-review` | Execute contributor code |
 | Integration branch `ci/<task>` | A maintainer dispatches `ci.yml` for an exact commit | A **full CI receipt**: every gate and the Linux, macOS and Windows suites | Publish |
 | `main` | `main-landing.yml` on every push: fast gates, website facts, commit receipts, and full CI unless this exact commit already has a receipt | The landed commit is qualified | Publish |
-| Nightly | `nightly.yml`, dispatched by hand today | Six installable binaries with their own version, changelog, manifest and checksums | Publish, tag or sign |
+| Nightly | `nightly.yml`, by hand or daily once switched on | Six installable binaries with their own version, changelog, manifest and checksums | Sign, or publish a stable name |
 | Release candidate | `release-candidate.yml` for the frozen commit | An **RC receipt**: parity, website, all 38 release files, wrapper install | Publish, tag |
 | Stable | Tag `vX.Y.Z` starts `release.yml`, which needs both receipts for the tagged commit | Signed release files on every channel | Accept another commit's receipt |
 
@@ -77,8 +77,9 @@ Editing a file does not change that state.
 
 ## The nightly channel
 
-> **Status: prepared, not open.** No nightly has been published. The daily
-> schedule, publishing, signing and attestations each need Hunter's approval.
+> **Status: ready, switched off.** No nightly has been published. The daily
+> run and publishing are two repository variables that
+> [Hunter sets](#opening-the-channel). Nightlies are unsigned.
 
 A nightly is an automatic snapshot of a green `main` for people who want the
 newest work and accept breakage.
@@ -103,8 +104,9 @@ background updates and names `codewhale-nightly update` instead.
 
 ### Install, update, roll back
 
-These work once a nightly is published. Before that, download the
-`codewhale-nightly-*` artifact from a **Nightly** run and add `--from <folder>`.
+These work once a nightly is published; the installers are attached to each
+nightly release. Before that, download the `codewhale-nightly-*` artifact from a
+**Nightly** run and add `--from <folder>`.
 
 ```bash
 bash install-nightly.sh --allow-unsigned   # macOS and Linux
@@ -131,13 +133,19 @@ saved data that the stable version cannot read.
 
 ### How a nightly is built
 
-`nightly.yml` runs `plan`, six `build` jobs, `assemble`, `acceptance` and
-`publish-plan`, which only prints.
+`nightly.yml` runs `plan`, six `build` jobs, `assemble`, `acceptance`,
+`publish-plan`, which only prints, and `publish`.
 
-- **Plan** skips a commit with no green full CI run, and one whose set can
-  still be downloaded. It writes the version and the changelog.
+- **Plan** picks the newest commit among the last 40 on `main` that has a green
+  full CI run, and every later job builds that commit. It skips when that commit
+  already has a nightly: a published release when publishing, a downloadable set
+  otherwise. It never picks a commit older than one already done, and it does not
+  go back past a change to the nightly scripts. A run on another branch considers
+  only that branch's own commit. When publishing, it also passes over a commit
+  behind the head that edits a workflow file, because GitHub will not let the
+  workflow token create a release there.
 - **Dry run:** `gh workflow run nightly.yml --ref main -f plan_only=true`
-  stops there. It compiles nothing.
+  stops after the plan. It compiles nothing.
 - **Changelog:** the fragments in `changes/` added since the previous nightly,
   or since the last stable release, with everyone credited in that range. A
   fragment's optional `highlight:` and `highlight.<locale>:` lines make the
@@ -148,8 +156,17 @@ saved data that the stable version cannot read.
 - **Acceptance** installs the set on Linux, macOS and Windows, runs the offline
   eval, updates and uninstalls. On macOS and Linux it also checks a refused
   unsigned install, a corrupted download, rollback and an untouched stable copy.
-- **Retention:** the set stays 14 days as an Actions artifact. Once published,
-  keep the newest 14 (`nightly.py prune` prints the commands for the rest).
+- **Publish** creates one GitHub prerelease, never marked latest, with the tag
+  on the built commit. It runs only on `main`, only when
+  `NIGHTLY_PUBLISH=unsigned`, and only for a qualified set that passed
+  acceptance. It never replaces the files of a published release. It is the only
+  job that can write to the repository.
+- **Nothing else moves:** no npm, crates.io, Homebrew, Docker, GHCR, CNB or
+  GitCode publication. Releases made with the workflow token start no other
+  workflow, and stable updaters and mirrors read GitHub's latest stable release.
+- **Retention:** the Actions artifact stays 14 days. After publishing, the job
+  keeps the newest 14 nightly releases and deletes older ones with their tags.
+  It matches only `nightly-YYYYMMDD-<commit>` prereleases.
 
 Run the same steps locally with `scripts/release/nightly.py` and
 `scripts/release/nightly-acceptance.sh`; `scripts/release/nightly.test.py`
@@ -157,26 +174,34 @@ covers them without a compiler.
 
 ### Bad nightly
 
-Users run `codewhale-nightly rollback`. Maintainers fix `main` and build again
-the same day; the tag differs because the commit does. Delete a harmful
-nightly release rather than replacing its files. Never move a nightly tag.
+Users run `codewhale-nightly rollback`. Maintainers fix `main` and let the next
+run publish, or dispatch one with `-f publish=true`; the tag differs because the
+commit does. Delete a harmful nightly release rather than replacing its files.
+Never move a nightly tag. After a deletion the next run may pick the same commit
+again, so land the fix or revert first, or clear `NIGHTLY_PUBLISH`.
 
 ### Opening the channel
 
 Each line is a separate decision for Hunter.
 
-1. **Publish by hand.** After install acceptance passes, the run's last job
-   prints the one `gh release create --prerelease --latest=false` command and
-   what blocks it. Unsigned, dry-run, unqualified and unaccepted sets are
-   blocked. Locally: `nightly.py publish-plan --dir <set> --accepted <run URL>`.
-2. **Sign.** Sign `codewhale-artifacts-sha256.txt` with the release key or a
-   separate nightly key, set `signature_status` in `nightly.py`, and teach both
-   installers to verify it. They refuse a signed set until then.
-3. **Attest builds.** Needs `id-token: write` and `attestations: write` on
-   `assemble`.
-4. **Turn on the schedule.** Add the block documented at the top of
-   `nightly.yml` and change the contract test that forbids it. Decide first
-   whether `nightly-candidate.yml` should also run daily: both build `main`.
+1. **Publish.** Set the repository variable `NIGHTLY_PUBLISH` to `unsigned`,
+   then `gh workflow run nightly.yml --ref main -f publish=true`. The value
+   records that the files have no signature: checksums show they arrived intact,
+   not who built them. Installers require `--allow-unsigned`.
+2. **Turn on the schedule.** Set `NIGHTLY_SCHEDULE` to `enabled`. The 06:00 UTC
+   run then builds, and publishes if `NIGHTLY_PUBLISH` is set. Unset either
+   variable to switch it off. Decide first whether `nightly-candidate.yml`
+   should also run daily: both build `main`.
+3. **Sign (later).** Sign `codewhale-artifacts-sha256.txt` with the release key
+   or a separate nightly key, set `signature_status` in `nightly.py`, and teach
+   both installers to verify it. They refuse a signed set until then.
+4. **Attest builds (later).** Needs `id-token: write` and `attestations: write`
+   on `assemble`.
+
+A nightly needs a commit with a green full CI run. `main-landing.yml` dispatches
+that run without `macos_runner`, so while `CW_SELF_HOSTED_MAC` is `true` and the
+`codewhale-mac` runner is offline the run waits in the queue and the commit never
+qualifies.
 
 ## From nightly to stable
 
@@ -211,7 +236,7 @@ nightly.
 | `main-landing.yml` | Push to `main` | Full CI for `main` |
 | `cargo-deny.yml`, `security-audit.yml`, `ohos.yml` | Called by `ci.yml`, dispatch | The full CI receipt |
 | `zh-hans-review.yml`, `zh-hans-review-signal.yml` | PR and review events | One required check |
-| `nightly.yml` | Dispatch | Nothing yet |
+| `nightly.yml` | Dispatch; daily when `NIGHTLY_SCHEDULE` is set | Nightly prereleases |
 | `nightly-candidate.yml` | Daily schedule (disabled), dispatch | Nothing; saves time before a release |
 | `release-candidate.yml` | Dispatch | `release.yml` requires its receipt |
 | `release-parity.yml`, `release-artifacts.yml` | Called by RC and release | Both |
