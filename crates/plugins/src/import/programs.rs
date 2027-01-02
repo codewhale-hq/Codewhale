@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::Bundle;
 use super::variables::{Folder, folder_path, mentions_folder};
-use crate::manifest::resolve_contained_path;
+use crate::manifest::{looks_windows_absolute, resolve_contained_path};
 
 const MAX_QUOTED_COMMAND_CHARS: usize = 200;
 
@@ -63,6 +63,7 @@ impl Launch<'_> {
         }
         let is_elsewhere = script.contains("://")
             || Path::new(script).is_absolute()
+            || looks_windows_absolute(script)
             || script.split(['/', '\\']).any(|part| part == "..");
         if is_elsewhere || require_script(&self.start_folder(bundle.root), script).is_ok() {
             return Ok(());

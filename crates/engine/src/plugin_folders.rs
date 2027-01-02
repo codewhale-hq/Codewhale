@@ -234,12 +234,15 @@ mod tests {
         assert!(folders.fill_server(&mut server));
 
         let text = |path: PathBuf| path.display().to_string();
-        assert_eq!(server.command, Some(text(folders.root.join("bin/serve"))));
+        assert_eq!(
+            server.command,
+            Some(text(folders.root.join("bin").join("serve")))
+        );
         assert_eq!(
             server.args,
             [
                 format!("--db={}/a.db", folders.data.display()),
-                text(folders.root.join("conf/a.json")),
+                text(folders.root.join("conf").join("a.json")),
             ]
         );
         assert_eq!(server.cwd, Some(folders.data.join("work")));

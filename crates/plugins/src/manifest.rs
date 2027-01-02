@@ -1486,7 +1486,8 @@ fn reject_symlink_components(root: &Path, target: &Path, kind: &str) -> Result<(
     Ok(())
 }
 
-fn looks_windows_absolute(raw: &str) -> bool {
+/// Rooted in either spelling. `/etc` is not `is_absolute` on Windows.
+pub(crate) fn looks_windows_absolute(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     bytes
         .first()

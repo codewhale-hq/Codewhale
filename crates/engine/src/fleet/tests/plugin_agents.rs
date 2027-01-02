@@ -68,9 +68,11 @@ fn a_plugins_markdown_agents_load_and_cannot_replace_a_built_in() {
     assert_eq!(auditor.profile.model, None);
     assert!(auditor.profile.reasoning_effort.is_some());
     let staged = registry.get("demo").unwrap().staged_root.clone().unwrap();
+    // Shown without the Windows `\\?\` prefix, which other programs refuse.
+    let shown = crate::mcp::strip_windows_verbatim_for_child(&staged);
     assert_eq!(
         auditor.profile.role.instructions.as_deref(),
-        Some(format!("Read {}/rules.md first.", staged.display()).as_str())
+        Some(format!("Read {}/rules.md first.", shown.to_string_lossy()).as_str())
     );
     assert_eq!(
         roster.get("observer").unwrap().profile.role.name,

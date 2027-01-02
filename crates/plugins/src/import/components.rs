@@ -6,7 +6,9 @@ use serde_json::{Map, Value};
 
 use super::language_servers::report_language_servers;
 use super::{Bundle, is_empty_value, quoted};
-use crate::manifest::{MAX_COMPONENT_PATHS, PluginPathSpec, resolve_contained_path};
+use crate::manifest::{
+    MAX_COMPONENT_PATHS, PluginPathSpec, looks_windows_absolute, resolve_contained_path,
+};
 
 const MAX_FOLDER_DEPTH: usize = codewhale_skill_install::skill_parse::MAX_DISCOVERY_DEPTH;
 const MAX_VISITED_FOLDERS: usize = 1_024;
@@ -331,6 +333,7 @@ fn relative_path(raw: &str) -> String {
 
 fn points_outside(raw: &str) -> bool {
     Path::new(raw).is_absolute()
+        || looks_windows_absolute(raw)
         || raw.starts_with('~')
         || Path::new(raw)
             .components()
