@@ -57,11 +57,16 @@ pub struct SnapshotDelta {
 }
 
 struct RawChange {
+    src_mode: String,
     dst_mode: String,
     dst_blob: String,
     status: u8,
     path: Vec<u8>,
     previous_path: Option<Vec<u8>>,
+}
+
+fn is_regular_mode(mode: &str) -> bool {
+    matches!(mode, "100644" | "100755")
 }
 
 fn git(repo: &SnapshotRepo) -> io::Result<Command> {
@@ -121,7 +126,7 @@ fn parse_raw(bytes: &[u8]) -> io::Result<Vec<RawChange>> {
         let header = std::str::from_utf8(header).map_err(|_| invalid())?;
         let header = header.strip_prefix(':').ok_or_else(invalid)?;
         let parts: Vec<&str> = header.split(' ').collect();
-        let [_, dst_mode, _, dst_blob, status] = parts.as_slice() else {
+        let [src_mode, dst_mode, _, dst_blob, status] = parts.as_slice() else {
             return Err(invalid());
         };
         let status = status.bytes().next().ok_or_else(invalid)?;
@@ -133,6 +138,7 @@ fn parse_raw(bytes: &[u8]) -> io::Result<Vec<RawChange>> {
             (first, None)
         };
         changes.push(RawChange {
+            src_mode: (*src_mode).to_string(),
             dst_mode: (*dst_mode).to_string(),
             dst_blob: (*dst_blob).to_string(),
             status,
@@ -184,8 +190,12 @@ impl SnapshotRepo {
                     continue;
                 }
             };
-            let regular = matches!(change.dst_mode.as_str(), "100644" | "100755");
-            if kind != DeltaChange::Deleted && !regular {
+            let mode = if kind == DeltaChange::Deleted {
+                change.src_mode.as_str()
+            } else {
+                change.dst_mode.as_str()
+            };
+            if !is_regular_mode(mode) {
                 delta.omitted += 1;
                 continue;
             }
@@ -283,7 +293,7 @@ impl SnapshotRepo {
         let [mode, "blob", oid, size] = fields.as_slice() else {
             return Ok(None);
         };
-        if !matches!(*mode, "100644" | "100755") {
+        if !is_regular_mode(mode) {
             return Ok(None);
         }
         let size: u64 = size
@@ -501,6 +511,172 @@ mod tests {
 
     fn sha(bytes: &[u8]) -> Option<String> {
         Some(codewhale_runtime::hashing::sha256_hex(bytes))
+    }
+
+    fn hash_blob(repo: &SnapshotRepo, rel: &str, bytes: &[u8]) -> String {
+        let path = repo.work_tree().join(rel);
+        fs::write(&path, bytes).unwrap();
+        let path_str = path.to_str().unwrap();
+        String::from_utf8(git_output(repo, &["hash-object", "-w", path_str]).unwrap())
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    fn commit_tree(
+        repo: &SnapshotRepo,
+        entries: &[(&str, &str, &str)],
+        message: &str,
+    ) -> SnapshotId {
+        git_output(repo, &["read-tree", "--empty"]).unwrap();
+        for (mode, oid, path) in entries {
+            let spec = format!("{mode},{oid},{path}");
+            git_output(repo, &["update-index", "--add", "--cacheinfo", &spec]).unwrap();
+        }
+        let tree = String::from_utf8(git_output(repo, &["write-tree"]).unwrap())
+            .unwrap()
+            .trim()
+            .to_string();
+        let commit =
+            String::from_utf8(git_output(repo, &["commit-tree", &tree, "-m", message]).unwrap())
+                .unwrap()
+                .trim()
+                .to_string();
+        SnapshotId::parse(&commit).unwrap()
+    }
+
+    #[test]
+    fn parse_raw_preserves_src_and_dst_modes() {
+        let oid = "1".repeat(40);
+        let zero = "0".repeat(40);
+        let raw = format!(
+            ":100644 000000 {oid} {zero} D\0regular.txt\0\
+             :120000 000000 {oid} {zero} D\0link\0\
+             :160000 000000 {oid} {zero} D\0submod\0\
+             :120000 100644 {oid} {oid} T\0converted\0"
+        );
+        let parsed = parse_raw(raw.as_bytes()).unwrap();
+        let modes: Vec<(&str, &str, u8, &[u8])> = parsed
+            .iter()
+            .map(|c| {
+                (
+                    c.src_mode.as_str(),
+                    c.dst_mode.as_str(),
+                    c.status,
+                    c.path.as_slice(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            modes,
+            vec![
+                ("100644", "000000", b'D', &b"regular.txt"[..]),
+                ("120000", "000000", b'D', &b"link"[..]),
+                ("160000", "000000", b'D', &b"submod"[..]),
+                ("120000", "100644", b'T', &b"converted"[..]),
+            ]
+        );
+    }
+
+    #[test]
+    fn delta_omits_deleted_symlinks_and_submodules_while_keeping_regular_deletions() {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, _home) = repo(root.path());
+        let blob = hash_blob(&repo, "seed.txt", b"hello\n");
+        let submod_oid = "a".repeat(40);
+
+        let pre = commit_tree(
+            &repo,
+            &[
+                ("100644", &blob, "keep.txt"),
+                ("100644", &blob, "regular.txt"),
+                ("100755", &blob, "exec.sh"),
+                ("120000", &blob, "link"),
+                ("160000", &submod_oid, "submod"),
+            ],
+            "pre",
+        );
+        let post = commit_tree(&repo, &[("100644", &blob, "keep.txt")], "post");
+
+        let delta = repo.diff_snapshots(&pre, &post, 100).unwrap();
+        assert!(!delta.truncated);
+        assert_eq!(delta.omitted, 2);
+        let mut entries = delta.entries;
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(
+            entries,
+            vec![
+                DeltaEntry {
+                    path: "exec.sh".into(),
+                    previous_path: None,
+                    change: DeltaChange::Deleted,
+                    size: None,
+                    sha256: None,
+                },
+                DeltaEntry {
+                    path: "regular.txt".into(),
+                    previous_path: None,
+                    change: DeltaChange::Deleted,
+                    size: None,
+                    sha256: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn delta_handles_type_changes_between_regular_and_nonregular_modes() {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, _home) = repo(root.path());
+        let before_blob = hash_blob(&repo, "before.txt", b"before\n");
+        let after_blob = hash_blob(&repo, "after.txt", b"after\n");
+        let submod_oid = "b".repeat(40);
+
+        let pre = commit_tree(
+            &repo,
+            &[
+                ("120000", &before_blob, "link_to_file"),
+                ("100644", &before_blob, "file_to_link"),
+                ("160000", &submod_oid, "submod_to_file"),
+                ("100755", &before_blob, "exec_to_submod"),
+            ],
+            "pre",
+        );
+        let post = commit_tree(
+            &repo,
+            &[
+                ("100644", &after_blob, "link_to_file"),
+                ("120000", &after_blob, "file_to_link"),
+                ("100644", &after_blob, "submod_to_file"),
+                ("160000", &submod_oid, "exec_to_submod"),
+            ],
+            "post",
+        );
+
+        let delta = repo.diff_snapshots(&pre, &post, 100).unwrap();
+        assert!(!delta.truncated);
+        assert_eq!(delta.omitted, 2);
+        let mut entries = delta.entries;
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(
+            entries,
+            vec![
+                DeltaEntry {
+                    path: "link_to_file".into(),
+                    previous_path: None,
+                    change: DeltaChange::Updated,
+                    size: Some(6),
+                    sha256: sha(b"after\n"),
+                },
+                DeltaEntry {
+                    path: "submod_to_file".into(),
+                    previous_path: None,
+                    change: DeltaChange::Updated,
+                    size: Some(6),
+                    sha256: sha(b"after\n"),
+                },
+            ]
+        );
     }
 
     #[test]
