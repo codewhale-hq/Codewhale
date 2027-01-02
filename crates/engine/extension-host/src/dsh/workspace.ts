@@ -12,7 +12,7 @@ function invalid(message: string): never {
   throw new RpcError(ErrorCode.InvalidParams, message)
 }
 
-function path(value: unknown): string {
+export function path(value: unknown): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > MAX_PATH || value.trim() !== value || /[\x00-\x1f\x7f]/.test(value)) {
     invalid(`a path is 1 to ${MAX_PATH} characters on one line with no surrounding spaces`)
   }
@@ -25,7 +25,7 @@ function bounded(value: unknown, what: string, min: number, max: number): number
   return value as number
 }
 
-function argv(value: unknown): string[] {
+export function argv(value: unknown): string[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ARGV || value.some(arg => typeof arg !== 'string' || arg.length > MAX_ARG || /[\x00-\x1f\x7f]/.test(arg))) {
     invalid(`argv is 1 to ${MAX_ARGV} strings of at most ${MAX_ARG} characters`)
   }

@@ -381,7 +381,7 @@ impl Engine {
         binding: crate::mcp::McpCallBinding,
         delegated: Option<Arc<crate::mcp::DelegatedMcpRead>>,
     ) -> Result<RichToolResult, ToolError> {
-        Self::execute_mcp_tool_with_pool_and_cancel(
+        let outcome = Self::execute_mcp_tool_with_pool_and_cancel(
             pool,
             tx_event,
             name,
@@ -394,7 +394,9 @@ impl Engine {
             None,
             None,
         )
-        .await
+        .await;
+        crate::mcp::account_connector::announce(tx_event, name, &outcome).await;
+        outcome
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -489,16 +491,17 @@ impl Engine {
         let mut reload_error = None;
         let fallback_cancel = CancellationToken::new();
         let cancel = cancel_token.unwrap_or(&fallback_cancel);
+        let always = binding.always;
         let result = crate::mcp::call_tool_unlocked_with_cancel(
             &pool,
             name,
             input,
             disallowed_tools,
             decision,
-            binding.sign_in,
+            binding,
             cancel,
             |pool| {
-                if let Some(expected) = binding.always {
+                if let Some(expected) = always {
                     if let Err(error) = pool.refresh_config_if_changed() {
                         reload_error = Some(error.to_string());
                         anyhow::bail!("MCP configuration could not be reloaded");
@@ -522,12 +525,9 @@ impl Engine {
             return Err(ToolError::execution_failed(error));
         }
         match result {
-            Ok(result) => Ok(
-                crate::tools::registry::mcp_result_to_bounded_rich_tool_result_for_session(
-                    result, session_id,
-                )
-                .await,
-            ),
+            Ok(result) => {
+                Ok(crate::mcp::account_connector::rich_result(name, result, session_id).await)
+            }
             Err(error) if error.is::<crate::mcp::McpSignInChanged>() => {
                 Err(ToolError::permission_denied(error.to_string()))
             }
@@ -579,6 +579,7 @@ impl Engine {
             .or_else(|| registry.map(|registry| registry.context()))
             .and_then(|context| context.child_host.clone())
             .filter(|_| tool_name != EXECUTE_TOOLS_TOOL_NAME);
+        let (events, name) = (tx_event.clone(), tool_name.clone());
         let execution = Self::execute_tool_admitted(
             lock,
             supports_parallel,
@@ -594,7 +595,11 @@ impl Engine {
             context_override,
         );
         match child {
-            Some(child) => child.run_tool_bounded(execution).await,
+            Some(child) => {
+                let outcome = child.run_tool_bounded(execution).await;
+                crate::mcp::account_connector::announce(&events, &name, &outcome).await;
+                outcome
+            }
             None => execution.await,
         }
     }
@@ -917,7 +922,7 @@ impl Engine {
                         account_fence,
                         context_override
                             .as_ref()
-                            .map(|context| context.mcp_binding)
+                            .map(|context| context.mcp_binding.clone())
                             .unwrap_or_default(),
                         child_mcp_call
                             .as_ref()

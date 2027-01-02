@@ -83,18 +83,67 @@ limitations under the License.
 The full Apache License 2.0 text ships in this repository at
 `patches/unicode-width-0.2.2/LICENSE-APACHE`.
 
+## TinyASR (Dmytro Karaush and contributors) — Apache-2.0
+
+`vendor/tinyasr` is a modified copy of TinyASR's Rust source at commit
+`388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454`. `vendor/tinyasr/UPSTREAM.md` lists the
+changes, including a short-phrase fix proposed by @ilyakabakov.
+`vendor/tinyasr/LICENSE` is the full Apache License 2.0.
+
+Upstream: <https://github.com/dkaraush/tinyasr>
+
+Codewhale does not ship TinyASR's model packs. When you agree in
+`codewhale voice setup`, it downloads one from
+<https://huggingface.co/TelegramMessenger/TinyASR>, licensed under Apache-2.0.
+Upstream states that the models were trained primarily on
+[YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet,
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)); the dataset card has
+the per-source attribution.
+
+## Silero VAD (Silero Team) — MIT
+
+The same setup step downloads the Silero VAD weights, which TinyASR's source reads
+directly. Codewhale does not ship them.
+
+Upstream: <https://github.com/snakers4/silero-vad>
+
+```
+MIT License
+
+Copyright (c) 2020-present Silero Team
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Cordis, schemastery and cosmokit (Shigma, via DeepSeek Harness) — MIT
 
 The embedded extension host bundle
 (`crates/engine/extension-host/dist/codewhale-extension-host.mjs`) contains these
 packages, as published by DeepSeek Harness:
 
-- `@deepseek-ai/cordis` 4.1.0
-- `@deepseek-ai/schemastery` 3.19.0
-- `@deepseek-ai/cosmokit` 1.9.0
+- `@deepseek-ai/cordis` 4.3.0
+- `@deepseek-ai/cordis-plugin-timer` 1.4.0
+- `@deepseek-ai/schemastery` 3.21.0
+- `@deepseek-ai/cosmokit` 1.11.0
 
 Upstream: <https://github.com/deepseek-ai/deepseek-harness> (`vendor/cordis`,
-`vendor/schemastery`, `vendor/cosmokit`)
+`vendor/timer`, `vendor/schemastery`, `vendor/cosmokit`)
 
 ```
 MIT License
@@ -120,21 +169,46 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## DeepSeek Harness utility packages (`dsh-util-values`, `dsh-tools`, message compatibility) — MIT
+## DeepSeek Harness library packages — MIT
 
-The same bundle contains `@deepseek-ai/dsh-util-values` 0.2.2-rc.1, and
-`crates/engine/extension-host/src/dsh/dsh-tools-compat.js` contains verbatim
-excerpts of `@deepseek-ai/dsh-tools` 0.2.2-rc.1 (`lib/index.js` and its shared
-`lib/shared-DTdn5dXO.js` chunk), under the same licence text.
-`crates/engine/extension-host/src/dsh/dsh-message-compat.js` contains verbatim
-excerpts of `@deepseek-ai/dsh-brand` 0.2.2-rc.1,
-`@deepseek-ai/dsh-llm` 0.2.2-rc.1, `@deepseek-ai/dsh-session` 0.2.2-rc.1,
-`@deepseek-ai/dsh-system-prompt` 0.2.2-rc.1,
-`@deepseek-ai/dsh-user-questions` 0.2.2-rc.1 and
-`@deepseek-ai/dsh-util-crypto` 0.2.2-rc.1, under the same licence text.
+The same bundle contains these packages, as published on npm:
+
+- `@deepseek-ai/dsh-agent` 0.4.0-rc.1
+- `@deepseek-ai/dsh-atomic-write` 0.4.0-rc.1
+- `@deepseek-ai/dsh-attachment` 0.4.0-rc.1
+- `@deepseek-ai/dsh-auxiliary-model` 0.4.0-rc.1
+- `@deepseek-ai/dsh-brand` 0.4.0-rc.1
+- `@deepseek-ai/dsh-chunked-list` 0.4.0-rc.1
+- `@deepseek-ai/dsh-commands` 0.4.0-rc.1
+- `@deepseek-ai/dsh-credentials` 0.4.0-rc.1
+- `@deepseek-ai/dsh-deepseek-auth` 0.4.0-rc.1
+- `@deepseek-ai/dsh-error` 0.4.0-rc.1
+- `@deepseek-ai/dsh-home-paths` 0.4.0-rc.1
+- `@deepseek-ai/dsh-http-proxy` 0.4.0-rc.1
+- `@deepseek-ai/dsh-launch-environment` 0.4.0-rc.1
+- `@deepseek-ai/dsh-llm` 0.4.0-rc.1
+- `@deepseek-ai/dsh-output-retention` 0.4.0-rc.1
+- `@deepseek-ai/dsh-scope` 0.4.0-rc.1
+- `@deepseek-ai/dsh-session-data` 0.4.0-rc.1
+- `@deepseek-ai/dsh-session` 0.4.0-rc.1
+- `@deepseek-ai/dsh-settings` 0.4.0-rc.1
+- `@deepseek-ai/dsh-skill` 0.4.0-rc.1
+- `@deepseek-ai/dsh-storage-domain` 0.4.0-rc.1
+- `@deepseek-ai/dsh-storage` 0.4.0-rc.1
+- `@deepseek-ai/dsh-subagent` 0.4.0-rc.1
+- `@deepseek-ai/dsh-subprocess` 0.4.0-rc.1
+- `@deepseek-ai/dsh-system-prompt` 0.4.0-rc.1
+- `@deepseek-ai/dsh-timeout` 0.4.0-rc.1
+- `@deepseek-ai/dsh-tools` 0.4.0-rc.1
+- `@deepseek-ai/dsh-typert-protocol` 0.4.0-rc.1
+- `@deepseek-ai/dsh-user-approval` 0.4.0-rc.1
+- `@deepseek-ai/dsh-user-questions` 0.4.0-rc.1
+- `@deepseek-ai/dsh-util-crypto` 0.4.0-rc.1
+- `@deepseek-ai/dsh-util-time` 0.4.0-rc.1
+- `@deepseek-ai/dsh-util-values` 0.4.0-rc.1
+- `@deepseek-ai/dsh-workspace` 0.4.0-rc.1
 
 Upstream: <https://github.com/deepseek-ai/deepseek-harness>
-(`dsh-util-values` is published from `packages/util/values`)
 
 ```
 MIT License
@@ -705,32 +779,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### `jose` 6.2.12
-
-```text
-The MIT License (MIT)
-
-Copyright (c) 2018 Filip Skokan
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
 ### `pkce-challenge` 5.0.1
 
 ```text
@@ -785,37 +833,10 @@ SOFTWARE.
 
 ## Native composition and YAML dependencies
 
-The host and its offline composition reviewer also contain these packages.
-Vendored composition adaptations are recorded in
-`crates/engine/extension-host/src/dsh/upstream/UPSTREAM.json`.
+The host and its offline composition reviewer also contain these packages, as
+published on npm.
 
-### `@deepseek-ai/cordis-plugin-group` 1.1.0
-
-```text
-MIT License
-
-Copyright (c) 2021-present Shigma
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-### `@deepseek-ai/cordis-plugin-include` 1.1.0
+### `@deepseek-ai/cordis-plugin-group` 1.3.0
 
 ```text
 MIT License
@@ -841,7 +862,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### `@deepseek-ai/cordis-plugin-loader` 1.1.0
+### `@deepseek-ai/cordis-plugin-include` 1.3.0
 
 ```text
 MIT License
@@ -867,12 +888,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### `js-yaml` 4.3.3
+### `@deepseek-ai/cordis-plugin-loader` 1.3.0
 
 ```text
-(The MIT License)
+MIT License
 
-Copyright (C) 2011-2015 by Vitaly Puzrin
+Copyright (c) 2021-present Shigma
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -881,16 +902,62 @@ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### `yaml` 2.9.1
+
+```text
+Copyright Eemeli Aro <eemeli@gmail.com>
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+```
+
+### `p-limit` 7.3.3
+
+```text
+MIT License
+
+Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### `yocto-queue` 1.2.2
+
+```text
+MIT License
+
+Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ### `acorn` 8.18.0
@@ -937,9 +1004,7 @@ Upstream: <https://github.com/deepseek-ai/deepseek-harness>, tag
 `dsh-v0.2.2-rc.1`, commit `66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db`.
 The legacy `dsh-agent-presets` adapter alone retains commit
 `0d1f50007f9bca3f52b06e1c3074fa14d5fb0720`; the newer preset runtime packages
-are not bundled. The reviewed composition loader is refreshed to the rc.1
-source: `cordis-plugin-loader` 1.1.0, `cordis-plugin-include` 1.1.0 and
-`cordis-plugin-group` 1.1.0 (MIT, Shigma).
+are not bundled.
 
 Preset discovery and metadata, hook matching and dialect codecs, and additive
 persona templates run through receipt-backed inputs. Core retains selection,

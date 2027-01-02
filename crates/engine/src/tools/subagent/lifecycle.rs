@@ -340,11 +340,7 @@ pub(super) fn reasoning_override_note(route: &ChildRouteReceipt) -> Option<Strin
     if effective.is_some_and(|effort| effort.eq_ignore_ascii_case(requested)) {
         return None;
     }
-    let route_context = match route.resolved_profile_id.as_deref() {
-        Some(profile) => format!(" (route ceiling; profile '{profile}')"),
-        None => " (route ceiling)".to_string(),
-    };
-    let no_tier_context = match route.resolved_profile_id.as_deref() {
+    let profile_context = match route.resolved_profile_id.as_deref() {
         Some(profile) => format!(" (profile '{profile}')"),
         None => String::new(),
     };
@@ -352,13 +348,13 @@ pub(super) fn reasoning_override_note(route: &ChildRouteReceipt) -> Option<Strin
         &match effective {
             Some(effort) => {
                 format!(
-                    "requested thinking '{requested}' runs as '{effort}' on {}/{}{route_context}",
+                    "{}/{} maps requested thinking '{requested}' to '{effort}'{profile_context}",
                     route.provider_id, route.model_id
                 )
             }
             None => {
                 format!(
-                    "requested thinking '{requested}' is not sent; {}/{}{no_tier_context} has no reasoning tier",
+                    "requested thinking '{requested}' is not sent; {}/{}{profile_context} has no reasoning tier",
                     route.provider_id, route.model_id
                 )
             }
@@ -370,7 +366,7 @@ pub(super) fn reasoning_override_note(route: &ChildRouteReceipt) -> Option<Strin
 pub(super) fn page(input: &Value) -> Result<(usize, usize), ToolError> {
     let number = |key: &str, default| -> Result<usize, ToolError> {
         match input.get(key) {
-            None => Ok(default),
+            None | Some(Value::Null) => Ok(default),
             Some(value) => value
                 .as_u64()
                 .and_then(|value| usize::try_from(value).ok())
@@ -828,22 +824,31 @@ pub(super) fn bounded_detail(value: Value, compact: Value, offset: usize, limit:
         .cloned()
         .map(compact_transcript_handle);
     let mut verification = value.get("verification").cloned().unwrap_or(Value::Null);
-    if let Some(verdicts) = verification
-        .get_mut("deliverables")
-        .and_then(Value::as_array_mut)
-    {
-        let total = verdicts.len();
-        *verdicts = std::mem::take(verdicts)
-            .into_iter()
-            .skip(offset)
-            .take(limit)
-            .collect();
-        verification["deliverables_total"] = json!(total);
-        verification["deliverables_next_offset"] = (offset.saturating_add(limit) < total)
-            .then_some(offset.saturating_add(limit))
-            .map_or(Value::Null, |next| json!(next));
-    }
+    let verdicts = verification
+        .as_object_mut()
+        .and_then(|obj| obj.remove("deliverables"));
     bound_detail_value(&mut verification, 0, limit, &mut 2048);
+    if let Some(Value::Array(verdicts)) = verdicts {
+        let total = verdicts.len();
+        let mut page = Vec::new();
+        let mut remaining = 2048usize;
+        for verdict in verdicts.into_iter().skip(offset).take(limit) {
+            let size = serde_json::to_vec(&verdict).map_or(usize::MAX, |v| v.len());
+            if !page.is_empty() && size > remaining {
+                break;
+            }
+            remaining = remaining.saturating_sub(size);
+            page.push(if size <= 4096 {
+                verdict
+            } else {
+                json!({"status": "oversized", "detail_omitted": true})
+            });
+        }
+        let next = offset.saturating_add(page.len());
+        verification["deliverables"] = Value::Array(page);
+        verification["deliverables_total"] = json!(total);
+        verification["deliverables_next_offset"] = json!((next < total).then_some(next));
+    }
 
     let mut detail = serde_json::Map::new();
     if let Some(compact_obj) = compact.as_object() {
@@ -987,6 +992,7 @@ pub(super) fn bounded_detail(value: Value, compact: Value, offset: usize, limit:
             .cloned()
             .unwrap_or(Value::Null);
         let counts = out.pointer("/verification/deliverable_counts").cloned();
+        let verdicts = out.pointer("/verification/deliverables").cloned();
         let total = out.pointer("/verification/deliverables_total").cloned();
         let next = out
             .pointer("/verification/deliverables_next_offset")
@@ -994,6 +1000,7 @@ pub(super) fn bounded_detail(value: Value, compact: Value, offset: usize, limit:
         out["verification"] = json!({
             "status": status,
             "deliverable_counts": counts,
+            "deliverables": verdicts,
             "deliverables_total": total,
             "deliverables_next_offset": next,
             "detail_required": true,
@@ -1044,6 +1051,7 @@ pub(super) fn bounded_detail(value: Value, compact: Value, offset: usize, limit:
                         | "events_omitted"
                         | "transcript_handle"
                         | "detail_bounded"
+                        | "verification"
                 )
             });
             if !detail_fits(&minimal)
@@ -1053,6 +1061,16 @@ pub(super) fn bounded_detail(value: Value, compact: Value, offset: usize, limit:
                     .and_then(|events| events.first_mut())
             {
                 *row = json!({"seq": row["seq"].as_u64(), "detail_omitted": true});
+            }
+            if !detail_fits(&minimal)
+                && let Some(verification) = minimal["verification"].as_object_mut()
+            {
+                verification.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "deliverables" | "deliverables_total" | "deliverables_next_offset"
+                    )
+                });
             }
             if !detail_fits(&minimal) {
                 minimal.as_object_mut().unwrap().remove("transcript_handle");

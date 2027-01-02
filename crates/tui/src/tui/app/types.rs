@@ -498,6 +498,30 @@ impl QueuedMessage {
     }
 }
 
+/// Host-side tracking state for the active thread goal. Mirrors the
+/// engine's authoritative `SharedGoalState` snapshot (`GoalUpdated`) so the
+/// sidebar, top bar, and system prompt all read one truth.
+#[derive(Debug, Clone, Default)]
+pub struct HostGoalState {
+    pub objective: Option<String>,
+    pub token_budget: Option<u32>,
+    pub tokens_used: u64,
+    pub time_used_seconds: u64,
+    pub continuation_count: u32,
+    /// Why an unfinished goal is paused. Kept separate from the four-state
+    /// status so usage, budget, and run-limit stops stay distinguishable.
+    pub pause_reason: Option<codewhale_engine::tools::goal::GoalPauseReason>,
+    pub started_at: Option<Instant>,
+    /// When the goal reached a terminal status (Complete/Blocked).
+    /// While `None`, elapsed time keeps growing; once set, the sidebar freezes
+    /// the timer at `finished_at - started_at` so completed goals stop ticking.
+    pub finished_at: Option<Instant>,
+    /// Latest progress the model reported for the active goal. Runtime-only
+    /// display state; never persisted and never treated as verified.
+    pub progress: Option<codewhale_engine::tools::goal::GoalProgressReport>,
+    pub status: codewhale_engine::tools::goal::GoalStatus,
+}
+
 // === Actions ===
 
 /// A typed goal-control request accepted by the TUI and delivered to the
@@ -589,6 +613,7 @@ pub enum AppAction {
     EditProjectHooks,
     /// Open the native git worktree manager.
     OpenWorktreeManager,
+    OpenFolderPicker,
     OpenAgentBoard,
     OpenAgentView,
     OpenPlanArtifact {
@@ -598,6 +623,7 @@ pub enum AppAction {
     OpenModelPicker,
     /// Open the `/provider` picker modal — DeepSeek / NVIDIA NIM / OpenRouter
     /// / Novita with inline API-key prompt for un-configured providers (#52).
+    OpenSearchProviderPicker(String),
     OpenProviderPicker,
     OpenProviderKeys,
     /// Open the `/provider` picker in setup/catalog mode, optionally focused on
@@ -835,7 +861,8 @@ pub enum AppAction {
     },
     /// Apply `/config search.provider` to the live Config and engine.
     UpdateSearchProvider {
-        provider: codewhale_runtime::config::SearchProvider,
+        provider: Option<codewhale_runtime::config::SearchProvider>,
+        session_only: bool,
     },
     /// Apply `/config prompt_suggestion` to the live Config.
     UpdatePromptSuggestion {
@@ -911,6 +938,11 @@ pub enum AutomationAction {
     Pause(String),
     Resume(String),
     Adopt(String),
+    Settle {
+        id: String,
+        run_id: String,
+        confirmed: bool,
+    },
     Delete {
         id: String,
         confirmation: Option<String>,
@@ -951,6 +983,10 @@ pub enum McpUiAction {
         url: String,
         transport: Option<String>,
     },
+    AddCatalog {
+        connection: Box<codewhale_engine::mcp::connector_catalog::CatalogConnection>,
+    },
+    RefreshCatalog,
     Enable {
         name: String,
     },

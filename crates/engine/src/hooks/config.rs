@@ -120,6 +120,7 @@ pub fn load_with_project_and_plugins(
                 }),
             }
         }
+        super::plugin_import::add_imported_hooks(&mut merged, plugins);
     }
     let project_path = workspace.join(".codewhale").join("hooks.toml");
     if project_path.symlink_metadata().is_ok() {

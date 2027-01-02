@@ -523,6 +523,7 @@ async fn cancel_revoke_and_host_exit_withdraw_a_pending_core_call() {
     };
     let _policy = TestPolicyGuard::extension_host(true);
     let (fixture, manager, engine) = started(node, None).await;
+    let original_host = manager.only_plugin_host().unwrap();
     let call = json!({"name": "read_file", "input": {"path": "x"}});
 
     // The turn is cancelled (the tool call's future is dropped) while a card
@@ -566,7 +567,10 @@ async fn cancel_revoke_and_host_exit_withdraw_a_pending_core_call() {
     engine.sync().await.unwrap();
     let rig = Rig::new(&engine, fixture.workspace(), "cc_call");
     rig.server.hold.store(true, Ordering::SeqCst);
-    let pid = manager.host_pid().expect("a running host");
+    let replacement = manager.shared.ready_host(&original_host.cohort).unwrap();
+    assert!(original_host.has_exited());
+    assert!(replacement.generation > original_host.generation);
+    let pid = replacement.pid.expect("a running host");
     let kill = async {
         until("the card to open", || {
             rig.server.asked.load(Ordering::SeqCst) == 1
@@ -945,7 +949,7 @@ async fn a_ticket_for_a_revoked_owner_is_refused_even_if_it_was_never_revoked() 
             "fixture-model".into(),
             f.context.workspace.clone(),
             None,
-            Arc::new(Vec::new()),
+            Vec::new(),
         ))
         .with_origin_turn_id("checkpoint-turn");
     let guard = f.begin(7, &f.owner);
@@ -1938,7 +1942,7 @@ impl Fixture {
                 "fixture-model".into(),
                 self.context.workspace.clone(),
                 None,
-                Arc::new(Vec::new()),
+                Vec::new(),
             ))
             .with_origin_turn_id("broker-turn");
     }
@@ -2069,18 +2073,7 @@ async fn dsh_broker_tickets_bind_plugin_service_and_session_and_every_refusal_is
     let echo: &[(DshService, super::dsh_broker::Arm)] =
         &[(DshService::Workspace, echo_arm as super::dsh_broker::Arm)];
 
-    for service in DshService::ALL.into_iter().filter(|s| {
-        !matches!(
-            s,
-            DshService::Network
-                | DshService::Remote
-                | DshService::Terminal
-                | DshService::Workspace
-                | DshService::Catalog
-                | DshService::Llm
-                | DshService::Attachments
-        )
-    }) {
+    for service in [DshService::Settings] {
         let ticket = &tickets_a[service.name()];
         let result = f
             .broker(
@@ -2351,16 +2344,7 @@ async fn dsh_broker_services_are_granted_by_one_check_and_an_ungranted_service_i
                 service.name()
             );
         }
-        if !matches!(
-            service,
-            DshService::Network
-                | DshService::Remote
-                | DshService::Terminal
-                | DshService::Workspace
-                | DshService::Catalog
-                | DshService::Llm
-                | DshService::Attachments
-        ) {
+        if service == DshService::Settings {
             let result = f
                 .broker(
                     TABLE,
@@ -5218,7 +5202,7 @@ async fn every_way_a_plugin_can_end_its_call_after_an_act_returns_the_record_thr
                 "fixture-model".into(),
                 fixture.workspace().to_path_buf(),
                 None,
-                Arc::new(Vec::new()),
+                Vec::new(),
             ))
             .with_origin_turn_id("act-then-fail-turn");
         let result = rig

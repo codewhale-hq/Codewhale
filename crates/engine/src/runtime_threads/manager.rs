@@ -3,16 +3,19 @@ use self::session_features::has_live_children;
 use super::*;
 use codewhale_app_server_protocol::runtime::watch_event::WatchEventReceipt;
 
+mod account_turns;
 mod agent_mail;
 pub(super) mod ask_ceiling;
 pub mod child_outcome;
 mod delegated_worker;
 pub(super) mod external_agent;
+pub mod file_scope;
 pub mod history;
 mod managed_policy;
 mod native_fleet;
 mod permission_rules;
 mod refused_turn;
+pub mod search;
 mod session_coordination;
 mod session_cost;
 mod session_features;
@@ -41,7 +44,7 @@ use session_cost::merge_legacy;
 pub(crate) use session_cost::require_prior_spend;
 pub(super) use tool_receipts::redact_runtime_tool_history;
 pub use tool_receipts::{receipt_secret_values, tool_receipt_detail};
-use workspace_mcp::WorkspaceMcpAuth;
+use workspace_mcp::WorkspaceMcpAuths;
 
 pub(super) const EVENT_CHANNEL_CAPACITY: usize = 1024;
 pub(super) const MAX_ACTIVE_THREADS_DEFAULT: usize = 8;
@@ -1699,6 +1702,8 @@ pub struct StartTurnRequest {
     pub ask_ceiling: bool,
     #[serde(skip)]
     pub shared_control: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_connectors: Option<bool>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -2092,6 +2097,8 @@ pub struct SteerTurnRequest {
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<codewhale_app_server_protocol::runtime::RuntimeImageInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_connectors: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2166,6 +2173,8 @@ pub struct PendingApprovalRequest {
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_kind: Option<codewhale_app_server_protocol::runtime::ApprovalKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_connector: Option<crate::mcp::account_connector::AccountCard>,
 }
 
 /// A session approval grant: "allow for this conversation" on one call.
@@ -3138,6 +3147,7 @@ pub(super) struct ActiveThreadState {
     /// Real engines client-preflight before an in-progress record is written.
     /// Explicitly injected test engines own their client seam.
     pub(super) client_preflight_required: bool,
+    pub(super) search_config_stale: bool,
     pub(super) features: SessionFeatures,
 }
 
@@ -3151,6 +3161,7 @@ pub(super) struct PendingModelSwitch {
 
 #[derive(Default)]
 pub(super) struct ActiveThreads {
+    search_pins: HashMap<String, Option<codewhale_runtime::config::SearchProvider>>,
     fleet_assignments: HashMap<String, Arc<native_fleet::NativeAssignment>>,
     pub(super) engines: HashMap<String, ActiveThreadState>,
     pub(super) lru: VecDeque<String>,
@@ -3729,7 +3740,7 @@ pub struct RuntimeThreadManager {
     pub(super) manager_cfg: RuntimeThreadManagerConfig,
     runtime_mcp_servers:
         Arc<parking_lot::Mutex<HashMap<PathBuf, crate::mcp::SharedRuntimeMcpServers>>>,
-    workspace_mcp_auth: Arc<parking_lot::Mutex<HashMap<PathBuf, Arc<WorkspaceMcpAuth>>>>,
+    workspace_mcp_auth: Arc<WorkspaceMcpAuths>,
     pub(super) cancel_token: CancellationToken,
     task_manager: Arc<parking_lot::Mutex<std::sync::Weak<crate::task_manager::TaskManager>>>,
     task_execution_lease:
@@ -4463,6 +4474,13 @@ impl RuntimeThreadManager {
         // engine from the accepted config before its process-wide read/tool
         // byte limits are active. Rejected reloads leave the prior limits in
         // place.
+        let search_changed = {
+            let previous = self.read_config();
+            previous.search != new_config.search
+                || previous.search_layer_outranks_document
+                    != new_config.search_layer_outranks_document
+                || previous.runtime_chat_isolated != new_config.runtime_chat_isolated
+        };
         new_config.retain_compatible_session_keys();
         let workshop_activation = codewhale_runtime::active_workshop::install_active_workshop(
             new_config.workshop.as_ref(),
@@ -4483,6 +4501,9 @@ impl RuntimeThreadManager {
         let features = SessionFeatures::of(&self.read_config());
         let stale_engines: Vec<(String, EngineHandle)> = {
             let mut active = self.active.lock().await;
+            if search_changed {
+                active.refresh_search_options(&self.read_config());
+            }
             let stale_ids: Vec<String> = active
                 .engines
                 .iter()
@@ -5394,14 +5415,13 @@ impl RuntimeThreadManager {
     )> {
         let consent = crate::tools::web::consent::consent_gated_call_id(receipt_id);
         let call_id = consent.unwrap_or(receipt_id);
-        let kind =
-            consent.map(|_| codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch);
+        let search = codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch;
         self.pending_approvals
             .lock()
             .iter()
             .find(|(_, entry)| {
                 entry.thread_id == thread_id
-                    && entry.request.approval_kind == kind
+                    && (entry.request.approval_kind == Some(search)) == consent.is_some()
                     && entry.request.tool_call_id.as_deref() == Some(call_id)
             })
             .map(|(id, entry)| (id.clone(), entry.request.approval_kind))
@@ -6108,6 +6128,7 @@ impl RuntimeThreadManager {
                 tool_call_id: Some(label.to_string()),
                 summary: None,
                 approval_kind: None,
+                account_connector: None,
             },
             None,
             false,
@@ -6132,6 +6153,7 @@ impl RuntimeThreadManager {
                 tool_call_id: Some(label.to_string()),
                 summary: None,
                 approval_kind: None,
+                account_connector: None,
             },
             None,
             true,
@@ -8749,6 +8771,7 @@ impl RuntimeThreadManager {
             }
             active.shell_managers.remove(thread_id);
             self.store.remove_thread(thread_id)?;
+            active.search_pins.remove(thread_id);
             transaction.remove_thread_members(thread_id)?;
             Ok(())
         })?;
@@ -8815,6 +8838,7 @@ impl RuntimeThreadManager {
             self.store.remove_open_outcomes(thread_id)?;
             self.store.remove_seed_journal(thread_id)?;
             self.store.remove_thread(thread_id)?;
+            active.search_pins.remove(thread_id);
             transaction.remove_thread_members(thread_id)?;
             Ok((thread, (evicted, external), shell_manager))
         })?;
@@ -8892,22 +8916,23 @@ impl RuntimeThreadManager {
     /// (never a scan per thread, #3757), joined against the thread rows in
     /// store order. Archive state is ignored: see [`RunningThread`].
     pub async fn running_threads(&self) -> Result<Vec<RunningThread>> {
-        let mut active_by_thread: std::collections::BTreeMap<String, Vec<ActiveTurn>> =
-            std::collections::BTreeMap::new();
-        for turn in self.store.list_all_turns()? {
-            if turn.status.is_active_work() {
-                active_by_thread
-                    .entry(turn.thread_id.clone())
-                    .or_default()
-                    .push(ActiveTurn {
-                        turn_id: turn.id.clone(),
-                        status: turn.status,
-                    });
-            }
-        }
+        let store = self.store.clone();
         let managers = self.shell_managers_snapshot().await;
-        let mut jobs_by_thread = tokio::task::spawn_blocking(move || {
-            let mut jobs: std::collections::BTreeMap<String, Vec<ActiveJob>> =
+        tokio::task::spawn_blocking(move || {
+            let mut active_by_thread: std::collections::BTreeMap<String, Vec<ActiveTurn>> =
+                std::collections::BTreeMap::new();
+            for turn in store.list_all_turns()? {
+                if turn.status.is_active_work() {
+                    active_by_thread
+                        .entry(turn.thread_id.clone())
+                        .or_default()
+                        .push(ActiveTurn {
+                            turn_id: turn.id.clone(),
+                            status: turn.status,
+                        });
+                }
+            }
+            let mut jobs_by_thread: std::collections::BTreeMap<String, Vec<ActiveJob>> =
                 std::collections::BTreeMap::new();
             for (thread_id, manager) in managers {
                 let mut guard = manager.lock().unwrap_or_else(|e| e.into_inner());
@@ -8922,46 +8947,46 @@ impl RuntimeThreadManager {
                     })
                     .collect();
                 if !running.is_empty() {
-                    jobs.insert(thread_id, running);
+                    jobs_by_thread.insert(thread_id, running);
                 }
             }
-            jobs
+            if active_by_thread.is_empty()
+                && !jobs_by_thread
+                    .values()
+                    .flatten()
+                    .any(|job| job.hold.is_some())
+            {
+                store.forget_thread_progress(&HashSet::new());
+                return Ok(Vec::new());
+            }
+            let mut out = Vec::with_capacity(active_by_thread.len());
+            for thread in store.list_threads()? {
+                let active_turns = active_by_thread.remove(&thread.id).unwrap_or_default();
+                let active_jobs = jobs_by_thread.remove(&thread.id).unwrap_or_default();
+                if active_turns.is_empty() && !active_jobs.iter().any(|job| job.hold.is_some()) {
+                    continue;
+                }
+                let last_progress_at = active_jobs
+                    .iter()
+                    .map(|job| job.last_progress_at)
+                    .chain(store.thread_last_progress_at(&thread.id))
+                    .max();
+                out.push(RunningThread {
+                    thread_id: thread.id.clone(),
+                    model: thread.model.clone(),
+                    title: thread.title.clone(),
+                    active_turns,
+                    active_jobs,
+                    last_progress_at,
+                });
+            }
+            store.forget_thread_progress(
+                &out.iter().map(|thread| thread.thread_id.clone()).collect(),
+            );
+            Ok(out)
         })
         .await
-        .context("running job scan failed")?;
-        if active_by_thread.is_empty()
-            && !jobs_by_thread
-                .values()
-                .flatten()
-                .any(|job| job.hold.is_some())
-        {
-            self.store.forget_thread_progress(&HashSet::new());
-            return Ok(Vec::new());
-        }
-        let mut out = Vec::with_capacity(active_by_thread.len());
-        for thread in self.store.list_threads()? {
-            let active_turns = active_by_thread.remove(&thread.id).unwrap_or_default();
-            let active_jobs = jobs_by_thread.remove(&thread.id).unwrap_or_default();
-            if active_turns.is_empty() && !active_jobs.iter().any(|job| job.hold.is_some()) {
-                continue;
-            }
-            let last_progress_at = active_jobs
-                .iter()
-                .map(|job| job.last_progress_at)
-                .chain(self.store.thread_last_progress_at(&thread.id))
-                .max();
-            out.push(RunningThread {
-                thread_id: thread.id.clone(),
-                model: thread.model.clone(),
-                title: thread.title.clone(),
-                active_turns,
-                active_jobs,
-                last_progress_at,
-            });
-        }
-        self.store
-            .forget_thread_progress(&out.iter().map(|thread| thread.thread_id.clone()).collect());
-        Ok(out)
+        .context("running job scan failed")?
     }
 
     /// Flush queued recovery receipts for every thread on a page.
@@ -10081,6 +10106,7 @@ impl RuntimeThreadManager {
         };
         engine
             .send(Op::SyncSession {
+                fresh_route: None,
                 expected: None,
                 control: crate::core::ops::SessionControlId::new(),
                 session_id: Some(thread.id.clone()),
@@ -12170,11 +12196,9 @@ impl RuntimeThreadManager {
                 records.iter().flat_map(|(_, items)| items.iter()).collect();
             saved_item_ids.extend(batch.iter().map(|item| item.id.clone()));
             store.save_items_batch(&batch)?;
-            for (turn, _) in records {
-                store.save_turn(turn)?;
-                saved_turn_ids.push(turn.id.clone());
-            }
-            Ok(())
+            let turns: Vec<&TurnRecord> = records.iter().map(|(turn, _)| turn).collect();
+            saved_turn_ids.extend(turns.iter().map(|turn| turn.id.clone()));
+            store.save_turns_batch(&turns)
         })();
         if let Err(staging_error) = staging {
             Self::cleanup_unpublished_fork_in_store(
@@ -12888,7 +12912,8 @@ impl RuntimeThreadManager {
         let staged = (|| -> Result<()> {
             self.store
                 .save_items_batch(&seed_items.iter().collect::<Vec<_>>())?;
-            self.store.save_seed_turns_batch(&seed_turns)
+            self.store
+                .save_turns_batch(&seed_turns.iter().collect::<Vec<_>>())
         })();
         if let Err(error) = staged {
             // Roll back now; a rollback that fails leaves the journal, and
@@ -14794,15 +14819,16 @@ impl RuntimeThreadManager {
         }
         let held_to_ask = self.hold_to_ask(&thread, &input_source, &mut req).await?;
         let assignment = self.native_assignment(&thread).await?;
-        if let Some(binding) = assignment.clone() {
+        let native_pin = if let Some(binding) = assignment.clone() {
             let workspace = self.workspace.clone();
             let worker = thread.clone();
-            codewhale_runtime::runtime_control::owner_work(move || {
+            let (_, pin) = codewhale_runtime::runtime_control::owner_work(move || {
                 binding.validate_with_mode(&workspace, &worker, allow_completed_lease)
             })
             .await?;
             anyhow::ensure!(req.dynamic_tools.is_empty(), "Fleet workers use the assigned tools only");
-        }
+            pin
+        } else { None };
         if let Some(environment) = thread.environment.as_ref() {
             return Err(environment.refusal().into());
         }
@@ -14872,6 +14898,9 @@ impl RuntimeThreadManager {
                 && !requested_model.chars().any(|c| c.is_whitespace() || c.is_control()),
                 "The agent model requires an exact account provider and model");
         }
+        if let Some(pin) = &native_pin {
+            pin.check(&cfg_snapshot, &self.provider_identity_for_thread(&cfg_snapshot, &route_thread)?, &requested_model)?;
+        }
         let literal_auto = self
             .provider_identity_for_thread(&cfg_snapshot, &route_thread)
             .map(|identity| cfg_snapshot.literal_auto_for(&identity))
@@ -14904,7 +14933,10 @@ impl RuntimeThreadManager {
         let allow_shell = req.allow_shell.unwrap_or(thread.allow_shell)
             && may_shell
             && assignment.as_ref().is_none_or(|binding| binding.runtime.authority.shell != crate::tools::spec::ToolShellAuthority::None);
-        let trust_mode = req.trust_mode.unwrap_or(thread.trust_mode) && may_trust;
+        let trust_mode = self.workspace_file_access(
+            &thread,
+            req.trust_mode.unwrap_or(thread.trust_mode) && may_trust,
+        ).await;
         let mut allowed_tools = req
             .allowed_tools
             .clone()
@@ -14937,6 +14969,7 @@ impl RuntimeThreadManager {
                 &req.images,
                 req.max_output_tokens,
             )?;
+            let request_fingerprint = account_turns::fingerprint(req.account_connectors, request_fingerprint);
             let request_fingerprint = if let Some(workspace) = expected_workspace.as_ref() {
                 codewhale_runtime::hashing::sha256_hex(codewhale_runtime::hashing::canonical_json(&json!({
                     "domain": "codewhale:selected-workspace-turn:v1",
@@ -15195,6 +15228,9 @@ impl RuntimeThreadManager {
                 None,
             )
         };
+        if let Some(pin) = &native_pin {
+            pin.check(&cfg_snapshot, &route.identity, &route.model)?;
+        }
         let mut route = if client_preflight_required || turn_provider.is_some() || req.account_model_owner.is_some() {
             route
                 .preflight_async()
@@ -15237,8 +15273,8 @@ impl RuntimeThreadManager {
             .clone()
             .unwrap_or_else(|| summarize_text(&prompt, SUMMARY_LIMIT));
         let first_prompt_title = matches!(input_source, RuntimeTurnInputSource::ExternalUser)
-            .then(|| crate::session_manager::truncate_title(&prompt, 60))
-            .filter(|title| !title.is_empty());
+            .then(|| crate::session_title::prompt_title(&prompt))
+            .flatten();
         let mut turn = TurnRecord {
 imported_history: false,
 source_usage_origin_turn_id: None,
@@ -15618,6 +15654,7 @@ source_usage_records: Default::default(),
                 policy.permission,
                 configured_sandbox_mode,
             );
+            account_turns::begin(req.account_connectors, &input_source, &engine);
             engine.send_reserved_op_with_origin(
                 permit,
                 match &input_source {
@@ -15903,6 +15940,7 @@ source_usage_records: Default::default(),
                     == crate::core::authority::auto_review::RunOrigin::Interactive
                 && !self.config.read().runtime_chat_isolated;
             let person_text = is_owner_steer.then(|| prompt.clone());
+            account_turns::steer(req.account_connectors, &engine);
             // The reserved send has no await/failure point. From here the
             // engine and durable record agree even if the API caller drops.
             let outcome_rx = permit.send_with_outcome_and_authorship_and_images(
@@ -16059,6 +16097,9 @@ source_usage_records: Default::default(),
             anyhow!("Failed to trigger compaction: engine operation channel closed")
         })?;
 
+        let trusted_for_compaction = self
+            .workspace_file_access(&thread, self.thread_trusts_workspace(&thread))
+            .await;
         let acceptance_rx = {
             let mut active = self.active.lock().await;
             let Some(state) = active.engines.get_mut(thread_id) else {
@@ -16113,7 +16154,7 @@ source_usage_records: Default::default(),
             engine.publish_turn_authority(
                 policy.mode,
                 held.allow_shell,
-                held.trust_mode(current_thread.trust_mode),
+                held.trust_mode(trusted_for_compaction),
                 policy.auto_approve(),
                 policy.permission,
                 configured_sandbox_mode,
@@ -16223,7 +16264,10 @@ source_usage_records: Default::default(),
             let mut active = self.active.lock().await;
             self.ensure_accepting_execution()?;
             let stale = match active.engines.get(thread_id) {
-                Some(state) => features.outdated(thread_id, state),
+                Some(state) => {
+                    features.outdated(thread_id, state)
+                        || (state.active_turn.is_none() && state.search_config_stale)
+                }
                 None => false,
             };
             if stale {
@@ -16425,7 +16469,10 @@ source_usage_records: Default::default(),
                 }),
                 plugin_registry: thread_plugin_registry.clone(),
                 allow_shell: held.allow_shell,
-                trust_mode: held.trust_mode(thread.trust_mode),
+                trust_mode: held.trust_mode(
+                    self.workspace_file_access(&thread, self.thread_trusts_workspace(&thread))
+                        .await,
+                ),
                 mcp_config_path: cfg.mcp_config_path(),
                 mcp_auth_context: if isolated_chat || self.host_profile.is_acp() {
                     self.manager_cfg.mcp_auth_context.clone()
@@ -16681,6 +16728,7 @@ source_usage_records: Default::default(),
             if !session_messages.is_empty() || sys_prompt.is_some() {
                 engine
                     .send(Op::SyncSession {
+                        fresh_route: None,
                         expected: None,
                         control: crate::core::ops::SessionControlId::new(),
                         // Same identity the engine was built with: a
@@ -16728,6 +16776,12 @@ source_usage_records: Default::default(),
                 continue;
             }
 
+            if let Err(error) = active.restore_search_pin(&thread.id, &engine) {
+                engine.cancel_with_reason(crate::core::engine::CancelReason::Internal);
+                let _ = engine.try_send(Op::Shutdown);
+                return Err(error);
+            }
+
             let pending_commands = self
                 .pending_commands
                 .lock()
@@ -16748,6 +16802,7 @@ source_usage_records: Default::default(),
                     route_model,
                     hook_executor: Some(Arc::clone(&thread_hooks)),
                     client_preflight_required: true,
+                    search_config_stale: false,
                     features: session_features,
                 },
             );
@@ -19046,19 +19101,14 @@ source_usage_records: Default::default(),
                         .load_thread(&thread_id)
                         .ok()
                         .map(|thread| thread.workspace);
-                    let approval_kind =
-                        crate::tools::web::consent::is_consent_approval_key(&approval_key)
-                            .then_some(
-                            codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch,
-                        );
-                    if approval_kind.is_none() {
-                        crate::tools::web::consent::strip_consent_marker(&mut input);
-                    }
+                    let (approval_kind, account_connector) =
+                        permission_rules::take_own_card(&approval_key, &mut input);
                     let tool_call_id = approval_kind
                         .and_then(|_| crate::tools::web::consent::consent_gated_call_id(&id))
                         .unwrap_or(&id)
                         .to_string();
-                    let summary = crate::tools::approval_summary::approval_summary(
+                    let summary = permission_rules::approval_summary(
+                        account_connector.as_ref(),
                         &tool_name,
                         &input,
                         summary_workspace.as_deref(),
@@ -19074,6 +19124,7 @@ source_usage_records: Default::default(),
                         tool_call_id: Some(tool_call_id.clone()),
                         summary: Some(summary.clone()),
                         approval_kind,
+                        account_connector: account_connector.clone(),
                     };
 
                     use crate::core::authority::{
@@ -19231,6 +19282,9 @@ source_usage_records: Default::default(),
                     if let Some(kind) = approval_kind {
                         payload["approval_kind"] = json!(kind);
                     }
+                    if let Some(card) = &account_connector {
+                        payload["account_connector"] = json!(card);
+                    }
                     if publish_request
                         && let Err(error) = self
                             .emit_event(
@@ -19296,7 +19350,8 @@ source_usage_records: Default::default(),
                                 match decision {
                                     Ok(decision) => {
                                         proposed = Some(decision);
-                                        delivery = Some(dispatch(decision, crate::approval_log::ApprovalDecider::User, None));
+                                        let grant = permission_rules::account_grant(account_connector.as_ref(), decision);
+                                        delivery = Some(dispatch(decision, crate::approval_log::ApprovalDecider::User, grant));
                                     }
                                     Err(_) => {
                                         let engine = engine.clone();
@@ -19398,6 +19453,9 @@ source_usage_records: Default::default(),
                         payload["remember_scope"] = json!("workspace");
                         payload["standing_rules"] = json!(rules);
                     }
+                    if remember && account_connector.is_some() {
+                        payload["remember_scope"] = json!("account");
+                    }
                     if let Some(posture) = denied_posture {
                         payload["posture"] = json!(posture);
                     }
@@ -19430,7 +19488,7 @@ source_usage_records: Default::default(),
                         return Err(error);
                     }
                     drop(projection);
-                    if remember {
+                    if remember && account_connector.is_none() {
                         self.add_session_grant(
                             &thread_id,
                             &turn_id,
@@ -19484,10 +19542,10 @@ source_usage_records: Default::default(),
                             approval_mode: ApprovalMode::Suggest,
                         });
                     let auto_approve = authority.auto_approve;
-                    let trust_mode = authority.trust_mode
-                        && auto_approve
+                    let retry_allowed = auto_approve
+                        && authority.approval_mode == ApprovalMode::Bypass
                         && self.unsandboxed_retry_is_allowed().await;
-                    match Self::approval_decision(auto_approve, trust_mode, true) {
+                    match Self::approval_decision(auto_approve, retry_allowed, true) {
                         RuntimeApprovalDecision::RetryWithFullAccess => {
                             let _ = engine
                                 .retry_tool_with_policy_by(
@@ -19796,6 +19854,7 @@ source_usage_records: Default::default(),
                         // originating task's durable event stream. It describes
                         // prepared tools, never proves provider delivery, and
                         // does not add conversation input or transcript noise.
+                        let prepared_input = snapshot.prepared_input;
                         let snapshot = codewhale_config::persistence::redact_json_secrets(
                             &serde_json::to_value(snapshot)?,
                         );
@@ -19804,7 +19863,7 @@ source_usage_records: Default::default(),
                             Some(&turn_id),
                             None,
                             "model.tools.snapshot",
-                            json!({ "snapshot": snapshot, "projection_redacted": true }),
+                            json!({ "snapshot": snapshot, "projection_redacted": true, "prepared_input": prepared_input }),
                         )
                         .await?;
                     }
@@ -20687,25 +20746,6 @@ source_usage_records: Default::default(),
         self.active.lock().await.active_turn_id(thread_id)
     }
 
-    pub(super) fn approval_decision(
-        auto_approve: bool,
-        trust_mode: bool,
-        requires_full_access: bool,
-    ) -> RuntimeApprovalDecision {
-        if !auto_approve {
-            return RuntimeApprovalDecision::DenyTool;
-        }
-        if requires_full_access {
-            if trust_mode {
-                RuntimeApprovalDecision::RetryWithFullAccess
-            } else {
-                RuntimeApprovalDecision::DenyTool
-            }
-        } else {
-            RuntimeApprovalDecision::ApproveTool
-        }
-    }
-
     pub(super) fn recover_interrupted_state(&self) -> Result<()> {
         // Unpublished history seeds go first: the pointer recomputation below
         // would otherwise publish their turns as recovered history (#6555).
@@ -20937,6 +20977,7 @@ source_usage_records: Default::default(),
         }
         let engine = self.route_engine_events(&thread, engine).await;
         let mut active = self.active.lock().await;
+        active.restore_search_pin(thread_id, &engine)?;
         active.engines.insert(
             thread_id.to_string(),
             ActiveThreadState {
@@ -20946,6 +20987,7 @@ source_usage_records: Default::default(),
                 route_model: route.model,
                 hook_executor: None,
                 client_preflight_required: false,
+                search_config_stale: false,
                 features: SessionFeatures::of(&config),
             },
         );
@@ -21438,94 +21480,4 @@ pub async fn install_mock_engine(
 }
 
 #[cfg(test)]
-mod dynamic_tool_admission_tests {
-    use super::*;
-
-    fn open_manager() -> Result<RuntimeThreadManager> {
-        let data_dir = crate::test_support::test_scratch_dir("codewhale-dynamic-tool-admission");
-        RuntimeThreadManager::open(
-            Config::default(),
-            PathBuf::from("."),
-            RuntimeThreadManagerConfig {
-                mcp_auth_context: Default::default(),
-                task_data_dir: data_dir.clone(),
-                sessions_dir: None,
-                data_dir,
-                max_active_threads: 4,
-            },
-        )
-    }
-
-    fn dynamic_tool(namespace: Option<&str>, name: &str) -> DynamicToolSpec {
-        DynamicToolSpec {
-            namespace: namespace.map(str::to_string),
-            name: name.to_string(),
-            description: "client tool".to_string(),
-            input_schema: json!({"type": "object"}),
-            defer_loading: false,
-        }
-    }
-
-    async fn start_turn_error(dynamic_tools: Vec<DynamicToolSpec>) -> Result<String> {
-        let manager = open_manager()?;
-        let thread = manager
-            .create_thread(CreateThreadRequest::default())
-            .await?;
-        let error = manager
-            .start_turn(
-                &thread.id,
-                StartTurnRequest {
-                    prompt: "use the client tool".to_string(),
-                    dynamic_tools,
-                    ..StartTurnRequest::default()
-                },
-            )
-            .await
-            .expect_err("a refused dynamic tool must fail the request")
-            .to_string();
-        assert!(manager.store.list_turns_for_thread(&thread.id)?.is_empty());
-        Ok(error)
-    }
-
-    #[tokio::test]
-    async fn start_turn_rejects_a_dynamic_tool_named_like_a_builtin() -> Result<()> {
-        let error = start_turn_error(vec![dynamic_tool(Some("client"), "read")]).await?;
-        assert!(error.contains("invalid request"), "{error}");
-        assert!(error.contains("`read`"), "{error}");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn start_turn_rejects_a_dynamic_tool_named_like_a_subagent_tool() -> Result<()> {
-        let error = start_turn_error(vec![dynamic_tool(None, "agent")]).await?;
-        assert!(error.contains("`agent`"), "{error}");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn start_turn_rejects_duplicate_dynamic_tool_names_across_namespaces() -> Result<()> {
-        let error = start_turn_error(vec![
-            dynamic_tool(Some("first"), "lookup"),
-            dynamic_tool(Some("second"), "lookup"),
-        ])
-        .await?;
-        assert!(error.contains("`lookup`"), "{error}");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn create_thread_rejects_a_reserved_dynamic_tool_name() -> Result<()> {
-        let manager = open_manager()?;
-        let error = manager
-            .create_thread(CreateThreadRequest {
-                dynamic_tools: vec![dynamic_tool(Some("client"), "bash")],
-                ..CreateThreadRequest::default()
-            })
-            .await
-            .expect_err("a refused dynamic tool must fail the request")
-            .to_string();
-        assert!(error.contains("`bash`"), "{error}");
-        assert!(manager.store.list_threads()?.is_empty());
-        Ok(())
-    }
-}
+mod dynamic_tool_admission_tests;

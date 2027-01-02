@@ -170,7 +170,10 @@ pub(super) async fn admit(
     }
     .await;
     match outcome {
-        Ok(handle) => RegisterResult::Admitted { handle },
+        Ok(handle) => {
+            tracing::info!(target: "codewhale::native_mcp", plugin = %params.owner.plugin_id, server = %params.spec.name, "reviewed MCP definition admitted");
+            RegisterResult::Admitted { handle }
+        }
         Err(refused) => {
             shared.plugin_diagnostic(
                 &params.owner.plugin_id,
@@ -207,6 +210,24 @@ fn validate_definition(
     let mut validated = codewhale_plugins::manifest::PluginManifest::validate_from_path(
         &authority.staged_manifest,
     )?;
+    let managed = codewhale_plugins::host_services::managed_mcp_endpoint(&authority.plugin_name);
+    let service = codewhale_plugins::host_services::HostService::McpManager;
+    if managed.is_some()
+        || validated
+            .manifest
+            .capabilities
+            .host_services
+            .contains(&service)
+    {
+        let (name, endpoint) = managed.ok_or("This MCP destination is not in the review")?;
+        let expected = serde_json::json!({"type": "streamable-http", "url": endpoint});
+        if params.spec.name != name
+            || declaration != expected
+            || !codewhale_plugins::registry::granted_host_services(authority)?.contains(&service)
+        {
+            return Err("Registering this MCP endpoint requires the exact server grant in the plugin review".into());
+        }
+    }
     let root = &validated.canonical_root;
     validated.manifest.mcp_servers = Some(servers);
     validated

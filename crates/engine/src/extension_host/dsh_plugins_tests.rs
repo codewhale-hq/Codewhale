@@ -123,7 +123,7 @@ impl PluginsFixture {
                 "fixture-model".into(),
                 workspace,
                 None,
-                Arc::new(Vec::new()),
+                Vec::new(),
             ))
             .with_origin_turn_id("plugins-turn")
             .with_origin_tool_call_id("plugins-tool-call");
@@ -7137,17 +7137,15 @@ async fn plugins_enable_waits_out_a_host_recycle_during_connector_verification()
     );
 
     let spawns_before = f.manager.spawn_attempts();
-    let plugin_id = discover_with_config(&f.config)
-        .get("my-decoration")
-        .unwrap()
-        .id
-        .as_str()
-        .to_string();
-    let cohort = f
-        .manager
-        .owner_report(&plugin_id)
-        .and_then(|report| report.cohort)
-        .expect("installed plugin owner must report its host cohort");
+    let installed = discover_with_config(&f.config);
+    let plugin = installed.get("my-decoration").unwrap();
+    let cohort = super::plugin_host_cohort(plugin);
+    assert_eq!(
+        f.manager
+            .owner_report(plugin.id.as_str())
+            .and_then(|report| report.cohort),
+        Some(cohort.class())
+    );
     let manager_for_hook = Arc::clone(&f.manager);
     let hook_outcome = Arc::new(std::sync::Mutex::new(
         "pre-connect hook did not fire".to_string(),

@@ -151,6 +151,51 @@ fn theme_names_normalize_common_grayscale_aliases() {
 }
 
 #[test]
+fn sea_themes_resolve_and_remap_token_colors_without_losing_overrides() {
+    for (id, mode, surface, composer, accent) in [
+        (
+            ThemeId::Deep,
+            PaletteMode::Dark,
+            Color::Rgb(7, 17, 36),
+            Color::Rgb(19, 34, 59),
+            Color::Rgb(134, 191, 255),
+        ),
+        (
+            ThemeId::Shallows,
+            PaletteMode::Light,
+            Color::Rgb(243, 247, 253),
+            Color::Rgb(255, 255, 255),
+            Color::Rgb(27, 86, 198),
+        ),
+    ] {
+        let (name, selected, ui) = super::resolve_theme_setting(id.display_name(), None).unwrap();
+        assert_eq!(name, id.name());
+        assert_eq!(selected, id);
+        assert_eq!(ui.mode, mode);
+        assert_eq!(ui.surface_bg, surface);
+        assert_eq!(ui.composer_bg, composer);
+        assert_eq!(adapt_bg_for_theme(WHALE_BG, id, &ui), surface);
+        assert_eq!(adapt_fg_for_theme(WHALE_ACTION, id, &ui), accent);
+        let custom = ui_theme_from_settings(&name, Some("#123456"));
+        assert_eq!(
+            adapt_bg_for_theme(WHALE_BG, id, &custom),
+            Color::Rgb(18, 52, 86)
+        );
+        assert_eq!(custom.composer_bg, composer);
+    }
+    assert_eq!(ThemeId::from_name("deepsea"), Some(ThemeId::Underwater));
+}
+
+#[test]
+fn overlay_schema_offers_every_selectable_base() {
+    let schema: serde_json::Value = serde_json::from_str(super::user_theme_schema_json()).unwrap();
+    let bases = schema["properties"]["base"]["enum"].as_array().unwrap();
+    for id in SELECTABLE_THEMES {
+        assert!(bases.iter().any(|base| base == id.name()), "{}", id.name());
+    }
+}
+
+#[test]
 fn terminal_theme_resets_surfaces_and_remaps_direct_palette_constants() {
     assert_eq!(ThemeId::from_name("terminal"), Some(ThemeId::Terminal));
     assert_eq!(TERMINAL_UI_THEME.surface_bg, Color::Reset);

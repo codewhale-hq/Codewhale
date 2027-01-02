@@ -50,6 +50,7 @@ registration index.
 | GET / POST | `/v1/apps/marketplaces` |
 | DELETE / GET | `/v1/apps/marketplaces/{name}` |
 | POST | `/v1/apps/marketplaces/{name}/install` |
+| GET | `/v1/apps/mcp/catalog` |
 | POST | `/v1/apps/mcp/desktop-browser` |
 | GET / POST | `/v1/apps/mcp/imports` |
 | GET / POST | `/v1/apps/mcp/servers` |
@@ -94,6 +95,7 @@ registration index.
 | POST | `/v1/automations/{id}/resume` |
 | POST | `/v1/automations/{id}/run` |
 | GET | `/v1/automations/{id}/runs` |
+| POST | `/v1/automations/{id}/runs/{run_id}/settle` |
 | GET | `/v1/automations/missed` |
 | GET | `/v1/changes` |
 | GET | `/v1/child-outcomes` |
@@ -132,6 +134,7 @@ registration index.
 | POST | `/v1/fleet/runs/{run_id}/start` |
 | POST | `/v1/fleet/runs/{run_id}/stop` |
 | GET | `/v1/fleet/runs/{run_id}/workers` |
+| GET / PUT | `/v1/fleet/selected/models` |
 | GET / PATCH | `/v1/fleet/workers/{worker_id}` |
 | POST | `/v1/fleet/workers/{worker_id}/interrupt` |
 | POST | `/v1/fleet/workers/{worker_id}/restart` |
@@ -181,6 +184,8 @@ registration index.
 | GET | `/v1/references` |
 | GET | `/v1/remote` |
 | POST | `/v1/remote/connect` |
+| GET | `/v1/roles` |
+| DELETE / GET / PUT | `/v1/roles/{id}` |
 | GET | `/v1/runtime/info` |
 | GET / POST / PUT | `/v1/sessions` |
 | DELETE / GET / PATCH | `/v1/sessions/{id}` |
@@ -230,6 +235,7 @@ registration index.
 | GET | `/v1/threads/{id}/context/standing` |
 | GET | `/v1/threads/{id}/events` |
 | POST | `/v1/threads/{id}/file-revert` |
+| GET / PUT | `/v1/threads/{id}/file-scope` |
 | GET | `/v1/threads/{id}/fleet-runs` |
 | POST | `/v1/threads/{id}/fork` |
 | POST | `/v1/threads/{id}/fork-at-turn` |
@@ -261,6 +267,7 @@ registration index.
 | POST | `/v1/threads/{id}/resume` |
 | POST | `/v1/threads/{id}/retry` |
 | POST | `/v1/threads/{id}/reviews` |
+| DELETE / GET / PUT | `/v1/threads/{id}/search-provider` |
 | GET | `/v1/threads/{id}/terminals` |
 | POST | `/v1/threads/{id}/terminals/{terminal_id}/input` |
 | POST | `/v1/threads/{id}/terminals/{terminal_id}/kill` |
@@ -309,4 +316,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 289 distinct literal paths in this table.
+The source contains 296 distinct literal paths in this table.

@@ -682,7 +682,7 @@ fn save_origin_session(workspace: &Path) {
         )
         .unwrap();
 }
-async fn actor_fixture(
+pub(super) async fn actor_fixture(
     workspace: &Path,
     scripts: Vec<Vec<StreamEvent>>,
     max_steps: u32,
@@ -696,7 +696,8 @@ async fn actor_fixture(
         fixture(workspace, Some(vec!["read".into()]));
     actor_fixture_from_authority(workspace, authority, scripts, max_steps).await
 }
-async fn actor_fixture_from_authority(
+
+pub(super) async fn actor_fixture_from_authority(
     workspace: &Path,
     authority: Arc<ChildAuthority>,
     scripts: Vec<Vec<StreamEvent>>,

@@ -20,47 +20,6 @@
 
 /** Contributors whose PRs were merged or harvested into this release. */
 export const RELEASE_CONTRIBUTORS: string[] = [
-  "@1RB",
-  "@abdelrahmanwesamgad",
-  "@AdityaVG13",
-  "@akzarma",
-  "@Anirban-Majumder",
-  "@asto18089",
-  "@axobase001",
-  "@azharpratama",
-  "@BaoBaoGitHub",
-  "@BX166",
-  "@Ciastekbatak",
-  "@Cowboy9110",
-  "@drdixit",
-  "@founden-bot",
-  "@gaord",
-  "@KeithZhai",
-  "@ksuvar",
-  "@kwy404",
-  "@laozidabo",
-  "@lisniuse",
-  "@NginxL",
-  "@NieZhuZhu",
-  "@nurlanmnn",
-  "@SparkofSpike",
-  "@Specstreamai",
-  "@ThomShark",
-  "@toarchkumar",
-  "@twohappy",
-  "@Walternater",
-  "@yunshu0909",
-  "@Zechariah-0703",
-];
-
-export const RELEASE_UNLINKED_CONTRIBUTORS: string[] = ["Inanna Malick"];
-
-/**
- * Contributors whose work landed after the latest release and before the next
- * one. scripts/check-contributor-credit.py requires them here now; the release
- * cut moves them into RELEASE_CONTRIBUTORS with that release's changelog block.
- */
-export const UNRELEASED_CONTRIBUTORS: string[] = [
   "@10n6z",
   "@7jrxt42BxFZo4iAnN4CX",
   "@aakashpadhiyar",
@@ -68,50 +27,46 @@ export const UNRELEASED_CONTRIBUTORS: string[] = [
   "@Bleach4Ever",
   "@chronostrophe",
   "@Cowboy9110",
+  "@EvanProgramming",
   "@fireheartjerry",
+  "@atbe",
+  "@gaord",
+  "@ulises-jeremias",
   "@ICEQ-JO",
-  "@IvanWng97",
+  "@ilyazub",
   "@Jairam479",
-  "@k00ki",
+  "@LmeSzinc",
   "@maralski",
-  "@mariuszwsh-alt",
   "@MASHHOOD2019",
   "@NieZhuZhu",
-  "@problemsolver-web",
+  "@SparkofSpike",
   "@tony-aikit",
   "@tumbledseea",
+  "@problemsolver-web",
   "@twohappy",
-  "@ulises-jeremias",
   "@Walternater",
   "@wufei-png",
   "@yhdhaidong",
   "@yunshu0909",
 ];
 
+export const RELEASE_UNLINKED_CONTRIBUTORS: string[] = [];
+
+/**
+ * Contributors whose work landed after the latest release and before the next
+ * one. scripts/check-contributor-credit.py requires them here now; the release
+ * cut moves them into RELEASE_CONTRIBUTORS with that release's changelog block.
+ */
+export const UNRELEASED_CONTRIBUTORS: string[] = [];
+
 /**
  * Contributors who helped with reports, reproductions, and verification.
  * Credit covers the 0.10.6 reports recorded in docs/CONTRIBUTORS.md.
  */
 export const RELEASE_HELPERS: string[] = [
-  "@7jrxt42BxFZo4iAnN4CX",
-  "@Android-Login-Analysis",
-  "@bevis-wong",
-  "@catompiler",
-  "@harryvizcaino-oss",
-  "@jdstark4",
-  "@l1lk",
-  "@LmeSzinc",
-  "@luochen211",
-  "@manus-pi",
-  "@NarenAdithya14",
-  "@onicli",
-  "@plasticmemories-0823",
-  "@Root-Shashank",
-  "@SergiuSSoluS",
-  "@thejayjetson",
-  "@wjq2026",
-  "@wlon",
-  "@yjhannis",
-  "@zachary-satterly",
-  "@zt2misay2",
+  "@k00ki",
+  "@mariuszwsh-alt",
+  "@IvanWng97",
+  "@Zack-evo",
+  "@ShikiSuen",
 ];

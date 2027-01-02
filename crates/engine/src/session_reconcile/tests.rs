@@ -587,3 +587,160 @@ fn summary_notice_and_doctor_line_name_what_changed() {
     };
     assert_eq!(dry.notice(), None, "a dry run changed nothing");
 }
+
+#[tokio::test]
+async fn recovered_messages_can_protect_old_artifacts_on_the_next_pass() {
+    let _env = lock_test_env();
+    let fx = Fixture::new();
+    fx.store_with_thread("worker-anchor").await;
+    for id in ["rebuild", "unused-attachment"] {
+        fs::create_dir_all(fx.dir().join(id).join("artifacts")).unwrap();
+    }
+    let first = fx.run();
+    assert_eq!(first.sessions_recovered, 1, "{first:?}");
+    assert_eq!(first.artifact_dirs_set_aside, 0);
+    let second = fx.run();
+    assert_eq!(second.artifact_dirs_set_aside, 1, "{second:?}");
+    assert!(fx.dir().join("rebuild/artifacts").exists());
+    assert!(!fx.dir().join("unused-attachment").exists());
+}
+
+#[test]
+fn checkpoint_references_keep_overlapping_legacy_names_and_mixed_case_uuids() {
+    let _env = lock_test_env();
+    let fx = Fixture::new();
+    let uuid = "0abc0a0a-1111-4222-8333-555555555555";
+    let ids = ["Legacy-A", "Legacy-A-B", "Other-Case", uuid];
+    for id in ids {
+        fs::create_dir_all(fx.dir().join(id).join("artifacts")).unwrap();
+    }
+    let mut doc = fx.document("checkpoint-owner", None);
+    doc.metadata.title = format!("Legacy-A-B other-case {}", uuid.to_ascii_uppercase());
+    let checkpoints = fx.dir().join(CHECKPOINTS_DIR);
+    fs::create_dir_all(&checkpoints).unwrap();
+    fs::write(
+        checkpoints.join("checkpoint-owner.json"),
+        serde_json::to_vec(&doc).unwrap(),
+    )
+    .unwrap();
+
+    let summary = fx.run();
+    assert!(summary.errors.is_empty(), "{summary:?}");
+    assert_eq!(summary.artifact_dirs_kept, ids.len(), "{summary:?}");
+    assert_eq!(summary.artifact_dirs_set_aside, 0);
+    for id in ids {
+        assert!(fx.dir().join(id).is_dir());
+    }
+}
+
+#[test]
+fn incomplete_reference_scan_still_protects_stores_without_artifact_candidates() {
+    let _env = lock_test_env();
+    let fx = Fixture::new();
+    let store = fx.empty_store("unbound");
+    fx.document("too-large", None);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(fx.dir().join("too-large.json"))
+        .unwrap()
+        .set_len(crate::session_manager::SESSION_METADATA_READ_LIMIT as u64)
+        .unwrap();
+    let summary = fx.run();
+    assert!(
+        summary
+            .errors
+            .iter()
+            .any(|error| error.contains("exceeds 16 MiB")),
+        "{summary:?}"
+    );
+    assert_eq!(summary.stores_set_aside, 0);
+    assert!(store.is_dir());
+}
+
+#[test]
+fn a_stopped_repair_changes_nothing_and_resumes_next_launch() {
+    let _env = lock_test_env();
+    let fx = Fixture::new();
+    let orphan = fx.empty_store("orphan-one");
+    for index in 0..6 {
+        fx.document(&format!("document-{index}"), None);
+    }
+    let broken = fx.dir().join("zz-broken.json");
+    fs::write(&broken, "{").unwrap();
+    for checks in 0..12 {
+        let stopped = fx.run_with(ReconcileOptions {
+            artifact_idle: Duration::ZERO,
+            housekeeping: Housekeeping::stopping_after(checks),
+            ..ReconcileOptions::default()
+        });
+        assert!(stopped.stopped, "{checks}: {stopped:?}");
+        assert!(stopped.errors.is_empty(), "{checks}: {stopped:?}");
+        if stopped.documents_set_aside > 0 {
+            assert!(
+                stopped
+                    .set_aside_path
+                    .as_ref()
+                    .is_some_and(|path| path.is_dir())
+            );
+        }
+        assert_eq!(stopped.stores_set_aside, 0, "{checks}");
+        assert!(orphan.exists(), "{checks}");
+    }
+    let resumed = fx.run();
+    assert!(!resumed.stopped);
+    assert_eq!(resumed.stores_set_aside, 1);
+    assert!(!orphan.exists() && !broken.exists());
+
+    let kept = fx.empty_store("orphan-two");
+    let sessions = SessionManager::new(fx.dir())
+        .unwrap()
+        .with_housekeeping(Housekeeping::stopping_after(3));
+    assert!(retire_unbound_store(&sessions, &kept, "exit").is_none());
+    assert!(kept.exists());
+}
+
+#[test]
+fn a_stop_ends_the_reference_scan_before_compacted_sessions() {
+    let _env = lock_test_env();
+    let fx = Fixture::new();
+    for index in 0..4 {
+        let mut session = fx.document(&format!("archived-{index}"), None);
+        session.metadata.archived = true;
+        fx.sessions.save_session(&session).expect("archive");
+    }
+    let report = fx
+        .sessions
+        .compact_sessions(
+            &crate::session_manager::CompactOptions {
+                apply: true,
+                min_idle: Duration::ZERO,
+                budget: Duration::from_secs(120),
+            },
+            || false,
+        )
+        .expect("compact");
+    assert_eq!(report.changed, 4, "{report:?}");
+    fx.document("open", None);
+
+    let collect = |housekeeping| collect_document_references(&fx.dir(), None, &housekeeping);
+    let whole = collect(Housekeeping::default());
+    assert!(!whole.stopped);
+    assert_eq!(whole.documents.len(), 5);
+
+    let at_once = collect(Housekeeping::stopping_after(0));
+    assert!(at_once.stopped);
+    assert!(at_once.documents.is_empty());
+
+    let mut partial = false;
+    for checks in 1.. {
+        let references = collect(Housekeeping::stopping_after(checks));
+        assert!(references.incomplete.is_empty(), "{checks}");
+        if !references.stopped {
+            assert_eq!(references.documents.len(), 5);
+            break;
+        }
+        assert!(references.documents.len() < 5, "{checks}");
+        partial |= references.documents.len() > 1;
+    }
+    assert!(partial);
+}

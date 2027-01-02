@@ -3,9 +3,12 @@ use std::path::PathBuf;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use codewhale_engine::runtime_threads::{
     RuntimeTurnStatus, TurnRecord, manager::CreateThreadRequest, manager::RuntimeThreadManager,
@@ -17,7 +20,7 @@ use codewhale_engine::session_manager::{
 };
 use codewhale_engine::session_peek::{DEFAULT_PEEK_ENTRIES, SessionPeek, build_peek};
 use codewhale_engine::session_projection::{
-    SessionQuery, SessionSortMode, SessionSummary, project_sessions,
+    MAX_PROJECTED_SESSIONS, SessionQuery, SessionSortMode, SessionSummary, ordered_session_indices,
 };
 use codewhale_models::{Message, Role};
 
@@ -37,6 +40,11 @@ pub(super) struct SessionDetailResponse {
     /// showed. Absent when none did.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) turn_outcomes: Vec<codewhale_engine::session_manager::SavedTurnOutcome>,
+    /// The conversation-scoped session role saved with this session, when one
+    /// was set. Absent for sessions created without a role (and for older
+    /// session documents), so a client sees "no role" as a missing field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) session_role: Option<codewhale_engine::session_roles::SessionRole>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,8 +75,11 @@ pub(crate) struct ResumeSessionResponse {
     pub(crate) summary: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub(super) struct SessionsQuery {
+    #[serde(skip_serializing)]
+    cursor: Option<String>,
+    #[serde(skip_serializing)]
     limit: Option<usize>,
     search: Option<String>,
     /// Include archived sessions. Same name and meaning as the `/v1/threads`
@@ -147,7 +158,7 @@ fn projection_query(query: &SessionsQuery) -> SessionQuery {
                 .map_or(SessionSortMode::Recent, SessionSortMode::from_str_or_recent),
         )
         .with_search(query.search.clone().unwrap_or_default())
-        .with_limit(query.limit.unwrap_or(50).clamp(1, 500));
+        .with_limit(query.limit.unwrap_or(50).clamp(1, MAX_PROJECTED_SESSIONS));
     if query.include_non_interactive.unwrap_or(false) {
         projected = projected.including_non_interactive();
     }
@@ -157,27 +168,98 @@ fn projection_query(query: &SessionsQuery) -> SessionQuery {
     projected
 }
 
-pub(super) async fn list_sessions(
-    State(state): State<RuntimeApiState>,
-    Query(query): Query<SessionsQuery>,
-) -> Result<Json<SessionsResponse>, ApiError> {
-    let projection = projection_query(&query);
+fn session_cursor(query: &SessionsQuery, row: &SessionMetadata) -> Result<String, ApiError> {
+    let sort = query
+        .sort
+        .as_deref()
+        .map_or(SessionSortMode::Recent, SessionSortMode::from_str_or_recent);
+    let key = match sort {
+        SessionSortMode::Recent => json!(row.updated_at),
+        SessionSortMode::Name => json!(row.title),
+        SessionSortMode::Size => json!([row.message_count, row.updated_at]),
+    };
+    let identity = serde_json::to_vec(&(query, &row.id, key))
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    Ok(format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(row.id.as_bytes()),
+        URL_SAFE_NO_PAD.encode(Sha256::digest(identity))
+    ))
+}
+
+fn session_page<'a>(
+    all: &'a [SessionMetadata],
+    query: &SessionsQuery,
+) -> Result<(HeaderMap, Vec<&'a SessionMetadata>), ApiError> {
+    let projection = projection_query(query);
+    let order = ordered_session_indices(all, &projection, |_| true);
+    let start = if let Some(cursor) = &query.cursor {
+        let invalid = || {
+            ApiError::bad_request(
+                "Session cursor is invalid or stale. Restart the listing without a cursor.",
+            )
+        };
+        let id = cursor
+            .split_once('.')
+            .and_then(|(id, _)| URL_SAFE_NO_PAD.decode(id).ok())
+            .ok_or_else(invalid)?;
+        let index = order
+            .iter()
+            .position(|&i| all[i].id.as_bytes() == id.as_slice())
+            .ok_or_else(invalid)?;
+        if session_cursor(query, &all[order[index]])? != *cursor {
+            return Err(invalid());
+        }
+        index + 1
+    } else {
+        0
+    };
+    let end = start.saturating_add(projection.limit).min(order.len());
+    let mut headers = HeaderMap::new();
+    let more = end < order.len();
+    headers.insert(
+        "x-codewhale-has-more",
+        HeaderValue::from_static(if more { "true" } else { "false" }),
+    );
+    if more {
+        let cursor = session_cursor(query, &all[order[end - 1]])?;
+        headers.insert(
+            "x-codewhale-next-cursor",
+            HeaderValue::from_str(&cursor)
+                .map_err(|error| ApiError::internal(error.to_string()))?,
+        );
+    }
+    Ok((
+        headers,
+        order[start..end].iter().map(|&i| &all[i]).collect(),
+    ))
+}
+
+async fn list_session_page<T: Send + 'static>(
+    state: RuntimeApiState,
+    query: SessionsQuery,
+    project: impl FnOnce(Vec<&SessionMetadata>) -> T + Send + 'static,
+) -> Result<(HeaderMap, Json<T>), ApiError> {
+    let sessions_dir = state.sessions_dir.clone();
     tokio::task::spawn_blocking(move || {
-        let manager = SessionManager::new(state.sessions_dir)
+        let manager = SessionManager::new(sessions_dir)
             .map_err(|e| ApiError::internal(format!("Failed to open sessions dir: {e}")))?;
         let all = manager.list_sessions().map_err(map_session_list_err)?;
-        // This route keeps returning full `SessionMetadata` for compatibility;
-        // `/v1/sessions/summary` is the projected shape. Membership *and* order
-        // come from the shared projection so the two routes never disagree.
-        let sessions: Vec<SessionMetadata> = project_sessions(&all, &projection, None)
-            .into_iter()
-            .filter_map(|summary| all.iter().find(|m| m.id == summary.id).cloned())
-            .collect();
-        Ok::<_, ApiError>(SessionsResponse { sessions })
+        let (headers, rows) = session_page(&all, &query)?;
+        Ok((headers, Json(project(rows))))
     })
     .await
     .map_err(|_| ApiError::internal("session listing failed"))?
-    .map(Json)
+}
+
+pub(super) async fn list_sessions(
+    State(state): State<RuntimeApiState>,
+    Query(query): Query<SessionsQuery>,
+) -> Result<(HeaderMap, Json<SessionsResponse>), ApiError> {
+    list_session_page(state, query, |rows| SessionsResponse {
+        sessions: rows.into_iter().cloned().collect(),
+    })
+    .await
 }
 
 /// `GET /v1/sessions/summary` — the projected row shape.
@@ -188,17 +270,13 @@ pub(super) async fn list_sessions(
 pub(super) async fn list_sessions_summary(
     State(state): State<RuntimeApiState>,
     Query(query): Query<SessionsQuery>,
-) -> Result<Json<Vec<SessionSummary>>, ApiError> {
-    let projection = projection_query(&query);
-    tokio::task::spawn_blocking(move || {
-        let manager = SessionManager::new(state.sessions_dir)
-            .map_err(|e| ApiError::internal(format!("Failed to open sessions dir: {e}")))?;
-        let all = manager.list_sessions().map_err(map_session_list_err)?;
-        Ok::<_, ApiError>(project_sessions(&all, &projection, None))
+) -> Result<(HeaderMap, Json<Vec<SessionSummary>>), ApiError> {
+    list_session_page(state, query, |rows| {
+        rows.into_iter()
+            .map(|row| SessionSummary::from_metadata(row, None))
+            .collect()
     })
     .await
-    .map_err(|_| ApiError::internal("session summary listing failed"))?
-    .map(Json)
 }
 
 /// `PATCH /v1/sessions/{id}` — rename and/or archive a saved session.
@@ -220,7 +298,8 @@ pub(super) async fn patch_session(
     // The single writers hold the session's live lease across their load and
     // save; taking it may retry with short sleeps. Keep all of it off the
     // async worker (#6149).
-    tokio::task::spawn_blocking(move || patch_session_blocking(state.sessions_dir, &id, &req))
+    let sessions_dir = state.sessions_dir.clone();
+    tokio::task::spawn_blocking(move || patch_session_blocking(sessions_dir, &id, &req))
         .await
         .map_err(|_| ApiError::internal("session update failed"))?
         .map(Json)
@@ -365,16 +444,17 @@ pub(super) async fn resume_session_thread(
     Path(id): Path<String>,
     Json(req): Json<ResumeSessionRequest>,
 ) -> Result<(StatusCode, Json<ResumeSessionResponse>), ApiError> {
+    let runtime_threads = std::sync::Arc::clone(&state.runtime_threads);
+    let sessions_dir = state.sessions_dir.clone();
+    let config_path = state.config_path.clone();
+    let config_profile = state.config_profile.clone();
     tokio::spawn(async move {
         resume_session_in_runtime(
-            &state.runtime_threads,
-            &state.sessions_dir,
+            &runtime_threads,
+            &sessions_dir,
             &id,
             req,
-            (
-                state.config_path.as_deref(),
-                state.config_profile.as_deref(),
-            ),
+            (config_path.as_deref(), config_profile.as_deref()),
             None,
         )
         .await
@@ -1006,15 +1086,17 @@ pub(super) async fn delete_session(
     // (409) a document an interactive session holds open: its next autosave,
     // in whichever process holds it, would undo the delete. Taking the lease
     // may retry with short sleeps, so all of it runs off the async worker.
+    let sessions_dir = state.sessions_dir.clone();
+    let runtime_threads = std::sync::Arc::clone(&state.runtime_threads);
     tokio::task::spawn_blocking(move || {
-        let manager = SessionManager::new(state.sessions_dir.clone())
+        let manager = SessionManager::new(sessions_dir)
             .map_err(|e| ApiError::internal(format!("Failed to open sessions dir: {e}")))?;
         manager
             .delete_session(&id)
             .map_err(|e| map_session_err(&id, e, "delete"))?;
         // Threads bound to the document keep their turns; drop the dead link
         // so they load from those instead of failing (#6144).
-        if let Err(error) = state.runtime_threads.unbind_session_threads(&id) {
+        if let Err(error) = runtime_threads.unbind_session_threads(&id) {
             tracing::warn!(session_id = %id, %error, "deleted session's threads were not unbound");
         }
         Ok::<_, ApiError>(StatusCode::NO_CONTENT)
@@ -1125,6 +1207,7 @@ pub(super) fn session_to_detail(session: SavedSession) -> SessionDetailResponse 
         messages,
         system_prompt: session.system_prompt,
         turn_outcomes: session.turn_outcomes,
+        session_role: session.session_role,
     }
 }
 
@@ -1193,6 +1276,7 @@ mod session_query_tests {
         limit: Option<usize>,
     ) -> SessionsQuery {
         SessionsQuery {
+            cursor: None,
             limit,
             search: Some("whale".to_string()),
             include_archived,
@@ -1200,6 +1284,83 @@ mod session_query_tests {
             include_non_interactive: None,
             workspace: workspace.map(PathBuf::from),
             sort: sort.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn session_pages_traverse_ties_with_scope_and_preserve_legacy_shapes() {
+        let prototype: SessionMetadata = serde_json::from_value(json!({
+            "id":"prototype","title":"Whale","workspace":"/repo","model":"test",
+            "created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z",
+            "message_count":5,"total_tokens":1,"mode":"agent"
+        }))
+        .unwrap();
+        let mut sessions: Vec<_> = (0..501)
+            .rev()
+            .map(|i| SessionMetadata {
+                id: format!("session-{i:03}"),
+                ..prototype.clone()
+            })
+            .collect();
+        sessions.extend([
+            SessionMetadata {
+                id: "000".into(),
+                archived: true,
+                ..prototype.clone()
+            },
+            SessionMetadata {
+                id: "001".into(),
+                workspace: "/elsewhere".into(),
+                ..prototype.clone()
+            },
+            SessionMetadata {
+                id: "002".into(),
+                mode: Some("exec".into()),
+                ..prototype.clone()
+            },
+            SessionMetadata {
+                id: "003".into(),
+                title: "other".into(),
+                ..prototype
+            },
+        ]);
+        for sort in ["recent", "name", "size"] {
+            let mut q = query(None, None, Some(sort), Some("/repo"), Some(500));
+            let (headers, rows) = session_page(&sessions, &q).unwrap();
+            assert_eq!(rows.len(), 500);
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(row.id, format!("session-{i:03}"));
+            }
+            assert_eq!(headers["x-codewhale-has-more"], "true");
+            q.cursor = Some(
+                headers["x-codewhale-next-cursor"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+            let (headers, last) = session_page(&sessions, &q).unwrap();
+            assert_eq!(headers["x-codewhale-has-more"], "false");
+            assert!(!headers.contains_key("x-codewhale-next-cursor"));
+            assert_eq!(last.len(), 1);
+            assert_eq!(last[0].id, "session-500");
+            let full = json!(SessionsResponse {
+                sessions: vec![last[0].clone()]
+            });
+            assert_eq!(full["sessions"][0]["id"], "session-500");
+            let summaries = json!(
+                last.iter()
+                    .map(|row| SessionSummary::from_metadata(row, None))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(summaries[0]["id"], "session-500");
+            q.include_non_interactive = Some(true);
+            assert_eq!(
+                session_page(&sessions, &q).unwrap_err().status,
+                StatusCode::BAD_REQUEST
+            );
+            q.include_non_interactive = None;
+            q.cursor = Some("invalid".into());
+            assert!(session_page(&sessions, &q).is_err());
         }
     }
 
@@ -1375,8 +1536,9 @@ pub(super) async fn read_session_artifact(
     Query(query): Query<SessionArtifactReadQuery>,
 ) -> Result<Json<SessionArtifactReadResponse>, ApiError> {
     let (offset, limit) = super::workspace::parse_read_window(query.offset, query.limit)?;
+    let sessions_dir = state.sessions_dir.clone();
     tokio::task::spawn_blocking(move || {
-        read_session_artifact_window(&state.sessions_dir, &id, &artifact_id, offset, limit)
+        read_session_artifact_window(&sessions_dir, &id, &artifact_id, offset, limit)
     })
     .await
     .map_err(|_| ApiError::internal("session artifact read failed"))?
@@ -1621,7 +1783,6 @@ fn image_evidence_summary(
 #[cfg(test)]
 mod tool_media_artifact_tests {
     use super::*;
-    use base64::Engine as _;
     use codewhale_engine::tools::large_output_router::{
         EvidenceArtifact, EvidenceRetentionState, evidence_metadata_relative_path, unix_millis_now,
     };

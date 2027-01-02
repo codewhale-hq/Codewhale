@@ -1,0 +1,15 @@
+{
+  "client_id": "https://codewhale.net/oauth/mcp-client.json",
+  "client_name": "Codewhale",
+  "client_uri": "https://codewhale.net",
+  "logo_uri": "https://codewhale.net/icon-512.png",
+  "redirect_uris": [
+    "http://127.0.0.1/callback",
+    "http://localhost/callback",
+    "http://[::1]/callback"
+  ],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "application_type": "native",
+  "token_endpoint_auth_method": "none"
+}

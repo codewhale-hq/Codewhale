@@ -248,12 +248,46 @@ impl FileMutationReceipt {
         }
     }
 
+    pub(super) fn render_inline_after_summary(
+        &self,
+        width: u16,
+        mode: InlineDiffMode,
+        locale: Locale,
+        show_external_paths: bool,
+    ) -> Vec<Line<'static>> {
+        if self.files.len() != 1 {
+            return self.render_inline(width, mode, locale, show_external_paths);
+        }
+        self.inline_lines(
+            width,
+            mode,
+            locale,
+            show_external_paths,
+            InlineHeader::InSummary,
+        )
+    }
+
     pub fn render_inline(
         &self,
         width: u16,
         mode: InlineDiffMode,
         locale: Locale,
         show_external_paths: bool,
+    ) -> Vec<Line<'static>> {
+        let header = match self.files.as_slice() {
+            [file] if file.outcome == FileMutationOutcome::Renamed => InlineHeader::Rename,
+            _ => InlineHeader::Path,
+        };
+        self.inline_lines(width, mode, locale, show_external_paths, header)
+    }
+
+    fn inline_lines(
+        &self,
+        width: u16,
+        mode: InlineDiffMode,
+        locale: Locale,
+        show_external_paths: bool,
+        header: InlineHeader,
     ) -> Vec<Line<'static>> {
         match mode {
             InlineDiffMode::Off | InlineDiffMode::Summary => vec![exact_evidence_hint(locale)],
@@ -262,11 +296,11 @@ impl FileMutationReceipt {
                 let display_diff = self.display_diff_for(show_external_paths);
                 if !display_diff.trim().is_empty() {
                     let rendered = diff_render::render_diff_body_bounded(
-                        display_diff,
+                        &inline_diff(display_diff, header, width),
                         width,
-                        MAX_INLINE_DIFF_LINES,
+                        MAX_INLINE_DIFF_LINES + 1,
                     );
-                    lines.extend(rendered.lines);
+                    lines.extend(quiet_headers(rendered.lines));
                     if rendered.omitted_rows > 0 {
                         let detail_hint =
                             crate::tui::key_shortcuts::tool_details_shortcut_action_hint(
@@ -303,12 +337,82 @@ impl FileMutationReceipt {
         &self.files
     }
 
-    pub(super) fn display_diff_for(&self, show_external_paths: bool) -> &str {
+    pub(crate) fn display_diff_for(&self, show_external_paths: bool) -> &str {
         if show_external_paths && let Some(external) = self.external_display.as_ref() {
             return &external.diff;
         }
         &self.display_diff
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InlineHeader {
+    InSummary,
+    Path,
+    Rename,
+}
+
+fn inline_diff(diff: &str, header: InlineHeader, width: u16) -> String {
+    let mut out = String::with_capacity(diff.len());
+    let mut lines = diff.lines().peekable();
+    while let Some(line) = lines.next() {
+        if let Some(old) = line.strip_prefix("--- ")
+            && let Some(path) = lines.next_if(|next| next.starts_with("+++ "))
+        {
+            if header == InlineHeader::Path {
+                if path == "+++ /dev/null" {
+                    out.push_str("+++ b/");
+                    out.push_str(old.strip_prefix("a/").unwrap_or(old));
+                } else {
+                    out.push_str(path);
+                }
+                out.push('\n');
+            }
+            continue;
+        }
+        if (header != InlineHeader::Rename && line.starts_with("diff --git"))
+            || line.starts_with("index ")
+        {
+            continue;
+        }
+        if line.starts_with("@@ ") {
+            out.push_str(&codewhale_localization::truncate_to_width(
+                line,
+                usize::from(width.max(1)),
+            ));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn quiet_headers(lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
+    let quiet = Style::default().fg(palette::TEXT_HINT);
+    let mut opens = true;
+    lines
+        .into_iter()
+        .filter_map(|line| {
+            let words = line.to_string();
+            if let Some(path) = words.strip_prefix("+++ ") {
+                opens = true;
+                let path = path.strip_prefix("b/").unwrap_or(path).to_owned();
+                return Some(Line::styled(path, Style::default().fg(palette::TEXT_SOFT)));
+            }
+            let Some(hunk) = words.strip_prefix("@@ ") else {
+                return Some(line);
+            };
+            let place = hunk.split_once("@@").map_or("", |(_, place)| place.trim());
+            if std::mem::take(&mut opens) && place.is_empty() {
+                return None;
+            }
+            Some(Line::styled(
+                format!("… {place}").trim_end().to_owned(),
+                quiet,
+            ))
+        })
+        .collect()
 }
 
 fn exact_evidence_hint(locale: Locale) -> Line<'static> {
@@ -734,6 +838,7 @@ mod tests {
             "{redacted_cell}"
         );
         assert!(!redacted_cell.contains("alice"), "{redacted_cell}");
+        assert_eq!(redacted_cell.matches("<external file>").count(), 1);
         let shown_cell = plain(&cell.render(
             80,
             true,
@@ -746,6 +851,7 @@ mod tests {
             shown_cell.contains("Updated /Users/alice/private.rs · +1 -1"),
             "{shown_cell}"
         );
+        assert_eq!(shown_cell.matches("/Users/alice/private.rs").count(), 1);
         let exact = receipt.inspect_text(Locale::En);
         assert!(
             exact.starts_with("Updated <external file> · +1 -1"),

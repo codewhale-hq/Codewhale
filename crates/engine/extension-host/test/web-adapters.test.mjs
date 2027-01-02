@@ -51,8 +51,22 @@ test('Volcengine missing text, null error, latest message and invalid inner JSON
  assert.deepEqual(decode('volcengine',{output:[{type:'message',content:[{text:'not JSON'}]}]}).entries,[])
  assert.deepEqual(decode('volcengine',{output:[{type:'message',content:[{text:'{"results":[{"title":"old","url":"u"}]}'}]},{type:'message',content:[{text:'{"results":[]}'}]}]}).entries,[])
 })
-test('all fourteen providers use keyless plans without endpoint, model or credential authority',()=>{
- for(const backend of ['firecrawl','tavily','bocha','metaso','sofya','baidu','volcengine','serply','searchapi','specstream','tinyfish','searxng','bing','duckduckgo']){
+test('SerpApi sends Google filters without a credential and limits valid organic rows in order',()=>{
+ const request=(locale,recency_days)=>transform('web_request',{backend:'serpapi',query:'a & b',max_results:2,locale,filters:transform('web_filters',{locale,recency_days})})
+ assert.deepEqual(request(null,null),{kind:'web_request',payload:null,pairs:[['q','a & b'],['engine','google']]})
+ assert.deepEqual(request('de_DE',10).pairs,[['q','a & b'],['engine','google'],['tbs','qdr:m'],['hl','de'],['gl','de']])
+ for(const [locale,hl,gl] of [
+  ['zh-CN','zh-cn','cn'],['zh_TW','zh-tw','tw'],['zh-HK','zh-hk','hk'],['zh-Hans','zh-cn'],['zh-Hant-HK','zh-tw','hk'],
+  ['nb-NO','nb-no','no'],['nb_SJ','nb-sj','sj'],['nb','nb-no'],
+ ]){
+  assert.deepEqual(request(locale,null).pairs.slice(2),[['hl',hl],...(gl?[['gl',gl]]:[])])
+ }
+ assert.deepEqual(request('fil-PH',null).pairs.slice(2),[['hl','fil-ph'],['gl','ph']])
+ const parsed={ads:[a],organic_results:[{title:'missing link'},null,{title:' A ',link:' web-url-0 ',snippet:' body '},{title:'B',link:'web-url-1',snippet:''},{title:'C',link:'web-url-2'}]}
+ assert.deepEqual(decode('serpapi',parsed,{},2).entries,[{title:'A',url:'web-url-0',snippet:'body'},{title:'B',url:'web-url-1'}])
+})
+test('all providers use keyless plans without endpoint, model or credential authority',()=>{
+ for(const backend of ['firecrawl','tavily','bocha','metaso','sofya','baidu','volcengine','serply','searchapi','specstream','tinyfish','serpapi','searxng','bing','duckduckgo']){
   const plan=transform('web_request',{backend,query:'authorized query',max_results:5,filters:transform('web_filters',{recency_days:10,locale:' de_DE '}),locale:'de_DE'})
   assert.equal(plan.kind,'web_request');assert.equal(JSON.stringify(plan).includes('api_key'),false);assert.equal(JSON.stringify(plan).includes('Authorization'),false)
  }
@@ -92,6 +106,24 @@ test('receipt composes ignored knobs around mandatory Core domain facts and opaq
  const got=transform('web_finalize',{requested:{recency:true,domains:true,locale:true},capabilities:{max_results:'supported',recency:'unsupported',locale:'supported'},count:2,degraded:[{kind:'answer_cut_by_provider'}],domain_extra:[{kind:'post_filtered',knob:'domains'}],has_note:true})
  assert.deepEqual(got.honored,{max_results:true,recency:false,domains:true,locale:true});assert.equal(got.prefix,'Found 2 result(s). ');assert.match(got.suffix,/incomplete/)
  assert.deepEqual(got.degraded,[{kind:'answer_cut_by_provider'},{kind:'knob_ignored',knob:'recency'},{kind:'post_filtered',knob:'domains'}])
+})
+test('search receipts keep the Core result limit and mark rounded dates as approximate',()=>{
+ const finalize=(count,degraded)=>transform('web_finalize',{
+  requested:{recency:true},capabilities:{max_results:'supported',recency:'supported'},
+  count,degraded,domain_extra:[],has_note:false,
+ })
+ for(const [requested_days,effective_window] of [[10,'month'],[400,'year']]){
+  assert.equal(transform('web_filters',{recency_days:requested_days}).window,effective_window)
+  const reasons=[{kind:'approximate_recency',requested_days,effective_window}]
+  for(const count of [10,11,25,50]){
+   const receipt=finalize(count,reasons)
+   assert.equal(receipt.prefix,`Found ${count} result(s)`)
+   assert.equal(receipt.honored.recency,false)
+   assert.deepEqual(receipt.degraded,reasons)
+  }
+ }
+ assert.equal(finalize(5,[]).honored.recency,true)
+ assert.throws(()=>finalize(51,[]),/invalid captured web count/)
 })
 test('malformed and oversized proposals refuse rather than return partial/empty results',()=>{
  for(const [op,value]of [['web_provider',{backend:'unknown',parsed:{},max_results:5,number_facts:{}}],['web_images',{max_results:5,parsed:{results:[{image:'u',width:-1}]}}],['web_filters',{recency_days:3651}],['web_entries',{entries:[{title:4,url:'u'}]}]])assert.throws(()=>transform(op,value))

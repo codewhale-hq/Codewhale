@@ -8,15 +8,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import * as cordis from '@deepseek-ai/cordis'
-import * as schemastery from '@deepseek-ai/schemastery'
-import * as cosmokit from '@deepseek-ai/cosmokit'
-import * as dshUtilValues from '@deepseek-ai/dsh-util-values'
-import * as dshToolsCompat from './dsh/dsh-tools-compat.js'
-import { createUserMessage, SessionId, PERSONA_PREFIX_SECTION, HarnessError, UserQuestionError } from './dsh/dsh-message-compat.js'
-import * as dshComposition from './dsh/composition.ts'
-import * as dshLoader from './dsh/upstream/loader/src/index.ts'
-import * as dshInclude from './dsh/upstream/include/src/index.ts'
+import { HOST_MODULES } from './dsh/modules.ts'
 import { installResolveHooks } from './dsh/resolve-hooks.ts'
 import { dispatchPluginRoute } from './dsh/webserver.ts'
 import { ErrorCode, FrameDecoder, encodeFrame, PROTOCOL_VERSION, type Message, type HarnessRunParams, type McpOpenParams, type McpRequestParams, type McpCloseParams, type PluginRouteDispatchParams } from './protocol.ts'
@@ -77,24 +69,8 @@ process.abort = (() => {
   throw new Error('process.abort() is not available to plugins')
 }) as typeof process.abort
 
-// 3. One Cordis, one schemastery, one cosmokit for every plugin.
-installResolveHooks({
-  cordis: cordis as unknown as Record<string, unknown>,
-  schemastery: schemastery as unknown as Record<string, unknown>,
-  cosmokit: cosmokit as unknown as Record<string, unknown>,
-  'dsh-util-values': dshUtilValues as unknown as Record<string, unknown>,
-  'dsh-tools': dshToolsCompat as unknown as Record<string, unknown>,
-  'dsh-llm-values': { createUserMessage, HarnessError },
-  'dsh-user-questions-values': { UserQuestionError },
-  'dsh-session-values': { SessionId },
-  'dsh-system-prompt-values': { PERSONA_PREFIX_SECTION },
-  'dsh-composition': dshComposition as unknown as Record<string, unknown>,
-  'dsh-loader': dshLoader as unknown as Record<string, unknown>,
-  'dsh-include': dshInclude as unknown as Record<string, unknown>,
-  'dsh-group': { default: dshLoader.Group },
-  // `@deepseek-ai/dsh-commands/brand`: the brands are plain strings at runtime.
-  'dsh-commands-brand': { CommandDefinitionId: (id: string) => id, CommandId: (id: string) => id },
-})
+// 3. One Cordis and one copy of each DSH library for every plugin.
+installResolveHooks(HOST_MODULES)
 
 // Only the release compiler defines this constant. Runtime environments never
 // supply it: the compiled image still identifies the canonical embedded source.

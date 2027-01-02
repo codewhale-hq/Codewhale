@@ -13,13 +13,40 @@ fleet-backed workers converge on one runtime. In product language, a user may
 still "open a sub-agent"; in architecture language, durable nested work uses a
 fleet member identity with delegated runtime execution.
 
+## Ask several agents
+
+To compare responses to the same question, open a trusted Git project at
+its root and type a plain text draft in the composer. Click the current model
+to open the model picker. Choose **Ask several agents** or press Ctrl+G.
+
+1. Select at least two available models or installed command-line agents.
+   Type to filter and press Space to toggle a choice.
+2. Press Enter to review the recipients, draft and base commit. Each agent
+   gets a separate Git worktree at the same committed HEAD. Uncommitted edits
+   and attachments stay out of the request.
+3. Read through the preview and press Ctrl+Y or click **Send** to confirm.
+   Each agent may incur charges on its own account. Escape returns to the
+   selection or cancels it before sending.
+
+Fleet tracks each result. Press Enter on the comparison to see the recorded
+answer excerpts together. Select a task with **t** and open its saved session
+with **s** when available. Each task gets one attempt. A partial failure keeps
+your draft available. Check which agents completed before sending again.
+
+This one-off choice leaves your saved team and current model unchanged.
+Workspace-selected teams and existing permission restrictions still apply.
+The initial comparison uses read-only workers. Review the individual checkouts
+in `/worktree` when you finish. If setup fails before launch, Codewhale
+removes the unchanged detached checkouts created for this attempt. It
+reports any retained paths so you can review local changes.
+
 ## Coordinate the current conversation
 
 Type `/fleet` and continue talking to the agent you already selected. You can also start with a task, for example `/fleet Investigate the failing import, fix it, and have a second worker verify the result.` Your current agent receives the prompt with the conversation history. It decides who should investigate, implement, and verify the work, then brings the results back to you. Send corrections and follow-up questions in the same chat.
 
 Use `/fleet board` to inspect missions and `/subagents` to inspect live children. Use `/agents` to manage individual agent profiles and `/fleet members` for the team roster. `/fleet off` returns this chat to ordinary turns. Workers already running keep their own lifecycle and approvals.
 
-Each mission has its own live board. `/fleet` with a task starts a new mission, and so does turning Fleet on after it was off. Follow-up messages and resumed workers continue the current one. Live boards aren't saved: the board starts empty after you restart Codewhale or change conversation, folder or profile. Saved decisions and pinned findings belong to the project folder and profile, so they are still there after a restart or in a new conversation. A worker still running from an earlier mission keeps posting to that mission’s board, and its result still returns to the chat.
+Each mission has its own live board. `/fleet` with a task starts a new mission, and so does turning Fleet on after it was off. Follow-up messages and resumed workers continue the current one. Agents start with an empty live board after you restart Codewhale or change conversation, folder or profile. You can still read earlier posts in the saved conversation’s Board tab. Saved decisions and pinned findings belong to the project folder and profile, so they are still there after a restart or in a new conversation. A worker still running from an earlier mission keeps posting to that mission’s board, and its result still returns to the chat.
 
 ## Naming and compatibility boundary
 
@@ -148,10 +175,26 @@ path, Fleet stops and names both owners. No project files are overwritten.
 
 ## Project Coordinator and Shared Context
 
-Open `/fleet board` and press **2** to follow the live discussion. Scroll
-up to pause following and press End to see the latest replies. Press **4**
-to see saved project notes and the current mission’s posts, newest first
-in each group. Arrows move the selection. Enter reads the whole post.
+Open `/fleet board` and press **2** to follow the live discussion. The
+feed keeps the latest 500 posts in memory. Scroll up to pause following
+and press End to see the latest replies. Click a post to read all of it.
+
+Posts are also saved with the session, in `fleet-board.jsonl` in its folder,
+so they are still there after a restart. Scroll up at the top of the feed,
+press Home or click `↑ Show earlier messages` to load 50 older posts. The
+file holds up to 8 MiB. When it is full, the oldest half is let go. Deleting
+the session deletes its posts. Earlier missions of the same session appear
+above the current one. Agents still read only their own mission.
+
+The tab shows `@` and a count while posts that mention `@coordinator` or
+`@all` are unread, and reading to the end of the feed clears it. When a worker mentions
+`@coordinator` or `@all` on the current board, a brief notice shows the post
+number and mention. The author and message stay on the board. Reopening
+the board does not repeat notices. Coordinator and system posts do not
+trigger them.
+
+Press **4** to see saved project notes and the current mission’s posts,
+newest first in each group. Arrows move the selection. Enter reads the whole post.
 On a live post, press **p** to pin a finding or **d** to save a decision,
 then Enter to confirm. On a saved note, **x** followed by Enter removes
 it. Press **4** to refresh.
@@ -260,9 +303,28 @@ requirements belong on executable role members and are refused on shortlist rows
 
 The operator model reads this list when it assigns sub-agents (design
 `MODEL-ROUTING-CATALOG-20260901.md` §10, slice F2).
-The `agent` tool description points to `action=roster`, which returns the
-selected Fleet's exact model routes in file order (bounded at 64 rows with
-`model_total_count`), using the same spawn resolver so the disclosed route
+While delegation is available, the runtime tool guidance in the conversation
+lists every fleet model with its roles, context window, known capabilities and
+price class, in Fleet order. An empty Fleet or one that cannot be read is
+stated there too. The list is recorded again only when it changes, so it never
+rewrites the cached prompt prefix. A Fleet too large for 3 KiB shows the first
+routes and counts the rest. Readiness is left out because it changes on its own.
+
+The `agent` tool description points to `action=roster`, which adds readiness and
+resolved role routes, and returns the
+selected Fleet's exact model routes in file order. Use `offset` and `limit`
+(1–20, default 20) and follow `next_offset` until it is null. Models,
+profiles and load issues share a cursor. Built-in roles repeat on each page.
+`model_total_count` counts all selected routes. `inventory_eligible` describes
+the current inventory check for a managed worker. Member pins and provider
+worker approvals still apply. Tool and image support can be unknown.
+
+Paired clients with `fleet_selected_models` can read the shortlist at
+`GET /v1/fleet/selected/models`. A driver can add or remove a route using
+the returned revision. Reload after a conflict. Operator and member pins
+are protected. See the [Runtime API](RUNTIME_API.md).
+
+The roster uses the same spawn resolver so the disclosed route
 cannot drift from dispatch. Each row names its provenance (`source`),
 capability badges and catalog provenance, cost class, cached `readiness`,
 `verified_access`, and a `reachability_note`. A configured route is not proof
@@ -292,12 +354,21 @@ role assignment and saved profile documents are unchanged.
 Open `/fleet board` and choose the Missions tab. Use the arrow keys to
 highlight a mission. Press Enter to select it for this project and inspect
 its assignment settings, attempts and saved session links. Press `d` for
-recorded changes, `v` for checks, `r` to refresh or `b` for the latest
-50 board events from the local Runtime. Press `t` or click an assignment
-to focus its results. Use the arrow keys to change assignments. With a
-task focused, `d` and `v` show just that task and `s` opens the matching
-session in the session picker when available. Esc returns to the mission. Use `/fleet members` for the saved
-roster, `/fleet teams` for named teams and `/agents` or `/whales` for saved
+recorded changes, `v` for checks or `r` to refresh.
+
+Press `b` to browse the selected mission’s saved mail in the local
+Runtime. This history is separate from the live board. It opens on the
+latest 50 events in chronological order. Delivery and read updates count
+as events. Use Left for older events, Right for newer ones and `/` to
+search within the current page. Esc leaves search or returns to Missions.
+Close and reopen the history to include events that arrived while you
+were reading.
+
+Press `t` or click an assignment to focus its results. Use the arrow keys
+to change assignments. With a task focused, `d` and `v` show just that task
+and `s` opens the matching session in the session picker when available.
+Esc returns to the mission. Use `/fleet members` for the saved roster,
+`/fleet teams` for named teams and `/agents` or `/whales` for saved
 specialist profiles.
 
 When a mission member requests a review through the [Runtime API](RUNTIME_API.md),
@@ -341,6 +412,11 @@ The review commands accept an exact mission ID or a unique prefix such as
 provided, a selected mission takes precedence. Otherwise these reports
 require a single mission. Bare `status` keeps the workspace summary.
 `changes`, `checks` and mission `status` accept `--task <id>` and `--details`.
+Use `--page 2` to continue through the lists. Each page shows up to 100
+changed files and, with `--details`, 16 writable paths and 32 tools per task.
+Each list reports the total and the number outside this page. JSON includes
+the next page for each list. A null total means the record is unavailable,
+while zero means the recorded list was empty.
 The CLI accepts `--json` on those reports, `resources` and `watch`.
 Use `codewhale fleet watch --once --json` for one snapshot. A continuous
 watch prints one JSON object per changed snapshot. Reopening a preview
@@ -710,6 +786,21 @@ model routes. This prints warnings without creating a ledger or launching
 workers. At launch, the runtime also checks workspace access and tool
 permissions. A task that needs to write files must declare its writable paths
 or coordination contracts.
+
+To choose an exact model from the selected Fleet, set all three fields on
+the task's `worker` object. Use the configured provider ID and its wire model
+ID, for example `{"route_version": 1, "provider": "lab", "model": "team-chat"}`.
+A task without a member or role uses a read-only posture. A saved member's
+pins and any provider worker pool still apply.
+
+Codewhale checks membership, current chat and tool support, and connection
+readiness before queueing and launching the worker. This check does not
+send a test prompt. Queued work keeps the original provider binding across
+restarts. If you change the connection behind a provider name, refresh its
+inventory and queue a new task. If the model has been removed, refresh the provider
+inventory and select a current Fleet route. A worker must report the
+requested provider and model to pass verification. The receipt records the
+route the worker reported, even on a mismatch.
 
 Try this read-only example at the root of a Rust workspace.
 

@@ -9,7 +9,7 @@ use codewhale_secrets::account::AccountAuthBundle;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{ApiError, RuntimeApiState, auth};
+use super::{ApiError, RuntimeApiState, account_connectors, auth};
 
 pub(super) fn routes(state: &RuntimeApiState) -> Router<RuntimeApiState> {
     Router::new()
@@ -18,6 +18,7 @@ pub(super) fn routes(state: &RuntimeApiState) -> Router<RuntimeApiState> {
         .route("/v1/account/import", post(import))
         .route("/v1/account/session", delete(logout))
         .route("/v1/account/claim", post(claim).delete(cancel_claim))
+        .merge(account_connectors::routes())
         .layer(DefaultBodyLimit::max(256 * 1024))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

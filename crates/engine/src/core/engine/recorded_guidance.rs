@@ -2,6 +2,8 @@ use super::*;
 use crate::runtime_handoff::{session_role_display, session_role_runtime_message};
 use crate::session_roles::SessionRole;
 
+mod fleet_models;
+
 const TOOL_GUIDANCE_EVENT_PREFIX: &str =
     "<codewhale:runtime_event kind=\"tool_guidance\" visibility=\"internal\">\n";
 const TOOL_GUIDANCE_EVENT_SUFFIX: &str = "\n</codewhale:runtime_event>";
@@ -17,11 +19,12 @@ const TOOL_GUIDANCE_TRUNCATION_NOTE: &str = "\n[Tool guidance truncated at 8 KiB
 impl Engine {
     pub(super) fn planned_session_role_message(
         role: Option<&SessionRole>,
-        messages: &[Message],
+        messages: &[impl AsRef<Message>],
     ) -> Option<Message> {
         let message = session_role_runtime_message(role?);
         let previous = messages
             .iter()
+            .map(AsRef::as_ref)
             .rev()
             .find(|message| session_role_display(message).is_some());
         (previous != Some(&message)).then_some(message)
@@ -55,9 +58,9 @@ impl Engine {
 
     pub(super) fn planned_project_instructions_message(
         assembly: Option<&crate::project_context::InstructionAssembly>,
-        messages: &[Message],
+        messages: &[impl AsRef<Message>],
     ) -> Option<Message> {
-        let previous = messages.iter().rev().find(|message| {
+        let previous = messages.iter().map(AsRef::as_ref).rev().find(|message| {
             crate::runtime_handoff::project_instructions_display(message).is_some()
         });
         let block = assembly
@@ -92,6 +95,7 @@ impl Engine {
         active_names: &std::collections::HashSet<String>,
         mode: AppMode,
     ) {
+        let fleet_models = self.guidance_fleet_models(catalog).await;
         if let Some(message) = tool_guidance_message_for_surface(
             self,
             policy,
@@ -100,6 +104,7 @@ impl Engine {
             mode,
             &self.session.messages,
             None,
+            fleet_models,
         ) {
             self.add_session_message(message).await;
         }
@@ -185,6 +190,7 @@ struct ToolGuidanceFacts {
     root: bool,
     scratch_available: bool,
     fleet_board: bool,
+    fleet_models: Option<String>,
 }
 
 fn offered_directly(facts: &ToolGuidanceFacts, name: &str) -> bool {
@@ -224,8 +230,9 @@ pub(super) fn tool_guidance_message_for_surface(
     catalog: &[Tool],
     active_names: &std::collections::HashSet<String>,
     mode: AppMode,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     goal_active_override: Option<bool>,
+    fleet_models: Option<String>,
 ) -> Option<Message> {
     if engine.rlm_host.is_some() || engine.api_config.runtime_chat_isolated {
         return None;
@@ -285,6 +292,7 @@ pub(super) fn tool_guidance_message_for_surface(
         root: engine.child_host.is_none(),
         scratch_available: engine.scratch_available(),
         fleet_board: engine.guidance_fleet_board_permitted(agent_visible),
+        fleet_models,
     };
     let body = render_tool_guidance(&facts);
     planned_tool_guidance_message(&body, messages)
@@ -456,7 +464,7 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
         }
     }
     if facts.root && present(facts, "create_goal") {
-        lines.push("Goals: propose `create_goal` only for verifiable multi-turn work — never for questions or one-shot edits; the user must confirm the exact objective and budget before it starts.".to_string());
+        lines.push("For goals, propose `create_goal` only for verifiable multi-turn work. Leave questions and one-shot edits as ordinary turns. Codewhale handles confirmation of the objective and budget according to the user preference.".to_string());
     }
     if facts.goal_active {
         if facts.root {
@@ -480,6 +488,7 @@ fn render_tool_guidance(facts: &ToolGuidanceFacts) -> String {
         } else {
             lines.push("Delegation: `agent` is deferred — reach it by name or through the discovery path above only when the work genuinely splits into independent parts, is permitted, and capacity allows; never poll; keep simple questions and single-file edits local.".to_string());
         }
+        lines.extend(facts.fleet_models.clone());
     }
     if facts.fleet_board && present(facts, "agent") {
         if facts.root {
@@ -549,8 +558,12 @@ fn tool_guidance_body(message: &Message) -> Option<&str> {
         .strip_suffix(TOOL_GUIDANCE_REMINDER_CLOSE)
 }
 
-fn planned_tool_guidance_message(body: &str, messages: &[Message]) -> Option<Message> {
-    let previous = messages.iter().rev().find_map(tool_guidance_body);
+fn planned_tool_guidance_message(body: &str, messages: &[impl AsRef<Message>]) -> Option<Message> {
+    let previous = messages
+        .iter()
+        .map(AsRef::as_ref)
+        .rev()
+        .find_map(tool_guidance_body);
     (previous != Some(body)).then(|| tool_guidance_message(body))
 }
 
@@ -572,6 +585,7 @@ mod tests {
             root: true,
             scratch_available: false,
             fleet_board: false,
+            fleet_models: None,
         }
     }
 

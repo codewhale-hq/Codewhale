@@ -568,7 +568,7 @@ mode = "auto"    # auto (默认): 后台下载，下次启动时应用
 check_interval_hours = 6
 ```
 
-检查失败时保留上一次的答案(所以提示继续显示)，并在约一小时后重试，而不是每次启动都重试。这让离线和受速率限制的机器保持安静。
+检查失败时保留上一次的答案(所以提示继续显示)，并在约一小时后重试，而不是每次启动都重试。这让离线和遇到限流的机器保持安静。
 
 #### 自动抑制
 
@@ -1253,6 +1253,13 @@ continue_on_error = true
 - 设置 `composer_multiline_mode = true` 让 **Enter** 插入换行、**Alt+Enter** 发送。终端能够区分 **Shift+Enter** 时，它也会发送；传统终端可能将它报告为普通 **Enter**。**Ctrl+J** 始终插入换行，受支持的 **Ctrl+Enter** / **Cmd+Enter** 行为不变。
 - **Ctrl+G** 和 **Ctrl+S** 只暂存草稿；它们从不发送或引导。
 
+### 输入框建议
+
+光标后的灰色文字是建议。按 **Tab** 会把它放进草稿，可继续编辑；**Enter** 仍负责发送，且从不发送灰色文字。输入相同的字符会保留建议，输入其他内容会撤下建议，按 **Esc** 会关闭建议。它由两个独立的设置控制，都可以在 `/config` 中修改：
+
+- `history_suggestions`(settings.toml，默认开启)：草稿达到三个字符后，用你在同一工作区发送过的输入来补全。它不使用模型，也不发送任何内容。命令、多行输入以及看起来像凭据的文字从不出现。为了区分工作区，它在 `~/.codewhale/composer_history_workspaces.txt` 中保存单向键值，而不是文字。只有在该设置出现之后发送的输入才会被建议。
+- `prompt_suggestion`(config.toml，默认关闭)：每个回合完成后，向你正在使用的模型询问可能的下一条消息，并显示在空输入框中。每个回合都会因此消耗 token，且这些 token 不计入 `/cost`。它把最近八条消息各自的第一行(最多 120 个字符)发送给运行该回合的同一提供商、端点和账户。没有 Chat Completions 端点的提供商不受支持。新回合、切换对话、模型或工作区，以及开始输入，都会取消请求。
+
 ### 输入框暂存(`/stash`，Ctrl+G / Ctrl+S)
 
 在输入框按 **Ctrl+G** 把当前草稿停放到 `~/.codewhale/composer_stash.jsonl`。`/stash list` 显示停放的草稿，带单行预览和时间戳；`/stash pop` 恢复最近停放的草稿(LIFO)；`/stash clear` 清空文件。上限 200 条目；多行草稿完整往返。**Ctrl+S** 在转发它的终端中仍是别名；Cursor 和 VS Code 把 Ctrl+S 保留给 Save，所以 Ctrl+G 是可移植默认。
@@ -1279,6 +1286,7 @@ codewhale 还把用户偏好存储在：
   默认采用 `auto`，检测到 Ptyxis 等有兼容性问题的终端时会关闭同步输出。`on` 可覆盖这个自动判断。
   如果终端在重绘时闪屏，可以设为 `off`。
 - `work_surface_placement`（`bottom`、`top`、`left`、`right` 或 `off`；默认 `bottom`）：把任务面板——任务 / 待办 / Workers——放在输入框下方（默认的底部面板）、对话记录上方、侧边面板，或完全隐藏（`off`）。在窄终端上，侧边选择会回退到顶部布局，而不改变已保存的偏好。用 `/config work_surface_placement right --save`（或 `left` / `top` / `bottom` / `off`）实时设置。
+- `work_surface_compact`（`on`/`off`；默认 `on`）：任务面板收起时在顶部或底部只占一行，并使用较短的对话标题。点击当前对话标题会打开会话列表，`+ 新建` 会开始新对话，上下文读数显示窗口的占用情况，例如 `上下文 42% · 84k / 200k`。带 `~` 的是本机估算值，不带则由提供商统计。关闭后会显示更长的标题，并在栏下方留出一行。
 - `rail_panel`（`tasks`、`agents`、`background`、`files`、`notepad`、`context`、`git`、`price`；默认 `tasks`，别名键 `rail`）：任务面板显示哪个面板。面板选择与放置位置相互正交。`tasks` 是完整的实时工作列表（先是待办，然后是子智能体）；`agents` 收窄到子智能体行；`background` 列出后台 shell 和自动化；`files` 列出被触碰的文件；`notepad` 显示工作区笔记；`context` 是只读的会话事实列表；`git` 显示分支状态；`price` 显示成本。除 `context` 外的每个面板中，行都可选择、可点击，并会打开它们的详情界面。`Alt+!`/`Alt+@`/`Alt+#`/`Alt+$` 实时切换面板。
 - `work_surface_top_height`（5–40）和 `work_surface_side_width`（26–120）：顶部条带高度和侧边任务面板宽度的上限。两者通常通过拖动分隔线来持久化，而不是手工编辑；条带在上限之下仍会自动适配其内容。
 - `composer_density`（`compact`、`comfortable` 或 `spacious`，默认 `comfortable`）控制输入框内部的上下内边距。
@@ -1586,7 +1594,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
   HTTP 429 使用独立的 `[retry.rate_limit]` 策略：`max_attempts = 20`（含首次尝试）、`recovery_budget_secs = 600`、`initial_delay_secs = 5`、`max_delay_secs = 60`。上述旧退避参数和 `jitter` / `respect_retry_after` 开关不覆盖限流策略；429 始终遵守服务器最小等待时间并使用 equal jitter。`max_retries = 0` 不关闭 429 恢复；只关闭 429 自动重试请设 `retry.rate_limit.max_attempts = 1`，关闭本 HTTP 重试循环请设 `retry.enabled = false`；流打开操作内部仍可能执行已有的安全发出前 HTTP/1.1 回退。实际提供商暂停和自动等待仍最多一小时。参数校验范围及边界见 [HTTP rate-limit retries](../rate-limit-retries.md)。
 
-  `[retry]` 安排客户端内部的 HTTP 请求重试。每次实际发出的流式请求都有独立的 `stream.open_timeout_secs` 响应头等待时间；提供商退避和 `Retry-After` 等待发生在请求之间。推理自动重试只允许普通限流，或有类型证据证明请求尚未发出时的瞬时连接故障。只有后一种故障可以切换一次 HTTP/1.1；响应头停滞不能切换 HTTP/1.1。两种推理客户端都禁止自动重定向和 reqwest 协议重试。明确的套餐周期用量耗尽会作为配额错误终止。服务器错误或在产生任何输出后中断的流会保留未知用量并停止，不会自动重新发起推理。在任何输出流式返回之前，有三个有界例外可重试：流式请求在 `stream.open_timeout_secs` 内没有收到响应头时，回合会重新发送该请求 `stream.open_retries` 次（默认一次），并在对话记录中显示一行 `Retry attempt: stream-open-timeout`；在产生输出前发生传输失败，或在 `[DONE]`/`finish_reason` 之前流关闭且结果不明时，回合会按 `stream.unknown_outcome_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送请求，并显示一行 `Retry attempt: stream-unknown-outcome`；提供商在任何输出前以 5xx 拒绝请求时，回合会按 `stream.server_error_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送该请求，并显示一行 `Retry attempt: stream-server-error`。每次重发前会等待 `[retry]` 退避时间或提供商的 `Retry-After`，以较长者为准；如果提供商返回 `x-should-retry: false`，或要求的等待时间超过限流恢复预算，则停止重发。这两种需显式开启的重试都可能重复计费：提供商在报告错误之前可能已经开始处理或计费。任何部分输出都不会重放，`QuotaExhausted`、认证 `4xx` 以及计费/订阅/额度错误仍保持终止。提供商可能已经处理并计费了先前结果不明的请求，因此它的用量仍记录为未知。只读模型目录 GET 在实际方法入口保留有界重试。下面的 `[stream]` 键限制安全的发出前恢复和流读取；旧的 `tui.stream_max_*` 键仍作为配置回退。
+  `[retry]` 安排客户端内部的 HTTP 请求重试。每次实际发出的流式请求都有独立的 `stream.open_timeout_secs` 响应头等待时间；提供商退避和 `Retry-After` 等待发生在请求之间。推理自动重试只允许普通限流，或有类型证据证明请求尚未发出时的瞬时连接故障。只有后一种故障可以切换一次 HTTP/1.1；响应头停滞不能切换 HTTP/1.1。两种推理客户端都禁止自动重定向和 reqwest 协议重试。明确的套餐周期用量耗尽会作为配额错误终止。服务器错误或在产生输出后中断的流会保留未知用量。在任何输出流式返回之前，有三个有界例外可重试：流式请求在 `stream.open_timeout_secs` 内没有收到响应头时，回合会重新发送该请求 `stream.open_retries` 次（默认一次），并在对话记录中显示一行 `Retry attempt: stream-open-timeout`；在产生输出前发生传输失败，或在 `[DONE]`/`finish_reason` 之前流关闭且结果不明时，回合会按 `stream.unknown_outcome_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送请求，并显示一行 `Retry attempt: stream-unknown-outcome`；提供商在任何输出前以 5xx 拒绝请求时，回合会按 `stream.server_error_retries` 次（默认 `0` 禁用，需显式开启，最大 `3`）重新发送该请求，并显示一行 `Retry attempt: stream-server-error`。每次重发前会等待 `[retry]` 退避时间或提供商的 `Retry-After`，以较长者为准；如果提供商返回 `x-should-retry: false`，或要求的等待时间超过限流恢复预算，则停止重发。这两种需显式开启的重试都可能重复计费：提供商在报告错误之前可能已经开始处理或计费。若连接在某一步中途断开，Codewhale 会在新请求中保留已显示的文本作为上下文，并请求其余内容。中断步骤中的工具调用即使已完整到达也不会执行；如果只收到推理内容或工具调用，则重新请求这一步。次数由 `stream.partial_output_retries` 控制（默认 2 次，最多 5 次，设为 0 禁用）。每次续写都会在对话记录中显示一行 `Retry attempt: stream-partial-output`，并可能产生额外费用。取消操作后不会续写。`QuotaExhausted`、认证 `4xx` 以及计费/订阅/额度错误仍保持终止。提供商可能已经处理并计费了先前结果不明的请求，因此它的用量仍记录为未知。只读模型目录 GET 在实际方法入口保留有界重试。下面的 `[stream]` 键限制安全的发出前恢复和流读取；旧的 `tui.stream_max_*` 键仍作为配置回退。
 
 - `[notifications]`：通知的投递、注意力、类别和声音共用同一套策略。`quiet = true`、`method = "off"`、`condition = "never"` 以及被禁用的类别，会同时抑制横幅和 Codewhale 所选的声音。
 - `notifications.method`：`auto`（默认）、`osc9`、`kitty`、`ghostty`、`bel`、`off`。
@@ -1597,6 +1605,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 - `notifications.sound_file`：`sound = "file"` 或旧的 `completion_sound = "file"` 所用的自定义本地 WAV 路径。
 - `notifications.subagent_completion`：`always`、`final-only`（默认）、`off`。涵盖所有结束的后台工作：子智能体、后台 shell 和持久任务。`final-only` 会在不再有智能体、工作流或持久任务仍在运行时，发送一条指名所有已结束事项的通知；仍在运行的 shell（开发服务器、文件监视器）从不会拖住它。`always` 则每一项发送一条。
 - `notifications.quiet`：布尔值，默认 `false`。
+- `notifications.quiet_hours`：本地时间的 `"HH:MM-HH:MM"`，或 `"off"`（默认）。
 - `notifications.events`：六个布尔类别，默认全部启用；见下文。
 - `notifications.completion_sound`：旧的完成提示，默认 `off`，取值与 `sound` 相同。仅在缺少 `sound` 时使用。
 - `notifications.event_sound`：旧的 `enabled`（默认 `false`）、`events`（默认 `["turn-complete", "approval-needed"]`）和 `quiet`（默认 `false`）。`min_interval_ms`（默认 `2000`）在两种模式下都适用于每个类别的音频。
@@ -1653,6 +1662,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 | `open_timeout_secs` | 180 | 正数限制到 5–600；0 或省略时回退到环境变量/默认值 | `stream_open_timeout_secs` |
 | `open_retries` | 1 | 请求在 `open_timeout_secs` 内没有收到响应头时重新发送的次数；0 禁用，最大 3 | 无 |
 | `server_error_retries` | 0 | 提供商在任何输出前以 5xx 拒绝请求时重新发送的次数（需显式开启）；每次重发前等待退避时间或 `Retry-After`，提供商可能对两次请求都计费；0 禁用，最大 3 | 无 |
+| `partial_output_retries` | 2 | 某一步的流中途断开时，在新请求中重新请求这一步的次数；已流出的文本作为上下文保留，未完成的工具调用不会执行。0 禁用，最大 5 | 无 |
 | `unknown_outcome_retries` | 0 | 产生输出前发生传输失败，或在 `[DONE]`/`finish_reason` 前流关闭且结果不明时重新发送请求的次数（需显式开启）；任何部分输出后以及配额/计费/认证错误下均不重放；0 禁用，最大 3 | 无 |
 | `chunk_timeout_secs` | 900 | 0 使用默认值；正数限制到 1–3600 | `stream_chunk_timeout_secs` |
 | `max_resumes` | 3 | 仅恢复有证据的发出前瞬时连接故障；0 禁用，最大 10 | `stream_max_resumes` |
@@ -1718,6 +1728,10 @@ enabled = true
 - 示例和完整 `/memory` 命令面见 [`MEMORY.md`](./MEMORY.md)。
 
 ### 目标循环（`[goal]`）
+
+模型提议启动目标时，Codewhale 默认会先询问你。如需以后跳过确认，请在目标审批卡上按 **g**，或在 `/config` 中搜索**自动启动目标**。用方向键选择**开启**，按 **Enter** 保存。当前审批卡仍需单独处理。在同一处选择**关闭**即可恢复逐次确认。如果关闭时保存失败，本次会话仍会逐次询问，请在重启前检查已保存的选项。用 `/goal pause` 暂停正在执行的目标，或用 `/goal clear` 清除目标。
+
+此终端偏好设置适用于本机各工作区，保存在 Codewhale 主目录的 `preferences/goal-confirmation` 文件中。项目配置、提示词和会话授权都不能更改它。工具审批、策略限制、已配置的支出上限和无人值守运行方式保持不变。此设置不适用于子智能体和远程回合。
 
 目标会一直运行到完成门禁，默认没有 token、时间或继续次数的上限（#5052）。显式提供的 token 预算只是遥测，除非设置了 `[goal] enforce_token_budget`。想要断路器的用户可以选择加入一个：
 
@@ -1818,6 +1832,8 @@ codewhale config unset notifications.quiet
 /config notifications sound whale --save
 /config notifications condition unfocused --save
 /config notifications quiet true
+/config notifications quiet_hours 22:00-07:00 --save
+/config notifications quiet_hours off --save
 /config notifications status
 ```
 
@@ -1831,6 +1847,7 @@ threshold_secs = 30
 include_summary = false
 sound = "whale"        # optional; sound is opt-in, not enabled by default
 quiet = false
+quiet_hours = "off"    # or a local-time window such as "22:00-07:00"
 
 [notifications.events]
 turn-complete = true
@@ -1844,6 +1861,8 @@ model-notify = true
 `quiet = true` 会让所有类别静音，而不改变已保存的选择。`method = "off"` 同样会同时停止横幅和所选的音频。禁用某个类别会停止它的声音。注意力和时长门控在任何输出通道运行之前就已生效。标题动画的完成是静默的；只有经过授权的通知事件才能请求音频。回合成功完成是一个通知类别；失败/取消的回合不会产生成功通知。
 
 `auto` 会选择一个可识别的终端协议，或现有的 macOS 原生回退；未知终端仍然不受支持，也绝不会凭空发出铃声。`bel` 是纯音频传输：只派发一次所选的提示音，不会再有第二声传输铃。`sound = "off"` 时，该传输是静默的。`osc9`、`kitty` 和 `ghostty` 使用它们各自的终端通知协议；tmux 透传得到保留。终端/OS 的通知偏好仍然决定显示、归属，以及宿主自己添加的任何声音。
+
+`quiet_hours` 会在每天的固定时段内（按本机的本地时间）静默同样的通知和声音。开始的那一分钟包含在内，结束的那一分钟不包含。开始时间晚于结束时间（例如 `"22:00-07:00"`）表示跨夜。开始与结束相同或格式错误的值会被拒绝。每条通知在即将发送时检查时钟，因此时段开始和结束都无需重启。时段内被静默的通知之后不会补发。`/config notifications status` 会说明该时段当前是否生效。审批和输入提示、窗口标题中的等待标记以及任务结果仍保留在应用内，审批决定不受影响。
 
 默认情况下，终端必须保持失去焦点两秒。`condition = "always"` 允许前台通知，并绕过时长阈值；`"never"` 抑制所有投递。规范的 condition 优先于旧的 `[tui].notification_condition`。
 
@@ -1863,7 +1882,7 @@ quiet = false
 
 旧版事件提示对完成、子智能体完成、输入和模型通知使用一声铃；审批/提权提示使用两声。每个类别的重复间隔在设置刷新后仍然保留。旧的未知事件名在加载时被忽略；新的 CLI/TUI 编辑要求使用上面六个类别中的名称。
 
-当外部通知被静音时，本地的审批/输入/提权提示和错误回执仍然可用。操作提示使用所选的界面语言，并在该请求结案时撤下。反复出现的实时通知保留其最初的过期时间；之后的例行更新不会在完成时隐藏一个尚未解决的警告。可选的插件建议 toast 和上下文提示共享同一个会话引导预算：每个会话最多主动出现一条。上下文提示是在你刚做完某件事之后显示的一行文字，例如第三次批准请求、回合超过十分钟或一个回合改动了十个文件；也可能是文件改动之后，空输入框中的一条 `/fleet` 示例。每条提示显示两次后，或在你用过它介绍的功能后，就不再出现。此外，一个会话中第一次 MCP 调用失败时，会提示 `/mcp validate`。示例只在 `prompt_suggestion` 关闭时出现。`/config contextual_tips off` 会隐藏所有这些提示，同时保留必要的通知和显式的插件审查请求。
+当外部通知被静音时，本地的审批/输入/提权提示和错误回执仍然可用。操作提示使用所选的界面语言，并在该请求结案时撤下。反复出现的实时通知保留其最初的过期时间；之后的例行更新不会在完成时隐藏一个尚未解决的警告。可选的插件建议 toast 和上下文提示共享同一个会话引导预算：每个会话最多主动出现一条。上下文提示是在你刚做完某件事之后显示的一行文字，例如第三次批准请求、回合超过十分钟、一个回合改动了十个文件，或在完成五个回合后提示一次可以开启下一条消息建议；也可能是文件改动之后，空输入框中的一条 `/fleet` 示例。每条提示显示两次后，或在你用过它介绍的功能后，就不再出现。此外，一个会话中第一次 MCP 调用失败时，会提示 `/mcp validate`。示例只在 `prompt_suggestion` 关闭时出现。`/config contextual_tips off` 会隐藏所有这些提示，同时保留必要的通知和显式的插件审查请求。
 
 #### 通知可以包含什么
 
@@ -2008,7 +2027,7 @@ always_load = ["Git", "notify"]
 "prune_context" = { type = "disabled" }
 ```
 
-该工具会退出直接调用、Python 程序和工具搜索的工具目录，那条在上下文达到一半窗口时建议它的提示也不再发送。自动压缩和 `/purge` 仍可工作。
+直接调用、Python 程序和工具搜索所用的工具目录将不再列出该工具。新发出的上下文提示也不再建议修剪。自动压缩和 `/purge` 仍可工作。
 
 ### `request_user_input` 限制
 
@@ -2079,6 +2098,14 @@ code_mode = false # true 会预加载 execute_tools 并移除 tool_search；fals
 
 ## 网页搜索提供商
 
+输入 `/search-provider` 查看正在使用的服务和已保存的选择。输入名称、别名或功能（如 `ddg`、`image` 或 `fetch`）筛选，用方向键和回车键或点击查看详情，按 Esc 返回。在授权卡片中选择**更改**不会发送待处理的查询。返回卡片后选择**启用**才会继续。
+
+**仅本会话使用**从本会话的下次搜索起生效。选择**保存为默认值**后，其他没有覆盖设置的会话也会从下次搜索起使用该服务。在**自动**中选择**恢复自动选择**或运行 `/config search.provider any --save` 可取消固定。省略 `--save` 仅对本会话生效。选择服务不会自动授权。配置方案、管理策略或环境变量可能会限制修改。
+
+Exa 的托管 MCP 服务（`exa`）无需密钥，额度有限，不会自动切换到付费 API（`exa-api`，使用 `EXA_API_KEY`）。请为每项服务使用专用密钥。测试连接前会请求确认，仅发送一次 **Codewhale documentation**，不会改用其他服务或更改当前选择。付费服务可能会收费。
+
+在 DuckDuckGo 或 DeepSeek 的详情中选择**用于图片搜索**可以独立设置图片搜索服务。`[search] image_provider` 默认为无需密钥的 `"duckduckgo_images"`。`"deepseek_search"` 是付费服务，需要 `DEEPSEEK_API_KEY` 或属于 DeepSeek 的搜索密钥。仅将 DeepSeek 用于文本搜索不会启用付费图片搜索。
+
 `web_search` 默认使用无 key 的 Firecrawl。运行时失败或耗尽无 key 配额会通过 DuckDuckGo 和 Bing 可见地降级。默认不会请求百度 HTML 搜索结果页；中国部署可以通过 `[search] provider = "baidu_html"` 显式启用无 key 的百度 HTML 搜索（或显式选择需要 API 密钥的百度、秘塔、火山引擎或受信任的 SearXNG 端点）。Codewhale 不从区域设置或模型提供商猜测地理位置。
 
 配置的 API 提供商先被尝试。运行时失败或空结果通过 DuckDuckGo 然后 Bing 可见地降级；结构化搜索回执记录每一步。纯汉字查询在未启用 `provider = "baidu_html"` 而从 DuckDuckGo 降级时，回执备注或错误信息会提示可以启用 `[search] provider = "baidu_html"` 或配置需要 API 密钥的搜索提供商。缺失配置和网络策略拒绝失败关闭，不把查询发送到另一个提供商。
@@ -2089,7 +2116,7 @@ code_mode = false # true 会预加载 execute_tools 并移除 tool_search；fals
 - `"on"`：第三方搜索直接执行，不再询问。
 - `"off"`：不联系任何第三方搜索服务；提供商原生搜索和自托管的 `base_url` 仍然可用。
 
-未设置该键但已经配置过搜索时——固定了 `provider`、设置了 `CODEWHALE_SEARCH_PROVIDER`、Tavily key、`[search] api_key` / `CODEWHALE_SEARCH_API_KEY` 或 `FIRECRAWL_API_KEY`——按 `"on"` 处理。无人值守的运行（`codewhale exec`、自动化以及其他无人作答的回合）从不弹出卡片，对它们来说 `"ask"` 按 `"on"` 处理。子智能体和 Fleet worker 也从不弹出卡片；交互会话的子智能体跟随用户的回答，在用户作答之前不联系第三方搜索服务。`"off"` 在任何地方都生效。用 `/config search.third_party ask|on|off` 修改；`ask` 会删除该键。运行中的会话在每次网页搜索前重新读取它。
+未设置该键但已经配置过搜索时——固定了 `provider`、设置了 `CODEWHALE_SEARCH_PROVIDER`、Tavily key、`[search] api_key` / `CODEWHALE_SEARCH_API_KEY` 或 `FIRECRAWL_API_KEY`——按 `"on"` 处理。无人值守的运行（`codewhale exec`、自动化以及其他无人作答的回合）从不弹出卡片，对它们来说 `"ask"` 按 `"on"` 处理。子智能体和 Fleet worker 也从不弹出卡片；交互会话的子智能体跟随用户的回答，在用户作答之前不联系第三方搜索服务。`"off"` 在任何地方都生效。用 `/config search.third_party ask|on|off|reset` 修改。即使已固定提供商，`ask` 也会保存询问设置。只有 `reset` 会删除该键。运行中的会话在每次网页搜索前重新读取它。
 
 **提供商原生搜索。** 当路由的提供商提供自带的网页搜索工具（OpenAI、xAI、Anthropic、DeepSeek、Kimi 等）时，该搜索可以排在已配置提供商之前。它是在当前路由上的一次独立模型调用。`[search] native` 决定顺序：
 
@@ -2112,6 +2139,7 @@ code_mode = false # true 会预加载 execute_tools 并移除 tool_search；fals
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` 语言，`gl` 国家 |
 | SpecStream | 不发送（没有时间窗口参数） | 两个字母的 `language`、`country` |
 | TinyFish | 按天、周、月或年发送 `recency_minutes` | 两个字母的 `language`，`location` 国家；两者都无法发送时忽略 |
+| SerpApi | `tbs=qdr:d/w/m/y` | `hl` 语言，`gl` 国家；中文的 `Hans` 和 `Hant` 分别对应 `zh-cn` 和 `zh-tw` |
 | DeepSeek | 不发送 | 不发送（`localization` 需要 IP 地址） |
 | 提供商原生 | 拒绝；搜索回落到已配置的提供商 | 不发送 |
 
@@ -2162,13 +2190,19 @@ Codewhale 按 `score` 从高到低排序返回行，再对排序结果应用 `ma
 
 [TinyFish 的服务条款](https://www.tinyfish.ai/terms)允许它使用你发送的内容（包括搜索查询）来训练和改进其 AI 模型。我们在 2026-12-24 查阅该条款时，没有发现退出选项。不要发送不应被这样使用的搜索内容。
 
+**SerpApi**（[Google 搜索 API](https://serpapi.com/search-api)）通过 `GET https://serpapi.com/search.json` 发送 `engine=google`。设置 `[search] provider = "serpapi"`（也接受 `serp-api` 和 `serp_api`）。Codewhale 优先使用 `[search] api_key`，其次使用 `SERPAPI_API_KEY`。仅设置此环境变量会让 SerpApi 出现在第三方搜索授权卡片上，但不会选中它。SearchApi（`searchapi`）是另一项服务，使用不同的 API 密钥。
+
+每次请求按顺序读取一页 `organic_results`，返回标题、链接和可选的摘要片段。Codewhale 在本地按域名筛选，最多返回 `max_results` 条结果（上限 10 条）。没有结果和提供商出错时都会按常规顺序回退，回执会区分原因。响应超过 1 MiB 时停止搜索，不再回退。
+
+SerpApi 会收到 HTTPS 网址查询字符串中的搜索文本、支持的筛选条件和 API 密钥。请勿记录完整的请求网址，包括在代理服务器上。Codewhale 不跟随重定向。SerpApi 可能会将查询保存在你的[搜索存档](https://serpapi.com/search-archive-api)中，请勿发送私密内容。
+
 **DeepSeek**([docs](https://api-docs.deepseek.com/guides/search))使用 `POST https://api.deepseek.com/v1/tools/search`。设置 `provider = "deepseek"`（也接受 `deep-seek` 和 `deepseek-search`），并依次从 `[search] api_key` 或 `DEEPSEEK_API_KEY` 环境变量读取 key。此搜索后端不复用已保存的 DeepSeek 模型提供商 key。查询截断为 128 个 Unicode 字符。后端把数量限制在 1–50；共享搜索工具目前每次最多请求 10 条结果。`site:`、`lang:`、`after:`、`before:` 等查询运算符原样传递；`recency` 和 `locale` 两项被忽略。结果包含标题、URL 和摘要片段；摘要片段为空时回退到 summary。
 
 **Tavily**([tavily.com](https://tavily.com))在存在 Tavily key 且没有固定提供商时自动选中：设置了 `TAVILY_API_KEY`，或 `[search] api_key` / `CODEWHALE_SEARCH_API_KEY` 属于 `tvly-` 家族。doctor 会把这种情况报告为 `source: tavily key`。自动检测只在运行时生效——Codewhale 不会为它写入 `[search] provider`，也不会把 `TAVILY_API_KEY` 合并进 `[search] api_key`。显式的 `[search] provider` 或 `CODEWHALE_SEARCH_PROVIDER` 始终优先，所以即使环境里有 Tavily key，`provider = "firecrawl"` 仍然是 Firecrawl。固定为 `tavily` 时接受任何非空的 `[search] api_key`，由该 key 或 `TAVILY_API_KEY` 提供配置；两者都为空时直接失败关闭。
 
 ```toml
 [search]
-provider = "firecrawl" # 也 duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish
+provider = "firecrawl" # 也 duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish | serpapi
 # base_url = "https://search.example/" # provider = "duckduckgo" 时可选;"searxng" 时必填
 # api_key = "YOUR_KEY" # firecrawl 可选;其他 API 提供商必填
 # native = false # provider 原生搜索:不设置 = 仅在未配置 provider 时使用

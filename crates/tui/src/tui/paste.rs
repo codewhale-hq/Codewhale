@@ -88,8 +88,22 @@ pub fn handle_paste_burst_key(app: &mut App, key: &KeyEvent, now: Instant) -> bo
         || key.modifiers.contains(KeyModifiers::ALT)
         || key.modifiers.contains(KeyModifiers::SUPER);
 
+    if app.paste_burst.take_held_enter() {
+        app.insert_char('\n');
+    }
     match key.code {
         KeyCode::Enter => {
+            if app.paste_burst.newline_should_insert_instead_of_submit(now)
+                && draft_is_exactly_a_command(app)
+            {
+                if let Some(pending) = app.paste_burst.flush_before_modified_input() {
+                    let starts_line = app.input.is_empty();
+                    app.insert_str(&pending);
+                    app.line_began_with_slash |= starts_line;
+                }
+                app.paste_burst.hold_enter(now);
+                return true;
+            }
             if app.paste_burst.is_active()
                 && in_command_context(app)
                 && let Some(pending) = app.paste_burst.flush_before_modified_input()
@@ -179,6 +193,28 @@ pub fn handle_paste_burst_decision(
             true
         }
     }
+}
+
+pub(crate) fn take_due_command_enter(
+    app: &mut App,
+    now: Instant,
+    terminal_unfocused: bool,
+) -> Option<Instant> {
+    let pressed = app.paste_burst.take_due_enter(now)?;
+    (!terminal_unfocused
+        && matches!(app.focus(), Focus::Composer | Focus::Launch)
+        && paste_target(app) == PasteTarget::Composer
+        && draft_is_exactly_a_command(app))
+    .then_some(pressed)
+}
+
+fn draft_is_exactly_a_command(app: &App) -> bool {
+    if app.cursor_position != app.input.chars().count() || app.selection_range().is_some() {
+        return false;
+    }
+    let mut line = app.input.clone();
+    line.push_str(&app.paste_burst.held_text());
+    !line.contains(char::is_whitespace) && super::ui::names_a_builtin_command(&line)
 }
 
 fn in_command_context(app: &App) -> bool {
@@ -356,6 +392,12 @@ pub(crate) fn pending_paste_poll_delay(app: &App) -> Option<Duration> {
     app.pending_paste.as_ref().map(|_| PENDING_PASTE_POLL)
 }
 
+pub(crate) fn composer_paste_pending(app: &App) -> bool {
+    app.pending_paste
+        .as_ref()
+        .is_some_and(|pending| pending.target == PasteTarget::Composer)
+}
+
 fn finish_paste(
     app: &mut App,
     target: PasteTarget,
@@ -370,6 +412,7 @@ fn finish_paste(
             crate::tui::work_surface::release_focus(app);
             let description = format!("{} ({})", pasted.short_label(), pasted.size_label());
             app.insert_media_attachment("image", &pasted.path, Some(&description));
+            super::underwater::leave_card_for_draft(app);
             app.show_input_hint(format!("Attached image: {description}"));
         }
         Some(ClipboardContent::Text(text)) if !image_only => deliver_text(app, target, &text),
@@ -395,6 +438,7 @@ fn deliver_text(app: &mut App, target: PasteTarget, text: &str) {
         PasteTarget::Composer => {
             crate::tui::work_surface::release_focus(app);
             app.insert_paste_text(text);
+            super::underwater::leave_card_for_draft(app);
         }
     }
 }
@@ -826,6 +870,128 @@ mod tests {
             app.handle_composer_enter(true, now).as_deref(),
             Some("/new")
         );
+    }
+
+    fn burst(app: &mut App, text: &str, start: Instant) -> Instant {
+        let mut now = start;
+        for ch in text.chars() {
+            now += Duration::from_millis(1);
+            app.flush_paste_burst_if_due(now);
+            let key = if ch == '\n' {
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+            } else {
+                plain(ch)
+            };
+            assert!(handle_paste_burst_key(app, &key, now), "{ch:?}");
+        }
+        now
+    }
+
+    #[test]
+    fn a_burst_that_is_only_a_command_and_one_enter_submits_after_the_hold() {
+        let mut app = test_app();
+        let last = burst(&mut app, "/help\n", Instant::now());
+        assert_eq!(app.input, "/help");
+        assert_eq!(
+            app.paste_burst
+                .take_due_enter(last + Duration::from_millis(119)),
+            None
+        );
+        let wait = app.paste_burst_next_flush_delay_if_enabled(last).unwrap();
+        let due = last + wait;
+        assert_eq!(app.paste_burst.take_due_enter(due), Some(last));
+        assert_eq!(
+            app.handle_composer_enter(true, due).as_deref(),
+            Some("/help")
+        );
+    }
+
+    #[test]
+    fn a_held_enter_cannot_activate_a_new_surface_or_a_changed_draft() {
+        for case in ["unchanged", "gate", "modal", "draft", "blur"] {
+            let mut app = test_app();
+            app.onboarding = crate::tui::app::OnboardingState::None;
+            app.redaction_gate = false;
+            app.launch.visible = false;
+            app.view_stack = crate::tui::views::ViewStack::new();
+            let last = burst(&mut app, "/help\n", Instant::now());
+            match case {
+                "gate" => app.redaction_gate = true,
+                "modal" => app
+                    .view_stack
+                    .push(crate::tui::views::ConfigView::new_for_app(&app)),
+                "draft" => app.move_cursor_left(),
+                _ => {}
+            }
+            let due = last + Duration::from_millis(200);
+            assert_eq!(
+                take_due_command_enter(&mut app, due, case == "blur"),
+                (case == "unchanged").then_some(last),
+                "{case}"
+            );
+            assert_eq!(app.input, "/help");
+            assert_eq!(app.paste_burst.take_due_enter(due), None);
+        }
+    }
+
+    #[test]
+    fn anything_else_in_the_burst_keeps_its_enter_as_text() {
+        for text in [
+            "/help\nand then",
+            "/help\n\n",
+            "/help\n/clear\n",
+            "/rename a title\n",
+            "/notacommand\n",
+            "hello\n",
+            "see /help\n",
+        ] {
+            let mut app = test_app();
+            let last = burst(&mut app, text, Instant::now());
+            let settled = last + Duration::from_millis(200);
+            assert_eq!(app.paste_burst.take_due_enter(settled), None, "{text:?}");
+            app.flush_paste_burst_if_due(settled);
+            assert_eq!(app.input, text);
+        }
+    }
+
+    #[test]
+    fn a_paste_that_stalls_after_a_command_line_stays_text() {
+        let mut app = test_app();
+        let last = burst(&mut app, "/clear\n", Instant::now());
+        let resumed = last + Duration::from_millis(100);
+        assert_eq!(app.paste_burst.take_due_enter(resumed), None);
+        let end = burst(&mut app, "more text", resumed);
+        let settled = end + Duration::from_millis(200);
+        assert_eq!(app.paste_burst.take_due_enter(settled), None);
+        app.flush_paste_burst_if_due(settled);
+        assert_eq!(app.input, "/clear\nmore text");
+    }
+
+    #[test]
+    fn a_held_enter_becomes_text_when_another_key_follows() {
+        let mut app = test_app();
+        burst(&mut app, "/help\n", Instant::now());
+        let pending = app.flush_paste_burst_before_modified_input_if_enabled();
+        assert_eq!(pending.as_deref(), Some("\n"));
+    }
+
+    #[test]
+    fn a_pasted_draft_takes_the_arrows_from_the_start_card() {
+        use crate::tui::underwater::{LaunchComposerKey, handle_launch_composer_key};
+        let mut app = test_app();
+        app.view_stack = crate::tui::views::ViewStack::new();
+        app.launch.visible = true;
+        app.launch.menu_selected = Some(1);
+        handle_paste(&mut app, PasteSource::Terminal("line one\nline two"));
+        assert_eq!(app.launch.menu_selected, None);
+        assert!(app.launch.dissolve_started_ms.is_some());
+        app.launch.dissolve_started_ms = None;
+        for code in [KeyCode::Up, KeyCode::Down] {
+            assert_eq!(
+                handle_launch_composer_key(&mut app, KeyEvent::new(code, KeyModifiers::NONE)),
+                LaunchComposerKey::ComposerAuthority
+            );
+        }
     }
 
     /// The same burst stream ending in a normal prompt must still absorb

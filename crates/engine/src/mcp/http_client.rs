@@ -23,6 +23,8 @@ use codewhale_net::guard::{guarded_reqwest_client_builder, is_restricted_ip};
 use codewhale_net::network_policy::{Decision, NetworkPolicyDecider};
 use codewhale_runtime::credentials::AuthContext;
 
+mod plugin_response;
+
 #[derive(Clone)]
 pub(super) struct McpHttpAuth {
     pub(super) auth_context: Arc<dyn codewhale_runtime::credentials::AuthContext>,
@@ -34,18 +36,6 @@ pub(super) struct McpHttpAuth {
     pub(super) env_headers: HashMap<String, String>,
     pub(super) bearer_token_env_var: Option<String>,
     pub(super) oauth: Option<oauth::McpOAuthRuntime>,
-    /// Whether the server's *configuration* routes authentication through
-    /// OAuth, independent of whether a credential is cached yet: a URL-based
-    /// server that is neither plugin-contributed nor supplied a manual
-    /// bearer/Authorization credential (#6030).
-    ///
-    /// This is [`oauth::server_supports_oauth_login`] — the same predicate the
-    /// login flow itself is gated on — so the recovery copy it selects
-    /// (`/mcp login <name>`) names a command that will actually run. A live
-    /// [`Self::oauth`] runtime always implies it: the runtime is only built
-    /// for a server that passes this predicate. A first-run OAuth server has
-    /// no runtime yet, which is exactly the case that used to fall through to
-    /// the bearer-token copy.
     pub(super) oauth_configured: bool,
     pub(super) suppress_server_error_details: bool,
     pub(super) reviewed_plugin: Option<ReviewedPluginMcpSource>,
@@ -201,9 +191,7 @@ impl McpHttpAuth {
     }
 
     pub(super) fn server_error_preview(&self, preview: &str) -> String {
-        if self.server_name == account_connector::SERVER {
-            "<account connector details suppressed>".to_string()
-        } else if self.suppress_server_error_details {
+        if self.suppress_server_error_details {
             "<server details suppressed for reviewed plugin>".to_string()
         } else {
             preview.to_string()
@@ -241,6 +229,12 @@ impl McpHttpAuth {
         {
             let authorization = match oauth.authorization_header().await {
                 Ok(authorization) => authorization,
+                Err(error)
+                    if self.suppress_server_error_details
+                        && oauth::error_looks_auth_required(&error) =>
+                {
+                    bail!("Reviewed plugin MCP server requires OAuth reauthentication")
+                }
                 Err(_) if self.suppress_server_error_details => {
                     anyhow::bail!(
                         "Reviewed plugin MCP authentication failed (provider details suppressed)"
@@ -279,6 +273,7 @@ pub struct McpHttpClient {
     origin: String,
     operator_configured: bool,
     private_origin_allowed: bool,
+    loopback_issuers: Vec<url::Origin>,
     #[cfg(any(test, feature = "test-support"))]
     dns_answers: Arc<Mutex<Option<std::collections::VecDeque<Vec<SocketAddr>>>>>,
     reviewed_plugin: bool,
@@ -314,6 +309,7 @@ impl McpHttpClient {
         Ok(Self {
             origin: url.origin().ascii_serialization(),
             operator_configured: !runtime_added,
+            loopback_issuers: Vec::new(),
             private_origin_allowed: !runtime_added
                 && (allow_private_network || explicit_local_target(&url)),
             #[cfg(any(test, feature = "test-support"))]
@@ -346,7 +342,9 @@ impl McpHttpClient {
             auth.suppress_server_error_details = true;
             return Ok(client.with_mcp_auth(auth));
         }
-        let oauth_runtime = if config.reviewed_plugin.is_some() {
+        let manual_plugin =
+            config.reviewed_plugin.is_some() && !oauth::server_supports_oauth_login(config);
+        let oauth_runtime = if manual_plugin {
             None
         } else {
             let default_headers =
@@ -382,7 +380,7 @@ impl McpHttpClient {
         self.mcp_auth.workspace_generation
     }
 
-    pub(super) fn sign_in(&self) -> Option<u64> {
+    pub(crate) fn sign_in(&self) -> Option<u64> {
         self.mcp_auth
             .oauth
             .as_ref()
@@ -393,6 +391,62 @@ impl McpHttpClient {
     pub(super) fn with_mcp_auth(mut self, auth: McpHttpAuth) -> Self {
         self.mcp_auth = auth;
         self
+    }
+
+    pub(super) fn for_oauth(mut self, server: &McpServerConfig) -> Result<Self> {
+        if server.reviewed_plugin.is_some() {
+            anyhow::ensure!(
+                oauth::server_supports_oauth_login(server),
+                "Unsupported plugin sign-in"
+            );
+            let source = server
+                .reviewed_plugin_source()
+                .context("Plugin review absent")?;
+            self.operator_configured = false;
+            self.private_origin_allowed &= explicit_loopback_target(&Url::parse(&self.origin)?);
+            self.reviewed_plugin = false;
+            self.mcp_auth = McpHttpAuth {
+                server_name: format!("plugin-{}", source.plugin_name()),
+                reviewed_plugin: Some(source.clone()),
+                suppress_server_error_details: true,
+                ..Default::default()
+            };
+        }
+        if let Some(oauth) = &server.oauth
+            && !oauth.loopback_issuer_origins.is_empty()
+        {
+            anyhow::ensure!(
+                self.operator_configured
+                    && !self.reviewed_plugin
+                    && !server.runtime_added
+                    && server.allow_private_network
+                    && self.private_origin_allowed
+                    && explicit_loopback_target(&Url::parse(&self.origin)?)
+                    && server
+                        .url
+                        .as_deref()
+                        .and_then(|u| Url::parse(u).ok())
+                        .is_some_and(|url| url.origin().ascii_serialization() == self.origin),
+                "Local OAuth origins require a trusted local MCP configuration with allow_private_network"
+            );
+            for entry in &oauth.loopback_issuer_origins {
+                let url = Url::parse(entry).context("Invalid local OAuth origin")?;
+                validate_url(&url)?;
+                anyhow::ensure!(
+                    explicit_loopback_target(&url)
+                        && url.port().is_some_and(|port| port != 0)
+                        && url.origin().ascii_serialization() == *entry,
+                    "Local OAuth origins must be exact loopback origins with a port"
+                );
+                validate_network_policy(&url, self.network_policy.as_ref())?;
+                self.loopback_issuers.push(url.origin());
+            }
+        }
+        self.with_credential_transport()
+    }
+
+    pub(super) fn oauth_plugin_source(&self) -> Option<&ReviewedPluginMcpSource> {
+        self.mcp_auth.reviewed_plugin.as_ref()
     }
 
     pub(super) fn with_credential_transport(mut self) -> Result<Self> {
@@ -440,7 +494,7 @@ impl McpHttpClient {
             .build()?;
         self.validate_request_transport(&probe)?;
         if self.mcp_auth.server_name == account_connector::SERVER {
-            account_connector::validate_target(&probe)?;
+            account_connector::validate_target(&self.mcp_auth, &probe)?;
             return Ok(with_default_mcp_http_headers(request, json_body));
         }
         let modern = probe
@@ -463,14 +517,15 @@ impl McpHttpClient {
             };
         if modern {
             headers.retain(|name, _| {
-                ![
-                    "mcp-session-id",
-                    "mcp-protocol-version",
-                    "mcp-method",
-                    "mcp-name",
-                ]
-                .iter()
-                .any(|reserved| name.trim().eq_ignore_ascii_case(reserved))
+                !name.trim().to_ascii_lowercase().starts_with("mcp-param-")
+                    && ![
+                        "mcp-session-id",
+                        "mcp-protocol-version",
+                        "mcp-method",
+                        "mcp-name",
+                    ]
+                    .iter()
+                    .any(|reserved| name.trim().eq_ignore_ascii_case(reserved))
             });
         }
         Ok(apply_safe_custom_headers(
@@ -521,6 +576,8 @@ impl McpHttpClient {
             observe(&response)?;
             let status = response.status();
             if !reactive_refresh
+                || (status == reqwest::StatusCode::FORBIDDEN
+                    && oauth::scope_challenge(response.headers(), response.url()).is_some())
                 || !matches!(
                     status,
                     reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
@@ -563,7 +620,13 @@ impl McpHttpClient {
     /// refresh; the session performs no replay or automatic send of its own.
     pub async fn refresh_mcp_oauth(&self) -> Option<Result<()>> {
         let oauth = self.mcp_auth.oauth.as_ref()?;
-        Some(oauth.force_refresh().await)
+        let result = oauth.force_refresh().await;
+        Some(match result {
+            Err(_) if self.mcp_auth.suppress_server_error_details => Err(anyhow::anyhow!(
+                "Reviewed plugin MCP server requires OAuth reauthentication"
+            )),
+            other => other,
+        })
     }
 
     pub fn oauth_configured(&self) -> bool {
@@ -633,13 +696,14 @@ impl McpHttpClient {
                 .is_some_and(|value| value == super::MCP_MODERN_PROTOCOL_VERSION);
             for (name, value) in &self.default_headers {
                 if modern
-                    && [
-                        "mcp-session-id",
-                        "mcp-protocol-version",
-                        "mcp-method",
-                        "mcp-name",
-                    ]
-                    .contains(&name.as_str())
+                    && (name.as_str().starts_with("mcp-param-")
+                        || [
+                            "mcp-session-id",
+                            "mcp-protocol-version",
+                            "mcp-method",
+                            "mcp-name",
+                        ]
+                        .contains(&name.as_str()))
                 {
                     continue;
                 }
@@ -663,17 +727,18 @@ impl McpHttpClient {
         follow_redirects: bool,
         validate: &mut (dyn FnMut() -> Result<()> + Send),
     ) -> Result<Response> {
+        let mut retried_nonce = false;
         for redirect_count in 0..=5 {
             let url = request.url().clone();
             validate()?;
             self.validate_request_transport(&request)?;
             if self.mcp_auth.server_name == account_connector::SERVER {
-                account_connector::validate_target(&request)?;
+                account_connector::validate_target(&self.mcp_auth, &request)?;
                 let client = self.client_for_target(&url).await?;
                 validate()?;
                 return account_connector::dispatch(
                     &self.mcp_auth,
-                    async move |request| client.execute(request).await,
+                    |request| client.execute(request),
                     request,
                     validate,
                 )
@@ -708,8 +773,29 @@ impl McpHttpClient {
                     bail!("Workspace MCP authorization changed before dispatch");
                 }
             }
-            let response = client.execute(request).await?;
+            let signed = if let Some(runtime) = &self.mcp_auth.oauth
+                && runtime.sign_resource(&mut request)?
+            {
+                Some(runtime)
+            } else {
+                None
+            };
+            let mut response = client.execute(request).await?;
             validate()?;
+            if self.mcp_auth.reviewed_plugin.is_some() && self.mcp_auth.oauth.is_some() {
+                response = plugin_response::checked(&next_request, response)?;
+            }
+            if let Some(runtime) = signed
+                && runtime.resource_response(&response)?
+            {
+                anyhow::ensure!(
+                    !retried_nonce && redirect_count < 5,
+                    "Repeated DPoP resource challenge"
+                );
+                retried_nonce = true;
+                request = next_request;
+                continue;
+            }
             if response.status() == reqwest::StatusCode::UNAUTHORIZED {
                 self.mcp_auth.rejected_plugin_call(&next_request);
             }
@@ -741,6 +827,18 @@ impl McpHttpClient {
                 request.headers_mut().remove(header::CONTENT_TYPE);
                 request.headers_mut().remove(header::CONTENT_LENGTH);
                 request.headers_mut().remove(header::TRANSFER_ENCODING);
+                let mirrored: Vec<_> = request
+                    .headers()
+                    .keys()
+                    .filter(|name| {
+                        matches!(name.as_str(), "mcp-method" | "mcp-name")
+                            || name.as_str().starts_with("mcp-param-")
+                    })
+                    .cloned()
+                    .collect();
+                for name in mirrored {
+                    request.headers_mut().remove(name);
+                }
             }
             if next_url.origin() != url.origin() {
                 // Custom headers can contain credentials under arbitrary names;
@@ -776,7 +874,25 @@ impl McpHttpClient {
         )?;
         // A selected operator proxy resolves its own destinations. This is
         // delegated proxy authority, never evidence of a local DNS pin.
-        let pin = if (self.private_origin_allowed && same_origin) || proxy.is_some() {
+        let pin = if self.loopback_issuers.contains(&url.origin()) {
+            anyhow::ensure!(proxy.is_none(), "Local OAuth origins cannot use a proxy");
+            let host = url.host_str().context("Missing local issuer host")?;
+            if host == "localhost" {
+                Some((
+                    host.to_owned(),
+                    SocketAddr::from((
+                        [127, 0, 0, 1],
+                        url.port().context("Missing local issuer port")?,
+                    )),
+                ))
+            } else {
+                anyhow::ensure!(
+                    matches!(url.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_))),
+                    "Invalid local issuer host"
+                );
+                None
+            }
+        } else if (self.private_origin_allowed && same_origin) || proxy.is_some() {
             None
         } else {
             self.public_dns_pin(url).await?
@@ -888,7 +1004,7 @@ impl McpHttpClient {
     }
 }
 
-fn explicit_local_target(url: &Url) -> bool {
+pub(super) fn explicit_local_target(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
@@ -902,7 +1018,7 @@ fn explicit_local_target(url: &Url) -> bool {
             .is_ok_and(|ip| is_restricted_ip(&ip))
 }
 
-fn explicit_loopback_target(url: &Url) -> bool {
+pub(super) fn explicit_loopback_target(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
@@ -945,6 +1061,75 @@ mod tests {
             Duration::from_secs(2),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn local_issuer_opt_in_is_exact_and_only_applies_to_host_oauth() {
+        let _env = crate::test_support::lock_test_env();
+        let _proxy = crate::test_support::EnvVarGuard::set("NO_PROXY", "*,127.0.0.1,localhost");
+        let target = "http://127.0.0.1:41001/mcp";
+        let issuer = Url::parse("http://127.0.0.1:41002/token").unwrap();
+        let other = Url::parse("http://127.0.0.1:41003/token").unwrap();
+        let server: McpServerConfig = serde_json::from_value(serde_json::json!({
+            "url": target, "allow_private_network": true,
+            "oauth": {"loopback_issuer_origins": ["http://127.0.0.1:41002"]}
+        }))
+        .unwrap();
+        let host = client(target, false);
+        let oauth = host.clone().for_oauth(&server).unwrap();
+        assert!(oauth.client_for_target(&issuer).await.is_ok());
+        assert!(oauth.client_for_target(&other).await.is_err());
+        assert!(host.client_for_target(&issuer).await.is_err());
+        assert!(client(target, true).for_oauth(&server).is_err());
+        let mut denied = server.clone();
+        denied.allow_private_network = false;
+        assert!(host.clone().for_oauth(&denied).is_err());
+        let mut runtime = server.clone();
+        runtime.runtime_added = true;
+        assert!(host.clone().for_oauth(&runtime).is_err());
+        let mut plugin = server.clone();
+        plugin.reviewed_plugin = Some(codewhale_mcp::config::McpProvenance::new(()));
+        assert!(host.clone().for_oauth(&plugin).is_err());
+        for invalid in [
+            "http://localhost",
+            "http://localhost:0",
+            "http://127.0.0.1:41002/a",
+            "http://user@localhost:8000",
+            "http://localhost:8000?x",
+            "http://localhost:8000#x",
+            "http://localhost:*",
+            "https://example.org:8000",
+            "http://10.0.0.2:8000",
+        ] {
+            let mut bad = server.clone();
+            bad.oauth.as_mut().unwrap().loopback_issuer_origins = vec![invalid.into()];
+            assert!(host.clone().for_oauth(&bad).is_err(), "{invalid}");
+        }
+    }
+
+    #[tokio::test]
+    async fn modern_argument_headers_cannot_be_provided_by_user_configuration() {
+        let target = "http://127.0.0.1:41001/mcp";
+        let mut http = client(target, false);
+        http.mcp_auth
+            .headers
+            .insert("MCP-PaRaM-REGION".into(), "unreviewed".into());
+        let request = http
+            .post(target)
+            .header(
+                "mcp-protocol-version",
+                super::super::MCP_MODERN_PROTOCOL_VERSION,
+            )
+            .header("mcp-param-region", "west");
+        let request = http
+            .prepare_mcp_request(request, true)
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        let values = request.headers().get_all("mcp-param-region");
+        assert_eq!(values.iter().count(), 1);
+        assert_eq!(values.iter().next().unwrap(), "west");
     }
 
     struct ScopedTestBearer {

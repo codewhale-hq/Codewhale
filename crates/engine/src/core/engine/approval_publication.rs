@@ -11,9 +11,21 @@ struct PublicationState {
     changed: tokio::sync::watch::Sender<u64>,
 }
 
+#[derive(Clone)]
+pub(crate) struct GoalPreferenceDecision(serde_json::Value);
+
+impl GoalPreferenceDecision {
+    pub(crate) fn authorizes(&self, input: &serde_json::Value) -> bool {
+        self.0 == *input
+    }
+}
+
 #[derive(Default)]
 struct PublicationValue {
+    offered_goal: Option<serde_json::Value>,
+    accepted_goal: Option<GoalPreferenceDecision>,
     bound: bool,
+    search_choice: Option<Option<codewhale_runtime::config::SearchProvider>>,
     timeout: Option<std::time::Duration>,
     receipt: Option<Result<ApprovalReceipt, String>>,
     publication: Option<Result<(), String>>,
@@ -56,6 +68,45 @@ impl NativeApprovalPublication {
 
     pub(crate) fn same_request(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(super) fn offer_goal_preference(&self, input: &serde_json::Value) {
+        self.0.state.lock().offered_goal = Some(input.clone());
+    }
+
+    pub(super) fn accept_goal_preference(&self, input: &serde_json::Value) -> bool {
+        let mut state = self.0.state.lock();
+        if state.receipt.is_some() || state.offered_goal.as_ref() != Some(input) {
+            return false;
+        }
+        state.accepted_goal = state.offered_goal.take().map(GoalPreferenceDecision);
+        true
+    }
+
+    pub(super) fn accepted_goal(&self) -> Option<GoalPreferenceDecision> {
+        self.0.state.lock().accepted_goal.clone()
+    }
+
+    pub(crate) fn bind_search_choice(
+        &self,
+        choice: Option<codewhale_runtime::config::SearchProvider>,
+    ) -> bool {
+        let mut state = self.0.state.lock();
+        if state.receipt.is_some()
+            || state
+                .search_choice
+                .is_some_and(|previous| previous != choice)
+        {
+            return false;
+        }
+        state.search_choice = Some(choice);
+        true
+    }
+
+    pub(super) fn search_choice(
+        &self,
+    ) -> Option<Option<codewhale_runtime::config::SearchProvider>> {
+        self.0.state.lock().search_choice
     }
 
     pub(crate) fn is_for(&self, tool_id: &str) -> bool {
@@ -291,5 +342,237 @@ impl Drop for ApprovalPublicationBinding {
         let _ = self.source.acknowledge(Err(
             "Runtime approval projection ended before durable acknowledgement".into(),
         ));
+    }
+}
+
+impl super::Engine {
+    pub(super) async fn request_tool_approval(
+        &mut self,
+        tool_id: &str,
+        tool_name: &str,
+        event: crate::core::events::Event,
+    ) -> Result<super::approval::ApprovalResult, crate::tools::spec::ToolError> {
+        self.request_tool_approval_until(tool_id, tool_name, event, None)
+            .await
+    }
+
+    /// [`Self::request_tool_approval`] that stops waiting when `withdraw`
+    /// fires, for an approval whose asker went away (an extension's host
+    /// cancelled the call, its owner was revoked, the host exited, the
+    /// invocation ended). The wait ends with a `Cancelled` outcome in the
+    /// approval log and a cancelled error; the call is never decided for the
+    /// person, and an answer that arrives afterwards finds no waiter.
+    pub(super) async fn request_tool_approval_until(
+        &mut self,
+        tool_id: &str,
+        tool_name: &str,
+        event: crate::core::events::Event,
+        withdraw: Option<&tokio_util::sync::CancellationToken>,
+    ) -> Result<super::approval::ApprovalResult, crate::tools::spec::ToolError> {
+        self.request_bound_approval(tool_id, tool_name, event, withdraw, None, false)
+            .await
+    }
+}
+
+impl super::dispatch::ToolExecutionPlan {
+    pub(super) fn model_approval_event(
+        &self,
+        registry: Option<&crate::tools::ToolRegistry>,
+        intent_summary: Option<&str>,
+    ) -> crate::core::events::Event {
+        let (key, group) =
+            crate::tools::approval_cache::approval_keys_for_call(registry, &self.name, &self.input);
+        crate::core::events::Event::ApprovalRequired {
+            publication: None,
+            id: self.id.clone(),
+            tool_name: self.name.clone(),
+            input: self.input.clone(),
+            description: self.approval_description.clone(),
+            approval_key: key.0,
+            approval_grouping_key: group.0,
+            intent_summary: if self.read_only {
+                None
+            } else {
+                intent_summary.map(str::to_owned)
+            },
+            approval_force_prompt: self.approval_force_prompt,
+        }
+    }
+}
+
+#[cfg(test)]
+mod goal_tests {
+    use super::*;
+    use crate::approval_log::{ApprovalDecider, ApprovalReceiptStore};
+    use crate::core::engine::tool_catalog::{ToolMode, ToolSurfacePolicy};
+    use crate::core::engine::{Engine, EngineConfig};
+    use crate::core::events::Event;
+    use crate::core::turn::TurnContext;
+    use crate::llm_client::mock::{MockLlmClient, canned};
+    use crate::tools::goal::{CREATE_GOAL_NAME, CreateGoalTool, new_shared_goal_state};
+    use crate::tools::registry::ToolRegistryBuilder;
+    use crate::tools::spec::{ToolContext, ToolSpec};
+    use codewhale_config::AppMode;
+    use codewhale_execpolicy::ApprovalMode;
+    use codewhale_models::{ContentBlock, Message, Role};
+    use codewhale_runtime::config::Config;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn goal_preference_is_one_exact_approval_and_never_a_human_decision() {
+        let state = new_shared_goal_state();
+        let create = CreateGoalTool::new(state.clone());
+        let input = json!({"objective":"Check all crates","token_budget":100});
+        let changed = json!({"objective":"Check all crates","token_budget":101});
+        let (source, _producer) = NativeApprovalPublication::new("one");
+        assert!(!source.accept_goal_preference(&input));
+        source.offer_goal_preference(&input);
+        assert!(!source.accept_goal_preference(&changed));
+        assert!(source.accept_goal_preference(&input));
+        assert!(!source.accept_goal_preference(&input));
+        let mut context = ToolContext::new(".");
+        context.approved_goal = source.accepted_goal();
+        assert!(context.human_decision.is_none());
+        assert!(create.execute(changed, &context).await.is_err());
+        assert!(
+            create
+                .execute(json!({"objective":"Different"}), &context)
+                .await
+                .is_err()
+        );
+        assert!(!state.lock().unwrap().is_active());
+        create.execute(input, &context).await.unwrap();
+        assert_eq!(state.lock().unwrap().token_budget(), Some(100));
+    }
+
+    #[tokio::test]
+    async fn only_the_held_model_goal_can_use_a_preference_in_a_real_turn() {
+        for (mode, opted_in) in [
+            (ApprovalMode::Suggest, false),
+            (ApprovalMode::Suggest, true),
+            (ApprovalMode::AcceptEdits, true),
+            (ApprovalMode::Auto, true),
+            (ApprovalMode::Bypass, true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let input = json!({"objective":"Check all crates","token_budget":100});
+            let mock = Arc::new(MockLlmClient::new(vec![
+                canned::tool_call_turn("current", CREATE_GOAL_NAME, &input.to_string()),
+                canned::simple_text_turn("Done."),
+            ]));
+            let (mut engine, handle) = Engine::new_with_model_client(
+                EngineConfig {
+                    workspace: tmp.path().to_owned(),
+                    snapshots_enabled: false,
+                    subagents_enabled: false,
+                    terminal_chrome_enabled: false,
+                    ..EngineConfig::default()
+                },
+                &Config::default(),
+                mock,
+            );
+            let full = mode == ApprovalMode::Bypass;
+            engine.session.auto_approve = full;
+            engine.session.approval_mode = mode;
+            engine.turn_run_origin = crate::core::authority::RunOrigin::Interactive;
+            engine.turn_owner_present = true;
+            engine.session.add_message(Message {
+                role: Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "Check all crates.".into(),
+                    cache_control: None,
+                }],
+            });
+            engine.approval_receipt_store =
+                Ok(ApprovalReceiptStore::new(tmp.path().join("sessions")));
+            let state = new_shared_goal_state();
+            let mut context = ToolContext::new(tmp.path());
+            context.auto_approve = full;
+            let mut registry = ToolRegistryBuilder::new().build(context);
+            registry.register(Arc::new(CreateGoalTool::new(state.clone())));
+            let catalog = registry.to_api_tools_with_cache(true);
+            let surface = ToolSurfacePolicy::new(
+                registry,
+                Some(catalog),
+                AppMode::Agent,
+                &engine.config.tools_always_load,
+                false,
+                None,
+                None,
+                Some(8),
+                ToolMode::Direct,
+            );
+            let task = tokio::spawn(async move {
+                engine
+                    .run_turn(&mut TurnContext::new(8), surface, None, None)
+                    .await
+            });
+            let bound = Duration::from_secs(30);
+            let (id, publication) = tokio::time::timeout(bound, async {
+                let mut events = handle.rx_event.write().await;
+                while let Some(event) = events.recv().await {
+                    if let Event::ApprovalRequired {
+                        id,
+                        input: pending,
+                        publication,
+                        approval_force_prompt,
+                        ..
+                    } = event
+                    {
+                        assert!(approval_force_prompt);
+                        assert_eq!(input, pending);
+                        return (id, publication.unwrap());
+                    }
+                }
+                panic!("missing goal approval under {mode:?}");
+            })
+            .await
+            .unwrap();
+            assert!(
+                !handle
+                    .approve_goal_from_preference("other", &input)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !handle
+                    .approve_goal_from_preference(&id, &json!({"objective":"Changed"}))
+                    .await
+                    .unwrap()
+            );
+            if opted_in {
+                assert!(
+                    handle
+                        .approve_goal_from_preference(&id, &input)
+                        .await
+                        .unwrap(),
+                    "{mode:?}"
+                );
+            } else {
+                handle
+                    .approve_tool_call_by(&id, ApprovalDecider::Posture)
+                    .await
+                    .unwrap();
+            }
+            assert!(matches!(
+                publication.actual().await.unwrap(),
+                ApprovalReceipt::Decided {
+                    decided_by: Some(ApprovalDecider::Posture),
+                    ..
+                }
+            ));
+            tokio::time::timeout(bound, task).await.unwrap().unwrap();
+            assert_eq!(state.lock().unwrap().is_active(), opted_in, "{mode:?}");
+            if opted_in {
+                assert_eq!(state.lock().unwrap().token_budget(), Some(100));
+            }
+            assert!(
+                !handle
+                    .approve_goal_from_preference(&id, &input)
+                    .await
+                    .unwrap()
+            );
+        }
     }
 }

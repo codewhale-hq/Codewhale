@@ -534,6 +534,16 @@ export const PEEK_DEFAULT_ENTRIES = 12;
 export const PEEK_EXPANDED_ENTRIES = 100;
 
 export function approvalCardCopy(approval) {
+  const connector = approval?.account_connector;
+  if (connector) {
+    return {
+      lead: `${connector.connection}: ${connector.tool}`,
+      effect: connector.read_only === true
+        ? `Only reads from ${connector.connection}.`
+        : `Can make changes in ${connector.connection}.`,
+      detail: connector.reason || "",
+    };
+  }
   const summary = String(approval?.summary || "").trim();
   const description = String(approval?.description || "").trim();
   if (summary) {
@@ -544,6 +554,34 @@ export function approvalCardCopy(approval) {
   let lead = sentence ? sentence[0] : description;
   if (lead.length > 160) lead = `${lead.slice(0, 159).trimEnd()}…`;
   return { lead, detail: description !== lead ? description : "" };
+}
+
+export function approvalRememberChoice(approval) {
+  const connector = approval?.account_connector;
+  if (!connector) return { label: "Remember for this thread", body: {} };
+  if (connector.can_always_allow !== true) return null;
+  return {
+    label: "Always allow. This applies to your Codewhale account, on every computer you use.",
+    body: { remember_scope: "account" },
+  };
+}
+
+export function approvalSentText(approval) {
+  const connector = approval?.account_connector;
+  if (!connector) return approvalRequestText(approval?.input);
+  if (!Array.isArray(connector.sent)) {
+    return JSON.stringify(approval.input ?? {}, null, 2).replace(/[^\x20-\x7e\n]/g,
+      (ch) => "\\u" + ch.charCodeAt(0).toString(16).padStart(4, "0"));
+  }
+  return connector.sent.join("\n") || "No details are sent with this action.";
+}
+
+export function approvalAnswer(approval, decision, remembered) {
+  const choice = approvalRememberChoice(approval);
+  const applies = Boolean(
+    remembered && choice && (!approval?.account_connector || decision === "allow"),
+  );
+  return { decision, remember: applies, ...(applies ? choice.body : {}) };
 }
 
 export function peekOmittedLabel(peek) {
@@ -1847,39 +1885,54 @@ function startBrowserClient() {
     card.setAttribute("role", "group");
     card.setAttribute("aria-labelledby", titleId);
     card.append(element("p", "eyebrow", "Approval required"));
-    const title = element("h2", "", approval.tool_name || "Tool request");
+    const connector = approval.account_connector;
+    const title = element("h2", "", connector ? "Use this connector?" : approval.tool_name || "Tool request");
     title.id = titleId;
     card.append(title);
     const copy = approvalCardCopy(approval);
     card.append(element("p", "approval-reason", copy.lead));
+    if (copy.effect) card.append(element("p", "approval-reason", copy.effect));
     const actions = element("div", "attention-actions");
-    const rememberLabel = element("label", "remember-field");
+    const choice = approvalRememberChoice(approval);
     const remember = document.createElement("input");
     remember.type = "checkbox";
-    rememberLabel.append(remember, document.createTextNode("Remember for this thread"));
+    if (choice) {
+      const rememberLabel = element("label", "remember-field");
+      rememberLabel.append(remember, document.createTextNode(choice.label));
+      actions.append(rememberLabel);
+    }
+    const answer = (decision) => resolveApproval(
+      approvalId,
+      approvalAnswer(approval, decision, remember.checked),
+    );
     const deny = element("button", "quiet-button danger", "Deny");
     deny.type = "button";
-    deny.addEventListener("click", () => resolveApproval(approvalId, "deny", remember.checked));
-    const allow = element("button", "primary-button", "Allow");
+    deny.addEventListener("click", () => answer("deny"));
+    const allow = element("button", "primary-button", connector ? "Allow once" : "Allow");
     allow.type = "button";
-    allow.addEventListener("click", () => resolveApproval(approvalId, "allow", remember.checked));
-    actions.append(rememberLabel, deny, allow);
+    allow.addEventListener("click", () => answer("allow"));
+    if (connector) {
+      remember.addEventListener("change", () => {
+        allow.textContent = remember.checked ? "Always allow" : "Allow once";
+      });
+    }
+    actions.append(deny, allow);
     card.append(actions);
-    const request = approvalRequestText(approval.input);
+    const request = approvalSentText(approval);
     if (request) card.append(element("pre", "approval-request", request));
     if (approval.intent_summary) {
       card.append(element("p", "approval-claim", `The model says: ${approval.intent_summary}`));
     }
     if (copy.detail) {
       const more = element("details", "approval-detail");
-      more.append(element("summary", "", "Tool instructions"));
+      more.append(element("summary", "", connector ? "Why this asks" : "Tool instructions"));
       more.append(element("p", "", copy.detail));
       card.append(more);
     }
     return card;
   }
 
-  async function resolveApproval(approvalId, decision, remember) {
+  async function resolveApproval(approvalId, answer) {
     // Authority check before authority action. The approval must belong to the
     // thread we are actually watching, and that thread must be the selected
     // live target — never a saved-session peek, never a row the user has since
@@ -1896,7 +1949,7 @@ function startBrowserClient() {
     try {
       await api(`/v1/approvals/${encodeURIComponent(resolved.approvalId)}`, {
         method: "POST",
-        body: JSON.stringify({ decision, remember, client: "web" }),
+        body: JSON.stringify({ ...answer, client: "web" }),
       });
       app.threadState.approvals.delete(approvalId);
       showStatus("");

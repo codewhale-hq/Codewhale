@@ -639,6 +639,8 @@ fn make_plan_at(
         grants_outside_workspace_read: false,
         creator_gate: None,
         search_consent: false,
+        goal_preference_eligible: false,
+        account_ask: None,
     }
 }
 
@@ -1000,6 +1002,16 @@ async fn tool_request_snapshot_matches_the_exact_mock_request_payload() {
         })
         .expect("request snapshot event");
 
+    let receipt = snapshot.prepared_input.expect("prepared components");
+    assert_eq!(
+        receipt.tokens.total(),
+        crate::compaction::estimate_request_input_tokens(
+            &request.messages,
+            request.system.as_ref(),
+            request.tools.as_deref()
+        )
+    );
+    assert_eq!(receipt.tool_schema_json_bytes, snapshot.payload_json_bytes);
     assert_eq!(snapshot.tools_field_present, request.tools.is_some());
     assert_eq!(
         snapshot.tool_count,

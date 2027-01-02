@@ -11,7 +11,7 @@ pub use model::ModelCmd;
 pub use modeldb::ModelDbCmd;
 pub use models::ModelsCmd;
 pub use profile::ProfileCmd;
-pub use provider::ProviderCmd;
+pub use provider::{ProviderCmd, SearchProviderCmd};
 pub use setup::SetupCmd;
 
 #[cfg(test)]

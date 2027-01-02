@@ -354,7 +354,12 @@ sessions, workspace runners, `code_execution` and the Python kernels) go
 through the launcher. In-process file tools,
 MCP servers, hooks, LSP servers, the plugin host, external ACP agents and
 the Engine's own `git`, formatter and diagnostic helpers still run as the
-Engine's user. A language server starts only in a folder you trusted
+Engine's user. Hooks from a Claude plugin do run in the same Seatbelt or
+bubblewrap sandbox as shell commands, without network access, and only there.
+Local MCP servers imported from Claude, Codex or Kimi plugins also require
+this sandbox and run with network access. They stay off on Windows and on
+Linux without bubblewrap. Remote HTTPS connectors remain available.
+A language server starts only in a folder you trusted
 permanently and approved for that server (`/lsp approve <name>`); once
 approved it can run the project's build scripts, plugins and toolchain files.
 A Fleet local worker is its own Engine, so its shell commands

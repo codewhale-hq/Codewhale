@@ -187,7 +187,7 @@ pub struct TerminalTranscript {
     pub source: Option<crate::core::ops::SessionSnapshotSource>,
     pub session_id: String,
     pub workspace: std::path::PathBuf,
-    pub messages: Arc<Vec<codewhale_models::Message>>,
+    pub messages: codewhale_runtime::prompt_zones::AppendLog,
 }
 
 pub enum TerminalTranscriptLookup {
@@ -202,7 +202,7 @@ impl From<crate::core::ops::SessionSnapshot> for TerminalTranscript {
             source: snapshot.source,
             session_id: snapshot.session_id,
             workspace: snapshot.workspace,
-            messages: Arc::new(snapshot.messages),
+            messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(snapshot.messages),
         }
     }
 }
@@ -1315,6 +1315,21 @@ impl EngineHandle {
         }
     }
 
+    pub fn bind_search_choice(
+        &self,
+        id: &str,
+        choice: Option<codewhale_runtime::config::SearchProvider>,
+    ) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.mock_approval_publications.is_some() {
+            return true;
+        }
+        self.current_approval
+            .lock()
+            .as_ref()
+            .is_some_and(|source| source.is_for(id) && source.bind_search_choice(choice))
+    }
+
     #[must_use]
     pub fn approval_is_pending(&self, id: &str) -> bool {
         #[cfg(any(test, feature = "test-support"))]
@@ -1325,6 +1340,29 @@ impl EngineHandle {
             .lock()
             .as_ref()
             .is_some_and(|source| source.is_for(id))
+    }
+
+    pub async fn approve_goal_from_preference(
+        &self,
+        id: &str,
+        input: &serde_json::Value,
+    ) -> Result<bool> {
+        let current = self.current_approval.lock().clone();
+        let Some(source) =
+            current.filter(|source| source.is_for(id) && source.accept_goal_preference(input))
+        else {
+            return Ok(false);
+        };
+        self.deliver_source_approval(
+            ApprovalDecision::Approved {
+                id: id.to_owned(),
+                by: ApprovalDecider::Posture,
+                grant: None,
+            },
+            source,
+        )
+        .await?;
+        Ok(true)
     }
 
     /// Approve a pending tool call because a person said yes.

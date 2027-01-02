@@ -1,7 +1,7 @@
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json | undefined }
 
-export type ApprovalKind = 'third_party_search'
+export type ApprovalKind = 'third_party_search' | 'account_connector'
 
 export type DynamicToolCallContent = { type: 'input_text'; text: string } | { type: 'input_image'; image_url: string }
 
@@ -102,6 +102,7 @@ export type RuntimeCapabilities = {
   fleet_worker_provider_pins: boolean
   fleet_mission_board: boolean
   fleet_worker_model_pool: boolean
+  fleet_selected_models: boolean
   thread_fleet_members: boolean
   thread_fleet_member_durable_operations_v1: boolean
   fleet_run_start: boolean
@@ -110,6 +111,7 @@ export type RuntimeCapabilities = {
   fleet_local_target: boolean
   fleet_worker_thread_executor: boolean
   thread_goals: boolean
+  session_roles: boolean
   memory: boolean
   mcp_server_management: boolean
   skill_lifecycle: boolean
@@ -121,11 +123,15 @@ export type RuntimeCapabilities = {
   approval_remember_workspace: boolean
   approval_grants_list: boolean
   search_consent: boolean
+  search_explicit_ask: boolean
+  thread_search_provider: boolean
   worker_wake_and_revive: boolean
   fleet_worker_model_hotswitch: boolean
   fleet_saved_whale_revision_check: boolean
+  account_connectors: boolean
   fleet_worker_expected_assignment: boolean
   plugin_expected_installation: boolean
+  thread_file_scope: boolean
   [key: string]: Json | undefined
 }
 

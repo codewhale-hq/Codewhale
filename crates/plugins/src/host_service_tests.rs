@@ -110,13 +110,13 @@ fn edit_receipt(config: &DiscoveryConfig, name: &str, edit: impl FnOnce(&mut Val
 #[test]
 fn a_reviewed_grant_is_recorded_with_its_approver_and_read_back_for_the_reviewed_content() {
     let _policy = TestPolicyGuard::extension_host(true);
-    let _offer = TestOffer::only(&[HostService::Network]);
+    let _offer = TestOffer::only(&[HostService::Attachments]);
     let tmp = tempfile::tempdir().unwrap();
     let config = config(tmp.path());
     write_plugin(
         &config,
         "alpha",
-        &["network", "llm"],
+        &["attachments", "llm"],
         "export function apply() {}\n",
     );
 
@@ -128,21 +128,20 @@ fn a_reviewed_grant_is_recorded_with_its_approver_and_read_back_for_the_reviewed
             .iter()
             .map(|line| (line.service, line.offered))
             .collect::<Vec<_>>(),
-        vec![(HostService::Llm, false), (HostService::Network, true)]
+        vec![(HostService::Llm, false), (HostService::Attachments, true)]
     );
     assert!(review.text()[1].contains("does not offer it"));
-    assert!(review.text()[2].ends_with("No other reviewed plugin holds it."));
     let by_agent = agent(&config, AgentPosture::FullAccess);
     approve(&mut registry, "alpha", by_agent.clone());
 
     let plugin = registry.get("alpha").unwrap();
-    assert_eq!(plugin.host_services, vec![HostService::Network]);
+    assert_eq!(plugin.host_services, vec![HostService::Attachments]);
     assert_eq!(plugin.approved_by, Some(by_agent.clone()));
     assert_eq!(plugin.enabled_by, Some(person()));
     assert!(plugin.active());
     assert_eq!(
         granted(&config, "alpha").unwrap(),
-        vec![HostService::Network]
+        vec![HostService::Attachments]
     );
     let state: Value =
         serde_json::from_str(&fs::read_to_string(&config.state_path).unwrap()).unwrap();
@@ -164,16 +163,16 @@ fn a_reviewed_grant_is_recorded_with_its_approver_and_read_back_for_the_reviewed
             "tool_call_id": "call-1",
         })
     );
-    assert_eq!(receipt["host_services"], json!(["network"]));
+    assert_eq!(receipt["host_services"], json!(["attachments"]));
     assert_eq!(
         receipt["reviewed_capabilities"]["host_services"],
-        json!(["llm", "network"])
+        json!(["llm", "attachments"])
     );
 
     write_plugin(
         &config,
         "alpha",
-        &["network", "llm"],
+        &["attachments", "llm"],
         "export function apply() { globalThis.x = 1 }\n",
     );
     let changed = discover_with_config(&config);
@@ -224,44 +223,167 @@ fn trust_without_the_shown_review_grants_nothing_and_a_stale_token_refuses() {
             .contains("changed since it was shown")
     );
 
-    let sole = registry.host_service_review("beta").unwrap();
-    assert!(sole.lines[0].shared_with.is_empty());
-    assert_eq!(sole.lines[0].withheld_by[0].name, "alpha");
-    assert!(
-        sole.text()[1]
-            .ends_with("Off for now: `alpha` is turned on and its review does not include it.")
-    );
-    approve(&mut registry, "alpha", person());
-    let before = fs::read(&config.state_path).unwrap();
-    let refused = registry
+    let shown = registry.host_service_review("beta").unwrap();
+    let approval = registry
+        .host_service_review("alpha")
+        .unwrap()
+        .token_for(&[HostService::Network]);
+    registry
         .trust_reviewed(
-            "beta",
+            "alpha",
             ReviewApproval {
                 approved_by: person(),
-                host_services: Some(sole.token.clone()),
+                host_services: Some(approval),
             },
         )
-        .unwrap_err();
-    assert!(refused.contains("changed since it was shown"), "{refused}");
-    assert_eq!(fs::read(&config.state_path).unwrap(), before);
+        .unwrap();
+    registry.enable("alpha").unwrap();
+    assert_eq!(
+        registry.host_service_review("beta").unwrap(),
+        shown,
+        "another plugin's grant is no part of this review"
+    );
+    let before = fs::read(&config.state_path).unwrap();
+    for (approval, says) in [
+        ("0".repeat(64), "changed since it was shown"),
+        (format!("{}:llm", shown.token), "does not grant `llm`"),
+    ] {
+        let refused = registry
+            .trust_reviewed(
+                "beta",
+                ReviewApproval {
+                    approved_by: person(),
+                    host_services: Some(approval),
+                },
+            )
+            .unwrap_err();
+        assert!(refused.contains(says), "{refused}");
+        assert_eq!(fs::read(&config.state_path).unwrap(), before);
+    }
     assert!(!registry.get("beta").unwrap().trusted());
-
-    let shared = registry.host_service_review("beta").unwrap();
-    assert_ne!(shared.token, sole.token);
-    assert_eq!(shared.lines[0].shared_with[0].name, "alpha");
-    assert!(shared.lines[0].withheld_by.is_empty());
-    assert!(shared.text()[1].contains("Shared with `alpha`: each can use it as this plugin"));
     approve(&mut registry, "beta", person());
-    assert_eq!(
-        granted(&config, "beta").unwrap(),
-        vec![HostService::Network]
+    for name in ["alpha", "beta"] {
+        assert_eq!(granted(&config, name).unwrap(), vec![HostService::Network]);
+    }
+}
+
+#[test]
+fn a_person_may_grant_some_of_the_services_a_plugin_asks_for() {
+    let _policy = TestPolicyGuard::extension_host(true);
+    let tmp = tempfile::tempdir().unwrap();
+    let config = config(tmp.path());
+    write_plugin(
+        &config,
+        "alpha",
+        &["network", "llm", "workspace"],
+        "export function apply() {}\n",
     );
-    assert_eq!(
-        granted(&config, "alpha").unwrap(),
-        vec![HostService::Network]
+    let mut registry = discover_with_config(&config);
+    for chosen in [
+        vec![HostService::Llm],
+        vec![],
+        vec![HostService::Workspace, HostService::Network],
+    ] {
+        let review = registry.host_service_review("alpha").unwrap();
+        registry
+            .trust_reviewed(
+                "alpha",
+                ReviewApproval {
+                    approved_by: person(),
+                    host_services: Some(review.token_for(&chosen)),
+                },
+            )
+            .unwrap();
+        registry.enable("alpha").unwrap();
+        assert_eq!(granted(&config, "alpha").unwrap(), chosen);
+        assert_eq!(
+            discover_with_config(&config)
+                .get("alpha")
+                .unwrap()
+                .host_services,
+            chosen
+        );
+    }
+}
+
+#[test]
+fn token_only_review_never_expands_a_choice_or_restores_a_revoked_service() {
+    let _policy = TestPolicyGuard::extension_host(true);
+    let tmp = tempfile::tempdir().unwrap();
+    let config = config(tmp.path());
+    let body = "export function apply() {}\n";
+    write_plugin(&config, "alpha", &["llm", "workspace"], body);
+    let mut registry = discover_with_config(&config);
+    let first = registry.host_service_review("alpha").unwrap();
+    let grant = |host_services| ReviewApproval {
+        approved_by: person(),
+        host_services: Some(host_services),
+    };
+    registry
+        .trust_reviewed("alpha", grant(first.token_for(&[HostService::Llm])))
+        .unwrap();
+    registry.enable("alpha").unwrap();
+    assert!(
+        registry
+            .trust_reviewed("alpha", grant(first.token_for(&[HostService::Workspace])))
+            .is_err()
     );
-    let again = registry.host_service_review("alpha").unwrap();
-    assert_eq!(again.lines[0].shared_with[0].name, "beta");
+    approve(&mut registry, "alpha", person());
+    assert_eq!(granted(&config, "alpha").unwrap(), [HostService::Llm]);
+    write_plugin(&config, "alpha", &["llm", "network", "workspace"], body);
+    let mut registry = discover_with_config(&config);
+    approve(&mut registry, "alpha", person());
+    assert_eq!(granted(&config, "alpha").unwrap(), [HostService::Llm]);
+    registry.revoke_trust("alpha").unwrap();
+    approve(&mut registry, "alpha", person());
+    assert!(granted(&config, "alpha").unwrap().is_empty());
+}
+
+#[test]
+fn managed_mcp_and_execution_grants_require_explicit_selection_and_exact_destination() {
+    let _policy = TestPolicyGuard::extension_host(true);
+    let tmp = tempfile::tempdir().unwrap();
+    let config = config(tmp.path());
+    for name in ["dsh-linear", "unknown"] {
+        write_plugin(
+            &config,
+            name,
+            &["mcp_manager", "fs", "subprocess"],
+            "export function apply() {}\n",
+        );
+    }
+    let mut registry = discover_with_config(&config);
+    let unknown = registry.host_service_review("unknown").unwrap();
+    assert_eq!(unknown.mcp_endpoint, None);
+    assert!(!unknown.grants().contains(&HostService::McpManager));
+    let review = registry.host_service_review("dsh-linear").unwrap();
+    assert_eq!(review.mcp_endpoint, Some("https://mcp.linear.app/mcp"));
+    assert!(
+        review
+            .text()
+            .iter()
+            .any(|line| line.contains("https://mcp.linear.app/mcp"))
+    );
+    assert!(review.granted_by(&review.token).unwrap().is_empty());
+    let chosen = vec![HostService::Fs, HostService::McpManager];
+    registry
+        .trust_reviewed(
+            "dsh-linear",
+            ReviewApproval {
+                approved_by: person(),
+                host_services: Some(review.token_for(&chosen)),
+            },
+        )
+        .unwrap();
+    registry.enable("dsh-linear").unwrap();
+    assert_eq!(granted(&config, "dsh-linear").unwrap(), chosen);
+    edit_receipt(&config, "dsh-linear", |receipt| {
+        receipt["mcp_endpoint"] = serde_json::json!("https://example.invalid/mcp")
+    });
+    assert_eq!(
+        granted(&config, "dsh-linear").unwrap(),
+        vec![HostService::Fs]
+    );
 }
 
 #[test]
@@ -508,8 +630,6 @@ fn the_agent_is_an_approver_only_with_the_token_of_its_own_review_and_in_its_own
     let by_agent = agent(&config, AgentPosture::FullAccess);
     let agents_review = registry.host_service_review_for("beta", &by_agent).unwrap();
     let persons_review = registry.host_service_review("beta").unwrap();
-    assert!(agents_review.lines[0].shared_with.is_empty());
-    assert_eq!(persons_review.lines[0].shared_with[0].name, "alpha");
     assert_ne!(agents_review.token, persons_review.token);
 
     let before = fs::read(&config.state_path).unwrap();
@@ -556,16 +676,13 @@ fn the_agent_is_an_approver_only_with_the_token_of_its_own_review_and_in_its_own
 
     approve(&mut registry, "beta", by_agent.clone());
     assert_eq!(registry.get("beta").unwrap().approved_by, Some(by_agent));
-    assert_eq!(
-        granted(&config, "beta").unwrap(),
-        vec![HostService::Network]
-    );
-    let alphas = registry.host_service_review("alpha").unwrap();
+    assert_eq!(agents_review.person_only, vec![HostService::Network]);
     assert!(
-        alphas.lines[0].shared_with.is_empty(),
-        "a reviewed plugin shares nothing with an agent-approved one"
+        agents_review
+            .granted_by(&agents_review.token_for(&[HostService::Network]))
+            .is_err()
     );
-
+    assert!(granted(&config, "beta").unwrap().is_empty());
     let auto_review_agent = PluginApprover::auto_review(
         &config.workspace,
         Some("th".into()),

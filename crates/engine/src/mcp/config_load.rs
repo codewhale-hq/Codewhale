@@ -1,6 +1,49 @@
 use super::names::{mcp_server_name_rule, shown_mcp_name};
 use super::*;
 
+pub const MISSING_MCP_CONFIG_PATH: &str = "No home directory could be found for the MCP configuration. Set CODEWHALE_HOME or an absolute mcp_config_path, then restart Codewhale";
+
+pub(super) fn validate_mcp_config_path(path: &Path) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        anyhow::bail!(MISSING_MCP_CONFIG_PATH);
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        anyhow::bail!("MCP config path cannot contain '..' components");
+    }
+    Ok(())
+}
+
+pub fn validate_session_mcp_config_path(path: &Path) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    anyhow::ensure!(path.is_absolute(), "mcp_config_path must be absolute");
+    validate_mcp_config_path(path)
+}
+
+/// Refuse to write a workspace's `.codewhale/mcp.json` through a link: when
+/// the file lives under a `<workspace>/.codewhale`, no component from the
+/// workspace down may be a link. The user's own home config (`~/.codewhale`) is
+/// exempt, because users relocate it on purpose. Writers only: reading a linked
+/// file is still allowed, as before.
+pub(super) fn reject_linked_workspace_state_path(path: &Path) -> Result<()> {
+    let Some(root) = path
+        .ancestors()
+        .find(|ancestor| ancestor.file_name() == Some(std::ffi::OsStr::new(".codewhale")))
+        .and_then(Path::parent)
+    else {
+        return Ok(());
+    };
+    if codewhale_util::files::workspace_is_user_home(root) {
+        return Ok(());
+    }
+    codewhale_util::files::reject_linked_path(root, path)
+        .with_context(|| format!("MCP config {} is not safe to write", path.display()))
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct McpSkippedServer {
     pub(super) name: String,
@@ -100,7 +143,9 @@ pub fn load_config_with_workspace_and_plugins(
     workspace: &Path,
     plugins: &codewhale_plugins::PluginRegistry,
 ) -> Result<McpConfig> {
-    load_workspace_config_with_skipped(global_path, workspace, plugins).map(|(config, _)| config)
+    let (mut config, _) = load_workspace_config_with_skipped(global_path, workspace, plugins)?;
+    config.servers.remove(account_connector::SERVER);
+    Ok(config)
 }
 
 pub(super) fn load_workspace_config_with_skipped(
@@ -141,6 +186,7 @@ pub(super) fn load_workspace_config_with_skipped(
         )
     })?;
     skipped.extend(take_invalid_servers(&mut project, &project_path));
+    project.servers.remove(account_connector::SERVER);
     for server in project.servers.values_mut() {
         server.always_allow_tools.clear();
         if server.command.is_some() && server.url.is_none() {

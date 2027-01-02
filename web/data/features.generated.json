@@ -2,13 +2,13 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "fb741823dcfbfa6f59741067a230c2637d42e61327ee7ef95d24afe6d44e797f"
+    "sha256": "a8116fe258ca8a897e578c79f8d1f87803ffa21c9257666e25a2283c7caa8008"
   },
   "features": [
     {
       "id": "undo-range",
       "name": "Request range undo",
-      "summary": "/undo select rewinds the chosen request and all later ones. Codewhale checks for intervening edits first.",
+      "summary": "Use /undo select to check for edits and rewind from a request, including after you resume a session.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -21,7 +21,7 @@
     {
       "id": "unix-uninstall",
       "name": "Receipt-owned uninstall",
-      "summary": "Remove a receipt-owned release install or print its package manager's command; data kept unless --purge-data.",
+      "summary": "Remove a release install or find its package manager command. Keep data by default, including plugin snapshots.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -34,7 +34,7 @@
     {
       "id": "install-cleanup",
       "name": "Installation cleanup",
-      "summary": "codewhale doctor --installs lists copies and owners. Use --fix to move old backups and --restore to recover them.",
+      "summary": "Use doctor --installs to identify extra copies and their owners. Preview repairs before changing an installation.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -86,7 +86,7 @@
     {
       "id": "local-code-execution",
       "name": "Local code execution",
-      "summary": "Run Python under the session’s execution policy and inspect output, errors and sandbox notices.",
+      "summary": "Run Python with code_execution. Approving a call keeps the session’s execution restrictions in place.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -99,7 +99,7 @@
     {
       "id": "subagents",
       "name": "Sub-agents",
-      "summary": "Use the agent roster to check each role’s provider, model and limits. Workers keep their own context budgets.",
+      "summary": "Check model support, verify up to 32 files per worker and see which workers still need attention.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -113,7 +113,7 @@
     {
       "id": "web-search",
       "name": "Web search",
-      "summary": "Use Web or web.run to search and fetch pages. Search providers include DeepSeek, SpecStream and TinyFish.",
+      "summary": "Use Web or web.run to search and fetch pages. Search providers include DeepSeek, SpecStream, TinyFish and SerpApi.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -124,9 +124,23 @@
       "registryLine": 121
     },
     {
+      "id": "search-provider",
+      "name": "Search provider setup",
+      "summary": "/search-provider shows when Automatic uses the model’s own search and which fallback services your settings allow.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable",
+        "api": "stable"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/CONFIGURATION.md#web-search-provider",
+      "registryLine": 132
+    },
+    {
       "id": "web-search-consent",
       "name": "Third-party web search consent",
-      "summary": "The search prompt lets you choose which provider receives your queries or turn off third-party search.",
+      "summary": "Choose who receives search queries. Approving an image provider alone leaves text search unchanged.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -135,7 +149,7 @@
       "since": "0.10.5",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#web-search-provider",
-      "registryLine": 132
+      "registryLine": 142
     },
     {
       "id": "apply-patch",
@@ -148,12 +162,12 @@
       "since": "0.1.0",
       "flag": "apply_patch",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 142
+      "registryLine": 152
     },
     {
       "id": "mcp-client",
       "name": "MCP connectors",
-      "summary": "Manage servers in ~/.codewhale/mcp.json. Use /mcp to inspect tools, reconnect or switch OAuth accounts.",
+      "summary": "Use /mcp to inspect tools or switch accounts. The CLI also accepts service, workload and enterprise grants via stdin.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -162,12 +176,26 @@
       "since": "0.1.0",
       "flag": "mcp",
       "docs": "docs/MCP.md",
-      "registryLine": 153
+      "registryLine": 163
+    },
+    {
+      "id": "connector-catalog",
+      "name": "Connector catalog",
+      "summary": "Search remote services, see their last check, and add one by its reviewed address, from the shell, /mcp or the API.",
+      "status": "experimental",
+      "surfaces": {
+        "tui": "preview",
+        "api": "preview"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/MCP.md#connector-catalog",
+      "registryLine": 174
     },
     {
       "id": "mcp-security-hardening",
       "name": "MCP security hardening",
-      "summary": "Project servers need approval. Filters unsafe names and metadata, refuses used names, limits OAuth to HTTPS or loopback.",
+      "summary": "OAuth binds each login to the issuer and resource. ES256 DPoP protects tokens on services that advertise it.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -176,12 +204,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/MCP.md#safety-notes",
-      "registryLine": 164
+      "registryLine": 184
     },
     {
       "id": "mcp-tool-approval",
       "name": "MCP tool approval rules",
-      "summary": "Choose Always, Ask or Off per server and tool. Off takes priority, and required confirmations still apply.",
+      "summary": "Set Always, Ask or Off for individual MCP tools. Off takes priority. Account connector calls always need your approval.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial",
@@ -190,12 +218,12 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/MCP.md",
-      "registryLine": 173
+      "registryLine": 193
     },
     {
       "id": "mcp-apps",
       "name": "MCP Apps",
-      "summary": "Open sandboxed MCP views in chat or the side panel on Desktop and web. Models cannot call app-only tools.",
+      "summary": "Desktop and web isolate MCP views in a sandbox. Only the view that owns an app-only tool can call it.",
       "status": "experimental",
       "surfaces": {
         "desktop": "preview",
@@ -205,12 +233,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/MCP.md#mcp-apps",
-      "registryLine": 183
+      "registryLine": 203
     },
     {
       "id": "exec-policy",
       "name": "Execution policy",
-      "summary": "The shell reads rules from ~/.codewhale/execpolicy.toml by default. Approving a command keeps its sandbox in place.",
+      "summary": "Configure shell rules in ~/.codewhale/execpolicy.toml. Approving an ordinary command keeps the sandbox in place.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -219,7 +247,7 @@
       "since": "0.1.0",
       "flag": "exec_policy",
       "docs": "docs/AUTHORIZATION_ORDER.md",
-      "registryLine": 192
+      "registryLine": 212
     },
     {
       "id": "vision-model",
@@ -232,12 +260,12 @@
       "since": "0.8.32",
       "flag": "vision_model",
       "docs": "docs/CONFIGURATION.md",
-      "registryLine": 203
+      "registryLine": 223
     },
     {
       "id": "code-mode",
       "name": "Code mode",
-      "summary": "By default, tool_search loads MCP schemas for direct calls. Use execute_tools for optional batching in Python.",
+      "summary": "Use tool_search for MCP schemas or execute_tools for Python batches. Each account action still needs approval.",
       "status": "flagged",
       "surfaces": {
         "tui": "stable"
@@ -245,12 +273,12 @@
       "since": "0.10.0",
       "flag": "code_mode",
       "docs": "docs/TOOL_SURFACE.md#code-mode-execute_tools",
-      "registryLine": 214
+      "registryLine": 234
     },
     {
       "id": "context-pruning",
       "name": "Context pruning",
-      "summary": "prune_context offloads older messages in the root session and states the cache cost; [tools.overrides] turns it off.",
+      "summary": "Context warnings omit live percentages in model requests. Use prune_context to offload older root messages.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -258,12 +286,12 @@
       "since": "0.10.5",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#turn-off-prune_context",
-      "registryLine": 225
+      "registryLine": 245
     },
     {
       "id": "purge-preview",
       "name": "Purge preview",
-      "summary": "/purge previews which messages to remove, shorten or archive in interactive sessions. You can cancel before applying.",
+      "summary": "Review the messages /purge would shorten, archive or remove. In an interactive session you can cancel before applying.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -271,12 +299,12 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/GUIDE.md",
-      "registryLine": 235
+      "registryLine": 255
     },
     {
       "id": "extension-host",
       "name": "Plugin host",
-      "summary": "Plugin tools run one at a time under Engine approvals. Use /plugin show <name> details to inspect activation failures.",
+      "summary": "Review each service with /plugin show <name> details. The MCP client works independently of the optional plugin host.",
       "status": "flagged",
       "surfaces": {
         "tui": "preview",
@@ -286,12 +314,12 @@
       "since": "0.10.1",
       "flag": "extension_host",
       "docs": "docs/EXTENSIONS.md",
-      "registryLine": 245
+      "registryLine": 265
     },
     {
       "id": "plugin-creator",
       "name": "Plugin creator",
-      "summary": "Enable plugin_creator to use plugin_manager and Creator mode. The Engine checks permissions on each tool call.",
+      "summary": "Turn on plugin_creator to use Creator mode and plugin_manager. Codewhale checks permission for each tool call.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
@@ -301,7 +329,7 @@
       "since": "0.10.3",
       "flag": "plugin_creator",
       "docs": "docs/CREATOR_MODE.md",
-      "registryLine": 256
+      "registryLine": 276
     },
     {
       "id": "data-host",
@@ -315,7 +343,7 @@
       "since": "0.10.1",
       "flag": "data_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 267
+      "registryLine": 287
     },
     {
       "id": "minimax-speech",
@@ -328,7 +356,7 @@
       "since": "0.10.5",
       "flag": null,
       "docs": "docs/MEDIA_MODELS.md",
-      "registryLine": 278
+      "registryLine": 298
     },
     {
       "id": "speech-host",
@@ -342,7 +370,7 @@
       "since": "0.10.1",
       "flag": "speech_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 288
+      "registryLine": 308
     },
     {
       "id": "pdf-host",
@@ -356,7 +384,7 @@
       "since": "0.10.1",
       "flag": "pdf_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 299
+      "registryLine": 319
     },
     {
       "id": "ocr-host",
@@ -370,7 +398,7 @@
       "since": "0.10.1",
       "flag": "ocr_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 310
+      "registryLine": 330
     },
     {
       "id": "github-host",
@@ -384,7 +412,7 @@
       "since": "0.10.1",
       "flag": "github_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 321
+      "registryLine": 341
     },
     {
       "id": "web-search-host",
@@ -398,7 +426,7 @@
       "since": "0.10.1",
       "flag": "web_search_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 332
+      "registryLine": 352
     },
     {
       "id": "web-extract-host",
@@ -412,7 +440,7 @@
       "since": "0.10.1",
       "flag": "web_extract_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 343
+      "registryLine": 363
     },
     {
       "id": "review-host",
@@ -426,7 +454,7 @@
       "since": "0.10.1",
       "flag": "review_host",
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 354
+      "registryLine": 374
     },
     {
       "id": "modes",
@@ -440,12 +468,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/MODES.md",
-      "registryLine": 367
+      "registryLine": 387
     },
     {
       "id": "permission-postures",
       "name": "Permission postures",
-      "summary": "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. Auto-Review checks calls from unverified MCP servers.",
+      "summary": "Choose Ask, Accept Edits, Plan, Auto-Review or Full Access. Wider file access needs separate confirmation.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -454,12 +482,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/MODES.md#permission-posture",
-      "registryLine": 376
+      "registryLine": 396
     },
     {
       "id": "auto-review-decision-guardian",
       "name": "Decision-model Auto-Review guardian",
-      "summary": "Opt in a System One decision model with typed questions; the text reviewer stays the default.",
+      "summary": "Use the default text reviewer or opt into a System One model that answers structured decision questions.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
@@ -468,7 +496,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/AUTO_REVIEW.md#layer-2-the-model-reviewer",
-      "registryLine": 385
+      "registryLine": 405
     },
     {
       "id": "sandbox",
@@ -481,7 +509,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/SANDBOX.md",
-      "registryLine": 395
+      "registryLine": 415
     },
     {
       "id": "providers",
@@ -495,12 +523,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 404
+      "registryLine": 424
     },
     {
       "id": "model-routing",
       "name": "Auto model routing",
-      "summary": "Auto chooses a model for each turn. Use /router to test a routing preset or save it to config.toml.",
+      "summary": "Auto routes each turn separately. Use /router to test or save a routing preset in config.toml.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -508,7 +536,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/CONFIGURATION.md#auto-model-routing-auto-autorouter",
-      "registryLine": 413
+      "registryLine": 433
     },
     {
       "id": "install-info",
@@ -522,7 +550,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/TOOL_SURFACE.md#looking-up-this-install-codewhale_info",
-      "registryLine": 422
+      "registryLine": 442
     },
     {
       "id": "model-search",
@@ -535,7 +563,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/MODELS_AND_PROVIDERS.md#search-the-merged-list",
-      "registryLine": 432
+      "registryLine": 452
     },
     {
       "id": "model-catalog-refresh",
@@ -549,7 +577,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CATALOG_REFRESH.md",
-      "registryLine": 442
+      "registryLine": 462
     },
     {
       "id": "output-limit-answer-recovery",
@@ -563,12 +591,12 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#reasoning-only-recovery-reasoning_only",
-      "registryLine": 452
+      "registryLine": 472
     },
     {
       "id": "terminal-discovery",
       "name": "What Codewhale can do",
-      "summary": "Choose /provider, /view, /role or /rc in Help to fill the prompt without sending it.",
+      "summary": "Home loads recent sessions in the background and waits for the count before offering starter tasks.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -576,12 +604,12 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/MODES.md",
-      "registryLine": 462
+      "registryLine": 482
     },
     {
       "id": "slash-command-discovery",
       "name": "Slash command discovery",
-      "summary": "Slash completion, /help and docs-manifest list commands, aliases and forms. Everyday words such as team find them.",
+      "summary": "Find slash commands by alias or everyday words like team in /help. Use docs-manifest to list their forms.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -589,12 +617,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/GUIDE.md#6-slash-commands",
-      "registryLine": 472
+      "registryLine": 492
     },
     {
       "id": "fleet",
       "name": "Fleet",
-      "summary": "Follow each mission on its live board; save exact Fleet model routes into roles and inspect the selected fleet.",
+      "summary": "Compare replies from separate worktrees, page through task evidence and track mentions for a saved Fleet.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -603,7 +631,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/FLEET.md",
-      "registryLine": 481
+      "registryLine": 501
     },
     {
       "id": "environment-placement",
@@ -617,12 +645,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/ENVIRONMENTS.md#environment-aware-fleet-placement-preview",
-      "registryLine": 490
+      "registryLine": 510
     },
     {
       "id": "workflows",
       "name": "Workflows",
-      "summary": "Use /workflow run <file> to review a .workflow.py script, then /workflow confirm to start the reviewed version.",
+      "summary": "Run /workflow run <file> to review a .workflow.py script, then /workflow confirm to start the version you reviewed.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -630,7 +658,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/WORKFLOW_AUTHORING.md",
-      "registryLine": 499
+      "registryLine": 519
     },
     {
       "id": "evolution-search-workflow",
@@ -643,12 +671,12 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/WORKFLOW_EXPERIMENTAL_SEARCH.md",
-      "registryLine": 508
+      "registryLine": 528
     },
     {
       "id": "automatic-workflows",
       "name": "Automatic workflows",
-      "summary": "Sandboxed Python scripts coordinate parallel tasks and retries. Subagents handle file, shell and network access.",
+      "summary": "Sandboxed Python workflows coordinate subagents and retries. With exec --ephemeral, reports and journals stay temporary.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -656,12 +684,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/AUTOMATIC_WORKFLOWS.md",
-      "registryLine": 518
+      "registryLine": 538
     },
     {
       "id": "goals",
       "name": "Goals",
-      "summary": "/goal keeps one objective across turns. You confirm a goal; opt-in gates can require input or verify completion.",
+      "summary": "/goal carries objectives across turns. Proposed goals need approval unless you enable automatic starts in /config.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -670,12 +698,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/CONFIGURATION.md#goal-loop-goal",
-      "registryLine": 527
+      "registryLine": 547
     },
     {
       "id": "thread-scheduled-turns",
       "name": "Reminders into the same thread",
-      "summary": "Schedule a one-time message with send_later or /v1/triggers. Recurring automations live in ~/.codewhale by default.",
+      "summary": "Schedule with send_later. Page through /v1/triggers. Use /automation settle if a blocking run lost its runtime.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
@@ -683,7 +711,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 536
+      "registryLine": 556
     },
     {
       "id": "task-suggestions",
@@ -696,7 +724,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": null,
-      "registryLine": 546
+      "registryLine": 566
     },
     {
       "id": "todos",
@@ -710,7 +738,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 555
+      "registryLine": 575
     },
     {
       "id": "composer-queue-steer",
@@ -724,12 +752,38 @@
       "since": null,
       "flag": null,
       "docs": "docs/KEYBINDINGS.md",
-      "registryLine": 564
+      "registryLine": 584
+    },
+    {
+      "id": "composer-history-suggestions",
+      "name": "Complete from past prompts",
+      "summary": "Type three characters and press Tab to finish a draft from this workspace’s history. Suggestions stay local.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/CONFIGURATION.md",
+      "registryLine": 593
+    },
+    {
+      "id": "composer-next-message",
+      "name": "Next-message suggestion",
+      "summary": "Paid suggestions are optional. Codewhale skips requests while you type or paste and when a follow-up is queued.",
+      "status": "flagged",
+      "surfaces": {
+        "tui": "preview"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/CONFIGURATION.md",
+      "registryLine": 603
     },
     {
       "id": "receipts",
       "name": "Receipts",
-      "summary": "/receipts lists files, commands, calls, approvals and failures; the API serves the same receipt as JSON or Markdown.",
+      "summary": "Inspect files, commands, approvals and failures in /receipts or fetch the receipt as JSON or Markdown through the API.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -738,7 +792,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/RECEIPTS.md",
-      "registryLine": 573
+      "registryLine": 613
     },
     {
       "id": "preview-request",
@@ -751,7 +805,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/PREVIEW_REQUEST.md",
-      "registryLine": 583
+      "registryLine": 623
     },
     {
       "id": "present-handoff",
@@ -765,7 +819,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": null,
-      "registryLine": 592
+      "registryLine": 632
     },
     {
       "id": "show-data",
@@ -779,7 +833,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": null,
-      "registryLine": 601
+      "registryLine": 641
     },
     {
       "id": "read-byte-limit",
@@ -793,7 +847,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 610
+      "registryLine": 650
     },
     {
       "id": "read-continuation-guard",
@@ -807,7 +861,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/TOOL_SURFACE.md",
-      "registryLine": 620
+      "registryLine": 660
     },
     {
       "id": "read-media",
@@ -820,7 +874,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/READ_MEDIA.md",
-      "registryLine": 630
+      "registryLine": 670
     },
     {
       "id": "clipboard-image-preview",
@@ -833,12 +887,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/READ_MEDIA.md",
-      "registryLine": 639
+      "registryLine": 679
     },
     {
       "id": "clipboard-image-prune",
       "name": "Pasted image cleanup",
-      "summary": "codewhale sessions prune-images reports pasted clipboard images no saved session still names; --apply deletes them.",
+      "summary": "codewhale sessions prune-images scans saved and compressed sessions. Add --apply to delete unreferenced images.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -846,12 +900,66 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/READ_MEDIA.md#pasted-image-storage",
-      "registryLine": 648
+      "registryLine": 688
+    },
+    {
+      "id": "session-index",
+      "name": "Session index",
+      "summary": "Large session stores list, search and open the picker from a local index that is rebuilt from the session files.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable",
+        "api": "stable"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/CONFIGURATION.md#session-storage",
+      "registryLine": 698
+    },
+    {
+      "id": "sessions-compact",
+      "name": "Compact archived sessions",
+      "summary": "codewhale sessions compact compresses archived sessions idle for seven days; --restore brings the plain files back.",
+      "status": "experimental",
+      "surfaces": {
+        "tui": "preview",
+        "api": "stable"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/CONFIGURATION.md#session-storage",
+      "registryLine": 708
+    },
+    {
+      "id": "exec-ephemeral",
+      "name": "Exec without a saved session",
+      "summary": "codewhale exec --ephemeral keeps no session, checkpoint or transcript.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/MODES.md",
+      "registryLine": 718
+    },
+    {
+      "id": "sessions-import",
+      "name": "Session backup and restore",
+      "summary": "Use codewhale sessions export and import to move a session without overwriting an existing conversation.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/GUIDE.md#back-up-move-and-restore-a-session",
+      "registryLine": 728
     },
     {
       "id": "sessions-migrate",
       "name": "Workspace session migration",
-      "summary": "After renaming a workspace, run codewhale sessions migrate to move session, checkpoint and Runtime thread references.",
+      "summary": "Move sessions after a folder rename. Import checks the full archive before restoring a session and its saved files.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -859,12 +967,38 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/GUIDE.md#how-do-i-continue-previous-work",
-      "registryLine": 658
+      "registryLine": 738
+    },
+    {
+      "id": "folder-picker",
+      "name": "Folder picker",
+      "summary": "/cd opens recent, nearby or typed folders. Find projects lists Codex and Claude Code folders on request.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/GUIDE.md#how-do-i-work-in-another-folder",
+      "registryLine": 748
+    },
+    {
+      "id": "conversation-preview",
+      "name": "Codex and Claude Code conversation preview",
+      "summary": "Preview conversations in the /cd picker opens local Codex and Claude Code history read-only, on request.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/GUIDE.md#how-do-i-work-in-another-folder",
+      "registryLine": 758
     },
     {
       "id": "memory",
       "name": "User memory",
-      "summary": "Keep preferences across sessions with opt-in local memory. Reuse expired checkpoint names without resetting revisions.",
+      "summary": "Local memory keeps preferences across sessions. Reusing an expired checkpoint name preserves its revision history.",
       "status": "flagged",
       "surfaces": {
         "tui": "stable",
@@ -873,7 +1007,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/MEMORY.md",
-      "registryLine": 668
+      "registryLine": 768
     },
     {
       "id": "skills",
@@ -887,12 +1021,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/SKILLS.md",
-      "registryLine": 679
+      "registryLine": 779
     },
     {
       "id": "plugins",
       "name": "Plugins",
-      "summary": "Review plugin permissions before trusting a plugin. Updates and removals stop if the installation has been replaced.",
+      "summary": "Inspect plugin trust and personal review separately. Changes stop if the reviewed installation was replaced.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -901,12 +1035,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/PLUGINS.md",
-      "registryLine": 688
+      "registryLine": 788
     },
     {
       "id": "computer-use",
       "name": "Computer Use",
-      "summary": "Computer Use starts off. Open /plugin to review access before enabling it, check for updates or turn it off.",
+      "summary": "Computer Use starts off. Open /plugin to review access, enable it, check for updates or turn it off.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
@@ -917,7 +1051,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/PLUGIN_BUNDLES.md",
-      "registryLine": 697
+      "registryLine": 797
     },
     {
       "id": "script-tools",
@@ -930,12 +1064,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/CONFIGURATION.md#script-tools-and-overrides",
-      "registryLine": 706
+      "registryLine": 806
     },
     {
       "id": "claude-plugin-compat",
       "name": "Claude plugin compatibility",
-      "summary": "Use Claude Code SKILL.md folders and install compatible plugin bundles with skills, commands and MCP servers.",
+      "summary": "Use Claude skill folders and plugins. Every part that can run is kept, hooks included, and the rest is named.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -943,7 +1077,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/CLAUDE_PLUGIN_COMPAT.md",
-      "registryLine": 715
+      "registryLine": 815
     },
     {
       "id": "claude-settings-import",
@@ -956,12 +1090,12 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 724
+      "registryLine": 824
     },
     {
       "id": "hooks",
       "name": "Hook plugins",
-      "summary": "Hooks record shell activity. The outbox resumes at complete records and retries transient webhook failures.",
+      "summary": "Review imported hooks before enabling a plugin. Webhook delivery resumes after restart and retries temporary failures.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -970,12 +1104,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/HOOKS.md",
-      "registryLine": 732
+      "registryLine": 832
     },
     {
       "id": "lsp",
       "name": "LSP diagnostics",
-      "summary": "Feeds diagnostics for a tool call's edits to the agent once you approve each server for a folder; you can add servers.",
+      "summary": "Approve a language server for a folder to share diagnostics after edits. Late reports cannot replace newer ones.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -984,12 +1118,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/LSP_PHP_CUSTOM.md",
-      "registryLine": 741
+      "registryLine": 841
     },
     {
       "id": "runtime-api",
       "name": "Runtime API",
-      "summary": "Runtime clients can check the Fleet worker assignment or plugin installation before applying a change.",
+      "summary": "Browse connectors, review account actions, edit Fleet routes, search one thread and check effective file scope.",
       "status": "stable",
       "surfaces": {
         "api": "stable"
@@ -997,12 +1131,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 750
+      "registryLine": 850
     },
     {
       "id": "runtime-watch-events",
       "name": "Attested watch events",
-      "summary": "Inspect the source of replayed watch events. Start watch turns through the dedicated endpoint with the master token.",
+      "summary": "Replayed watch events retain their origin. Starting a watch turn requires the dedicated endpoint and a master token.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
@@ -1010,7 +1144,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 759
+      "registryLine": 859
     },
     {
       "id": "compatibility-tool-free-turns",
@@ -1023,7 +1157,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#compatibility-execution-limits",
-      "registryLine": 769
+      "registryLine": 869
     },
     {
       "id": "runtime-provider-keys",
@@ -1036,12 +1170,12 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#put-v1providersidkey--write-only-credential",
-      "registryLine": 779
+      "registryLine": 879
     },
     {
       "id": "headless-exec",
       "name": "Headless exec",
-      "summary": "Run codewhale exec without interaction. A one-shot run withholds tools that need human input, including create_goal.",
+      "summary": "Run codewhale exec unattended. --ephemeral saves no session. Unattended turns cannot approve account connector calls.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1049,12 +1183,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 789
+      "registryLine": 889
     },
     {
       "id": "hidden-noninteractive-sessions",
       "name": "Scripted sessions stay out of default lists",
-      "summary": "exec and stream-json sessions stay hidden from default session lists until resumed interactively.",
+      "summary": "Default lists hide exec and stream-json sessions until resumed. Title search ignores case, including Unicode.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1063,7 +1197,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/GUIDE.md#how-do-i-continue-previous-work",
-      "registryLine": 798
+      "registryLine": 898
     },
     {
       "id": "github-auto-merge",
@@ -1076,7 +1210,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/GITHUB_APP.md#agent-auto-merge",
-      "registryLine": 808
+      "registryLine": 908
     },
     {
       "id": "github-review",
@@ -1089,12 +1223,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/GITHUB_APP.md",
-      "registryLine": 818
+      "registryLine": 918
     },
     {
       "id": "web-client",
       "name": "Local browser client",
-      "summary": "codewhale web opens a local browser client. Choose an answer, enter your own or skip a question when offered.",
+      "summary": "Use codewhale web to review questions and connector calls. Approval cards show hidden characters.",
       "status": "stable",
       "surfaces": {
         "web": "stable"
@@ -1102,12 +1236,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/WEB.md",
-      "registryLine": 829
+      "registryLine": 929
     },
     {
       "id": "keybindings",
       "name": "Keybindings",
-      "summary": "Press F6 to open Agent View in the terminal and follow conversations and Fleet workers.",
+      "summary": "Press Ctrl+A or Ctrl+E to reach a line boundary. Press again for the start or end of the draft. F6 opens Agent View.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1115,12 +1249,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/KEYBINDINGS.md",
-      "registryLine": 838
+      "registryLine": 938
     },
     {
       "id": "settings",
       "name": "Settings",
-      "summary": "Schema-driven Settings with opt-in real inline diff paths. Invalid config fails early; saving drops retired tip counts.",
+      "summary": "Settings remembers workbar placement and density. You can opt into automatic goals and idle session archiving.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1129,12 +1263,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/CONFIGURATION.md",
-      "registryLine": 847
+      "registryLine": 947
     },
     {
       "id": "whats-new-notice",
       "name": "What's new after an update",
-      "summary": "Says once, on the first start after an update, what changed and links that version's release notes.",
+      "summary": "After an upgrade, see a one-time summary in your interface language, including skipped releases and a link to the notes.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1142,12 +1276,12 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#whats-new-after-an-update",
-      "registryLine": 856
+      "registryLine": 956
     },
     {
       "id": "themes",
       "name": "Themes",
-      "summary": "Choose a theme with /theme or use /theme import to convert a terminal color scheme and check its contrast.",
+      "summary": "Use /theme to choose Deep or Shallows. Check the contrast of a terminal color scheme with /theme import.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1155,7 +1289,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/CONFIGURATION.md",
-      "registryLine": 866
+      "registryLine": 966
     },
     {
       "id": "chat-color",
@@ -1168,12 +1302,12 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/GUIDE.md",
-      "registryLine": 875
+      "registryLine": 975
     },
     {
       "id": "localization",
       "name": "Localization",
-      "summary": "15 locales cover Home, Help, tool activity and external-path settings. Simplified Chinese includes MCP sign-in/out.",
+      "summary": "All 15 languages cover setup, goals, Fleet, file access, session storage, local dictation and recovery notices.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1181,12 +1315,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/LOCALIZATION.md",
-      "registryLine": 885
+      "registryLine": 985
     },
     {
       "id": "voice",
       "name": "Voice input",
-      "summary": "/voice, /voicecontrol and /voicesend use the selected ASR backend and never switch your chat provider.",
+      "summary": "/voice, /voicecontrol and /voicesend keep your chat provider. TinyASR runs locally with an installed pack.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1195,12 +1329,12 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 894
+      "registryLine": 994
     },
     {
       "id": "voice-setup-read-aloud",
       "name": "Voice setup and read aloud",
-      "summary": "Run codewhale voice setup for dictation and speech. Right-click a finished reply to hear it read aloud.",
+      "summary": "Run codewhale voice setup for speech and dictation, including local ASR. Right-click a finished reply to hear it.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -1209,12 +1343,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/VOICE_INPUT.md",
-      "registryLine": 902
+      "registryLine": 1002
     },
     {
       "id": "pet",
       "name": "Whale view",
-      "summary": "/whale shows session activity with a compact logo. Use /whale still to pause or resume the animation.",
+      "summary": "Use /whale to see session activity. Animation pauses on focus loss. Use /whale still to pause or resume it.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1222,12 +1356,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/PET_MODE.md",
-      "registryLine": 911
+      "registryLine": 1011
     },
     {
       "id": "agent-view",
       "name": "Agent View",
-      "summary": "Open Agent View with F6 or /view to find conversations and Fleet workers waiting for you and respond from the list.",
+      "summary": "Use F6 or /view to answer questions and follow Fleet workers. Waiting and pinned sessions appear before history.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1235,7 +1369,20 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/KEYBINDINGS.md#agent-view-f6-or-view",
-      "registryLine": 920
+      "registryLine": 1020
+    },
+    {
+      "id": "session-switcher",
+      "name": "Open session switcher",
+      "summary": "Continue the latest conversation in this folder from Home, browse /sessions by date or press F7 to switch sessions.",
+      "status": "stable",
+      "surfaces": {
+        "tui": "stable"
+      },
+      "since": null,
+      "flag": null,
+      "docs": "docs/KEYBINDINGS.md#session-picker-ctrl-r-or-sessions",
+      "registryLine": 1030
     },
     {
       "id": "overview",
@@ -1248,12 +1395,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 930
+      "registryLine": 1039
     },
     {
       "id": "home-question-resume",
       "name": "Answer-required row on Home",
-      "summary": "An unanswered request_user_input shows a row on Home, in place of the examples, that reopens the same question sheet.",
+      "summary": "A waiting question takes priority over Continue on Home. Return to the original prompt and answer in place.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1261,7 +1408,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/GUIDE.md",
-      "registryLine": 939
+      "registryLine": 1048
     },
     {
       "id": "answer-message",
@@ -1274,12 +1421,12 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/GUIDE.md",
-      "registryLine": 949
+      "registryLine": 1058
     },
     {
       "id": "account-login",
       "name": "Account login",
-      "summary": "Sign in with codewhale login or /login; /connect adds any other model. Device approval is opt-in for account models.",
+      "summary": "Use codewhale login or /login for your account. Open /connect to browse providers or connect another agent.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1287,7 +1434,22 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 959
+      "registryLine": 1068
+    },
+    {
+      "id": "account-connectors",
+      "name": "Account connectors",
+      "summary": "Use an enrolled device in an approved project, or a temporary host grant. Each connector action requires your approval.",
+      "status": "experimental",
+      "surfaces": {
+        "tui": "preview",
+        "web": "preview",
+        "api": "preview"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/MCP.md#connectors-on-your-codewhale-account",
+      "registryLine": 1076
     },
     {
       "id": "claude-org-billing",
@@ -1301,12 +1463,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 967
+      "registryLine": 1086
     },
     {
       "id": "account-computer-files",
       "name": "Account computer files",
-      "summary": "Save file versions to your account, verify downloads and check the current revision before restoring over a file.",
+      "summary": "Keep file versions in your account. Check the current revision before restoring a file and verify each download.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -1314,7 +1476,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 976
+      "registryLine": 1095
     },
     {
       "id": "account-workspace-handoff",
@@ -1327,7 +1489,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 985
+      "registryLine": 1104
     },
     {
       "id": "context-anchors",
@@ -1340,7 +1502,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 993
+      "registryLine": 1112
     },
     {
       "id": "window-pin",
@@ -1353,7 +1515,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 1001
+      "registryLine": 1120
     },
     {
       "id": "structured-copy",
@@ -1366,7 +1528,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 1009
+      "registryLine": 1128
     },
     {
       "id": "conversation-export",
@@ -1379,12 +1541,12 @@
       "since": "0.3.31",
       "flag": null,
       "docs": "docs/GUIDE.md#exporting-a-conversation",
-      "registryLine": 1017
+      "registryLine": 1136
     },
     {
       "id": "live-thinking",
       "name": "Live thinking",
-      "summary": "Use /verbose on to see live thinking in full when available. Use /verbose off for a compact transcript.",
+      "summary": "Press Space to open live thinking. Use /verbose on for the full text when available, or /verbose off for compact output.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1392,7 +1554,7 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 1027
+      "registryLine": 1146
     },
     {
       "id": "local-model-reasoning",
@@ -1407,12 +1569,12 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/LOCAL_MODEL_REASONING.md",
-      "registryLine": 1035
+      "registryLine": 1154
     },
     {
       "id": "workbar",
       "name": "Workbar",
-      "summary": "/workbar places the tasks, agents and context bar on any edge or hides it.",
+      "summary": "Use /workbar to move or hide the bar. Set work_surface_compact for a single row at the top or bottom.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1420,12 +1582,12 @@
       "since": null,
       "flag": null,
       "docs": null,
-      "registryLine": 1045
+      "registryLine": 1164
     },
     {
       "id": "terminal-dock",
       "name": "Terminal dock",
-      "summary": "/workbar terminal shows workspace PTYs with live output, human input, session selection and a fresh shell; macOS/Linux.",
+      "summary": "Open /workbar terminal on macOS or Linux to switch shells, read live output, type commands or start a shell.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1433,7 +1595,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 1053
+      "registryLine": 1172
     },
     {
       "id": "telemetry",
@@ -1446,7 +1608,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/TELEMETRY.md",
-      "registryLine": 1064
+      "registryLine": 1183
     },
     {
       "id": "docker",
@@ -1459,7 +1621,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/DOCKER.md",
-      "registryLine": 1073
+      "registryLine": 1192
     },
     {
       "id": "termux",
@@ -1472,7 +1634,7 @@
       "since": null,
       "flag": null,
       "docs": "docs/TERMUX.md",
-      "registryLine": 1082
+      "registryLine": 1201
     },
     {
       "id": "harmonyos-native",
@@ -1485,12 +1647,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/HarmonyOS.md",
-      "registryLine": 1091
+      "registryLine": 1210
     },
     {
       "id": "mistral-vibe-sign-in",
       "name": "Sign in with Mistral Vibe",
-      "summary": "Search for Vibe during setup or open /connect mistral to choose the installed Vibe agent or a Mistral API key.",
+      "summary": "Choose Show more providers and search for Mistral, or run /connect mistral to use Vibe or enter a Mistral API key.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1498,12 +1660,12 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/MISTRAL_VIBE.md",
-      "registryLine": 1100
+      "registryLine": 1219
     },
     {
       "id": "chatgpt-plan-sign-in",
       "name": "Sign in with ChatGPT",
-      "summary": "Use /connect openai-codex to sign in, use your current ChatGPT account, switch accounts, reauthorize or sign out.",
+      "summary": "Choose ChatGPT in /provider or run /connect openai-codex to sign in, switch accounts, reauthorize or sign out.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
@@ -1513,12 +1675,12 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PROVIDERS.md#sign-in-with-chatgpt",
-      "registryLine": 1110
+      "registryLine": 1229
     },
     {
       "id": "plugin-oauth-providers",
       "name": "Reviewed plugin OAuth providers",
-      "summary": "Sign in to an enabled plugin provider with /connect <id>. Use /disconnect <id> to sign out.",
+      "summary": "Use /connect <id> to sign in through an enabled provider plugin and /disconnect <id> to sign out.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
@@ -1528,7 +1690,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PLUGIN_PROVIDERS.md",
-      "registryLine": 1120
+      "registryLine": 1239
     },
     {
       "id": "orcarouter-sign-in",
@@ -1543,7 +1705,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/PROVIDERS.md",
-      "registryLine": 1130
+      "registryLine": 1249
     },
     {
       "id": "merch-interest",
@@ -1558,7 +1720,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "web/lib/merch/README.md",
-      "registryLine": 1141
+      "registryLine": 1260
     },
     {
       "id": "local-whale-voice",
@@ -1572,12 +1734,12 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#local-whale-voice",
-      "registryLine": 1151
+      "registryLine": 1270
     },
     {
       "id": "profile-constitution",
       "name": "Profile constitution",
-      "summary": "Each turn can use a snapshot of your account preferences that stays the same across retries and compaction.",
+      "summary": "Use a snapshot of your account preferences for each turn. The same preferences apply after retries and compaction.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
@@ -1586,7 +1748,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#profile-constitution",
-      "registryLine": 1161
+      "registryLine": 1280
     },
     {
       "id": "plugin-shell-install",
@@ -1599,7 +1761,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": "docs/PLUGINS.md",
-      "registryLine": 1171
+      "registryLine": 1290
     },
     {
       "id": "herdr-agent-state",
@@ -1612,7 +1774,7 @@
       "since": "0.10.2",
       "flag": null,
       "docs": null,
-      "registryLine": 1181
+      "registryLine": 1300
     },
     {
       "id": "instruction-budgets",
@@ -1625,7 +1787,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#instruction-budget-instruction_budget-6526",
-      "registryLine": 1190
+      "registryLine": 1309
     },
     {
       "id": "github-action-review",
@@ -1638,7 +1800,7 @@
       "since": "0.10.1",
       "flag": null,
       "docs": "docs/GITHUB_ACTION.md",
-      "registryLine": 1200
+      "registryLine": 1319
     },
     {
       "id": "telegram-agent",
@@ -1651,7 +1813,7 @@
       "since": "0.8.53",
       "flag": null,
       "docs": "integrations/telegram-bridge/README.md",
-      "registryLine": 1210
+      "registryLine": 1329
     },
     {
       "id": "dingtalk-agent",
@@ -1664,7 +1826,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "integrations/dingtalk-bridge/README.md",
-      "registryLine": 1220
+      "registryLine": 1339
     },
     {
       "id": "compaction-archive-recall",
@@ -1677,12 +1839,12 @@
       "since": "0.10.3",
       "flag": null,
       "docs": null,
-      "registryLine": 1230
+      "registryLine": 1349
     },
     {
       "id": "usage-statistics",
       "name": "Usage statistics",
-      "summary": "Read-only usage subtotals, per-model cache, Fleet role usage, compaction cost and tool diagnostics; gaps stay explicit.",
+      "summary": "Review usage offline, including compressed sessions, tool retries, model cache, Fleet roles and compaction costs.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial"
@@ -1690,12 +1852,12 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#usage-and-execution-statistics",
-      "registryLine": 1239
+      "registryLine": 1358
     },
     {
       "id": "cache-call-receipts",
       "name": "Per-call cache receipts",
-      "summary": "/cache calls shows bounded native receipts with frozen prices, selected currency and missing cache telemetry.",
+      "summary": "Use /cache calls to see per-call prices in the selected currency and identify missing cache data.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial"
@@ -1703,7 +1865,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#usage-and-execution-statistics",
-      "registryLine": 1249
+      "registryLine": 1368
     },
     {
       "id": "local-proxy-fallback",
@@ -1717,12 +1879,12 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/INSTALL.md#a-local-proxy-that-closed-after-the-session-started",
-      "registryLine": 1259
+      "registryLine": 1378
     },
     {
       "id": "rate-limit-recovery",
       "name": "Bounded HTTP rate-limit retries",
-      "summary": "For HTTP 429, Codewhale respects the provider's minimum wait and limits both retry time and attempts.",
+      "summary": "Codewhale limits HTTP 429 retries on custom OpenAI endpoints and stops on explicit billing errors.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
@@ -1732,12 +1894,12 @@
       "since": null,
       "flag": null,
       "docs": "docs/rate-limit-retries.md",
-      "registryLine": 1269
+      "registryLine": 1388
     },
     {
       "id": "custom-responses-profile",
       "name": "Custom Responses profile",
-      "summary": "For a custom provider with wire = \"responses\", omit responses_profile or set it to \"standard\".",
+      "summary": "Custom Responses providers use the standard profile when responses_profile is omitted or set to standard.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -1745,12 +1907,12 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/CONFIGURATION.md",
-      "registryLine": 1278
+      "registryLine": 1397
     },
     {
       "id": "native-runtime-attachment",
       "name": "Native Runtime attachment",
-      "summary": "Attach-only native clients select an authenticated existing owner and a fixed workspace.",
+      "summary": "Native clients attach to the authenticated workspace owner even when another endpoint owns the same local store.",
       "status": "experimental",
       "surfaces": {
         "api": "partial"
@@ -1758,7 +1920,7 @@
       "since": "0.10.3",
       "flag": null,
       "docs": "docs/NATIVE_RUNTIME.md",
-      "registryLine": 1288
+      "registryLine": 1407
     },
     {
       "id": "workspace-customizations",
@@ -1771,12 +1933,12 @@
       "since": "0.10.5",
       "flag": null,
       "docs": "docs/RUNTIME_API.md",
-      "registryLine": 1298
+      "registryLine": 1417
     },
     {
       "id": "session-roles",
       "name": "Session roles",
-      "summary": "Choose a role such as code reviewer at the start of a chat. It guides the conversation without changing permissions.",
+      "summary": "Roles guide chats without changing permissions. Clients can list roles and manage workspace and personal role files.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview",
@@ -1785,12 +1947,12 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/SESSION_ROLES.md",
-      "registryLine": 1308
+      "registryLine": 1427
     },
     {
       "id": "account-settings-sync",
       "name": "Account settings sync",
-      "summary": "Theme, language and model choices can follow your account once the service supports it. Off until you say yes.",
+      "summary": "Opt in to sync theme, language and model preferences when available. Each device resolves its own model.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -1798,12 +1960,12 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/ACCOUNT.md#settings-sync",
-      "registryLine": 1318
+      "registryLine": 1437
     },
     {
       "id": "thread-remote-control",
       "name": "Remote Control for a conversation",
-      "summary": "Preview: follow a conversation on a linked device and turn remote approvals on or off separately.",
+      "summary": "Follow a conversation on a linked device. A phone cannot approve an account request if its shared text was redacted.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
@@ -1811,7 +1973,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#remote-control-for-one-conversation",
-      "registryLine": 1328
+      "registryLine": 1447
     },
     {
       "id": "computer-remote-control",
@@ -1824,12 +1986,12 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/RUNTIME_API.md#remote-control-for-the-whole-computer",
-      "registryLine": 1338
+      "registryLine": 1457
     },
     {
       "id": "cloud-session-view",
       "name": "Cloud conversation in the terminal",
-      "summary": "codewhale --cloud runs a conversation on a cloud computer in your account, and codewhale resume opens it again.",
+      "summary": "Start with codewhale --cloud or return with codewhale resume. Composer undo stays within the current cloud thread.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -1837,12 +1999,12 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/INSTALL.md",
-      "registryLine": 1348
+      "registryLine": 1467
     },
     {
       "id": "session-coordination",
       "name": "Independent session coordination",
-      "summary": "Approve a local session handoff, queue a message or wait for a reply in the same account and workspace.",
+      "summary": "Coordinate conversations in the same workspace. Every call needs your approval, even with Full Access.",
       "status": "experimental",
       "surfaces": {
         "api": "partial"
@@ -1850,12 +2012,12 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/TOOL_SURFACE.md#independent-session-coordination",
-      "registryLine": 1358
+      "registryLine": 1477
     },
     {
       "id": "compaction-fold",
       "name": "Incremental cache-stable fold",
-      "summary": "Opt-in [compaction] strategy = fold appends summary blocks while keeping the earlier prefix and recent workspace stable.",
+      "summary": "Choose fold under [compaction] to keep prior summaries after reopening a session. The default remains legacy.",
       "status": "experimental",
       "surfaces": {
         "tui": "preview"
@@ -1863,12 +2025,12 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#compaction-strategy",
-      "registryLine": 1368
+      "registryLine": 1487
     },
     {
       "id": "model-self-compact",
       "name": "Model-invoked self-compact",
-      "summary": "Opt-in self_compact tool reuses manual compaction with an optional model handoff note; off by default.",
+      "summary": "Enable self_compact to let a model request manual compaction with an optional handoff note. It starts disabled.",
       "status": "flagged",
       "surfaces": {
         "tui": "none",
@@ -1877,7 +2039,7 @@
       "since": "0.10.6",
       "flag": null,
       "docs": "docs/CONFIGURATION.md#model-invoked-self-compact",
-      "registryLine": 1378
+      "registryLine": 1497
     },
     {
       "id": "website-model-list",
@@ -1892,7 +2054,52 @@
       "since": "unreleased",
       "flag": null,
       "docs": "docs/CATALOG_REFRESH.md#the-codewhalenet-model-list",
-      "registryLine": 1388
+      "registryLine": 1507
+    },
+    {
+      "id": "provider-model-preferences",
+      "name": "Model preferences for new conversations",
+      "summary": "See which model each preference uses now. Follow a provider recommendation or family, or pin a specific model.",
+      "status": "experimental",
+      "surfaces": {
+        "tui": "preview",
+        "api": "preview",
+        "web": "none"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/PROVIDERS.md#model-preferences-for-new-conversations",
+      "registryLine": 1517
+    },
+    {
+      "id": "plugin-authoring",
+      "name": "Plugin authoring",
+      "summary": "Create a plugin, check its skills after edits, verify a local archive and preview its contents before sharing.",
+      "status": "experimental",
+      "surfaces": {
+        "tui": "preview",
+        "api": "none",
+        "web": "none"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/PLUGIN_AUTHORING.md#check-a-plugin-from-the-terminal",
+      "registryLine": 1527
+    },
+    {
+      "id": "remote-plugin-catalogs",
+      "name": "Remote plugin catalogs",
+      "summary": "Add a catalog by HTTPS or pinned GitHub commit and check signed releases using a publisher key.",
+      "status": "experimental",
+      "surfaces": {
+        "tui": "preview",
+        "desktop": "preview",
+        "api": "preview"
+      },
+      "since": "unreleased",
+      "flag": null,
+      "docs": "docs/PLUGINS.md#add-a-catalog",
+      "registryLine": 1537
     }
   ]
 }

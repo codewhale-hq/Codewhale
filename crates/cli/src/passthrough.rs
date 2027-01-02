@@ -138,6 +138,40 @@ pub(crate) fn forward_launch_model(cli: &Cli, passthrough: &[String]) {
     }
 }
 
+pub(crate) fn launch_options(cli: &Cli) -> codewhale_engine::runtime_options::RuntimeOptions {
+    let options = &cli.runtime_options;
+    let mut launch = options.clone();
+    launch.launch_flags = [
+        (cli.provider.is_some(), "--provider"),
+        (cli.model.is_some(), "--model"),
+        (cli.api_key.is_some(), "--api-key"),
+        (cli.base_url.is_some(), "--base-url"),
+        (cli.approval_policy.is_some(), "--approval-policy"),
+        (cli.sandbox_mode.is_some(), "--sandbox-mode"),
+        (options.permission_mode.is_some(), "--permission-mode"),
+        (options.yolo, "--full-access"),
+        (options.max_subagents.is_some(), "--max-subagents"),
+        (cli.verbosity.is_some(), "--verbosity"),
+        (cli.log_level.is_some(), "--log-level"),
+        (cli.telemetry.is_some(), "--telemetry"),
+        (options.config.is_some(), "--config"),
+        (options.profile.is_some(), "--profile"),
+        (options.workspace.is_some(), "--workspace"),
+        (options.no_project_config, "--no-project-config"),
+        (!options.enable.is_empty(), "--enable"),
+        (!options.disable.is_empty(), "--disable"),
+        (options.fresh, "--fresh"),
+        (options.skip_onboarding, "--skip-onboarding"),
+        (options.mouse_capture, "--mouse-capture"),
+        (options.no_mouse_capture, "--no-mouse-capture"),
+    ]
+    .into_iter()
+    .filter(|(given, _)| *given)
+    .map(|(_, flag)| flag)
+    .collect();
+    launch
+}
+
 pub(crate) fn refuse_unused_launch_flags(cli: &Cli, command: Option<&Commands>) -> Result<()> {
     if cli.role.is_some() && command.is_some_and(|command| !matches!(command, Commands::Exec(_))) {
         bail!(

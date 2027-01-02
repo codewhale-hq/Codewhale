@@ -1,9 +1,12 @@
 # DeepSeek Harness Plugin Compatibility
 
 Codewhale runs reviewed DeepSeek Harness (DSH) plugins in its experimental
-Native plugin host ([EXTENSIONS.md](EXTENSIONS.md)). The pinned target is DSH
-**0.2.2-rc.1** (accepting Cordis 4.1.0-compatible **0.2.1-rc.5** and **0.2.2-rc.1..rc.5**
-bundles) with Cordis **4.1.0**, pinned in `crates/engine/extension-host/src/dsh/compatibility.json`.
+Native plugin host ([EXTENSIONS.md](EXTENSIONS.md)). The target is DSH
+**0.4.0-rc.1** with Cordis **4.3.0**. Packages built for **0.2.1-rc.5** and
+**0.2.2-rc.1..rc.5** are accepted too. `target_dsh_version` and
+`supported_dsh_versions` in
+`crates/engine/extension-host/src/dsh/compatibility.json` are the one place
+both the importer and the host read.
 The Rust Engine keeps turns, sessions, approvals, credentials and receipts; a
 DSH service is offered only where it maps onto one of those existing owners.
 Everything else is refused by name when the plugin activates, never faked.
@@ -31,7 +34,7 @@ activate in this version.
 
 ## What a plugin may inject, and what it may never provide
 
-Compatibility table version 3 separates injectable services by their source
+The compatibility table separates injectable services by their source
 and keeps the authority refusal list separate:
 
 - `provided_services` groups what a plugin may **inject** under `dsh`,
@@ -53,34 +56,53 @@ compatibility services, not services declared by DSH. This reclassification
 keeps the same injectable names. Its changed table digest requires fresh
 Native review and trust for previously reviewed plugins.
 
-The rc.1 update reuses loader 1.1.0, include 1.1.0 and group 1.1.0 while
-keeping reviewed module imports and non-writing composition: tree mutations
-now report through `commit(change)`, which a reviewed composition ignores, and
-bare specifiers keep the native import fallback instead of upstream's
-writable `.cordis/resolve.mjs` helper. The `dsh-tools` definition excerpt is
-taken from rc.1's split build with unchanged definition semantics. In
-`compatibility.json` v3, grant-gated brokered host services add `remote` and
-`workspace` under `codewhale` and `llm`, `credentials`, `settings`,
-`pluginManager`, `deepseekAccount`, and `terminal` under `dsh`; `row_bridges`
-include the 9 `"host-spine"` bridges (`@deepseek-ai/dsh-storage`,
-`@deepseek-ai/dsh-storage-json`, `@deepseek-ai/dsh-storage-domain`,
-`@deepseek-ai/dsh-workspace`, `@deepseek-ai/dsh-code-runtime-worker-thread`,
-`@deepseek-ai/dsh-tool-subagent/model-selection-settings`,
-`@deepseek-ai/dsh-agent-preset-registry`, `@deepseek-ai/dsh-cordis-host-runner`,
-and `@deepseek-ai/dsh-host-webserver`). DSH package conversion uses a
-`16,384`-file / `256 MiB` bundle budget, normalizes package metadata for
-validation, treats `@deepseek-ai/dsh-agent-presets` rows as inert alongside
-executable composition rows, and stages reviewed `registry.npmjs.org`
-transitive server dependencies when network policy allows (`registry.npmjs.org`
-in `allow` under `[network]` in `config.toml`, or `/network allow
-registry.npmjs.org` in the terminal UI); the review lists every package it
-fetched. The changed table
-digest requires fresh Native review and trust. The legacy preset adapter remains
-explicitly pinned to `0d1f5000`; its replacement upstream runtime packages
-are not adopted. Node support remains `^22.19.0 || >=24.0.0`, and Bun remains
-`>=1.4.0`. rc.1 is a prerelease. Earlier rc.5 receipts are not evidence for
-this target, and local checks of this upgrade do not repeat the live
-walkthroughs below.
+### Shared modules
+
+The host bundles the published DSH 0.4.0-rc.1 libraries listed in
+`host_modules` of `compatibility.json`, together with Cordis 4.3.0,
+schemastery 3.21.0, cosmokit 1.11.0 and loader, include and group 1.3.0. A
+plugin that imports one of them gets the host's copy, whatever its own
+`node_modules` holds. These calls are replaced rather than passed through:
+
+- `dsh-home-paths` and `dsh-atomic-write` resolve inside the plugin's own data
+  folder and refuse a path or link that leaves it.
+- `dsh-app-boot` answers the DSH version and refuses profile loading.
+- `dsh-user-approval`'s `setApprovalPolicy` is refused: Codewhale decides what
+  needs approval.
+
+These replacements steer well-behaved packages. The boundary for a hostile one
+is the operating system sandbox described under [Containment](#containment);
+the plugin tier does not start without it.
+
+Any other `@deepseek-ai/dsh-*` package loads only from the plugin's own
+reviewed files. A package fails with the name of a library that neither has.
+
+For packages built for 0.2.x the host keeps `ctx.root`, the boolean third
+argument of `ctx.on`, the `/brand` and `dsh-session/surface` subpaths, and the
+exports that later versions dropped where they are plain helpers. No longer
+available from the earlier line: `entryListSchema` of
+`cordis-plugin-include`, which belonged to a YAML parser the include package
+has replaced. The session store classes and the profile functions of
+`dsh-app-boot` were not available before either.
+
+### npm dependencies
+
+The importer fetches the npm packages a bundle declares and imports, when the
+network policy allows `registry.npmjs.org` (`allow` under `[network]` in
+`config.toml`, or `/network allow registry.npmjs.org` in the terminal UI). It
+checks each tarball against the registry's sha512 digest, runs no install
+script, drops native addons, and stores the files in the reviewed snapshot.
+The review names up to 40 of them, and `CONVERSION.json` records every one with
+its version and digest. Nothing is fetched when the plugin runs. `CODEWHALE_PLUGIN_NPM_CACHE`
+may name a folder of earlier registry answers for a machine without registry
+access. The tarball digest is checked there too, but the digest itself comes
+from the folder, so name only a folder that you control.
+
+### Plugins that run in part
+
+A composition row that cannot start is stopped, named with its reason in the
+plugin's detail, and left out; the other rows keep running. A plugin fails when
+no row runs, or when any row tries to provide a service the core owns.
 
 ## Headless services
 
@@ -104,11 +126,17 @@ walkthroughs below.
 | `subagents.getProvider('fork')` | supported (`inheritsParentContext: true`, `capabilities.depthLimit: true`); command `invocation.agent.session` remains not provided | Verified by focused plugin-host tests (`dsh-compat-022.test.mjs`) |
 | `@deepseek-ai/dsh-error` | module singleton exporting the unified `HarnessError` shared with `@deepseek-ai/dsh-llm`, `@deepseek-ai/dsh-tools`, and `AttachmentError` | Verified by focused plugin-host tests (`dsh-compat-022.test.mjs`) |
 | `agents`, `systemPrompt` | injectable so plugins that name them activate; `agents` offers nothing and `systemPrompt` methods refuse outside a child's `agent/created` context | Verified with the child-agent probe |
-| `llm`, `credentials` | grant-gated brokered host services in `compatibility.json` v3 | Grant-gated brokered |
+| `llm`, `credentials` | grant-gated brokered host services in `compatibility.json` | Grant-gated brokered |
 | `sessionPersistence`, `storageDomain`, `invariants`, `permissionPresets` | read-only / owner-scoped `0.10.5` P1/P2 host services (bounded JSON-serializable `storageDomain` values at 64 KiB, 64-entry per-owner `invariants` cap, fail-closed on mutating/escalation paths; all 4 in `refused_services` so plugins cannot override them) | Verified by focused plugin-host tests (`e42ec6f09f0`, `e5571935a95`) |
 | `@deepseek-ai/dsh-agent`, `@deepseek-ai/dsh-app-boot` | `0.10.5` P1/P2 module singletons (`assembleContextFor`, `installModelSelection`, `getDshRuntimeVersion`; fail-closed `loadProfileDirectory`, `resolveBundleDir`, `createRuntimeResolution`) | Verified by focused plugin-host tests (`e42ec6f09f0`) |
 | `agentPresets`, `agentDefaultModel`, `sessionProjections`, `workspaceRegistry`, `typertGateway`, `web` | `0.10.5` read-only/scoped adapters plus pure-API module exports (`ReasoningEffortId`, `deriveEventMessage`, `KNOWN_SESSION_EVENT_TYPES`, `credentialRef`, `settingsNamespace`, `resolveDshHome`, `writeFileAtomic`, `Remote`, `TypertRemoteService`) | Verified by focused plugin-host tests and `0.10.5` 36-tarball cold-activate survey (15/36 pass) |
-| `approval`, `fs`, `subprocess` | refused by design until each maps to Engine authority | Not implemented |
+| `workingDirectory.get`, `host`, `ensure` | Current local session and agent only. Directory changes and remote hosts are refused. | Host fixture |
+| `sandboxPolicy.resolve` | Reports the conservative read-only policy. This grants no authority. | Host fixture |
+| `fs.resolve`, `fs.readText` | Separate `fs` grant for complete small text files through the Engine read tool. Targets expire with the invocation. No watches or writes. | Host fixture |
+| `subprocess.spawn` | Separate `subprocess` grant for bounded read-only Git metadata queries at the workspace root. Only collected output, no environment overrides or interactive terminal. | Host fixture |
+| `mcpManager.register` | An explicit `mcp_manager` grant admits one exact reviewed HTTPS destination for Linear, Notion or Tencent Docs. The Engine handles authentication. `systemPrompt` can add an attributed MCP guidance section. | Host registration fixtures only. No account or connection qualified. |
+| `skills.registerProvider` | `/skills-<provider>` lists user-invocable skills. Supply a name to preview the text. The preview never runs a model turn. | Host fixture |
+| `approval` | A plugin cannot answer approval requests | Unavailable |
 | Rich or media tool output | dropped | Not implemented |
 | Git review scopes | Bounded `execFile` metadata requests use the Engine Git tool and its approval path; the Native host still cannot read the repository directly | Current-source qualification pending |
 
@@ -165,8 +193,11 @@ slot key to a seat, and loads one Engine-generated bootstrap built from those
 bytes. A native client is admitted only on `customize.plugins.detail`. In `0.10.5`,
 `DSH_FRAME_MODULES` admits `@deepseek-ai/dsh-settings`,
 `@deepseek-ai/dsh-tools`, and `@deepseek-ai/dsh-credentials`, and
-`DSH_SEAT_TABLE` is synced to 41 entries matching desktop `DSH_SLOT_ALIASES`
-(`5cdf092bc77`). A slot key with no seat answers `plugin_ui_seat_unsupported`; several keys on one seat
+`crates/plugins/assets/dsh-slots.json` decides each of the 161 slots DSH
+0.4.0-rc.1 publishes. Five earlier aliases still map to seats. One extra
+marketplace key, `sidebar.schedule`, needs its own task controls. Of those
+167 names, 40 map to seats, 60 are planned and 67 have a reason to decline.
+A slot key with no seat answers `plugin_ui_seat_unsupported`. Several keys on one seat
 need the caller to name one (`plugin_ui_dsh_slot_required`). A closure that needs
 a host module the frame does not provide, uses ES module syntax or is not valid
 JSON answers `plugin_ui_unsupported`. Code Review 1.0.8's client decorates
@@ -197,22 +228,71 @@ them. See [Host services](EXTENSIONS.md#host-services).
 | --- | --- |
 | A service is granted only by a review that showed it, recorded with who approved | Verified by focused plugin and Engine tests on Linux |
 | A review recorded before grants existed, or an altered or unreadable record | Grants nothing; verified by focused tests |
-| Plugins share one process: a service is given only while every loaded plugin holds the same grant | Verified by focused Engine tests |
+| Each service is a separate grant, and a grant given to one plugin reaches no other | Current-source qualification is pending. |
 | Turned off, revoked or reviewed again | Grant withdrawn at once, including a call in flight; verified by focused Engine tests |
-| Services offered by this build | Grant-gated host services (`workspace`, `llm`, `credentials`, `settings`, `pluginManager`, `deepseekAccount`, `terminal`, `remote`) and reviewed compatibility adapters |
+| Services offered by this build | Grant-gated host services include `workspace`, `llm`, `credentials`, `settings`, `pluginManager`, `deepseekAccount`, `terminal`, `remote`, `attachments`, `fs`, `subprocess` and `mcpManager`. |
 | Reasoning-translation bridge (`cot-translation`, anonymous Bing/Google over network broker) | Bridge built and verified with mocked broker responses; not offered in this build (paid DeepSeek routes unavailable) |
 | `attachments` (`validate`, `save`, `read`, `read_request`, `imageLimits`, single-image tool-result projection) | Built and verified by focused Engine, adapter, and consumer-shaped real-host fixture tests on Linux; listed in `provided_services` of `crates/plugins/assets/dsh-compatibility.json` |
 | `settings.describe()` | outside a live tool call holding a settings grant it returns the read-only host `locale` descriptor (as a thenable array); inside one it returns a Promise of the plugin's own namespace alongside the read-only `locale` descriptor | Verified by focused plugin-host tests |
 | A real plugin using a granted service end to end | Not verified |
+
+## Client seat coverage
+
+The [seat catalog](../crates/plugins/assets/dsh-slots.json) records upstream
+cardinality, scope, replacement risk and the number of entries in the shipped
+composition. Its `renderers` section points to the six mounts in the shared
+desktop and web renderer. The `seats` section specifies placement, props,
+hooks and cardinality for the five proposed mounts. The client inspection
+method `Slots.listSubTree` reports renderer surfaces and only marks seats drawn
+when a connected client reports them.
+
+The [package scan](../scripts/dsh-plugin-acceptance/dsh-client-seats.json) counts
+literal `slots.register` calls once per bundle. At 0.4.0-rc.1 the 44 survey
+packages included 33 client entry files across 29 bundles. Of 50 distinct
+registration keys, 25 map to a renderer, 17 need new seats and 8 are declined.
+The most requested missing seats were `conversation.hero.options`,
+`conversation.input.left` and `conversation.session.panel.environment.row`
+(two bundles each). Eleven calls used dynamic arguments. The scan records
+those calls and injection requests separately. Static evidence cannot confirm
+a registration ran or a panel rendered.
+
+Run these offline checks from the Engine root after preparing the survey
+inputs and installing the locked extension host dependencies. The first
+command checks the pinned catalog and App mappings. The second inspects
+published JavaScript as syntax, including declared first-party patch rows.
+Remove `--check` to regenerate after reviewing new keys.
+
+```sh
+node crates/engine/extension-host/scripts/gen-dsh-slots.mjs --check --app "$APP"
+python3 -BI scripts/dsh-plugin-acceptance/dsh_client_seats.py --check \
+  --upstream "$DSH" --app "$APP" --inputs "$INPUTS"
+```
 
 ## Containment
 
 | Behavior | Status |
 | --- | --- |
 | Native tier runs only under an OS sandbox (Seatbelt, bubblewrap, LPAC) | Verified on macOS with the compiled host (`17ebeb5f61`) |
-| Plugins in the Native tier are isolated from each other | No: they share one trusted host process |
+| Plugins in the Native tier are isolated from each other | Each runs in its own process and data directory. Current-source qualification is pending. |
 | Detached descendants on macOS | Can outlive the host; they keep the sandbox |
 | Windows, current source | Not verified |
+
+## Activation at upstream head
+
+Run `python3 -I scripts/dsh-plugin-acceptance/dsh_survey.py head --upstream /path/to/dsh --engine codewhale --engine-kind installed --out /path/to/dsh-activation.json`.
+Point `--engine` at the exact binary under test. Use `--engine-kind source-build`
+for a local build. The survey reads the mirror's `origin/master` and requires
+the matching DSH release tag, published bundle list, and pinned marketplace
+packages. Dependency preparation uses the npm registry. Activation runs
+offline, one disposable home per package. A trusted local `fetch` directory
+can be replayed with `--inputs` if its revision, package list and hashes match.
+Older Engines that do not report mandatory per-plugin sandboxing cannot
+enable plugins in this run. Client probes require Seatbelt or bubblewrap.
+
+The receipt records the measured binary version and SHA-256, the DSH commit,
+release-family upgrade guides and a result for each package. A skipped native
+row counts as partial. Client rendering is a separate measurement. This suite
+does not change the supported window or qualify third-party accounts.
 
 ## Published plugins
 

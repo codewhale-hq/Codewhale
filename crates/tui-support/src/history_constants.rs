@@ -74,9 +74,6 @@ pub const TOOL_STATUS_SYMBOL_MS: u64 = codewhale_tui_kit::spinner::BRAILLE_SPINN
 /// Visual marker for the user role at the start of their message line. Solid
 /// vertical bar — no animation; user input is a finished thing.
 pub const USER_GLYPH: &str = codewhale_tui_kit::glyphs::USER;
-/// Visual marker for the assistant role. Solid bullet that pulses at 2s
-/// cycle while the response is streaming, holds full brightness when idle.
-pub const ASSISTANT_GLYPH: &str = codewhale_tui_kit::glyphs::CURRENT;
 /// Transcript body left rail. Solid 1/8 block (`▏`) followed by a space —
 /// used as a visual left-margin anchor for continuation lines, tool-card
 /// detail rows, and affordance lines. Dimmed so it guides the eye without

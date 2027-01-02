@@ -887,7 +887,7 @@ fn session_updated(root: &Path, messages: &[Message]) -> Event {
         source: None,
         checkpoint: None,
         session_id: "session-123".to_owned(),
-        messages: std::sync::Arc::new(messages.to_vec()),
+        messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(messages.to_vec()),
         system_prompt: None,
         instruction_assembly: None,
         model: "test-model".to_owned(),

@@ -22,6 +22,7 @@
 pub mod authority;
 pub mod config;
 mod executor;
+mod plugin_import;
 pub mod worktree_setup;
 
 #[allow(unused_imports)]

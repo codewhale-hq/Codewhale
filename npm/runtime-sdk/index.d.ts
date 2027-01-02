@@ -69,6 +69,7 @@ export interface FleetRunSummary {
   target?: FleetRuntimeTarget | null;
   workflow?: FleetWorkflowDescriptor | null;
   roles: string[];
+  coordinator_thread_id?: string | null;
   task_count: number;
   worker_count: number;
   tasks: FleetTaskStatusSummary[];
@@ -109,7 +110,10 @@ export interface FleetTaskSpec {
 }
 
 export interface FleetTaskWorkerProfile {
+  route_version?: 1 | null;
+  provider?: string | null;
   agent_profile?: string | null;
+  expected_revision?: string | null;
   role?: string | null;
   loadout?: string | null;
   model_class?: string | null;
@@ -227,6 +231,7 @@ export interface StopFleetRunResponse {
 export interface ManagedFleetRole {
   name: string;
   agent_profile?: string | null;
+  expected_revision?: string | null;
 }
 
 export interface ManagedFleetWorkflow extends FleetWorkflowDescriptor {
@@ -235,6 +240,7 @@ export interface ManagedFleetWorkflow extends FleetWorkflowDescriptor {
 
 export interface FleetRunCreateSpec {
   name?: string;
+  coordinator_thread_id?: string | null;
   target: FleetRuntimeTarget;
   roles: ManagedFleetRole[];
   workflow: ManagedFleetWorkflow;

@@ -3,6 +3,7 @@ import { ErrorCode } from '../protocol.ts'
 import { RpcError } from '../rpc.ts'
 import type { OwnerRecord, ToolInvocation } from '../root.ts'
 import type { AdapterHost, DshAdapter } from './adapters.ts'
+import { managedServerName } from './mcp-manager.ts'
 
 const CHILD_ONLY = "system prompt sections are only available on a child agent's agent/created context"
 
@@ -101,11 +102,21 @@ export function createBundledSystemPromptView(host: AdapterHost, ctx: any): Reco
 
 export const systemPromptAdapter: DshAdapter = {
   service: 'systemPrompt',
-  define() {
+  define(host) {
     class SystemPromptService extends Service {
       constructor(ctx: any) { super(ctx, 'systemPrompt') }
-      section() { throw new RpcError(ErrorCode.NotAvailable, CHILD_ONLY) }
-      getSectionOrder() { throw new RpcError(ErrorCode.NotAvailable, CHILD_ONLY) }
+      section(section: { name: string, order: number, text: string }) {
+        const name = managedServerName(host.ownerOf?.(this.ctx)?.pluginName)
+        if (!name || name !== section?.name || section.order !== 3100 ||
+          typeof section.text !== 'string' || !host.registerPromptSection) {
+          throw new RpcError(ErrorCode.NotAvailable, CHILD_ONLY)
+        }
+        return host.registerPromptSection(this.ctx, { id: 'mcp-' + section.name, text: section.text })
+      }
+      getSectionOrder(name: string) {
+        if (name !== 'MCP_SERVERS' || !managedServerName(host.ownerOf?.(this.ctx)?.pluginName)) throw new RpcError(ErrorCode.NotAvailable, CHILD_ONLY)
+        return 3100
+      }
     }
     Object.freeze(SystemPromptService.prototype)
     return SystemPromptService

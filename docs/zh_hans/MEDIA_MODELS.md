@@ -10,12 +10,12 @@
 | --- | --- | --- |
 | 文本转语音（TTS） | `speech` 工具；`codewhale --provider xiaomi-mimo speech "你好，Codewhale"`；`codewhale --provider deepseek speech "你好，Codewhale"`；CLI 别名 `tts`；Runtime `POST /v1/voice/tts` | 支持 Xiaomi MiMo，模型为 `mimo-v2.5-tts`、`mimo-v2.5-tts-voicedesign`、`mimo-v2.5-tts-voiceclone` 及旧 `mimo-v2-tts`；也支持 DeepSeek Tools `/v1/tools/tts`，即 `deepseek-tts`，音色 `stella` / `tide`，格式 `wav` / `pcm`。音色设计与克隆仍仅支持 Xiaomi MiMo，并需对应输入。 |
 | MiniMax 文本转语音 | 当前激活的 `minimax` 提供商在其标准 `/v1` 路由上使用 `speech` 工具 | 使用配置的区域端点与音色 ID。默认 `speech-2.8-hd` 与 WAV，也支持 MP3、FLAC 和 PCM。最多 9,999 个字符。WAV、PCM 与 FLAC 另限约 10 KB UTF-8 文本（约 3,500 个汉字），使音频不超过 128 MiB 响应上限；MP3 约可容纳四倍，`<#x#>` 停顿标记按其秒数计入。 |
-| 语音转文字（STT/ASR） | 终端语音输入与 Runtime `POST /v1/voice/transcribe`；参见 [Voice input](../VOICE_INPUT.md) | 共用 `[voice]` 配置，可用本地 Whisper、Groq、DeepSeek 与 Xiaomi MiMo。WAV 在各后端都可用；Ogg Opus 只支持 DeepSeek。 |
+| 语音转文字（STT/ASR） | 终端语音输入与 Runtime `POST /v1/voice/transcribe`；参见 [Voice input](../VOICE_INPUT.md) | 共用 `[voice]` 配置，可用本地 TinyASR、本地 Whisper、Groq、DeepSeek 与 Xiaomi MiMo。WAV 在各后端都可用；Ogg Opus 只支持 DeepSeek。 |
 | 视频理解 | 媒体附件/读取及适用提供商能力 | 读取视频、翻译字幕与生成视频是不同任务。 |
 | 视频生成 | 本次核查未发现一等生成工具/客户端 | 远程目录列出模型不等于有可执行生成路由。 |
 
 运行 `codewhale voice setup` 可查找或选择终端朗读、听写和 Runtime 语音 API 共用的后端。系统语音合成器无需 API 密钥，返回 WAV。
-`CODEWHALE_ASR_MODEL=local-whisper` 显式选择离线识别，需先安装本地程序/模型。
+`CODEWHALE_ASR_MODEL=local-tiny` 显式选择离线识别，需先用 `codewhale voice setup` 下载语言包；`local-whisper` 需先安装本地程序/模型。
 `groq` 需 `GROQ_API_KEY`；`deepseek` 使用 DeepSeek Tools `/v1/tools/asr`（`deepseek-asr`）；
 `mimo` 使用当前配置的提供商端点。配置文件中可用 `[voice].asr` 选择后端；自动选择的顺序见
 [语音输入](VOICE_INPUT.md)。选定本地/Groq/DeepSeek 后失败，

@@ -175,7 +175,7 @@ pub(super) struct CompactionPass {
 pub(super) enum AutoCompactionStep {
     /// No pass was due, or a pass reached an outcome (compacted, skipped or
     /// failed with the conversation unchanged): build this step's request.
-    Proceed,
+    Proceed(crate::core::turn::InputPressure),
     /// The pass was stopped on its own while the turn stays live: start the
     /// next loop iteration without sending a request.
     Restart,
@@ -404,75 +404,6 @@ impl Engine {
             .finish(id);
     }
 
-    /// Pressure and effective trigger in append-only turn metadata. Numeric
-    /// estimates never modify the session-pinned system/tool prefix.
-    pub(super) fn context_pressure_line(
-        &self,
-        current_text: &str,
-        prompt_context: &NextTurnPromptContext,
-        system_prompt: Option<&SystemPrompt>,
-        messages: &[Message],
-        planned_compaction: Option<&CompactionConfig>,
-    ) -> Option<String> {
-        let input_tokens = crate::compaction::estimate_request_input_tokens(
-            messages,
-            system_prompt,
-            self.session.last_request_tools.as_deref(),
-        )
-        .saturating_add(if current_text.trim().is_empty() {
-            0
-        } else {
-            crate::compaction::estimate_message_text_tokens(current_text) + 12
-        });
-        let Some(budget) = crate::route_budget::route_context_budget_with_window(
-            prompt_context.provider,
-            &prompt_context.model,
-            prompt_context.route_limits,
-            prompt_context.context_window.map(|window| window.tokens),
-            input_tokens,
-        ) else {
-            return Some(format!(
-                "Estimated conversation input: {input_tokens} tokens. Context window, percentage and input budget unknown."
-            ));
-        };
-        let estimate = format!(
-            "Estimated conversation input: {input_tokens} / {} context tokens ({:.1}%). Input budget: {} tokens, {} remaining.",
-            budget.window_tokens,
-            budget.usage_percent(),
-            budget.input_budget_ceiling,
-            budget.available_input_tokens,
-        );
-        let compaction = planned_compaction.unwrap_or(&self.config.compaction);
-        if compaction.enabled {
-            let matches_route = planned_compaction.is_some()
-                || (self.api_provider == prompt_context.provider
-                    && self.config.model == prompt_context.model
-                    && self.active_route_limits == prompt_context.route_limits);
-            if matches_route
-                && compaction.effective_context_window.map(u64::from) == Some(budget.window_tokens)
-            {
-                return Some(format!(
-                    "{estimate} Automatic compaction threshold: {} tokens.",
-                    compaction.token_threshold
-                ));
-            }
-            return Some(format!("{estimate} Automatic compaction is enabled."));
-        }
-        let conservative = crate::compaction::estimate_input_tokens_conservative_with_text(
-            messages,
-            system_prompt,
-            current_text,
-        );
-        let pressure = codewhale_runtime::context_budget::usage_percent(
-            budget.window_tokens,
-            conservative as u64,
-        );
-        Some(context_pressure_message(pressure).map_or_else(
-            || format!("{estimate} Automatic compaction is off."),
-            |warning| format!("{warning}. {estimate} Making room automatically is off for this session. /compact saves the original conversation and its model-written handoff before replacing context."),
-        ))
-    }
-
     fn learn_summary_image_cap(
         &mut self,
         prepared: &PreparedCompactionEnvelope,
@@ -480,7 +411,7 @@ impl Engine {
     ) -> Option<usize> {
         let rejection =
             crate::llm_client::image_count_rejection(&format!("{err:#}").to_lowercase())?;
-        let mut messages = self.session.messages.to_vec();
+        let mut messages = self.session.messages.to_messages();
         crate::image_attach::strip_images_when_unsupported(
             &mut messages,
             prepared.config.image_input,
@@ -571,7 +502,7 @@ impl Engine {
             reasoning_effort: self.session.reasoning_effort.clone(),
             reasoning_effort_auto: self.session.reasoning_effort_auto,
         };
-        let build = self
+        let mut build = self
             .build_turn_tool_registry_and_catalog(
                 &input_policy,
                 &[],
@@ -583,14 +514,10 @@ impl Engine {
                 "",
             )
             .await;
-        let mut active_names = build.surface.active_names;
-        active_names.extend(
-            self.session
-                .tool_activation_cache
-                .names()
-                .filter(|name| build.surface.catalog.iter().any(|tool| tool.name == *name))
-                .map(str::to_owned),
-        );
+        let mut active_names = std::mem::take(&mut build.surface.active_names);
+        build
+            .surface
+            .restore_cached_names(&mut active_names, &self.session.tool_activation_cache);
         active_tools_for_request(
             &super::tool_catalog::mode_visible_catalog(&build.surface.catalog, build.surface.mode),
             &active_names,
@@ -1245,34 +1172,40 @@ impl Engine {
         // Billing usage accumulates every parent step and child-model
         // call. Only the most recent parent-route request describes the
         // live message list whose pressure we are checking here.
-        let billed_input_tokens = turn.live_input_tokens_for_compaction(
+        let mut pressure = turn.input_pressure(
             &self.session.messages,
             self.session.system_prompt.as_ref(),
             self.session.latest_parent_input_tokens,
         );
+        let billed_input_tokens = pressure.live;
         let reported_input_tokens =
             turn.billed_input_tokens_for_compaction(self.session.latest_parent_input_tokens);
         let effective_fold_window = auto_compaction_config
             .effective_context_window
             .or_else(|| self.active_context_window.map(|window| window.tokens));
-        let fold_due = crate::compaction::fold::fold_due(
-            &self.session.messages,
-            &auto_compaction_config,
-            billed_input_tokens
-                .and_then(|tokens| usize::try_from(tokens).ok())
-                .unwrap_or(0),
-            effective_fold_window,
-        )
-        .is_some();
+        let input_tokens = billed_input_tokens
+            .and_then(|tokens| usize::try_from(tokens).ok())
+            .unwrap_or(0);
+        let at_threshold = input_tokens >= auto_compaction_config.token_threshold;
+        let fold_due = !at_threshold
+            && !*auto_compaction_suppressed
+            && auto_compaction_config.enabled
+            && crate::compaction::fold::fold_due(
+                &self.session.messages,
+                &auto_compaction_config,
+                input_tokens,
+                effective_fold_window,
+            )
+            .is_some();
         let prepared = if !*auto_compaction_suppressed
             && auto_compaction_config.enabled
-            && (fold_due
-                || billed_input_tokens
-                    .and_then(|tokens| usize::try_from(tokens).ok())
-                    .unwrap_or(0)
-                    >= auto_compaction_config.token_threshold)
+            && (fold_due || at_threshold)
         {
             let (mut prepared, meter) = self.prepare_metered_compaction(auto_compaction_config);
+            if at_threshold {
+                prepared.config.strategy =
+                    codewhale_runtime::config::compaction_options::CompactionStrategy::Legacy;
+            }
             prepared.input_token_ratio = turn.input_token_ratio;
             prepared.tools = active_tools.map(<[Tool]>::to_vec);
             Some((prepared, meter))
@@ -1312,7 +1245,7 @@ impl Engine {
                     );
                     let pass = CompactionPass {
                         trigger: "auto",
-                        strategy: strategy_label(self.config.compaction.strategy),
+                        strategy: strategy_label(prepared.config.strategy),
                         fold_audit: None,
                         path: None,
                         messages_before: self.session.messages.len(),
@@ -1431,7 +1364,7 @@ impl Engine {
             let threshold_tokens = prepared.config.token_threshold;
             let compaction_window_tokens = prepared.config.effective_context_window;
             let calibration = turn.input_token_ratio;
-            let pass_strategy = strategy_label(self.config.compaction.strategy);
+            let pass_strategy = strategy_label(prepared.config.strategy);
             let pass =
                 |path: Option<crate::compaction::CompactionPath>, usage: Usage| CompactionPass {
                     trigger: if fold_due { "fold" } else { "auto" },
@@ -1470,6 +1403,11 @@ impl Engine {
                     let count = self.install_compaction_replacement(result, child.take());
                     turn.clear_parent_input_tokens();
                     turn.last_compaction_step = Some(turn.step);
+                    pressure = turn.input_pressure(
+                        &self.session.messages,
+                        self.session.system_prompt.as_ref(),
+                        self.session.latest_parent_input_tokens,
+                    );
                     Some(count)
                 }
                 _ => None,
@@ -1588,7 +1526,7 @@ impl Engine {
                 return AutoCompactionStep::EndTurn(TurnOutcomeStatus::Failed, Some(error));
             }
         }
-        AutoCompactionStep::Proceed
+        AutoCompactionStep::Proceed(pressure)
     }
 
     pub(super) async fn report_context_recovery_failure(
@@ -2110,7 +2048,7 @@ mod tests {
             child: None,
             origin: None,
         }));
-        let history = [serde_json::from_value(serde_json::json!({
+        let history = [serde_json::from_value::<Message>(serde_json::json!({
             "role": "user", "content": [{"type": "text", "text": "Repair the parser."}]
         }))
         .unwrap()];

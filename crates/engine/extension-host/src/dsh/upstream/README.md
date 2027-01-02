@@ -1,27 +1,21 @@
 # DeepSeek Harness composition sources
 
-Pinned to `deepseek-ai/deepseek-harness` commit
-`66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db`. `UPSTREAM.json` records each
-original source hash, current source hash, and explicit adaptation.
+`@deepseek-ai/cordis-plugin-loader`, `-include` and `-group` are published on
+npm, so the host bundles those packages at the versions pinned in
+`package.json` and `package-lock.json` instead of keeping edited copies here.
 
-Loader, include, and group retain the upstream composition and lifecycle
-algorithms. The loader disables the optional native addon probe. Strict host
-builds add type annotations and context casts, and two upstream configs extend
-the host configuration. `../fiber-state.ts` carries the exact six values of
-Cordis 4.1.0's erased const enum. These changed files are marked as adaptations.
+The behaviour the edited copies carried is kept outside the packages:
 
-Each package's complete MIT license is adjacent to its source and included in
-`dist/LICENSES.txt`. The package loader runs only reviewed source closures.
-Rust retains session identity, permission decisions, secrets, invocation
-admission, and the Engine turn loop.
+- The loader's optional native addon probe resolves to
+  `../no-native-internals.js`, so the loader has no access to Node internals.
+- The host overrides `EntryTree.import`, so the loader's own specifier
+  resolution, which writes a `.cordis/resolve.mjs` helper, is not reached for a
+  reviewed composition. Row imports stay inside the module closure that Rust
+  approved.
+- `EntryTree.commit` does nothing, so a reviewed composition is never rewritten.
+- `../fiber-state.ts` carries the values of the const enum that Cordis erases
+  from its published JavaScript.
 
-The pin is tag `dsh-v0.2.2-rc.1`. Loader 1.1.0, include 1.1.0 and group
-1.1.0 share Cordis 4.1.0. Include now carries upstream `journal.ts` and
-`patch.ts`; the host imports only the pure patch application and YAML schema.
-Tree mutations report through `commit(change)`, which reviewed compositions
-implement as a no-op, so a reviewed composition is never rewritten. Bare
-specifiers keep the native import fallback rather than upstream's
-`.cordis/resolve.mjs` helper, and reviewed composition imports remain confined
-to the Rust-approved module closure. Volatile updates retain the same reviewed
-Native owner; they do not mint Engine grants. The separately recorded preset
-mount audit retains its original commit.
+`UPSTREAM.json` records the source of the mount audit adapted in
+`../composition.ts`. The folders beside this file are separate pins with their
+own records. Every bundled package's licence is in `dist/LICENSES.txt`.

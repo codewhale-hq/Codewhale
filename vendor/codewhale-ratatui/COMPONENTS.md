@@ -62,9 +62,13 @@ Gallery names are the exact names accepted by the gallery example; the
 | GPUI `workspace/render/conversation.rs::Workspace::render_attention`, `workspace/render/files.rs::Workspace::render_artifact_column` | `AttentionQueue`, `AttentionItem`, `ArtifactShelf`, `Artifact` | Composite | `attention-queue`, `attention-focused`, `attention-narrow`, `attention-empty`, `artifact`, `artifact-shelf`, `artifact-narrow`, `artifact-unknown`, `artifact-empty` |
 | Engine `views/mod.rs::ConfigView`, `ConfigRow`, `ConfigView::render_setting_detail`; GPUI `settings.rs::Spec`, `Applies`, `workspace/settings/mod.rs::Settings` | `SettingRow`, `SettingDetail`, `SettingWords` | Composite | `setting-row`, `setting-detail` |
 | Engine `app/status.rs::StatusToast`, `StatusToastLevel`, `spinner.rs`, `spinner.rs::verification_tick_frame`; GPUI `workspace/notify.rs::ThreadNotice`, `workspace/motion.rs` | `Toast`, `Toasts`, `Ttl`, `Spinner`, `VerificationSpinner`, `MotionMode`, `MotionStep`, `MotionSet`, `FrameBudget` | Primitive/composite | `toasts`, `toasts-stacked`, `toasts-fading`, `spinner`, `verification-pending`, `verification-earned`, `verification-modes`, `motion-modes`, `motion-working`, `motion-started`, `motion-mid-flight`, `motion-settled`, `motion-reduced` |
-| Engine `ambient_life.rs`; GPUI `whale/habitat.rs`, `whale/stage.rs::CoveScene` | `Habitat`, `FishSchool`, `Jellyfish`, `BubbleField`, `HabitatDensity` | Primitive/composite | `fish-school`, `jellyfish`, `bubble-field`, `habitat-scene`, `habitat-ascii`, `habitat-reduced` |
+| Engine `ambient_life.rs`; GPUI `whale/habitat.rs`, `whale/stage.rs::CoveScene` | `Habitat`, `FishSchool`, `Shoal`, `Jellyfish`, `MarineSnow`, `BubbleField`, `DistantWhale`, `HabitatDensity` | Primitive/composite | `fish-school`, `jellyfish`, `bubble-field`, `shoal`, `marine-snow`, `distant-whale`, `habitat-scene`, `habitat-ascii`, `habitat-reduced` |
 | GPUI `whale/acting.rs::Director`, `whale/rig.rs`, `whale/scene.rs`, `whale/stage.rs::Stage`, canonical `vendor/whale-character-v2` authoring data; Engine `ambient_life/pet_widget.rs::render_grid`, `pet_watch/mod.rs` | `BrailleFrame`, `Whale`, `WhaleState`, `Whale::paint_frame`, `whale_motion::{Director, Stage, Inputs}`, colored Braille frame helpers | Character renderer/shared performance core | `whale-rest`, `whale-busy`, `whale-needs`, `whale-done`, `whale-pod-1`, `whale-pod-3`, `whale-actions`, `whale-compact`, `whale-words-only`, `showcase-life` |
 | Engine `ocean.rs::OceanRamp`, `OceanColumn`, `underwater.rs::ShellPhase`; canonical logo and semantic tokens | `OceanRamp`, `OceanColumn`, `OceanPhase`, `OceanPaintFacts`, `OceanCausticFacts`, `OceanContrastInks`, `ocean_semantic_surfaces`; optional `Ombre`, `OmbreDirection`, `WaterPalette` | Background finishing passes | `ocean-column`, `ocean-phases`, `ocean-context`, `ocean-reduced`, `ocean-native-guarded`; `atmosphere-ocean`, `atmosphere-lagoon`, `atmosphere-dusk`, `atmosphere-coral`, `atmosphere-graphite`, `showcase-color` |
+| Shared native whale performance and cove | `WhalePet`, `PetStyle`, `Stage` | Composite | `pet-cove`, `pet-reading`, `pet-needs-you`, `pet-pod` |
+| Shared pet work surface | `PetMode`, `PetModeState` | Composite | `pet-mode` |
+| The pier (`designs/codewhale-terminal-20261227/pier`); the whale's spine and outline from `codewhale-design/whale`, as the desktop's `whale/mark.ts` and `whale/living.ts` draw them | `Pier`, `PierState`, `PierView`, `PierFacts`, `LivingWhale`, `WhalePose`, `SeaLife`, `WorkShape`, `WorkKind`, `MessageBox`, `LiveLine`, `WorkLine`, `WorkFact`, `WorkTarget`, `Step`, `YourMessage`, `ScrollBack` | Primitive/composite | `pier-home`, `pier-dive`, `pier-working`, `pier-open`, `pier-deep`, `pier-breath`, `pier-small`, `living-whale`, `sea-life`, `work-shapes`, `work-line`, `live-line` |
+| One-sea redesign (`designs/codewhale-terminal-20261227`): movable edge bar, 9-panel icon dock (`codewhale-design/icons`), 3-stage shedding, hover tooltip, clickable tables gathered by maker or provider, breadcrumbs, provider shelf, logos, terminal pictures, sea/light/glass/whale marks | `Bar`, `BarFact`, `BarTab`, `BarState`, `BarLayout`, `BarPreview`, `BarTooltip`, `DockIcon`, `DockIconKind`, `Table`, `TableState`, `TableColumn`, `TableRow`, `TableCell`, `Crumbs`, `Shelf`, `ShelfGroup`, `ShelfCard`, `ShelfState`, `Logo`, `LogoArt`, `LogoRow`, `LogoShow`, `Picture`, `PictureProtocol`, `PictureShelf`, `Sea`, `Light`, `LightField`, `Look`, `Glass`, `Beam`, `Tide`, `whale_rgba`, `WhaleMark`, `Wordmark`, `Lockup`, `Hue`, `Plane`, `Coat`, `CoatInk` | Primitive/composite | `sea-home`, `sea-home-bottom`, `sea-bar-top`, `sea-bar-left`, `sea-bar-right`, `sea-bar-bottom`, `sea-bar-open`, `sea-bar-marks`, `sea-bar-closed`, `sea-bar-moving`, `sea-bar-dock`, `dock-icons`, `sea-request`, `sea-models`, `sea-models-left`, `sea-provider`, `sea-connect`, `glass`, `beam`, `tide`, `whale-lockup`, `whale-marks`, `wordmark`, `logo-letters`, `logo-dots`, `crumbs`, `table`, `table-door`, `table-narrow`, `shelf`, `hues` |
 
 The integrated `showcase-work`, `showcase-decision`, `showcase-color`,
 `showcase-life` and `showcase-narrow` scenes arrange existing components with
@@ -100,6 +104,32 @@ returns targets out of band; the host validates and dispatches them.
 The text displayed on the terminal is sanitized independently of the source
 bytes used for copy or link actions.
 
+## The pier and a quiet conversation
+
+`examples/pier.rs` is a whole conversation made of these parts, and
+`src/gallery/pier.rs` is what a host does with them.
+
+Once a frame the host ticks `PierState` with `PierFacts`: whether a
+conversation is open, how full the context is, what is being done, and how full
+it was where someone has scrolled back to. There is nothing to start or stop.
+The dive follows from `open`, the way up from `WorkKind::Compacting`, and a
+movement always ends before the next begins. Call `PierState::settle` when a
+conversation is picked from a list, so it opens under the water.
+`PierState::next_frame` suggests a redraw interval for full motion. Reduced
+and still modes ask for no redraws. The host controls the clock and can pause
+it while the terminal is hidden.
+
+`PierView` says where things go: `talk`, `live`, `foot`, and on the first screen
+`sky` and `deck`. Tell it how many rows the conversation takes with `said`, and
+on a short screen the whale stays by its work while there is room for it. Paint
+the words flat, then call `Pier::finish` in place of `Look::finish`.
+
+What a turn did is one `WorkLine`. The host decides what belongs in it and what
+keeps a line of its own, such as a failure nothing put right. `WorkLine::target_at`
+says what a pointer is on. When a line opens, keep it where it is: scroll by as
+many rows as it grew. Nothing said is ever taken away, not even when room is
+made: that is one more `WorkLine`, "Made room".
+
 ## Host responsibilities
 
 - **Engine and store:** the host owns sessions, turns, provider routing,
@@ -126,6 +156,137 @@ bytes used for copy or link actions.
   to ordinary grounds under known dark truecolor Underwater; other native
   presets, lower depths and terminal-owned shells retain their own grounds. `Ombre` offers opt-in spatial washes, not new state
   hues. Character and syntax colors are content.
+
+## Live GPUI whale pet
+
+The `pet-cove`, `pet-reading`, `pet-needs-you` and `pet-pod` gallery entries
+show this widget in every terminal profile. `pet-mode` shows the full idle
+work surface. The catalogue uses explicit sample activity and fixed times.
+
+`WhalePet` is a stateful Ratatui widget over the same `whale_motion::Stage`
+as GPUI. It paints the full-color contour whale in its animated cove, including
+eyes, fins, spring transitions, authored props, particles and delegated calves.
+Its state is the host's existing Stage; rendering never advances time.
+
+![The native whale reading, editing, delegating and finishing in the terminal](assets/readme/pet-dark.gif)
+
+[Light appearance preview](assets/readme/pet-light.gif).
+
+```rust,no_run
+use codewhale_ratatui::{Theme, WhalePet, whale_motion::{Stage, Tier}};
+
+fn draw(frame: &mut ratatui::Frame<'_>, stage: &mut Stage, theme: &Theme) {
+    stage.advance(std::time::Instant::now());
+    frame.render_stateful_widget(WhalePet::new(theme), frame.area(), stage);
+    // The event loop schedules the next redraw with stage.cadence(Tier::Hero).
+}
+```
+
+Call `Stage::observe` with the foreground identity and authoritative owner
+inputs when they change. Use `.words(...)` for localized status text,
+`.cove(false)` for the standalone companion, `.direction(...)` for the rig's
+mark/cruise/open views, and `.style(PetStyle::Braille)` for the compact dot
+renderer. Hero color motion uses the existing 30/8 Hz action/rest ceilings;
+Braille uses `Tier::Terminal` at 6/2 Hz. Reduced motion schedules no animation.
+Monochrome and unknown grounds fall back to Braille; ASCII and tiny areas
+retain status words. Colors and state marks never replace those words.
+
+`WhalePet::point(area, column, row)` maps a terminal mouse cell to cove design
+coordinates. The host forwards a valid point to `Stage::cove_observe` or
+`Stage::cove_tap`, and calls `Stage::cove_leave` outside the art. These gestures
+are decorative and never change agent activity.
+
+Run `cargo run --locked --example pet` for a live tour of all 17 actions,
+with arrows for manual preview, pointer attention, water ripples, color/Braille,
+three views, terminal profiles and reduced motion. `--frames DIR` exports
+reproducible actual-buffer animation frames; `--profile light-truecolor` selects
+the light preview. These are explicit demonstration inputs, not live Engine
+or shared-owner acceptance.
+
+## Subagent roster and full output
+
+`SubagentView` adds stable selection, a focused pane and scrollable full results
+to the existing `AgentCard` presentation. The host supplies every status,
+activity, timestamp and result. `SubagentUsage` keeps exact input/output token
+receipts and microdollar costs separate: missing is `—` (`-` in ASCII), zero is
+zero, and a subcent cost stays visible. Legacy token text is still supported.
+Reported step counts have no invented denominator or completion percentage.
+
+![Explicit sample states demonstrating the subagent component; no real workers](assets/readme/subagents-dark.gif)
+
+[Light sample preview](assets/readme/subagents-light.gif).
+
+```rust,no_run
+use codewhale_ratatui::{
+    AgentCard, MotionMode, State, Subagent, SubagentView, SubagentViewState, Theme,
+};
+
+// Populate these facts from your runtime's worker record.
+let agents = vec![Subagent::new(
+    "review",
+    AgentCard::new("Review", State::Working).task("Review the patch"),
+)];
+let mut view_state = SubagentViewState::default();
+let theme = Theme::detect();
+view_state.update(&agents, std::time::Instant::now(), MotionMode::Full);
+// frame.render_stateful_widget(
+//     SubagentView::new(&agents, &theme), frame.area(), &mut view_state,
+// );
+// After painting, wait for view_state.next_frame_in(&agents, &theme) or input.
+```
+
+Use unique, nonempty IDs and keep one `SubagentViewState` per surface. Selection
+follows identity through reordering. The canonical Stage has one clock and is
+not Clone. Up/Down or J/K, Home/End and click select; Tab/Shift-Tab reaches
+NeedsYou/Failed workers. The mouse uses recorded painted IDs, checked against
+the current roster. Space or Left/Right switches compact roster/details.
+O switches output/activity when an outcome exists. PageUp/PageDown and the
+mouse wheel scroll the pane. Results open at the beginning; activity follows
+the newest receipt until scrolled back. Appended receipts preserve that older
+viewport. Full results use usize row indices, including beyond 65,535 lines.
+
+Wide terminals show both panes. Compact details wrap reported usage and remove
+pet scenery before content. The native `WhalePet` is a smaller companion and
+receives explicit canonical `Inputs`; this component never classifies task
+text. Working/checking marks earn the native delay independently. Only visible
+work or a brief observed Working → Done flourish requests frames. Reduced,
+Still, hidden, empty and settled surfaces request no animation redraws. The
+host retains completed workers and calls `set_visible(false)` when hidden.
+`SubagentViewWords` owns labels and summary; `AgentCard` owns each status word.
+
+Enable only currently authorized `SubagentControls`. Enter/M/X return
+`SubagentIntent::Open`, `Message` or `Stop` with the worker ID. The host performs
+current ownership and permission checks, including stop confirmation. Empty or
+duplicate IDs cannot receive intents, and held action keys do not repeat them.
+The component never changes a worker's reported state or executes an action.
+
+The example starts **empty**, with no scripted work:
+
+```sh
+cargo run --locked --example subagents
+cargo run --locked --example subagents -- --roster /path/to/roster.json --watch
+```
+
+`--roster` reads the existing Engine `AgentRosterRow` array, an `AgentList`
+object with `roster`, or its protocol `EventEnvelope`. R reloads; `--watch`
+checks the file twice a second without repainting unchanged data. Invalid or
+partially written files keep the last good snapshot visible with an error.
+A changed owner/session ID resets selection and presentation history. Array
+inputs should contain a single owner's roster; they carry no session identity.
+Waiting, parked, cancelled and unknown states retain distinct labels. The
+adapter uses typed lifecycle state for the pet's presence; it invents no
+classified activity, event history, permissions, model route or usage. Snapshot
+viewing defaults to reduced motion. L changes motion, P changes profile.
+Worker controls stay disabled because a roster receipt grants no authority.
+
+This is a read-only **file viewer**, not a connection to a running Engine.
+The reusable component has not been adopted into the Engine subagent manager.
+
+`--demo` opts into explicitly labelled sample states with no fictional task
+outcomes or usage. N advances the sample state and R replays. Generate the
+sample GIF sources with `--demo --frames DIR`; `--profile light-truecolor`
+selects Paper and `--size 48x26` captures compact roster/details. These previews
+establish rendering and interaction only, not real worker execution.
 
 ## Shared native Dock tabs and packed character raster
 
@@ -155,3 +316,50 @@ geometry and offset fitting with Engine's body viewport. `WorkbarScrollbar`
 shares its rail math and paint. Native row composition, detail/focus gutters
 and caller action/tooltip projection remain Engine-owned; this does not yet
 claim full row-composer replacement by `Workbar`.
+
+
+## Full pet mode
+
+`PetMode` composes the canonical GPUI whale and cove, the host's retained agent
+roster, and its real response into one terminal work surface. `PetModeState`
+owns only presentation: one parent `Stage`, focus, scroll, and recorded pointer
+areas. The host supplies current session identity, typed `Inputs`, localized
+status/labels, wrapped transcript lines, and every execution action.
+
+![The full pet surface at rest; no worker activity is simulated](assets/readme/pet-mode-dark.gif)
+
+[Light appearance](assets/readme/pet-mode-light.gif). Run
+`cargo run --locked --example pet_mode` for this idle preview. It contains no
+Engine connection, agents, responses, usage, or fabricated work.
+
+`PetModeAreas::new` gives the host the exact response width for its existing
+Markdown renderer. Wide terminals show the retained roster beside the pet and
+response; narrower terminals switch to the roster when focused. Content takes
+space before scenery. Response scrolling uses `usize`, including Home/End.
+Streamed text follows the bottom until the reader scrolls back. End or scrolling
+to the bottom resumes following; Home keeps the beginning in view. A new typed
+turn identity resets following, and hosts can call `reset_output` at an explicit
+turn-start event when an identity is not available yet.
+The active pane has a visible heading marker in every color profile; clipped
+responses show their visible row range. Clicking the response returns keyboard
+focus to reading. Set `hints` for navigation and `pane_hints` for the focused
+pane's controls to keep both visible on separate footer rows. Narrow headers
+keep the activity label visible before the title, and clipped footer hints end
+with an ellipsis.
+
+Call `set_visible` and `update` before paint, and schedule only the deadline
+returned by `next_frame_in`. Hidden/reduced views schedule no motion; a real
+completion earns one short flourish and then settles. A new session clears
+local focus and scroll. Roster clicks follow the painted worker ID; opening
+returns an intent for the host's existing transcript/permission path. A tap
+on the water affects only the canonical cove decoration.
+
+The separate Engine adapter under review adopts this surface through `/pet on`, using its current-session
+retained roster, active transcript, owner activity projection, modal stack and
+existing agent transcript event. Escape returns to its preserved composer;
+accepted turns return to the pet surface while the mode remains enabled.
+
+`PetMode::dot_whale` accepts the host's prepared `DotWhale` for the pet area.
+The host supplies fresh, session-bound geometry, a localized caption, and the
+Still pose when motion is reduced. Missing geometry retains the native whale;
+response reading, roster selection and their controls keep the same layout.

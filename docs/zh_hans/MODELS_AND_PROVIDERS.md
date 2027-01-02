@@ -21,7 +21,7 @@
 
 ## 1. 当前内置数据的存放位置
 
-在 Platform 数据库切换（[第 6 节](#6-已规划尚未发布)）完成之前，Engine 仓库中签入的资产文件是离线与构建时的权威来源：
+构建引擎时会用到下表中已检入仓库的资产，引擎离线运行时也会使用这些资产。
 
 | 资产 / 脚本 | 作用 | 编译 / 校验方式 |
 | --- | --- | --- |
@@ -34,7 +34,7 @@
 下游各界面直接从这些文件派生数据，而不维护平行的模型清单：
 
 - **官网（`web/`）：** `web/scripts/derive-facts.mjs`（经由 `web/scripts/facts-lib.mjs` 和 `web/lib/provider-descriptors.mjs`）在预构建阶段生成 `web/lib/facts.generated.ts` 和 `web/data/agent-docs.generated.json`；`web/scripts/check-facts.mjs` 会在出现漂移时使 CI 失败。
-- **桌面端与浏览器客户端：** 通过 Engine 的 Runtime API（`GET /v1/providers`、`GET /v1/providers/{id}/models`）读取提供商、模型、限制与就绪状态，不单独维护模型表。
+- **桌面端与浏览器客户端：** 通过引擎的运行时 API（`GET /v1/providers`、`GET /v1/providers/{id}/models`）读取提供商、模型、限制与就绪状态，不单独维护模型表。
 
 ---
 
@@ -70,7 +70,7 @@
 | --- | --- | --- |
 | `catalog` | 解析已声明的 `aliases` 并匹配该提供商的目录项（精确 wire/规范 ID、无歧义的 ASCII 大小写不敏感匹配，以及除 `zai` 外针对带命名空间聚合商的无歧义 `/` 尾部匹配）。未知 ID 原样透传，目录事实为空，除非在线 `/models` 发现或 `config.toml` 提供补充。这是兼容主机描述符的默认策略。 | `google`、`anthropic`、`openrouter`、`orcarouter`、`together`、`deepinfra`、`fireworks`、`nvidia-nim`、`siliconflow`、`moonshot`、`zai`、`minimax`、`mistral`、`stepfun`、`opencode-zen`，以及所有 `descriptors[]` 条目 |
 | `strict` | 仅接受已声明的 `aliases`、该提供商的已知目录项，或匹配任一 `accept` 通配符的 ID（在 `/` 分段内按大小写不敏感匹配）。其他任何 ID 都会被拒绝并返回 `RouteError::ForeignModelForDirectProvider`。 | `deepseek`、`deepseek-anthropic`（`accept: ["deepseek*", "*/deepseek*"]`） |
-| `roster` | 仅接受已声明的 `aliases` 以及该提供商精选名册（curated roster）中的目录项。即使设置了自定义 `base_url`，也会拒绝未经验证的 ID 并返回 `RouteError::UnsupportedModelProtocol`。 | `opencode-go` |
+| `roster` | 接受已声明的 `aliases`、公开模型列表已注明协议的模型，以及该列表未收录时内置名册中的模型。已停用的模型不会列出。即使设置了自定义 `base_url`，也会拒绝未经验证的 ID 并返回 `RouteError::UnsupportedModelProtocol`。 | `opencode-go` |
 | `verbatim` | 在裁剪空白并剥离 `strip_prefixes` 之后，绝不改写别名或折叠未知字符串的大小写。保留调用方原始的线协议拼写，同时在存在精确目录项时仍会附带目录元数据。 | `custom`、`codewhale`、`concentrate`、`openai`、`xai`、`meta`、`ollama`、`ollama-cloud`、`modelscope`、`qianfan`、`openmodel`、`atlascloud`、`telecomjs`、`edenai`、`zenmux`、`csdn`、`modelstudio-*` |
 
 ### `models` 中的辅助字段
@@ -140,7 +140,7 @@
 
 ## 4. 签名提供商注册表（已退役）
 
-签名提供商注册表（`codewhale.registry.v1`）已在 #8008 中移除。Engine 不再下载、校验或应用它，`CODEWHALE_REGISTRY_URL` / `CODEWHALE_REGISTRY_PATH` 也已删除。遗留的 `$CODEWHALE_HOME/facts/registry-cache.json` 会被忽略，不会读取或写入。
+签名提供商注册表（`codewhale.registry.v1`）已在 #8008 中移除。引擎不再下载、校验或应用它，`CODEWHALE_REGISTRY_URL` / `CODEWHALE_REGISTRY_PATH` 也已删除。遗留的 `$CODEWHALE_HOME/facts/registry-cache.json` 会被忽略，不会读取或写入。
 
 提供商及其地址、登录方式与线协议随发行版一起编译，模型来自公共模型列表或内置目录。模型列表不能新增提供商、端点、登录方式或路由归属。已保存的 `[cloud_facts]` 配置仍可解析，但其中已退役的 `channel = "registry"` 与旧版 `https://codewhale.net/api/facts/v1/registry` URL 会被拒绝，而不会悄悄替换为需主动启用的 `stable` 通道；参见[签名云端事实（Signed cloud facts）](../CLOUD_FACTS.md)。
 
@@ -173,9 +173,3 @@
 ### 何时需要修改 Rust 代码
 
 只有当提供商引入独立的线协议、认证机制（例如 OAuth PKCE 或设备码登录）或提供商专属计费/分时段计算规则时，才应编写 Rust 代码——并且应以描述符或目录字段为依据驱动行为，而不是在多个 crate 中散落提供商名称匹配分支。
-
----
-
-## 6. 已规划，尚未发布
-
-Platform 注册表切换（`CW-8249`、`CW-8253`、`CW-8255`）描述的是签名提供商订阅源，已被 #8008 退役。Engine 保留单一解析器、统一的已配置模型选择链与路由派生事实；模型继续来自公共模型列表与内置资产，提供商路由仍随发行版编译。

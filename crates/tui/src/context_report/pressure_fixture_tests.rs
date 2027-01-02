@@ -176,7 +176,9 @@ fn assert_one_pressure_number(
     // cache is dropped before the rewritten history lands, so a compaction
     // cannot leave stale per-index counts behind.
     app.context_token_cache.borrow_mut().clear();
-    app.set_api_messages(std::sync::Arc::new(request.messages.clone()));
+    app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+        request.messages.clone(),
+    ));
     app.system_prompt = request.system.clone();
     // Mock usage bills no prompt tokens; the number is the estimate alone.
     app.last_billed_input_tokens = None;

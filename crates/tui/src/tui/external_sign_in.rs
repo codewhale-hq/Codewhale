@@ -234,8 +234,8 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
+    use crate::test_support::{EnvVarGuard, lock_offline_runtime_env};
     use codewhale_engine::fleet::agents::{FIXTURE_AGENT_ENV, FIXTURE_AGENT_ID};
-    use codewhale_engine::test_support::{EnvVarGuard, lock_test_env};
     use codewhale_runtime::config::Config;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{buffer::Buffer, layout::Rect};
@@ -346,7 +346,7 @@ mod tests {
         {
             return;
         }
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let temp = tempfile::tempdir().expect("tempdir");
         let _runtime = EnvVarGuard::set("CODEWHALE_RUNTIME_DIR", temp.path().join("runtime"));
         let _agent = EnvVarGuard::set(FIXTURE_AGENT_ENV, install_fixture(temp.path(), "{}"));
@@ -419,7 +419,7 @@ mod tests {
         {
             return;
         }
-        let _env = lock_test_env();
+        let _env = lock_offline_runtime_env();
         let temp = tempfile::tempdir().expect("tempdir");
         let _runtime = EnvVarGuard::set("CODEWHALE_RUNTIME_DIR", temp.path().join("runtime"));
         let _agent = EnvVarGuard::set(

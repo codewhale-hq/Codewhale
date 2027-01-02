@@ -63,8 +63,13 @@ const NATIVE_SEARCH_MAX_OUTPUT_TOKENS: u32 = 8_192;
 impl ProviderNativeSearchClient {
     #[must_use]
     pub fn new(inner: CodewhaleClient) -> Option<Self> {
+        Self::supports_provider(inner.api_provider).then_some(Self { inner })
+    }
+
+    #[must_use]
+    pub const fn supports_provider(provider: ProviderKind) -> bool {
         matches!(
-            inner.api_provider,
+            provider,
             ProviderKind::Openai
                 | ProviderKind::Anthropic
                 | ProviderKind::Xai
@@ -75,7 +80,6 @@ impl ProviderNativeSearchClient {
                 | ProviderKind::DeepseekAnthropic
                 | ProviderKind::Moonshot
         )
-        .then_some(Self { inner })
     }
 
     #[must_use]

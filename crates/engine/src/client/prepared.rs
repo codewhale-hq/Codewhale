@@ -417,7 +417,7 @@ impl PreparedOutboundRequest {
     }
 
     pub fn tool_wire_measurement(&self) -> crate::llm_client::ToolWireMeasurement {
-        let view = self.wire_view();
+        let view = WireBodyView::tools_only(&self.body);
         crate::llm_client::ToolWireMeasurement {
             tool_schema_bytes: view.tool_schema_bytes,
             tool_schema_sha256: view.tool_schema_sha256,
@@ -549,34 +549,9 @@ pub struct WireBodyView<'a> {
 }
 
 impl<'a> WireBodyView<'a> {
-    fn extract(dialect: WireDialect, body: &'a Value) -> Self {
-        let body_bytes = canonical_json(body).len();
-        let mut view = Self {
-            body_bytes,
-            ..Self::default()
-        };
-        let Some(object) = body.as_object() else {
-            view.framing_bytes = view.body_bytes;
-            return view;
-        };
-
-        let (system_key, items_key) = match dialect {
-            WireDialect::ChatCompletions => (None, "messages"),
-            WireDialect::AnthropicMessages => (Some("system"), "messages"),
-            WireDialect::OpenAiResponses => (Some("instructions"), "input"),
-            WireDialect::GenerateContent => (Some("systemInstruction"), "contents"),
-        };
-
-        // The system region is accumulated as canonical text so it can be
-        // hashed once, then dropped. The text itself never leaves this scope.
-        let mut system_region = String::new();
-        if let Some(key) = system_key
-            && let Some(system) = object.get(key)
-        {
-            system_region.push_str(&canonical_json(system));
-        }
-
-        if let Some(tools) = object.get("tools") {
+    fn tools_only(body: &Value) -> Self {
+        let mut view = Self::default();
+        if let Some(tools) = body.get("tools") {
             let canonical_tools = canonical_json(tools);
             view.tool_schema_bytes = canonical_tools.len();
             view.tool_schema_sha256 =
@@ -601,25 +576,49 @@ impl<'a> WireBodyView<'a> {
             });
         }
 
+        view
+    }
+
+    fn extract(dialect: WireDialect, body: &'a Value) -> Self {
+        let mut view = Self::tools_only(body);
+        view.body_bytes = json_bytes(body);
+        let Some(object) = body.as_object() else {
+            view.framing_bytes = view.body_bytes;
+            return view;
+        };
+
+        let (system_key, items_key) = match dialect {
+            WireDialect::ChatCompletions => (None, "messages"),
+            WireDialect::AnthropicMessages => (Some("system"), "messages"),
+            WireDialect::OpenAiResponses => (Some("instructions"), "input"),
+            WireDialect::GenerateContent => (Some("systemInstruction"), "contents"),
+        };
+
+        // The system region is accumulated as canonical text so it can be
+        // hashed once, then dropped. The text itself never leaves this scope.
+        let mut system_region = String::new();
+        if let Some(key) = system_key
+            && let Some(system) = object.get(key)
+        {
+            system_region.push_str(&canonical_json(system));
+        }
+
         if let Some(items_value) = object.get(items_key) {
-            // The whole array, brackets and separators included, so the
-            // accounting can include the canonical array value itself.
-            let mut item_region_bytes = canonical_json(items_value).len();
             if let Some(items) = items_value.as_array() {
+                view.item_bytes = 2 + items.len().saturating_sub(1);
                 for item in items {
-                    let bytes = canonical_json(item).len();
                     // Chat Completions carries the system prompt inline as the
                     // first system-role message. Account for it as system, not
                     // as conversation, so cross-dialect numbers stay
-                    // comparable — and subtract it from the item region so the
-                    // two never double-count the same bytes.
+                    // comparable. Keep all array separators in the item region.
                     if dialect == WireDialect::ChatCompletions
                         && item.get("role").and_then(Value::as_str) == Some("system")
                     {
                         system_region.push_str(&canonical_json(item));
-                        item_region_bytes = item_region_bytes.saturating_sub(bytes);
                         continue;
                     }
+                    let bytes = json_bytes(item);
+                    view.item_bytes += bytes;
                     if is_tool_result_item(dialect, item) {
                         view.tool_result_bytes = view.tool_result_bytes.saturating_add(bytes);
                     }
@@ -628,8 +627,9 @@ impl<'a> WireBodyView<'a> {
                     view.attachment_bytes = view.attachment_bytes.saturating_add(attachment_bytes);
                     view.items.push(item);
                 }
+            } else {
+                view.item_bytes = json_bytes(items_value);
             }
-            view.item_bytes = item_region_bytes;
         }
 
         view.system_bytes = system_region.len();
@@ -659,6 +659,12 @@ impl<'a> WireBodyView<'a> {
             .saturating_add(self.framing_bytes)
             == self.body_bytes
     }
+}
+
+fn json_bytes(value: &Value) -> usize {
+    let mut writer = codewhale_util::utils::CountingWriter::new();
+    serde_json::to_writer(&mut writer, value).expect("counting JSON value bytes cannot fail");
+    writer.count()
 }
 
 fn is_tool_result_item(dialect: WireDialect, item: &Value) -> bool {
@@ -718,7 +724,7 @@ fn count_attachments(dialect: WireDialect, item: &Value) -> (usize, usize) {
             continue;
         }
         count += 1;
-        bytes = bytes.saturating_add(canonical_json(part).len());
+        bytes = bytes.saturating_add(json_bytes(part));
     }
     (count, bytes)
 }
@@ -1138,8 +1144,75 @@ mod tests {
         assert_eq!(disclosure_only.reasoning.wire_effort(), None);
     }
 
+    #[test]
+    fn tool_receipts_depend_only_on_wire_tools_and_omissions() {
+        let tools = json!([
+            {"type":"namespace","tools":[{"name":"a"},{"name":"b"}]},
+            {"functionDeclarations":[{"name":"c"},{"name":"d"}]},
+            {"type":"function","name":"e"}
+        ]);
+        let mut request =
+            prepared(json!({"tools":tools})).with_omitted_tool_names(vec!["hidden".to_owned()]);
+        let canonical = canonical_json(&tools);
+        for messages in [
+            json!([]),
+            json!([{"role":"user","content":"x".repeat(65536)}]),
+        ] {
+            request.body["messages"] = messages;
+            let receipt = request.tool_wire_measurement();
+            assert_eq!(receipt.tool_count, 5);
+            assert_eq!(receipt.tool_schema_bytes, canonical.len());
+            assert_eq!(
+                receipt.tool_schema_sha256,
+                codewhale_runtime::hashing::sha256_hex(&canonical)
+            );
+            assert_eq!(receipt.omitted_tool_count, 1);
+            assert_eq!(receipt.omitted_tool_names, ["hidden"]);
+        }
+        request.body = json!({"messages":[]});
+        let empty = request.tool_wire_measurement();
+        assert_eq!((empty.tool_count, empty.tool_schema_bytes), (0, 0));
+        assert!(empty.tool_schema_sha256.is_empty());
+    }
+
+    #[test]
+    fn item_sizes_preserve_escaping_and_all_array_separators() {
+        let system = json!({"role":"system","content":"line\n二"});
+        let image = json!({"type":"image_url","image_url":{"url":"a\\b\"c"}});
+        let tool = json!({"role":"tool","content":[image]});
+        for items in [
+            json!([]),
+            json!([system]),
+            json!([system, tool, system]),
+            json!("scalar"),
+        ] {
+            let request = prepared(json!({"messages":items}));
+            let view = request.wire_view();
+            let systems = items
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| **item == system)
+                .count();
+            assert_eq!(view.system_bytes, systems * canonical_json(&system).len());
+            assert_eq!(
+                view.item_bytes,
+                canonical_json(&items).len() - view.system_bytes
+            );
+            assert_eq!(view.body_bytes, request.canonical_body().len());
+            if systems == 2 {
+                assert_eq!(view.attachment_bytes, canonical_json(&image).len());
+                assert_eq!(view.tool_result_bytes, canonical_json(&tool).len());
+            }
+        }
+    }
+
     fn assert_partition_exact(request: &PreparedOutboundRequest, what: &str) {
         let view = request.wire_view();
+        let receipt = request.tool_wire_measurement();
+        assert_eq!(receipt.tool_count, view.tool_count);
+        assert_eq!(receipt.tool_schema_sha256, view.tool_schema_sha256);
+        assert_eq!(receipt.tool_schema_bytes, view.tool_schema_bytes);
         assert_eq!(
             request.serialized_body_bytes().unwrap(),
             serde_json::to_vec(&request.body).unwrap().len()

@@ -99,6 +99,26 @@ pub(crate) struct CloudThread {
 }
 
 impl CloudThread {
+    pub(crate) fn draft_owner(&self) -> &str {
+        if self.info.thread_id.is_empty() {
+            self.placed.thread_id.as_deref().unwrap_or_default()
+        } else {
+            &self.info.thread_id
+        }
+    }
+
+    pub(crate) fn title(&self) -> &str {
+        &self.info.title
+    }
+
+    pub(crate) fn model(&self) -> Option<&str> {
+        self.view
+            .model
+            .as_deref()
+            .or(self.model.model.as_deref())
+            .filter(|model| !model.trim().is_empty())
+    }
+
     pub(crate) fn header(&self, app: &App) -> (String, String) {
         let state = if let Some(start) = self.starting() {
             Some(start.stage)
@@ -211,7 +231,7 @@ pub(crate) fn is_starting(app: &App) -> bool {
         .is_some_and(|thread| thread.starting().is_some())
 }
 
-pub(crate) fn start_another(app: &mut App) -> bool {
+pub(crate) fn start_another(app: &mut App, keeps_draft: bool) -> bool {
     let Some(mut thread) = app.cloud_thread.take() else {
         return false;
     };
@@ -239,7 +259,9 @@ pub(crate) fn start_another(app: &mut App) -> bool {
         if let Some(content) = back {
             app.add_message(HistoryCell::System { content });
         }
-        app.clear_composer_draft();
+        if !keeps_draft {
+            app.clear_composer_draft();
+        }
     }
     app.cloud_thread = Some(thread);
     app.needs_redraw = true;
@@ -309,7 +331,7 @@ fn restart(app: &mut App, thread: &mut CloudThread) {
     let content = thread.intro(app);
     app.add_message(HistoryCell::System { content });
     let folder = thread.view.folder.take();
-    thread.view = ThreadView::new(thread.info.computer.clone(), app.history.len());
+    thread.view = ThreadView::new(thread.info.computer.clone());
     thread.view.folder = folder;
     thread.view.read_only = thread.info.shared;
     if let Some(start) = &mut thread.start {
@@ -1230,7 +1252,7 @@ pub(crate) fn holds_input(app: &mut App, input: &str) -> bool {
                 .is_some_and(|info| matches!(info.name, "new" | "clear")) =>
         {
             app.cloud_thread = Some(thread);
-            return start_another(app);
+            return start_another(app, false);
         }
         Some(command)
             if crate::commands::get_command_info(command)
@@ -1422,6 +1444,52 @@ mod start_tests {
 
     fn last_notice(app: &App) -> &str {
         &app.status_toasts.back().unwrap().text
+    }
+
+    #[test]
+    fn the_model_a_cloud_turn_runs_on_has_one_home() {
+        use crate::tui::infoline::InfoSegmentId;
+        let (mut app, _launcher, _temp) = cloud();
+        app.onboarding_needs_api_key = false;
+        let named = |app: &App| {
+            crate::tui::ui::frame::info_segments(app, 160)
+                .iter()
+                .filter(|segment| segment.id == InfoSegmentId::Model)
+                .count()
+        };
+        assert_eq!(app.cloud_thread.as_ref().unwrap().model(), None);
+        assert_eq!(named(&app), 0);
+        let mut thread = app.cloud_thread.take().unwrap();
+        thread.view.apply_engine(
+            &mut app,
+            &serde_json::json!({
+                "event": "turn.started",
+                "turn_id": "t1",
+                "payload": { "turn": { "effective_model": "glm-5.3" } },
+            }),
+        );
+        app.cloud_thread = Some(thread);
+        assert_eq!(app.cloud_thread.as_ref().unwrap().model(), Some("glm-5.3"));
+        assert_eq!(named(&app), 1);
+        app.launch.visible = false;
+        app.work_surface.placement = crate::tui::work_surface::WorkSurfacePlacement::Top;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        let config = codewhale_runtime::config::Config::default();
+        terminal
+            .draw(|frame| {
+                crate::tui::ui::frame::render(frame, &mut app, &config);
+            })
+            .unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(screen.matches("glm-5.3").count(), 1, "{screen}");
+        assert_eq!(named(&app), 0);
     }
 
     #[test]

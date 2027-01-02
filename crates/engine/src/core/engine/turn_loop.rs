@@ -5,19 +5,21 @@
 //! event handling, tool planning/execution, LSP post-edit hooks, capacity
 //! checkpoints, and loop termination.
 
+use super::account_calls::{AccountGate, asked_from};
 use super::compaction::AutoCompactionStep;
 use super::dispatch::{
     FLEET_FINAL_REPORT_NOTICE, FLEET_NO_PROGRESS_STOP, FLEET_STRATEGY_SWITCH_NOTICE,
     FleetDenialAction, FleetDenialBatch, FleetDenialGuard, normalize_schema_json_containers,
     tool_input_log_line,
 };
-use super::search_consent::SearchConsentStep;
+use super::search_consent::OwnCardStep;
 use super::*;
 use crate::core::authority::{ToolPermission, resolve_tool_permission};
 use crate::core::events::TurnErrorSource;
 use crate::core::ops::UserInputProvenance;
 use crate::core::turn::UnansweredUserMessage;
 use crate::llm_client::LlmError;
+use crate::mcp::account_connector::is_account_tool;
 use crate::mcp::names::SearchNames;
 use crate::runtime_handoff::{
     shell_completion_runtime_message, subagent_completion_runtime_message,
@@ -39,6 +41,7 @@ const MAX_IMAGE_COUNT_RECOVERIES: u8 = 3;
 // Private bookkeeping for this one outer loop. The existing TurnContext,
 // Engine session, clocks, event queue, prompt and approval owners remain authoritative.
 struct TurnLoopProgress {
+    completed_actions: tool_replay::CompletedActions,
     prune_anchor: Option<UnansweredUserMessage>,
     turn_error: Option<String>,
     /// Set and cleared exactly where `turn_error` is, so the paired source
@@ -66,6 +69,7 @@ struct TurnLoopProgress {
     stream_open_timeout_retry_budget: StreamRetryBudget,
     stream_unknown_outcome_retry_budget: StreamRetryBudget,
     stream_server_error_retry_budget: StreamRetryBudget,
+    stream_partial_output_retry_budget: StreamRetryBudget,
     image_omission_notified: bool,
     child_request_retries: crate::tools::subagent::engine::ChildRequestRetries,
 }
@@ -121,11 +125,15 @@ struct AcceptedModelStep {
 }
 
 mod continuation;
+mod continued_text;
+mod image_recovery;
 mod inline_repl;
 mod mcp_catalog;
 mod model_step;
 mod preparation;
+mod rlm_round;
 mod tool_batch;
+mod tool_replay;
 
 type ExecutionRecord = Option<Box<codewhale_protocol::ToolExecutionRecord>>;
 
@@ -168,6 +176,7 @@ struct NestedGateEnv<'a> {
     authority_changed: bool,
     prune_anchor: Option<&'a mut UnansweredUserMessage>,
     prune_applied: bool,
+    account_call: Option<crate::mcp::account_connector::AccountCall>,
 }
 
 struct StreamOutcome {
@@ -203,6 +212,8 @@ struct StreamOutcome {
     first_visible_at: Option<Instant>,
     request_dispatched_at: Instant,
     stream_error: Option<String>,
+    stream_failure: Option<codewhale_telemetry::FailureClass>,
+    deferred_partial_error: Option<ErrorEnvelope>,
     deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)>,
 }
 
@@ -739,7 +750,9 @@ pub fn usage_has_reported_data(usage: &Usage) -> bool {
         || usage.server_tool_use.is_some()
 }
 
+mod stream_content;
 mod stream_usage;
+use stream_content::{stream_event_content_bytes, stream_event_has_actionable_content};
 use stream_usage::merge_stream_usage;
 
 fn incomplete_tool_result(reason: &str) -> ToolResult {
@@ -1809,12 +1822,8 @@ impl Engine {
             &mut active_tool_names,
             evicted,
         );
-        active_tool_names.extend(
-            self.session
-                .tool_activation_cache
-                .names()
-                .map(str::to_string),
-        );
+        tool_policy
+            .restore_cached_names(&mut active_tool_names, &self.session.tool_activation_cache);
         if self
             .config
             .goal_state
@@ -1905,46 +1914,10 @@ impl Engine {
         // catalog; the policy only carries the declared limit, and `None`
         // (no declared budget) leaves the gate below inert.
         let tool_call_budget = ToolCallBudget::new(tool_policy.max_tool_calls);
-        let goal_continuations_this_turn = 0u32;
-        // Turn-scoped empty REPL guard (NOTE-turn-loop-wrongness §2): persists
-        // across model steps so 3 consecutive empty blocks end the turn, not
-        // just 3 blocks inside one message.
-        let consecutive_empty_repl_rounds: u32 = 0;
-        // Turn-scoped budget for reasoning-only recovery. Some reasoning models
-        // (and OpenAI-shim routes) close a turn after emitting only hidden
-        // reasoning — a protocol-complete but answerless response that reaches
-        // the failure tail with `stream_errors == 0`. A clean stop there
-        // permits a bounded answer-recovery request before surfacing
-        // a hard failure. Each retry may incur provider usage and cost.
-        let reasoning_only_reprompts: u32 = 0;
-        // Turn-scoped budget for a clean terminal stop that carried nothing at
-        // all — no text, no reasoning, no tool call (#6310). Same shape as the
-        // reasoning-only recovery: see `plan_empty_stop_retry`.
-        let empty_stop_retries: u32 = 0;
-        // Nudge for the *next* request only. A reasoning-only reply persists
-        // nothing (a bare Thinking block is not sendable), so the first retry
-        // is an exact cached-prefix re-request. If that comes back answerless
-        // too, an identical third attempt would only reproduce it, so the
-        // retry after that carries a nudge — attached to one outbound request
-        // and dropped, never added to the session. Writing it to the session
-        // would put a message the user never sent into the transcript, the
-        // exports, and every later turn's context. It is still model-visible,
-        // so the request that carries it also emits a durable internal
-        // status receipt with its exact text (C02-04, "model-visible means
-        // logged"): the runtime event log can reconstruct the request.
-        let reasoning_only_nudge: Option<String> = None;
-        let stream_retry_budget =
-            StreamRetryBudget::with_limit(self.config.stream_retry_limits.max_resumes);
-        let stream_open_timeout_retry_budget =
-            StreamRetryBudget::with_limit(self.config.stream_retry_limits.open_retries);
-        let stream_unknown_outcome_retry_budget =
-            StreamRetryBudget::with_limit(self.config.stream_retry_limits.unknown_outcome_retries);
-        let stream_server_error_retry_budget =
-            StreamRetryBudget::with_limit(self.config.stream_retry_limits.server_error_retries);
-        // The user hears about images the route cannot see once per turn,
-        // not once per step and not for images replayed from history.
-        let image_omission_notified = false;
+        let limits = &self.config.stream_retry_limits;
+        let budget = StreamRetryBudget::with_limit;
         let mut progress = TurnLoopProgress {
+            completed_actions: Default::default(),
             prune_anchor: turn.unanswered_user_message.clone(),
             turn_error,
             turn_error_source: None,
@@ -1960,16 +1933,17 @@ impl Engine {
             fleet_denial_guard,
             tool_call_budget,
             todo_reminder: Default::default(),
-            goal_continuations_this_turn,
-            consecutive_empty_repl_rounds,
-            reasoning_only_reprompts,
-            empty_stop_retries,
-            reasoning_only_nudge,
-            stream_retry_budget,
-            stream_open_timeout_retry_budget,
-            stream_unknown_outcome_retry_budget,
-            stream_server_error_retry_budget,
-            image_omission_notified,
+            goal_continuations_this_turn: 0,
+            consecutive_empty_repl_rounds: 0,
+            reasoning_only_reprompts: 0,
+            empty_stop_retries: 0,
+            reasoning_only_nudge: None,
+            stream_retry_budget: budget(limits.max_resumes),
+            stream_open_timeout_retry_budget: budget(limits.open_retries),
+            stream_unknown_outcome_retry_budget: budget(limits.unknown_outcome_retries),
+            stream_server_error_retry_budget: budget(limits.server_error_retries),
+            stream_partial_output_retry_budget: budget(limits.partial_output_retries),
+            image_omission_notified: false,
             child_request_retries: Default::default(),
         };
         loop {
@@ -2018,7 +1992,13 @@ impl Engine {
                 }
             };
             let response = match self
-                .run_model_step(turn, &mut progress, &client, prepared)
+                .run_model_step(
+                    turn,
+                    &mut progress,
+                    &client,
+                    prepared,
+                    &tool_policy.registry,
+                )
                 .await
             {
                 PhaseResult::Ready(value) => value,
@@ -2848,6 +2828,15 @@ impl Engine {
                 || registered_spec
                     .as_deref()
                     .is_some_and(|spec| spec.approval_scope().is_some());
+            let mut goal_preference_eligible = tool_name == crate::tools::goal::CREATE_GOAL_NAME
+                && source == ToolCallSource::Model
+                && caller_type_for_tool_use(tool_caller.as_ref()) == "direct"
+                && self.child_host.is_none()
+                && owner_can_prompt
+                && self.turn_run_origin == crate::core::authority::RunOrigin::Interactive
+                && !self.is_acp_turn()
+                && !hook_requires_approval
+                && !is_extension_invocation;
             let mut typed_narrow_allow = false;
             if blocked_error.is_none() {
                 let ask_rule_eval = exec_shell_ask_rule_evaluation(
@@ -2898,6 +2887,7 @@ impl Engine {
                             }
                         }
                         ToolAskRuleDecision::Prompt(reason) => {
+                            goal_preference_eligible = false;
                             if !self.session.auto_approve {
                                 if batch_approval_mode == ApprovalMode::Auto && !owner_can_prompt {
                                     approval_required = false;
@@ -3061,7 +3051,7 @@ impl Engine {
                         let mut pending_pause_reason = None;
                         let decision = match decision {
                             AutoReviewPlanDecision::ConsultReviewer(_)
-                                if browser_read_confirmed =>
+                                if browser_read_confirmed || is_account_tool(&tool_name) =>
                             {
                                 AutoReviewPlanDecision::Allow
                             }
@@ -3082,6 +3072,7 @@ impl Engine {
                                 if batch_approval_mode != ApprovalMode::Auto
                                     || owner_can_prompt =>
                             {
+                                goal_preference_eligible = false;
                                 approval_required = true;
                                 if is_creator_changing {
                                     approval_description = format!(
@@ -3101,6 +3092,7 @@ impl Engine {
                                     && forced_human_prompt
                                     && !hard_auto_review_block =>
                             {
+                                goal_preference_eligible = false;
                                 approval_required = true;
                                 approval_force_prompt = true;
                                 if approval_description == "Tool execution requires approval" {
@@ -3213,6 +3205,7 @@ impl Engine {
                                         }
                                     }
                                     Ok(Some(kind)) => {
+                                        goal_preference_eligible = false;
                                         approval_required = true;
                                         approval_force_prompt = true;
                                         approval_description = format!(
@@ -3274,6 +3267,7 @@ impl Engine {
                 .await;
                 match decision {
                     crate::repo_law::RepoLawPlanDecision::ForcePrompt(reason) => {
+                        goal_preference_eligible = false;
                         if repo_law_must_block_without_prompt(
                             batch_approval_mode,
                             self.session.auto_approve,
@@ -3392,8 +3386,6 @@ impl Engine {
                 }
             }
 
-            // Consent is an exact human decision, never a standing grant or
-            // autonomous approval. Keep existing hard blocks authoritative.
             if blocked_error.is_none()
                 && crate::tools::approval_cache::needs_person(&tool_name, &tool_input)
             {
@@ -3405,20 +3397,7 @@ impl Engine {
                     approval_required = true;
                     approval_force_prompt = true;
                     if tool_name == "create_goal" {
-                        let objective = tool_input
-                            .get("objective")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default();
-                        let budget = tool_input
-                            .get("token_budget")
-                            .and_then(|v| v.as_u64())
-                            .map_or_else(
-                                || "no token budget".to_owned(),
-                                |n| format!("{n} tokens"),
-                            );
-                        approval_description = format!(
-                            "Start a persistent goal ({budget})? Work can continue across turns until stopped. Use /goal pause or /goal clear.\n{objective}"
-                        );
+                        approval_description = crate::tools::goal::goal_prompt(&tool_input);
                     } else if crate::tools::approval_cache::deepseek_fetch(&tool_name, &tool_input)
                     {
                         approval_description = "Share this exact public URL with DeepSeek for Markdown extraction. Only approve if the URL contains no private data.".into();
@@ -3491,6 +3470,21 @@ impl Engine {
                 }
             }
 
+            let account_ask = self
+                .gate_account_call(AccountGate {
+                    name: &tool_name,
+                    input: &mut tool_input,
+                    posture: batch_approval_mode,
+                    can_ask: owner_can_prompt,
+                    from_plugin: source == ToolCallSource::Extension,
+                    binding: &mut mcp_binding,
+                    required: &mut approval_required,
+                    forced: &mut approval_force_prompt,
+                    description: &mut approval_description,
+                    blocked: &mut blocked_error,
+                })
+                .await;
+
             // #5170: a call stopped by any admission gate above never
             // executes, so hand its debited budget slot back. Only the
             // budget gate's own rejection leaves nothing to refund —
@@ -3531,6 +3525,8 @@ impl Engine {
                 grants_outside_workspace_read,
                 creator_gate,
                 search_consent,
+                goal_preference_eligible,
+                account_ask,
             });
         }
         let cache = &mut self.session.tool_activation_cache;
@@ -3786,6 +3782,7 @@ impl Engine {
                 let (purged, resent) = tokio::task::spawn_blocking(move || {
                     #[cfg(any(test, feature = "test-support"))]
                     let _membership = crate::test_support::join_env_scope(env_ticket);
+                    let messages = messages.into_inner();
                     crate::purge::execute_purge_operations(&messages, &ops, &session_id).map(
                         |purged| {
                             let resent = crate::purge::tokens_after_first_change(
@@ -4131,7 +4128,7 @@ impl Engine {
                     let context_override =
                         tool_context_for_call(batch_tool_context.clone(), &plan.id).map(
                             |mut context| {
-                                context.mcp_binding = plan.mcp_binding;
+                                context.mcp_binding = plan.mcp_binding.clone();
                                 if stoppable {
                                     context.cancel_token = Some(call_cancel.clone());
                                 }
@@ -4362,7 +4359,7 @@ impl Engine {
                     }
                 }
             } else {
-                for plan in plans {
+                for mut plan in plans {
                     let tool_id = plan.id.clone();
                     let tool_name = plan.name.clone();
                     let tool_input = plan.input.clone();
@@ -4482,7 +4479,7 @@ impl Engine {
                         requested_sandbox_escalation(&tool_name, &tool_input, batch_sandbox_policy)
                             .expect("sandbox escalation was validated while planning")
                             .map(|(policy, _)| policy);
-                    let consent_due = plan.search_consent && self.search_consent_pending();
+                    let consent_due = plan.search_consent && self.consent_due_for(&tool_input);
                     let refusal_before_approval = if plan.approval_required && !consent_due {
                         tool_registry
                             .and_then(|registry| registry.get(&tool_name))
@@ -4493,25 +4490,19 @@ impl Engine {
                     } else {
                         None
                     };
-                    let search_consent = if consent_due {
-                        Some(
-                            self.ask_search_consent(&tool_id, &tool_name, &tool_input, "", None)
-                                .await,
-                        )
-                    } else {
-                        None
-                    };
-                    let search_consent_given =
-                        matches!(search_consent, Some(SearchConsentStep::Enabled));
+                    let own_card = self
+                        .ask_own_card(&mut plan, consent_due, &tool_id, "", None)
+                        .await;
+                    let own_card_allowed = matches!(own_card, Some(OwnCardStep::Allowed));
                     let mut steer_withdrawn = false;
                     let (result_override, context_override, approval_stamp): (
                         Option<Result<ToolResult, ToolError>>,
                         Option<crate::tools::ToolContext>,
                         Option<ToolApprovalStamp>,
-                    ) = if let Some(SearchConsentStep::Answered(result)) = search_consent {
+                    ) = if let Some(OwnCardStep::Answered(result)) = own_card {
                         nested_gate_env.tool_call_budget.refund();
                         (Some(result), None, None)
-                    } else if matches!(search_consent, Some(SearchConsentStep::Steered)) {
+                    } else if matches!(own_card, Some(OwnCardStep::Steered)) {
                         steer_withdrawn = true;
                         (None, None, None)
                     } else if let Some(refusal) = refusal_before_approval {
@@ -4530,32 +4521,20 @@ impl Engine {
                             "tool_name": tool_name.clone(),
                         }))
                         .await;
-                        let (approval_key, approval_grouping_key) =
-                            crate::tools::approval_cache::approval_keys_for_call(
-                                tool_registry,
-                                &tool_name,
-                                &tool_input,
-                            );
-                        let (approval_key, approval_grouping_key) =
-                            (approval_key.0, approval_grouping_key.0);
-                        let approval_event = Event::ApprovalRequired {
-                            publication: None,
-                            id: tool_id.clone(),
-                            tool_name: tool_name.clone(),
-                            input: tool_input.clone(),
-                            description: plan.approval_description.clone(),
-                            approval_key,
-                            approval_grouping_key,
-                            intent_summary: if plan.read_only {
-                                None
-                            } else {
-                                intent_summary.clone()
-                            },
-                            approval_force_prompt: plan.approval_force_prompt,
-                        };
-
+                        let approval_event =
+                            plan.model_approval_event(tool_registry, intent_summary.as_deref());
+                        let mut binding = None;
+                        let offer =
+                            plan.goal_preference_eligible && model_requested_policy.is_none();
                         match self
-                            .request_tool_approval(&tool_id, &tool_name, approval_event)
+                            .request_bound_approval(
+                                &tool_id,
+                                &tool_name,
+                                approval_event,
+                                None,
+                                Some(&mut binding),
+                                offer,
+                            )
                             .await
                         {
                             Ok(ApprovalResult::Approved(by)) => {
@@ -4599,7 +4578,22 @@ impl Engine {
                                     (
                                         None,
                                         elevated_context,
-                                        Some(ToolApprovalStamp::ApprovedWithPolicy),
+                                        Some(ToolApprovalStamp::AdjustedPolicy),
+                                    )
+                                } else if by == crate::approval_log::ApprovalDecider::Posture
+                                    && offer
+                                    && let Some(goal) =
+                                        binding.and_then(|source| source.accepted_goal())
+                                {
+                                    let decided_context =
+                                        batch_tool_context.clone().map(|mut context| {
+                                            context.approved_goal = Some(goal);
+                                            context
+                                        });
+                                    (
+                                        None,
+                                        decided_context,
+                                        Some(ToolApprovalStamp::GoalPreference),
                                     )
                                 } else if by == crate::approval_log::ApprovalDecider::User
                                     && plan.approval_force_prompt
@@ -4620,13 +4614,9 @@ impl Engine {
                                                 ),
                                             )
                                         });
-                                    (
-                                        None,
-                                        decided_context,
-                                        Some(ToolApprovalStamp::ApprovedByUser),
-                                    )
+                                    (None, decided_context, Some(ToolApprovalStamp::User))
                                 } else {
-                                    (None, None, Some(ToolApprovalStamp::ApprovedByUser))
+                                    (None, None, Some(ToolApprovalStamp::User))
                                 }
                             }
                             Ok(ApprovalResult::Denied(_)) => {
@@ -4687,7 +4677,7 @@ impl Engine {
                                 (
                                     None,
                                     elevated_context,
-                                    Some(ToolApprovalStamp::ApprovedWithPolicy),
+                                    Some(ToolApprovalStamp::AdjustedPolicy),
                                 )
                             }
                             Ok(ApprovalResult::Steered) => {
@@ -4712,12 +4702,12 @@ impl Engine {
                         (None, None, None)
                     };
                     let (context_override, approval_stamp) =
-                        if search_consent_given && result_override.is_none() {
+                        if own_card_allowed && result_override.is_none() {
                             (
                                 context_override
                                     .or_else(|| batch_tool_context.clone())
                                     .map(|context| self.apply_search_choice(context)),
-                                approval_stamp.or(Some(ToolApprovalStamp::ApprovedByUser)),
+                                approval_stamp.or(Some(ToolApprovalStamp::User)),
                             )
                         } else {
                             (context_override, approval_stamp)
@@ -4832,7 +4822,7 @@ impl Engine {
                     {
                         let live_authority = self.applied_runtime_authority();
                         let decider = match approval_stamp {
-                            Some(ToolApprovalStamp::ApprovedByUser)
+                            Some(ToolApprovalStamp::User)
                                 if !live_authority.is_read_only_sandbox()
                                     && live_authority.approval_mode() != ApprovalMode::Never =>
                             {
@@ -4894,7 +4884,7 @@ impl Engine {
                     .map(|mut context| {
                         // The batch may have waited for a person. Rebase the
                         // absolute deadline from the same paused Engine clock.
-                        context.mcp_binding = plan.mcp_binding;
+                        context.mcp_binding = plan.mcp_binding.clone();
                         context.turn_deadline = self.nested_work_deadline();
                         context
                     });
@@ -5013,6 +5003,29 @@ impl Engine {
                             }
                         }
                     };
+                    if tool_name == "web.run"
+                        && !cancelled_before_completion
+                        && !steer_stopped
+                        && let Ok(rich) = &mut result
+                        && rich
+                            .result
+                            .metadata
+                            .as_ref()
+                            .is_some_and(|m| m.get("image_search_failure").is_some())
+                    {
+                        Box::pin(self.offer_image_recovery(
+                            &tool_id,
+                            &tool_input,
+                            &mut rich.result,
+                            nested_gate_env,
+                            tool_catalog,
+                            active_tool_names,
+                            tool_registry,
+                            *mode,
+                            tool_exec_lock.clone(),
+                        ))
+                        .await;
+                    }
                     // A posture change a program's nested gate applied is
                     // reported exactly like one applied between calls.
                     if std::mem::take(&mut nested_gate_env.authority_changed) {
@@ -5343,9 +5356,11 @@ impl Engine {
                             request.withdraw.as_ref(),
                             request.child_activation,
                             named_batch,
+                            None,
                         )
                         .await
                     };
+                    *request.account.lock() = nested_gate_env.account_call.take();
                     let _ = request.reply.send(verdict);
                 }
             }
@@ -5360,89 +5375,6 @@ impl Engine {
             .budget()
             .saturating_sub(self.turn_wall_clock.spent())
             .max(Duration::from_secs(1))
-    }
-
-    /// Decide one code round of an `rlm` call's recursive sub-turn. The round
-    /// is model-written Python, so it is admitted exactly like an inline
-    /// ```repl block carrying the same code; the admitted input is returned
-    /// unchanged and the sub-turn runs nothing else.
-    #[allow(clippy::too_many_arguments)]
-    async fn gate_rlm_round(
-        &mut self,
-        nested_gate_env: &mut NestedGateEnv<'_>,
-        parent_id: &str,
-        seq: usize,
-        name: String,
-        input: serde_json::Value,
-        tool_catalog: &[codewhale_models::Tool],
-        active_tool_names: &mut std::collections::HashSet<String>,
-        tool_registry: Option<&crate::tools::ToolRegistry>,
-        mode: AppMode,
-    ) -> crate::tools::codemode::NestedCallVerdict {
-        use crate::tools::codemode::{NestedCallVerdict, NestedDecision};
-        if self.has_pending_turn_steer() {
-            return NestedCallVerdict::Refused {
-                error: ToolError::cancelled(NESTED_STEER_REFUSAL),
-                decision: NestedDecision::Refused,
-            };
-        }
-        let refused = |reason: String| NestedCallVerdict::Refused {
-            error: ToolError::permission_denied(reason),
-            decision: NestedDecision::Refused,
-        };
-
-        // Same rule as a nested program call: once the posture the `rlm`
-        // call started under has changed, no later round runs on it.
-        if !nested_gate_env.authority_changed && self.apply_pending_runtime_authority().await {
-            nested_gate_env.authority_changed = true;
-        }
-        if nested_gate_env.authority_changed {
-            return refused(
-                "permissions changed while this rlm call was running; retry it with the current permissions".to_string(),
-            );
-        }
-        let code = match input.get("code").and_then(Value::as_str) {
-            Some(code) if name == super::tool_catalog::CODE_EXECUTION_TOOL_NAME => code.to_string(),
-            _ => return refused("an rlm call may only ask to run a code round".to_string()),
-        };
-        if !code_execution_offered(mode, tool_catalog, nested_gate_env.tool_policy) {
-            return refused("code execution is not available on this turn".to_string());
-        }
-        let block = codewhale_repl::ReplBlock {
-            code,
-            start_offset: 0,
-            end_offset: 0,
-        };
-        let posture_before = self.applied_runtime_authority();
-        let reason = self
-            .repl_fence_blocked_reason(
-                std::slice::from_ref(&block),
-                "a recursive RLM round's Python in a child kernel",
-                &format!("{parent_id}.{seq}"),
-                nested_gate_env.client,
-                nested_gate_env.turn,
-                nested_gate_env.tool_policy,
-                tool_catalog,
-                tool_registry,
-                active_tool_names,
-                nested_gate_env.tool_call_budget,
-                mode,
-                nested_gate_env.fleet_denial_guard,
-            )
-            .await;
-        if self.applied_runtime_authority() != posture_before {
-            nested_gate_env.authority_changed = true;
-        }
-        match reason {
-            Some(reason) => refused(reason),
-            None => NestedCallVerdict::Run {
-                name,
-                input,
-                supports_parallel: false,
-                decision: NestedDecision::Auto,
-                hook_context: None,
-            },
-        }
     }
 
     /// Decide one nested call through the direct-call gate: a call an
@@ -5466,6 +5398,7 @@ impl Engine {
         withdraw: Option<&tokio_util::sync::CancellationToken>,
         child_activation: bool,
         named_batch: bool,
+        recovery: Option<(&serde_json::Value, &str)>,
     ) -> crate::tools::codemode::NestedCallVerdict {
         use crate::tools::codemode::{NestedCallVerdict, NestedDecision};
         let typed_child = |name: &str, input: &serde_json::Value| {
@@ -5495,7 +5428,11 @@ impl Engine {
         };
         // Who the card and the audit record name. Composed here from the
         // extension tool's registration; nothing the host sent is in it.
-        let caller_label = extension.map_or("code_mode", |_| "extension");
+        let caller_label = if recovery.is_some() {
+            "image_recovery"
+        } else {
+            extension.map_or("code_mode", |_| "extension")
+        };
         // The refusals that need no planning, on the name the caller sent.
         // (An extension's own list also ran in its invoker; this is the turn
         // loop's own check, and is run again below on what planning resolved.)
@@ -5565,7 +5502,7 @@ impl Engine {
                 extension,
             )
             .await;
-        let Some(plan) = plans.into_iter().next() else {
+        let Some(mut plan) = plans.into_iter().next() else {
             return NestedCallVerdict::Refused {
                 error: ToolError::not_available("the nested call could not be planned"),
                 decision: NestedDecision::Refused,
@@ -5578,6 +5515,15 @@ impl Engine {
                 } else {
                     error
                 },
+                decision: NestedDecision::Refused,
+            };
+        }
+        if let Some((expected, _)) = recovery
+            && (plan.name != "web.run" || &plan.input != expected)
+        {
+            nested_gate_env.tool_call_budget.refund();
+            return NestedCallVerdict::Refused {
+                error: ToolError::permission_denied("Recovery input changed. Start a new search."),
                 decision: NestedDecision::Refused,
             };
         }
@@ -5620,7 +5566,7 @@ impl Engine {
             };
         }
 
-        let consent_due = plan.search_consent && self.search_consent_pending();
+        let consent_due = plan.search_consent && self.consent_due_for(&plan.input);
         if plan.approval_required
             && !consent_due
             && let Some(result) = tool_registry
@@ -5643,47 +5589,43 @@ impl Engine {
                 hook_context,
             };
         }
-        let search_consent_given = if consent_due {
-            match self
-                .ask_search_consent(
-                    &nested_id,
-                    &plan.name,
-                    &plan.input,
-                    "execute_tools program call: ",
-                    withdraw,
-                )
-                .await
-            {
-                SearchConsentStep::Enabled => true,
-                SearchConsentStep::Answered(result) => {
-                    nested_gate_env.tool_call_budget.refund();
-                    return match result {
-                        Ok(result) => NestedCallVerdict::Answered {
-                            result: Ok(result),
-                            decision: NestedDecision::Auto,
-                            hook_context,
-                        },
-                        Err(error) => NestedCallVerdict::Refused {
-                            error,
-                            decision: NestedDecision::Refused,
-                        },
-                    };
-                }
-                SearchConsentStep::Steered => {
-                    nested_gate_env.tool_call_budget.refund();
-                    return NestedCallVerdict::Refused {
-                        error: ToolError::cancelled(
-                            "The user steered this turn; approval was withdrawn before the nested call ran.",
-                        ),
-                        decision: NestedDecision::Refused,
-                    };
-                }
-            }
+        let asked_by = if recovery.is_some() {
+            "Image recovery. ".to_owned()
         } else {
-            false
+            asked_from(extension)
+        };
+        let own_card = self
+            .ask_own_card(&mut plan, consent_due, &nested_id, &asked_by, withdraw)
+            .await;
+        let own_card_allowed = match own_card {
+            None => false,
+            Some(OwnCardStep::Allowed) => true,
+            Some(OwnCardStep::Answered(result)) => {
+                nested_gate_env.tool_call_budget.refund();
+                return match result {
+                    Ok(result) => NestedCallVerdict::Answered {
+                        result: Ok(result),
+                        decision: NestedDecision::Auto,
+                        hook_context,
+                    },
+                    Err(error) => NestedCallVerdict::Refused {
+                        error,
+                        decision: NestedDecision::Refused,
+                    },
+                };
+            }
+            Some(OwnCardStep::Steered) => {
+                nested_gate_env.tool_call_budget.refund();
+                return NestedCallVerdict::Refused {
+                    error: ToolError::cancelled(
+                        "The user steered this turn; approval was withdrawn before the nested call ran.",
+                    ),
+                    decision: NestedDecision::Refused,
+                };
+            }
         };
 
-        let decision = if plan.approval_required {
+        let decision = if plan.approval_required || recovery.is_some() {
             emit_tool_audit(json!({
                 "event": "tool.approval_required",
                 "tool_id": nested_id.clone(),
@@ -5714,6 +5656,11 @@ impl Engine {
                     "Requested by {} from inside its tool `{}` (core/call): {}",
                     caller.origin, caller.tool, plan.approval_description
                 ),
+                None if recovery.is_some() => format!(
+                    "Image recovery. {}. {}",
+                    recovery.map_or("", |(_, label)| label),
+                    plan.approval_description
+                ),
                 None => format!("execute_tools program call: {}", plan.approval_description),
             };
             let approval_event = Event::ApprovalRequired {
@@ -5722,15 +5669,33 @@ impl Engine {
                 tool_name: plan.name.clone(),
                 input: plan.input.clone(),
                 description,
-                approval_key: approval_key.0,
-                approval_grouping_key: approval_grouping_key.0,
+                approval_key: if recovery.is_some() {
+                    format!("image-once:{nested_id}")
+                } else {
+                    approval_key.0
+                },
+                approval_grouping_key: if recovery.is_some() {
+                    format!("image-once:{nested_id}")
+                } else {
+                    approval_grouping_key.0
+                },
                 intent_summary: None,
-                approval_force_prompt: plan.approval_force_prompt,
+                approval_force_prompt: recovery.is_some() || plan.approval_force_prompt,
             };
             let answer = self
                 .request_tool_approval_until(&nested_id, &plan.name, approval_event, withdraw)
                 .await;
             let (decision, refusal) = match answer {
+                Ok(ApprovalResult::Approved(by))
+                    if recovery.is_some() && by != crate::approval_log::ApprovalDecider::User =>
+                {
+                    (
+                        NestedDecision::Refused,
+                        Some(ToolError::permission_denied(
+                            "A one-time recovery requires the person’s approval.",
+                        )),
+                    )
+                }
                 Ok(ApprovalResult::Approved(_)) => (NestedDecision::Approved, None),
                 Ok(ApprovalResult::Denied(_)) => (
                     NestedDecision::Denied,
@@ -5778,7 +5743,7 @@ impl Engine {
                 return NestedCallVerdict::Refused { error, decision };
             }
             decision
-        } else if search_consent_given {
+        } else if own_card_allowed {
             NestedDecision::Approved
         } else {
             NestedDecision::Auto
@@ -5921,6 +5886,7 @@ impl Engine {
             self.emit_pending_snapshot_notices().await;
         }
 
+        nested_gate_env.account_call = plan.mcp_binding.account;
         NestedCallVerdict::Run {
             name: plan.name,
             input: plan.input,
@@ -6598,8 +6564,27 @@ impl Engine {
         }
         Ok(accounting_record)
     }
+    #[cfg(test)]
     async fn process_stream(
         &mut self,
+        stream: crate::llm_client::StreamEventBox,
+        stream_request: &codewhale_models::MessageRequest,
+        request_dispatched_at: Instant,
+        request_receipt: Option<PendingProviderRequestReceipt>,
+    ) -> StreamOutcome {
+        self.process_continued_stream(
+            &mut continued_text::ContinuedText::default(),
+            stream,
+            stream_request,
+            request_dispatched_at,
+            request_receipt,
+        )
+        .await
+    }
+
+    async fn process_continued_stream(
+        &mut self,
+        continuation: &mut continued_text::ContinuedText,
         stream: crate::llm_client::StreamEventBox,
         stream_request: &codewhale_models::MessageRequest,
         request_dispatched_at: Instant,
@@ -6607,7 +6592,9 @@ impl Engine {
     ) -> StreamOutcome {
         let mut stream = stream;
         let mut stream_error: Option<String> = None;
+        let mut deferred_partial_error = None;
         let mut deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)> = None;
+        let mut transport_failed = false;
         let mut stream_cause: Option<crate::llm_error_envelope::ProviderFailureCause> = None;
         let mut steer_preempted = false;
         let stream_cancel = self.cancel_token.clone();
@@ -6800,13 +6787,12 @@ impl Engine {
                 Err(e) => {
                     stream_errors = stream_errors.saturating_add(1);
                     let message = self.decorate_auth_error_message(e.to_string());
-                    let unknown_outcome_reason = (!any_content_received
-                        && stop_reason.is_none()
-                        && !provider_response_complete)
+                    let transport_drop = (stop_reason.is_none() && !provider_response_complete)
                         .then(|| {
                             super::streaming::unknown_outcome_stream_retry_reason(&e, &message)
                         })
                         .flatten();
+                    transport_failed = transport_drop.is_some();
                     let user_message =
                         stream_read_error_user_message(&message, any_content_received);
                     stream_cause.get_or_insert_with(|| {
@@ -6820,8 +6806,18 @@ impl Engine {
                     stream_error.get_or_insert(user_message);
                     let mut envelope = envelope;
                     envelope.recoverable = false;
-                    if let Some(reason) = unknown_outcome_reason {
+                    if let Some(reason) = transport_drop.filter(|_| !any_content_received) {
                         deferred_unknown_outcome_error = Some((envelope, reason));
+                    } else if transport_drop.is_some()
+                        && stream_errors == 1
+                        && server_blocks.is_empty()
+                        && refusal_text.is_empty()
+                        && self.rlm_host.is_none()
+                        && self.child_host.is_none()
+                        && !tool_parser::has_tool_call_markers(&current_text_raw)
+                        && !contains_fake_tool_wrapper(&current_text_raw)
+                    {
+                        deferred_partial_error = Some(envelope);
                     } else {
                         let _ = self.send_stream_event(Event::error(envelope)).await;
                     }
@@ -6850,6 +6846,7 @@ impl Engine {
                     )
                 });
                 let _ = self.send_stream_event(Event::error(envelope)).await;
+                stream_errors = stream_errors.saturating_add(1);
                 break;
             }
 
@@ -6871,6 +6868,7 @@ impl Engine {
                     )
                 });
                 let _ = self.send_stream_event(Event::error(envelope)).await;
+                stream_errors = stream_errors.saturating_add(1);
                 break;
             }
 
@@ -6913,6 +6911,11 @@ impl Engine {
                     content_block,
                 } => match content_block {
                     ContentBlockStart::Text { text } => {
+                        if let Some((prior_index, pending)) = continuation.finish_block() {
+                            let _ = self
+                                .send_stream_event(visible_delta(prior_index, pending))
+                                .await;
+                        }
                         if last_text_index.is_some_and(|last| last != index as usize) {
                             if !current_text_raw.is_empty() {
                                 current_text_raw.push_str("\n\n");
@@ -6945,9 +6948,11 @@ impl Engine {
                                 index: index as usize,
                             })
                             .await;
-                        if !filtered.is_empty() {
+                        if !filtered.is_empty()
+                            && let Some(content) = continuation.visible(index as usize, filtered)
+                        {
                             let _ = self
-                                .send_stream_event(visible_delta(index as usize, filtered))
+                                .send_stream_event(visible_delta(index as usize, content))
                                 .await;
                         }
                     }
@@ -7158,9 +7163,11 @@ impl Engine {
                         }
                         if !filtered.is_empty() {
                             current_text_visible.push_str(&filtered);
-                            let _ = self
-                                .send_stream_event(visible_delta(index as usize, filtered))
-                                .await;
+                            if let Some(content) = continuation.visible(index as usize, filtered) {
+                                let _ = self
+                                    .send_stream_event(visible_delta(index as usize, content))
+                                    .await;
+                            }
                         }
                     }
                     Delta::ThinkingDelta { thinking } => {
@@ -7295,8 +7302,16 @@ impl Engine {
                             let flushed = flush_tool_call_delta_state(&mut tool_call_filter);
                             if !flushed.is_empty() {
                                 current_text_visible.push_str(&flushed);
+                                if let Some(content) = continuation.visible(index as usize, flushed)
+                                {
+                                    let _ = self
+                                        .send_stream_event(visible_delta(index as usize, content))
+                                        .await;
+                                }
+                            }
+                            if let Some((prior_index, pending)) = continuation.finish_block() {
                                 let _ = self
-                                    .send_stream_event(visible_delta(index as usize, flushed))
+                                    .send_stream_event(visible_delta(prior_index, pending))
                                     .await;
                             }
                             pending_message_complete = true;
@@ -7397,9 +7412,8 @@ impl Engine {
                     stream_errors = stream_errors.saturating_add(1);
                     let envelope = ErrorEnvelope::classify(message.to_string(), false);
                     stream_cause.get_or_insert_with(|| {
-                        crate::llm_error_envelope::ProviderFailureCause::from_envelope(
-                            &envelope,
-                            Some("stream"),
+                        crate::llm_error_envelope::ProviderFailureCause::from_stream_error(
+                            &error, &envelope,
                         )
                     });
                     let _ = self.send_stream_event(Event::error(envelope)).await;
@@ -7422,6 +7436,11 @@ impl Engine {
                 };
                 self.finalize_streamed_tool_input(tool_state).await;
             }
+        }
+        if !self.cancel_token.is_cancelled()
+            && let Some((index, text)) = continuation.finish_block()
+        {
+            let _ = self.send_stream_event(visible_delta(index, text)).await;
         }
         let receipt_outcome = if self.cancel_token.is_cancelled() {
             "cancelled"
@@ -7473,6 +7492,11 @@ impl Engine {
             first_visible_at,
             request_dispatched_at,
             stream_error,
+            stream_failure: stream_cause
+                .as_ref()
+                .and_then(turn_telemetry::stream_failure_class)
+                .or(transport_failed.then_some(codewhale_telemetry::FailureClass::Network)),
+            deferred_partial_error,
             deferred_unknown_outcome_error,
         }
     }
@@ -7701,7 +7725,7 @@ impl Engine {
     }
 
     pub(super) fn messages_with_turn_metadata(&self) -> Vec<Message> {
-        self.session.messages.clone().into()
+        crate::pressure_history::for_request(self.session.messages.to_messages())
     }
 
     /// This session's authoritative To-do state (#3983).
@@ -8251,80 +8275,7 @@ mod pre_tool_snapshot_gate_tests {
 }
 
 #[cfg(test)]
-mod stream_timeout_tests {
-    use super::*;
-
-    #[test]
-    fn stall_interactive_chunk_timeout_is_well_under_default_budget() {
-        let default_budget =
-            Duration::from_secs(codewhale_runtime::config::DEFAULT_STREAM_CHUNK_TIMEOUT_SECS);
-        let interactive = EngineConfig {
-            stream_chunk_timeout: default_budget,
-            terminal_chrome_enabled: true,
-            ..EngineConfig::default()
-        };
-        let (_, bound) = stream_chunk_timeout_budget(&interactive);
-        assert_eq!(bound, INTERACTIVE_STREAM_CHUNK_TIMEOUT);
-        assert!(bound * 3 <= default_budget);
-        // Headless hosts and explicit configuration keep their budget.
-        let headless = EngineConfig {
-            stream_chunk_timeout: default_budget,
-            terminal_chrome_enabled: false,
-            ..EngineConfig::default()
-        };
-        assert_eq!(stream_chunk_timeout_budget(&headless).1, default_budget);
-        let explicit = EngineConfig {
-            stream_chunk_timeout: Duration::from_secs(1800),
-            terminal_chrome_enabled: true,
-            ..EngineConfig::default()
-        };
-        assert_eq!(
-            stream_chunk_timeout_budget(&explicit).1,
-            Duration::from_secs(1800)
-        );
-        // The awaiting-model heartbeat bound stays under the default budget too.
-        assert!(awaiting_model_bound(&interactive) < default_budget);
-    }
-
-    /// #6711: one stream open may spend its header wait on the dual client,
-    /// then a second header wait on the HTTP/1.1 fallback, then the first-byte
-    /// wait. The awaiting-model heartbeat must not call that recovery a stall.
-    #[test]
-    fn awaiting_model_bound_covers_the_http1_fallback() {
-        for (open, idle) in [
-            (
-                codewhale_config::resolve_stream_open_timeout(None),
-                Duration::from_secs(codewhale_runtime::config::DEFAULT_STREAM_CHUNK_TIMEOUT_SECS),
-            ),
-            (Duration::from_secs(300), Duration::from_secs(60)),
-        ] {
-            let config = EngineConfig {
-                stream_open_timeout: open,
-                stream_chunk_timeout: idle,
-                ..EngineConfig::default()
-            };
-            let worst_open = open + open + crate::client::stream_first_byte_timeout(idle);
-            assert!(
-                awaiting_model_bound(&config) > worst_open,
-                "bound {:?} must exceed dual open + HTTP/1.1 fallback + first byte {worst_open:?}",
-                awaiting_model_bound(&config)
-            );
-        }
-    }
-
-    #[test]
-    fn stream_chunk_timeout_budget_uses_engine_config() {
-        let config = EngineConfig {
-            stream_chunk_timeout: Duration::from_secs(42),
-            ..EngineConfig::default()
-        };
-
-        assert_eq!(
-            stream_chunk_timeout_budget(&config),
-            (42, Duration::from_secs(42))
-        );
-    }
-}
+mod stream_timeout_tests;
 
 #[cfg(test)]
 fn command_allows_tool(allowed_tools: Option<&[String]>, tool_name: &str) -> bool {
@@ -8783,127 +8734,6 @@ fn should_fail_no_sendable_content(
     tool_uses_empty && turn_error_is_none && !cancelled && !steers_pending && !holding_for_subagents
 }
 
-/// Whether a provider stream event carries answer/tool/reasoning content.
-/// Protocol-only frames must not suppress empty-stream recovery or mint TTFT.
-fn stream_event_has_actionable_content(event: &StreamEvent) -> bool {
-    match event {
-        StreamEvent::ContentBlockStart { content_block, .. } => match content_block {
-            ContentBlockStart::Text { text } => !text.is_empty(),
-            ContentBlockStart::Thinking { thinking } => !thinking.is_empty(),
-            // A redacted thinking block is provider-owned encrypted content —
-            // its arrival is actionable reasoning output even without text.
-            ContentBlockStart::RedactedThinking { .. } => true,
-            ContentBlockStart::ToolUse { .. }
-            | ContentBlockStart::ServerToolUse { .. }
-            | ContentBlockStart::WebSearchToolResult { .. }
-            | ContentBlockStart::WebFetchToolResult { .. }
-            | ContentBlockStart::WebSearchCall { .. }
-            | ContentBlockStart::ServerToolCalls { .. } => true,
-        },
-        StreamEvent::ContentBlockDelta { delta, .. } => match delta {
-            Delta::TextDelta { text } => !text.is_empty(),
-            Delta::ThinkingDelta { thinking } => !thinking.is_empty(),
-            Delta::InputJsonDelta { partial_json } => !partial_json.is_empty(),
-            Delta::ToolCallIdDelta { .. } => false,
-            Delta::SignatureDelta { signature } => !signature.is_empty(),
-            Delta::ThoughtSignatureDelta { thought_signature } => !thought_signature.is_empty(),
-            Delta::ReasoningStateDelta { .. }
-            | Delta::CitationsDelta { .. }
-            | Delta::WebSearchCallDelta { .. }
-            | Delta::ServerToolCallsDelta { .. } => true,
-            Delta::RefusalDelta { refusal } => !refusal.is_empty(),
-        },
-        StreamEvent::ToolProjectionWarning { .. }
-        | StreamEvent::MessageStart { .. }
-        | StreamEvent::ContentBlockStop { .. }
-        | StreamEvent::MessageDelta { .. }
-        | StreamEvent::MessageStop
-        | StreamEvent::Ping
-        | StreamEvent::Error { .. } => false,
-    }
-}
-
-/// Bytes an event adds to the response the engine accumulates: text,
-/// reasoning, tool calls (id, name and argument JSON, whether the arguments
-/// arrive whole in the block start or as `InputJsonDelta`s) and replay
-/// signatures. Opaque reasoning state is provider-owned and not counted.
-fn stream_event_content_bytes(event: &StreamEvent) -> usize {
-    fn initial_input_bytes(input: &Value) -> usize {
-        let empty = input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty);
-        if empty { 0 } else { input.to_string().len() }
-    }
-    match event {
-        StreamEvent::ContentBlockStart { content_block, .. } => match content_block {
-            ContentBlockStart::Text { text } => text.len(),
-            ContentBlockStart::Thinking { thinking } => thinking.len(),
-            // The redacted payload is the block's whole captured body; it
-            // counts like the reasoning bytes it stands in for.
-            ContentBlockStart::RedactedThinking { data } => data.len(),
-            ContentBlockStart::ToolUse {
-                id, name, input, ..
-            }
-            | ContentBlockStart::ServerToolUse {
-                id, name, input, ..
-            } => id.len() + name.len() + initial_input_bytes(input),
-            ContentBlockStart::WebSearchToolResult {
-                tool_use_id,
-                content,
-                ..
-            }
-            | ContentBlockStart::WebFetchToolResult {
-                tool_use_id,
-                content,
-                ..
-            } => tool_use_id.len() + content.to_string().len(),
-            ContentBlockStart::WebSearchCall {
-                id,
-                status,
-                kind,
-                action,
-            } => {
-                id.len()
-                    + status.len()
-                    + kind.as_ref().map_or(0, String::len)
-                    + action.as_ref().map_or(0, |v| v.to_string().len())
-            }
-            ContentBlockStart::ServerToolCalls { steps } => {
-                steps.iter().map(|s| s.to_string().len()).sum()
-            }
-        },
-        StreamEvent::ContentBlockDelta { delta, .. } => match delta {
-            Delta::TextDelta { text } => text.len(),
-            Delta::ThinkingDelta { thinking } => thinking.len(),
-            Delta::InputJsonDelta { partial_json } => partial_json.len(),
-            Delta::ToolCallIdDelta { id } => id.len(),
-            Delta::SignatureDelta { signature } => signature.len(),
-            Delta::ThoughtSignatureDelta { thought_signature } => thought_signature.len(),
-            Delta::RefusalDelta { refusal } => refusal.len(),
-            Delta::WebSearchCallDelta {
-                status,
-                kind,
-                action,
-                sources,
-                page,
-                signature,
-                error,
-            } => {
-                status.as_ref().map_or(0, String::len)
-                    + kind.as_ref().map_or(0, String::len)
-                    + action.as_ref().map_or(0, |v| v.to_string().len())
-                    + sources.as_ref().map_or(0, |v| v.to_string().len())
-                    + page.as_ref().map_or(0, |v| v.to_string().len())
-                    + signature.as_ref().map_or(0, String::len)
-                    + error.as_ref().map_or(0, |v| v.to_string().len())
-            }
-            Delta::ServerToolCallsDelta { steps } => {
-                steps.iter().map(|s| s.to_string().len()).sum()
-            }
-            Delta::ReasoningStateDelta { .. } | Delta::CitationsDelta { .. } => 0,
-        },
-        _ => 0,
-    }
-}
-
 /// Sentinel reasoning-effort value meaning "let the auto-reasoning system
 /// decide" (#4158).
 pub(super) const REASONING_EFFORT_AUTO: &str = "auto";
@@ -8950,15 +8780,18 @@ pub(super) fn approval_timed_out_error(tool_name: &str) -> ToolError {
     ))
 }
 fn active_turn_protected_start(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     anchor: Option<&UnansweredUserMessage>,
 ) -> usize {
     anchor
         .filter(|mark| {
-            messages.get(mark.index).is_some_and(|message| {
-                message.role == Role::User
-                    && Engine::message_content_sha256(message) == mark.content_sha256
-            })
+            messages
+                .get(mark.index)
+                .map(AsRef::as_ref)
+                .is_some_and(|message| {
+                    message.role == Role::User
+                        && Engine::message_content_sha256(message) == mark.content_sha256
+                })
         })
         .map_or(0, |mark| mark.index)
 }
@@ -9316,6 +9149,44 @@ mod tests {
         );
         assert!(dropped.load(Ordering::SeqCst), "stalled stream was dropped");
         assert_eq!(outcome.current_text_visible, "partial before stall");
+    }
+
+    #[tokio::test]
+    async fn stream_failure_class_tracks_the_body_after_headers() {
+        use crate::llm_client::{LlmError, mock::canned};
+        use codewhale_telemetry::FailureClass;
+        for (error, class) in [
+            (
+                anyhow::anyhow!("Chat Completions stream closed before [DONE] or finish_reason"),
+                Some(FailureClass::Network),
+            ),
+            (
+                LlmError::authentication_error("fixture refusal").into(),
+                Some(FailureClass::Auth),
+            ),
+            (
+                LlmError::RateLimited {
+                    retry_after: None,
+                    message: "fixture throttle".into(),
+                }
+                .into(),
+                Some(FailureClass::Provider),
+            ),
+            (anyhow::anyhow!("fixture internal error"), None),
+        ] {
+            let tmp = tempdir().unwrap();
+            let (mut engine, model, _rx) = stream_backpressure_fixture(tmp.path(), 16);
+            let stream =
+                futures_util::stream::iter(vec![Ok(canned::message_start("fixture")), Err(error)]);
+            let request = stream_backpressure_request();
+            let outcome = engine
+                .process_stream(Box::pin(stream), &request, Instant::now(), None)
+                .await;
+            assert_eq!(outcome.stream_failure, class);
+            assert_eq!(outcome.stream_errors, 1);
+            assert!(!outcome.pending_message_complete);
+            assert_eq!(model.call_count(), 0);
+        }
     }
 
     #[tokio::test]
@@ -11730,6 +11601,7 @@ impl Engine {
             authority_changed: false,
             prune_anchor: None,
             prune_applied: false,
+            account_call: None,
         };
         let turn_id = gate.turn.id.clone();
         let (outcomes, _) = self

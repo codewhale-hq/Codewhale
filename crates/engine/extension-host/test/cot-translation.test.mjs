@@ -15,6 +15,7 @@ const hash = (value) => createHash('sha256').update(value).digest('hex')
 let tempBuildDir
 let cotModule
 let compositionModule
+let reviewModule
 let networkModule
 
 before(async () => {
@@ -33,9 +34,10 @@ before(async () => {
     })
     return import(pathToFileURL(outfile).href)
   }
-  ;[cotModule, compositionModule, networkModule] = await Promise.all([
+  ;[cotModule, compositionModule, reviewModule, networkModule] = await Promise.all([
     buildModule('../src/dsh/cot-translation.ts', 'cot-translation.mjs'),
     buildModule('../src/dsh/composition.ts', 'composition.mjs'),
+    buildModule('../src/dsh/composition-review.ts', 'composition-review.mjs'),
     buildModule('../src/dsh/network.ts', 'network.mjs'),
   ])
 })
@@ -138,9 +140,9 @@ test('the bundle installed but off sends nothing', async (t) => {
 
 test('without its row_bridges entry no package resolves to the bridge', async (t) => {
   const pkg = '@deepseek-ai/dsh-experimental-translator'
-  assert.equal(compositionModule.hasReviewedRowBridge(pkg), false)
-  assert.equal(compositionModule.hasReviewedRowBridge('__proto__'), false)
-  assert.equal(compositionModule.hasReviewedRowBridge('constructor'), false)
+  assert.equal(reviewModule.hasReviewedRowBridge(pkg), false)
+  assert.equal(reviewModule.hasReviewedRowBridge('__proto__'), false)
+  assert.equal(reviewModule.hasReviewedRowBridge('constructor'), false)
 
   const ctx = new Context()
   compositionModule.installCompositionLoader(ctx)

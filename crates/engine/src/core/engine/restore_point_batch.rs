@@ -27,7 +27,8 @@ impl Engine {
         if approval_waited
             || !self.config.record_restore_points
             || self.restore_point_landing.is_some()
-            || self.config.hook_executor.is_some()
+            || self.restore_point_hooks_seen
+            || self.hooks_may_run()
             || self.extension_host.is_some()
         {
             return None;
@@ -79,7 +80,18 @@ impl Engine {
         .await
     }
 
+    fn hooks_may_run(&self) -> bool {
+        self.config
+            .hook_executor
+            .as_ref()
+            .is_some_and(|hooks| hooks.may_run_hooks())
+    }
+
+    /// Start a batch with no known tree. A hook configured at any batch keeps
+    /// full scans on for the session: its background process can outlive the
+    /// configuration that started it.
     pub(in crate::core) fn begin_tool_batch(&mut self) -> bool {
+        self.restore_point_hooks_seen |= self.hooks_may_run();
         self.restore_point_batch = None;
         TOOL_COMPLETION_COUNTER.fetch_add(1, Ordering::SeqCst);
         false

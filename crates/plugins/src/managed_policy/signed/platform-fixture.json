@@ -1,0 +1,17 @@
+{
+  "pin": {
+    "schema_version": 1,
+    "key_id": "fixture-only-1",
+    "organization_id": "org-fixture",
+    "account_id": "member-fixture",
+    "public_key": "L66XAODaONB19jZCdz2hRfdpeexk22fCYQ2ziuKVsOg="
+  },
+  "signed": {
+    "schema_version": 1,
+    "alg": "ed25519",
+    "key_id": "fixture-only-1",
+    "payload_b64": "eyJzY2hlbWFfdmVyc2lvbiI6MSwia2V5X2lkIjoiZml4dHVyZS1vbmx5LTEiLCJvcmdhbml6YXRpb25faWQiOiJvcmctZml4dHVyZSIsImFjY291bnRfaWQiOiJtZW1iZXItZml4dHVyZSIsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE3ODUwMDAwMDAsImV4cGlyZXNfYXQiOjE3ODUwMDM2MDAsInBvbGljeSI6eyJzY2hlbWFfdmVyc2lvbiI6MSwiYWxsb3dlZF9wbHVnaW5zIjpbInVzZXIvMTIzNDU2Nzg5YWJjL2Nsb2NrIl0sImFsbG93X3VubGlzdGVkIjpmYWxzZX19",
+    "sig_b64": "AIxJj9HGdKPOs3gCInug+BUtz/nGGxozKvGWmAmyxjPdzkmrwyGyUmbuq3xan1FEKi2/R81+5iOvbTMvQrxCDw=="
+  },
+  "now": 1785000000
+}

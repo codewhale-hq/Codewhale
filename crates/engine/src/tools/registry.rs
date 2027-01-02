@@ -664,9 +664,7 @@ pub fn apply_tool_cache_breakpoint(tools: &mut [Tool]) {
         .rposition(|tool| !tool.defer_loading.unwrap_or(false))
         .or_else(|| (!tools.is_empty()).then(|| tools.len() - 1));
     if let Some(idx) = idx {
-        tools[idx].cache_control = Some(codewhale_models::CacheControl {
-            cache_type: "ephemeral".to_string(),
-        });
+        tools[idx].cache_control = Some(codewhale_models::CacheControl::ephemeral());
     }
 }
 
@@ -2078,13 +2076,14 @@ impl ToolSpec for McpToolAdapter {
             input,
             &context.disallowed_tools,
             context.human_decision.as_ref(),
-            context.mcp_binding.sign_in,
+            context.mcp_binding.clone(),
             cancel,
             admit,
         )
         .await;
         match result {
-            Ok(result) => Ok(mcp_result_to_bounded_rich_tool_result_for_session(
+            Ok(result) => Ok(crate::mcp::account_connector::rich_result(
+                &self.name,
                 result,
                 Some(&context.state_namespace),
             )

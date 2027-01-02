@@ -4,10 +4,9 @@
 
 This page describes the **source candidate**. For the published release,
 follow the tag in [the release record](public-surface-facts.json) and read
-this file at that tag. The v0.9.1
-cutover that produced it is recorded in `docs/RUNTIME_SIMPLIFICATION_DESIGN.md`;
-read the workspace version from `Cargo.toml`, not from this line. The registry
-remains larger than the first-turn catalog so
+this file at that tag. See [Cargo.toml](../Cargo.toml) for the source version.
+
+The registry remains larger than the first-turn catalog so
 saved transcripts can replay and uncommon capabilities can be loaded on demand.
 The model should learn one canonical name for each common operation.
 
@@ -31,7 +30,6 @@ Implementation sources:
 - `crates/engine/src/tools/registry.rs` registers canonical tools and hidden aliases.
 - `crates/engine/src/tools/{file,file_tool,shell}.rs` own the file and shell
   primitive behavior and schemas; the other native tools remain searchable.
-- `docs/RUNTIME_SIMPLIFICATION_DESIGN.md` records the v0.9.1 cutover and receipt.
 
 The `speech` tool can synthesize audio on the standard MiniMax route. Set
 `[features].speech_host = true` to run its option and format preparation in
@@ -81,9 +79,10 @@ activate on demand once a goal exists. `task_shell_wait` and
 `retrieve_tool_result` start eager on Standard and Full surfaces where the mode
 registers them, so a first
 backgrounded command or shortened result does not add a tool mid-session and
-move the cached tool prefix; Compact surfaces defer both, and an explicit tool
-allowlist advertises `retrieve_tool_result` only when named or listed in
-`[tools].always_load`. Route size alone must not
+move the cached tool prefix. Compact surfaces defer both by default.
+An explicit tool allowlist takes precedence over `[tools].always_load` and
+cached activations on the first request. Retrieval can still activate when
+a result offers saved evidence unless explicitly denied. Route size alone must not
 change this core vocabulary. `workflow` and `context_archive_search` remain
 reachable when policy permits (a program calls them, `tools.load` adds
 `workflow`'s schema, or `tool_search` finds them where it is offered); they are
@@ -99,8 +98,8 @@ JSON Schema defaults. Runtime behavior can supply other defaults.
 | `read` | `path`, `column?`, `expected_hash?`, `limit?`, `max_bytes?`, `offset?`, `pages?` | Read a bounded file window with explicit continuation or truncation notices. |
 | `write` | `content`, `path`, `dry_run?`, `expected_hash?`, `line_ending?` | Create or replace a file. |
 | `edit` | `edits`, `path`, `dry_run?`, `expected_hash?` | Apply one or more unambiguous text replacements against one original snapshot. |
-| `list_dir` | `path?` | List a workspace directory. |
-| `file_search` | `query`, `exclude?`, `extensions?`, `limit?`, `path?`, `replace_default_excludes?` | Find files by name, path fragment or glob and return bounded, ranked matches. Exclusions extend the defaults unless `replace_default_excludes` is true. |
+| `list_dir` | `cursor?`, `path?` | List a workspace directory. Above 500 entries, pass `next_cursor` as `cursor` with the same path. `name_not_utf8` marks a name shown with replacement characters. |
+| `file_search` | `query`, `cursor?`, `exclude?`, `extensions?`, `limit?`, `path?`, `replace_default_excludes?` | Find files by name, path fragment or glob and return bounded, ranked matches. Pass `next_cursor` as `cursor` with the same query and options to continue. Exclusions extend the defaults unless `replace_default_excludes` is true. |
 | `bash` | `command`, `background?`, `cwd?`, `description?`, `justification?`, `read_only?`, `sandbox_permissions?`, `skill_script?`, `timeout?`, `timeout_s?` | Run a command in the foreground or start a background task. The description is display-only. |
 | `agent` | `action`, `agent_id?`, `agent_ids?`, `all_parked?`, `allowed_tools?`, `body?`, `channel?`, `coordination_contracts?`, `count?`, `cwd?`, `deliverables?`, `detached?`, `detail?`, `exact_files?`, `expected_artifact?`, `fork?`, `fork_context?`, `goal?`, `include_status?`, `limit?`, `mentions?`, `mentions_only?`, `message?`, `model?`, `model_strength?`, `name?`, `offset?`, `profile?`, `prompt?`, `reason?`, `resume_from?`, `shards?`, `since?`, `thinking?`, `threads?`, `timeout_secs?`, `title?`, `type?`, `until?`, `verbose?`, `worker_tasks?`, `worktree?`, `write_authority?`, `write_roots?` | Start or inspect focused child work. |
 | `grep_files` | `pattern`, `case_insensitive?`, `context_lines?`, `exclude?`, `include?`, `max_results?`, `mode?`, `path?`, `replace_default_excludes?` | Find matching content in workspace files. |
@@ -187,7 +186,13 @@ When no downloaded model list has been saved yet, the first lookup runs the
 same public list check that Codewhale runs at startup, under the same
 [opt-outs](CATALOG_REFRESH.md), and otherwise uses the bundled list.
 
-On the TUI's default (calm) shell card the Bash description is the headline,
+By default the TUI keeps a turn's steps to one line. Opened, each step is a row
+with the Bash description and the command beside it, and opening a row shows the
+command and its output. A command that pushes, publishes or could do lasting
+damage keeps its own row in the conversation.
+
+On the TUI's calm shell card, which `tool_collapse_mode = "expanded"` keeps in
+the conversation, the Bash description is the headline,
 shown as written apart from stripped terminal escapes, collapsed whitespace and
 a length bound, and the command sits on its own `$` row directly under it in
 every state and at every width, including automatic runs. A card without a

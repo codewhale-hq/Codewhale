@@ -521,26 +521,6 @@ fn turn_metadata_surfaces_goal_budget_only_while_goal_active() {
 }
 
 #[test]
-fn context_pressure_message_emits_only_at_warning_and_critical_thresholds() {
-    const WARNING: &str = "Context pressure: warning — ESCALATED: prefer /compact, narrow scope, or finish the current task";
-    const CRITICAL: &str = "Context pressure: critical — CRITICAL: stop expanding scope; run /compact immediately or finish the current task";
-
-    assert_eq!(context_pressure_message(84.99), None);
-    assert_eq!(context_pressure_message(85.0), Some(WARNING));
-    assert_eq!(context_pressure_message(94.99), Some(WARNING));
-    assert_eq!(context_pressure_message(95.0), Some(CRITICAL));
-    assert_eq!(context_pressure_message(100.0), Some(CRITICAL));
-
-    // Threshold labels steer a decision without exposing a continuously
-    // changing percentage, token count, or headroom value.
-    for line in [WARNING, CRITICAL] {
-        assert!(!line.contains('%'), "{line}");
-        assert!(!line.contains("tokens"), "{line}");
-        assert!(!line.contains("headroom"), "{line}");
-    }
-}
-
-#[test]
 fn runtime_turn_metadata_condenses_non_authoritative_provenance_to_one_line() {
     let tmp = tempdir().expect("tempdir");
     let config = EngineConfig {
@@ -604,9 +584,7 @@ Current local date:"
 }
 
 #[test]
-fn turn_metadata_keeps_stable_fields_while_pressure_reports_live_estimates() {
-    // Live estimates belong in appended turn metadata, never in the pinned
-    // system prefix. Unrelated metadata remains stable as the transcript grows.
+fn turn_metadata_omits_context_countdowns_and_stop_directives_in_both_modes() {
     let tmp = tempdir().expect("tempdir");
     let config = EngineConfig {
         model: "deepseek-v4-flash".to_string(),
@@ -674,32 +652,16 @@ fn turn_metadata_keeps_stable_fields_while_pressure_reports_live_estimates() {
         !first_meta.contains("Context pressure:"),
         "automatic continuity must not ask the user to manage context: {first_meta}"
     );
-    assert!(first_meta.contains("Estimated conversation input:"));
+    assert!(!first_meta.contains("Estimated conversation input:"));
     assert!(!first_meta.contains("/compact"));
     engine.config.compaction.enabled = false;
-    let first = message_for(&engine);
-    let first_meta = meta_of(&first);
-    assert!(
-        first_meta.contains("Context pressure: critical"),
-        "fixture must exercise the pressure line: {first_meta}"
-    );
-
-    engine.session.add_message(first);
-    let second = message_for(&engine);
-    let second_meta = meta_of(&second);
-    let without_pressure = |metadata: &str| {
-        metadata
-            .lines()
-            .filter(|line| !line.contains("Context pressure:"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    assert_eq!(
-        without_pressure(&first_meta),
-        without_pressure(&second_meta)
-    );
-    assert!(second_meta.contains("Estimated conversation input:"));
-    assert!(second_meta.contains("Making room automatically is off"));
+    let manual = message_for(&engine);
+    assert_eq!(meta_of(&manual), first_meta);
+    engine.session.add_message(manual);
+    let second = meta_of(&message_for(&engine));
+    assert_eq!(second, first_meta);
+    assert!(!second.contains("finish the current task"));
+    assert!(!second.contains("Making room automatically is off"));
 }
 
 #[tokio::test]
@@ -1371,7 +1333,7 @@ fn messages_with_turn_metadata_preserves_stored_messages_for_prefix_cache() {
     let first_request = engine.messages_with_turn_metadata();
     assert_eq!(
         &first_request[..engine.session.messages.len()],
-        &engine.session.messages[..]
+        &engine.session.messages.to_messages()[..]
     );
     assert_eq!(first_request.len(), engine.session.messages.len());
     assert_eq!(first_request.first(), Some(&first_user));
@@ -1397,7 +1359,7 @@ fn messages_with_turn_metadata_preserves_stored_messages_for_prefix_cache() {
     let second_request = engine.messages_with_turn_metadata();
     assert_eq!(
         &second_request[..engine.session.messages.len()],
-        &engine.session.messages[..]
+        &engine.session.messages.to_messages()[..]
     );
     assert_eq!(second_request.len(), engine.session.messages.len());
     assert_eq!(second_request.first(), Some(&first_user));

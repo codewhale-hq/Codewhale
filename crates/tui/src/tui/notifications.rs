@@ -24,9 +24,10 @@
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
+use codewhale_config::notifications::QuietHours;
 use codewhale_notify::delivery::notify_with_sinks;
 #[cfg(test)]
 use codewhale_notify::delivery::resolve_method;
@@ -130,6 +131,25 @@ pub fn current_notification_gate() -> NotificationGate {
     NotificationGate::from_bits(NOTIFICATION_GATE.load(Ordering::SeqCst))
 }
 
+static QUIET_HOURS: RwLock<Option<QuietHours>> = RwLock::new(None);
+
+fn install_quiet_hours(hours: Option<QuietHours>) {
+    *QUIET_HOURS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = hours;
+}
+
+fn current_quiet_hours() -> Option<QuietHours> {
+    *QUIET_HOURS
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn notification_gate_at(local_time: chrono::NaiveTime) -> NotificationGate {
+    current_notification_gate()
+        .with_quiet_hours(current_quiet_hours().is_some_and(|hours| hours.contains(local_time)))
+}
+
 /// Emit a notification to `sink` if the elapsed time meets or exceeds
 /// `threshold`, `method` is not `Off`, and `gate` allows the payload's
 /// category.
@@ -191,7 +211,7 @@ pub fn notify_done(
         payload,
         threshold,
         elapsed,
-        current_notification_gate(),
+        notification_gate_at(chrono::Local::now().time()),
         attention_delivery_allowed(),
         &mut io::stdout(),
         &mut |kind, bell| {
@@ -772,6 +792,7 @@ pub(crate) fn apply_settings(
     // Install the category/quiet gate (#5041) so `notify_done` honors
     // `[notifications].quiet` and `[notifications.events]`.
     install_notification_gate(NotificationGate::from_config(notif));
+    install_quiet_hours(notif.quiet_hours);
     codewhale_notify::sound_policy::reconfigure(
         codewhale_notify::sound_policy::EventSoundPolicy::from_config(notif),
     );
@@ -890,9 +911,10 @@ pub(crate) fn completion_status(
 /// notification-ready summary of its `Text` content. Thinking blocks,
 /// tool calls, and tool results are skipped — only the user-visible
 /// reply contributes to the body.
-pub fn latest_assistant_text(messages: &[Message]) -> Option<String> {
+pub fn latest_assistant_text(messages: &[impl AsRef<Message>]) -> Option<String> {
     messages
         .iter()
+        .map(AsRef::as_ref)
         .rev()
         .find(|message| {
             message.role == "assistant"
@@ -1143,17 +1165,18 @@ mod tests {
         crate::test_support::lock_test_env()
     }
 
-    struct NotificationGateRestore(NotificationGate);
+    struct NotificationGateRestore(NotificationGate, Option<QuietHours>);
 
     impl NotificationGateRestore {
         fn capture() -> Self {
-            Self(current_notification_gate())
+            Self(current_notification_gate(), current_quiet_hours())
         }
     }
 
     impl Drop for NotificationGateRestore {
         fn drop(&mut self) {
             install_notification_gate(self.0);
+            install_quiet_hours(self.1);
         }
     }
 
@@ -1254,6 +1277,7 @@ mod tests {
             input_needed: true,
             elevation_needed: false,
             model_notify: true,
+            quiet_hours_active: true,
         };
         assert_eq!(NotificationGate::from_bits(odd.to_bits()), odd);
     }
@@ -1421,6 +1445,59 @@ mod tests {
         assert!(gate.quiet);
         assert!(!gate.approval_needed);
         assert!(gate.turn_complete);
+    }
+
+    #[test]
+    fn quiet_hours_mute_every_kind_only_inside_the_installed_window() {
+        let _lock = env_lock();
+        let _gate_restore = NotificationGateRestore::capture();
+        let _method_restore = ConfiguredMethodRestore::capture();
+        let at = |hour| chrono::NaiveTime::from_hms_opt(hour, 0, 0).unwrap();
+        let payloads = [
+            NotificationPayload::turn_complete("done"),
+            NotificationPayload::subagent_terminal("done", "explore"),
+            NotificationPayload::background_terminal("done", "shell"),
+            NotificationPayload::approval_needed("approve", "exec_shell"),
+            NotificationPayload::input_needed("answer"),
+            NotificationPayload::model_notify("done", None),
+        ];
+        let deliver = |payload: &NotificationPayload, gate| {
+            let mut sink = Vec::new();
+            let outcome = notify_done_to(
+                Method::Osc9,
+                false,
+                payload,
+                Duration::ZERO,
+                Duration::ZERO,
+                gate,
+                &mut sink,
+            );
+            (outcome, sink)
+        };
+        let mut config = codewhale_config::notifications::NotificationsConfig {
+            quiet_hours: QuietHours::parse("22:00-07:00").unwrap(),
+            ..Default::default()
+        };
+
+        let _ = apply_settings(&config);
+        assert!(!current_notification_gate().quiet);
+        for payload in &payloads {
+            for hour in [22, 3] {
+                let (outcome, sink) = deliver(payload, notification_gate_at(at(hour)));
+                assert_eq!(outcome, DeliveryOutcome::SuppressedByQuietHours);
+                assert!(sink.is_empty());
+            }
+            for hour in [7, 12] {
+                let (outcome, sink) = deliver(payload, notification_gate_at(at(hour)));
+                assert_eq!(outcome, DeliveryOutcome::Delivered(Method::Osc9));
+                assert!(!sink.is_empty());
+            }
+        }
+
+        config.quiet_hours = None;
+        let _ = apply_settings(&config);
+        let (outcome, _) = deliver(&payloads[0], notification_gate_at(at(3)));
+        assert_eq!(outcome, DeliveryOutcome::Delivered(Method::Osc9));
     }
 
     /// Restores the process-wide configured method after a test mutates it.

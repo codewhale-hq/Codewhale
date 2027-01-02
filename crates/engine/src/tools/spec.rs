@@ -133,6 +133,16 @@ pub struct RuntimeToolServices {
     /// disables persistence so unit tests never touch the real state dir;
     /// production wiring points it at `<codewhale home>/media-originals`.
     pub media_originals_dir: Option<PathBuf>,
+    pub account_connectors: crate::mcp::account_connector::AccountConnectorTurns,
+}
+
+impl RuntimeToolServices {
+    pub(crate) fn for_this_turn(&self) -> Self {
+        Self {
+            account_connectors: self.account_connectors.of_this_turn(),
+            ..self.clone()
+        }
+    }
 }
 
 impl Default for RuntimeToolServices {
@@ -158,6 +168,7 @@ impl Default for RuntimeToolServices {
             handle_store: new_shared_handle_store(),
             rlm_sessions: new_shared_rlm_session_store(),
             media_originals_dir: None,
+            account_connectors: Default::default(),
         }
     }
 }
@@ -624,6 +635,7 @@ pub struct ToolExecutionState {
     pub child_host: Option<Arc<crate::tools::subagent::engine::ChildAuthority>>,
     /// Set only on the context of one call a person approved on a card.
     pub human_decision: Option<crate::core::engine::HumanDecision>,
+    pub(crate) approved_goal: Option<crate::core::engine::GoalPreferenceDecision>,
     pub(crate) team_approval: std::sync::Weak<crate::extension_host::TeamApproval>,
     /// Carried authorization for a changing `plugin_manager` call.
     pub creator_decision: Option<crate::extension_host::creator_policy::CreatorDecisionCarrier>,
@@ -684,6 +696,7 @@ pub struct ToolExecutionState {
     pub features: Features,
     /// Namespace for tool state that should be scoped to the current session/thread.
     pub state_namespace: String,
+    pub(crate) current_pre_turn: super::revert_turn::TurnBoundary,
     /// Effective context window for the active provider/model route. Web tools
     /// use this to keep inline page content below three percent of the route.
     pub route_context_window: Option<u32>,
@@ -746,6 +759,8 @@ pub struct ToolExecutionState {
     /// Metaso also falls back to the `METASO_API_KEY` env var.
     /// Baidu also falls back to `BAIDU_SEARCH_API_KEY`.
     pub search_api_key: Option<String>,
+    pub image_search_provider: Option<String>,
+    pub image_search_path: Option<PathBuf>,
     /// Optional DuckDuckGo-compatible HTML endpoint override for `web_search`.
     pub search_base_url: Option<String>,
     pub third_party_search: crate::tools::web::consent::ThirdPartySearchPermit,
@@ -786,6 +801,21 @@ impl std::ops::DerefMut for ToolContext {
 }
 
 impl ToolContext {
+    pub fn configure_image_search(&mut self, config: &codewhale_runtime::config::Config) {
+        self.image_search_provider = config
+            .search
+            .as_ref()
+            .and_then(|s| s.image_provider.clone());
+        self.image_search_path = if config.search_layer_outranks_document {
+            None
+        } else {
+            config
+                .loaded_config_path
+                .clone()
+                .or_else(codewhale_runtime::config::home_config_path)
+        };
+    }
+
     /// Create an inert context for a registry that intentionally has no tools.
     ///
     /// Empty paths are deliberate: isolated Runtime Chat must not retain the
@@ -822,6 +852,7 @@ impl ToolContext {
                 acp_host: None,
                 child_host: None,
                 human_decision: None,
+                approved_goal: None,
                 team_approval: std::sync::Weak::new(),
                 creator_decision: None,
                 mcp_binding: Default::default(),
@@ -846,6 +877,7 @@ impl ToolContext {
                 shell_policy,
                 features: Features::with_defaults(),
                 state_namespace: "workspace".to_string(),
+                current_pre_turn: Default::default(),
                 route_context_window: None,
                 trusted_external_paths: Vec::new(),
                 read_only_roots: Vec::new(),
@@ -862,6 +894,8 @@ impl ToolContext {
                 large_output_router: None,
                 search_provider: codewhale_runtime::config::SearchProvider::default(),
                 search_api_key: None,
+                image_search_provider: None,
+                image_search_path: None,
                 search_base_url: None,
                 third_party_search: crate::tools::web::consent::ThirdPartySearchPermit::default(),
                 provider_native_search: None,

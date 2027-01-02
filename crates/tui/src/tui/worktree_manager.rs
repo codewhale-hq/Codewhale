@@ -125,13 +125,6 @@ pub(crate) fn open_from_app(app: &mut crate::tui::app::App) {
     app.view_stack.push(view);
 }
 
-pub(super) fn stale_worktrees(locale: Locale, error: &str) -> String {
-    format!(
-        "/worktree · {} — {error}",
-        tr(locale, MessageId::ModelPickerListStale)
-    )
-}
-
 impl WorktreeManagerView {
     #[must_use]
     pub fn new(workspace: impl Into<PathBuf>) -> Self {
@@ -249,6 +242,91 @@ impl WorktreeManagerView {
         });
         self.pending_op = Some(cell);
     }
+}
+
+pub(crate) fn comparison_base(workspace: &Path) -> anyhow::Result<String> {
+    let output = Git::review_command(workspace)?
+        .args(["rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}"])
+        .output()?;
+    let result = std::str::from_utf8(&output.stdout)?;
+    let mut lines = result.lines();
+    let top = Path::new(lines.next().unwrap_or_default());
+    let head = lines.next().unwrap_or_default();
+    anyhow::ensure!(
+        output.status.success()
+            && same_path(top, workspace)
+            && matches!(head.len(), 40 | 64)
+            && head.bytes().all(|c| c.is_ascii_hexdigit()),
+        "Open a Git project root with a commit to compare agents"
+    );
+    Ok(head.to_owned())
+}
+
+pub(crate) fn comparison_checkout(
+    workspace: &Path,
+    base: &str,
+    name: &str,
+) -> anyhow::Result<PathBuf> {
+    anyhow::ensure!(
+        name.starts_with("ask-")
+            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            && comparison_base(workspace)? == base,
+        "Review the current base again"
+    );
+    let relative = Path::new(".cw-worktrees").join(name);
+    let path = workspace.join(&relative);
+    codewhale_util::files::reject_linked_path(workspace, &path)?;
+    anyhow::ensure!(!path.try_exists()?, "A checkout already exists here");
+    let output = Git::review_command(workspace)?
+        .args(["worktree", "add", "--detach", "--"])
+        .arg(&relative)
+        .arg(base)
+        .output()?;
+    anyhow::ensure!(output.status.success(), "Could not create worktree {name}");
+    git_status::force_refresh(workspace);
+    Ok(relative)
+}
+
+pub(crate) fn rollback_comparison_checkout(
+    workspace: &Path,
+    base: &str,
+    relative: &Path,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        relative.parent() == Some(Path::new(".cw-worktrees"))
+            && relative
+                .file_name()
+                .and_then(|v| v.to_str())
+                .is_some_and(|name| name.starts_with("ask-")),
+        "Unexpected worktree path"
+    );
+    let path = workspace.join(relative);
+    codewhale_util::files::reject_linked_path(workspace, &path.join(".git"))?;
+    let status = Git::status_command(&path)?
+        .args([
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+            "--ignore-submodules=none",
+        ])
+        .output()?;
+    let detached = Git::review_command(&path)?
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .output()?;
+    anyhow::ensure!(
+        status.status.success()
+            && status.stdout.is_empty()
+            && detached.status.code() == Some(1)
+            && comparison_base(&path)? == base,
+        "The comparison worktree changed"
+    );
+    let output = Git::review_command(workspace)?
+        .args(["worktree", "remove", "--"])
+        .arg(relative)
+        .output()?;
+    anyhow::ensure!(output.status.success(), "Could not remove worktree");
+    git_status::force_refresh(workspace);
+    Ok(())
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -771,7 +849,10 @@ impl WorktreeManagerView {
             }
             KeyCode::Char('m' | 'x') if self.last_snapshot.worktrees_error.is_some() => {
                 if let Some(error) = &self.last_snapshot.worktrees_error {
-                    self.set_status(stale_worktrees(self.locale, error), true);
+                    self.set_status(
+                        tr(self.locale, MessageId::WorktreeListStale).replace("{error}", error),
+                        true,
+                    );
                 }
                 ViewAction::None
             }
@@ -875,11 +956,10 @@ impl WorktreeManagerView {
                         self.set_status("Already in this worktree", false);
                         ViewAction::None
                     } else {
-                        ViewAction::Emit(ViewEvent::StatusToast {
-                            level: crate::tui::app::StatusToastLevel::Info,
-                            message: format!(
-                                "Switch: open a new session in {path} (cwd switch is session-scoped)"
-                            ),
+                        ViewAction::EmitAndClose(ViewEvent::CommandPaletteSelected {
+                            action: crate::tui::views::CommandPaletteAction::ExecuteCommand {
+                                command: format!("/cd {path}"),
+                            },
                         })
                     }
                 } else {
@@ -1027,7 +1107,7 @@ impl WorktreeManagerView {
         if let Some(error) = self.last_snapshot.worktrees_error.as_deref() {
             lines.push(Line::from(Span::styled(
                 truncate_line_to_width(
-                    &stale_worktrees(self.locale, error),
+                    &tr(self.locale, MessageId::WorktreeListStale).replace("{error}", error),
                     usize::from(area.width),
                 ),
                 Style::default().fg(palette::STATUS_WARNING),
@@ -1279,6 +1359,7 @@ mod tests {
         run_git(dir, &["init", "-b", "main"]);
         run_git(dir, &["config", "user.email", "wt@test"]);
         run_git(dir, &["config", "user.name", "wt"]);
+        run_git(dir, &["config", "core.autocrlf", "false"]);
         std::fs::write(dir.join("base.txt"), "base\n").unwrap();
         run_git(dir, &["add", "base.txt"]);
         run_git(dir, &["commit", "-m", "init"]);
@@ -1308,6 +1389,34 @@ mod tests {
         std::fs::write(dir.path().join("new.txt"), "x").unwrap();
         assert_eq!(working_tree_is_clean(dir.path(), true), Ok(false));
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn comparison_checkouts_use_the_reviewed_commit_and_keep_local_edits_out() {
+        let tmp = tempdir().unwrap();
+        let workspace = tmp.path().canonicalize().unwrap();
+        init_repo(&workspace);
+        let base = comparison_base(&workspace).unwrap();
+        std::fs::write(workspace.join("base.txt"), "uncommitted").unwrap();
+        assert!(!workspace.join(".cw-worktrees").exists());
+        for name in ["ask-red", "ask-blue"] {
+            let path = comparison_checkout(&workspace, &base, name).unwrap();
+            let path = workspace.join(path);
+            assert_eq!(comparison_base(&path).unwrap(), base);
+            assert_eq!(
+                std::fs::read_to_string(path.join("base.txt")).unwrap(),
+                "base\n"
+            );
+        }
+        assert!(comparison_checkout(&workspace, &base, "ask-red").is_err());
+        let red = Path::new(".cw-worktrees").join("ask-red");
+        rollback_comparison_checkout(&workspace, &base, &red).unwrap();
+        assert!(!workspace.join(red).exists());
+        assert!(workspace.join(".cw-worktrees/ask-blue/base.txt").is_file());
+        assert!(comparison_checkout(&workspace, &base, "ask-../outside").is_err());
+        run_git(&workspace, &["commit", "-am", "changed"]);
+        assert!(comparison_checkout(&workspace, &base, "ask-stale").is_err());
+        assert!(!workspace.join(".cw-worktrees/ask-stale").exists());
     }
 
     #[test]
@@ -1405,7 +1514,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect::<String>();
-        assert!(text.contains("/worktree · may be out of date — timed out"));
+        assert!(text.contains("Worktree list may be out of date: timed out"));
         assert!(!text.contains(tr(Locale::En, MessageId::WorktreeNoneListed).as_ref()));
     }
 

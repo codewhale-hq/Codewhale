@@ -24,12 +24,27 @@ pub fn stored_oauth_account(server_name: &str, url: &str) -> Option<McpOAuthAcco
         .and_then(|tokens| tokens.account)
 }
 
+pub struct McpOAuthSession {
+    pub account: Option<McpOAuthAccount>,
+}
+
+pub fn stored_session_for_server(
+    server_name: &str,
+    server: &McpServerConfig,
+) -> Option<McpOAuthSession> {
+    let tokens = load_oauth_tokens_for_server(server_name, server)
+        .ok()
+        .flatten()?;
+    Some(McpOAuthSession {
+        account: tokens.account,
+    })
+}
+
 pub fn oauth_account_for_server(
     server_name: &str,
     server: &McpServerConfig,
 ) -> Option<McpOAuthAccount> {
-    let url = server.url.as_deref()?;
-    stored_oauth_account(server_name, url)
+    stored_session_for_server(server_name, server)?.account
 }
 
 fn claim_string(claims: &serde_json::Value, keys: &[&str]) -> Option<String> {
@@ -138,7 +153,7 @@ pub(super) async fn resolve_account_identity(
     metadata: &McpOAuthDiscovery,
     client: &McpHttpClient,
 ) -> Option<McpOAuthAccount> {
-    if let Some(id_token) = credentials
+    let account = if let Some(id_token) = credentials
         .extra_fields()
         .0
         .get("id_token")
@@ -146,11 +161,37 @@ pub(super) async fn resolve_account_identity(
         && let Some(claims) = decode_jwt_claims(id_token)
         && let Some(account) = account_from_claims(&claims)
     {
-        return Some(account);
+        account
+    } else {
+        if !credentials
+            .token_type()
+            .as_ref()
+            .eq_ignore_ascii_case("bearer")
+        {
+            return None;
+        }
+        let endpoint = metadata.userinfo_endpoint.as_deref()?;
+        userinfo_account(credentials.access_token().secret(), endpoint, client).await?
+    };
+    let fields = [Some(account.label.as_str()), account.workspace.as_deref()];
+    let secrets = [
+        Some(credentials.access_token().secret()),
+        credentials.refresh_token().map(|token| token.secret()),
+    ];
+    for secret in secrets
+        .into_iter()
+        .flatten()
+        .filter(|secret| !secret.is_empty())
+    {
+        if fields
+            .into_iter()
+            .flatten()
+            .any(|field| field.contains(secret.as_str()))
+        {
+            return None;
+        }
     }
-    let endpoint = metadata.userinfo_endpoint.as_deref()?;
-    let token = credentials.access_token().secret();
-    userinfo_account(token, endpoint, client).await
+    Some(account)
 }
 
 pub async fn revoke_stored_grant_for_server_with_auth_context(
@@ -159,29 +200,52 @@ pub async fn revoke_stored_grant_for_server_with_auth_context(
     network_policy: Option<&NetworkPolicyDecider>,
     auth_context: Arc<dyn AuthContext>,
 ) -> McpOAuthRevocation {
-    if server.reviewed_plugin.is_some() {
+    if !server_supports_oauth_login(server) || !plugin::accepts(name, server) {
         return McpOAuthRevocation::SkippedUnsupported;
     }
     let Some(url) = server.url.as_deref() else {
         return McpOAuthRevocation::SkippedUnsupported;
     };
-    let tokens = match load_oauth_tokens(name, url) {
+    let tokens = match load_oauth_tokens_for_server(name, server) {
         Ok(Some(tokens)) => tokens,
         Ok(None) => return McpOAuthRevocation::SkippedNoGrant,
         Err(_) => return McpOAuthRevocation::Failed("stored grant could not be read".to_string()),
     };
-    let discovery = match oauth_login_support_with_auth_context(
-        server,
-        network_policy,
-        Arc::clone(&auth_context),
-    )
-    .await
-    {
-        Ok(Some(discovery)) => discovery,
-        Ok(None) => return McpOAuthRevocation::SkippedUnsupported,
-        Err(_) => return McpOAuthRevocation::SkippedUnsupported,
+    let client = match oauth_login_client(server, url, network_policy, auth_context.as_ref()) {
+        Ok(client) => client,
+        Err(_) => return McpOAuthRevocation::Failed("revocation client unavailable".to_string()),
     };
-    let Some(endpoint) = discovery.revocation_endpoint.as_deref() else {
+    let Some(stored_binding) = tokens.binding.as_ref() else {
+        return McpOAuthRevocation::SkippedEndpointNotAllowed;
+    };
+    let http_client = Arc::new(RecordingOAuthHttpClient::new(client.clone()));
+    let endpoint = if tokens.service_grant {
+        if grants::validate_pins(&tokens, server).is_err() {
+            return McpOAuthRevocation::SkippedEndpointNotAllowed;
+        }
+        match timeout(
+            Duration::from_secs(5),
+            grants::revalidate(&client, stored_binding),
+        )
+        .await
+        {
+            Ok(Ok(endpoint)) => endpoint,
+            _ => return McpOAuthRevocation::SkippedEndpointNotAllowed,
+        }
+    } else {
+        let discovery = match timeout(
+            Duration::from_secs(5),
+            prepare_authorization_manager(url, &http_client, GrantSource::Stored(stored_binding)),
+        )
+        .await
+        {
+            Ok(Ok((_, binding, discovery, _))) if *stored_binding == binding => discovery,
+            Ok(Ok(_)) => return McpOAuthRevocation::SkippedEndpointNotAllowed,
+            _ => return McpOAuthRevocation::SkippedUnsupported,
+        };
+        discovery.revocation_endpoint
+    };
+    let Some(endpoint) = endpoint.as_deref() else {
         return McpOAuthRevocation::SkippedUnsupported;
     };
     if !revocation_endpoint_allowed(endpoint) {
@@ -198,17 +262,15 @@ pub async fn revoke_stored_grant_for_server_with_auth_context(
         }
         (access.to_string(), "access_token")
     };
-    let client = match oauth_login_client(server, url, network_policy, auth_context.as_ref()) {
-        Ok(client) => client,
-        Err(_) => return McpOAuthRevocation::Failed("revocation client unavailable".to_string()),
-    };
     let form = [
         ("token", token.as_str()),
         ("token_type_hint", hint),
         ("client_id", tokens.client_id.as_str()),
     ];
-    let request = client.post(endpoint).form(&form);
-    match timeout(Duration::from_secs(5), client.send(request)).await {
+    let Ok(request) = client.post(endpoint).form(&form).build() else {
+        return McpOAuthRevocation::SkippedEndpointNotAllowed;
+    };
+    match timeout(Duration::from_secs(5), client.execute(request, false)).await {
         Ok(Ok(response)) if response.status().is_success() => McpOAuthRevocation::Revoked,
         Ok(Ok(response)) => McpOAuthRevocation::Failed(format!(
             "revocation endpoint returned HTTP {}",
@@ -230,11 +292,7 @@ pub async fn begin_oauth_switch_for_server_with_auth_context(
     auth_context: Arc<dyn AuthContext>,
     on_grant_cleared: impl FnOnce(),
 ) -> Result<McpOAuthSwitchBegin> {
-    if server.reviewed_plugin.is_some() {
-        bail!(
-            "OAuth is disabled for plugin-contributed MCP servers; use a reviewed environment-backed header or bearer token"
-        );
-    }
+    plugin::check_login(name, server)?;
     if server.url.is_none() {
         bail!("OAuth login is only supported for URL-based MCP servers");
     }
@@ -245,9 +303,7 @@ pub async fn begin_oauth_switch_for_server_with_auth_context(
     let mut previous_account = None;
     let mut revocation = McpOAuthRevocation::SkippedNoGrant;
     if intent.forces_account_choice() {
-        if let Some(url) = server.url.as_deref() {
-            previous_account = stored_oauth_account(name, url);
-        }
+        previous_account = oauth_account_for_server(name, server);
         revocation = revoke_stored_grant_for_server_with_auth_context(
             name,
             server,
@@ -317,11 +373,6 @@ pub async fn perform_oauth_switch_for_server_with_auth_context(
         .url
         .as_deref()
         .ok_or_else(|| anyhow!("OAuth login is only supported for URL-based MCP servers"))?;
-    if server.reviewed_plugin.is_some() {
-        bail!(
-            "OAuth is disabled for plugin-contributed MCP servers; use a reviewed environment-backed header or bearer token"
-        );
-    }
     if server_has_manual_authorization(server) {
         bail!("MCP server '{name}' already has bearer/static Authorization configured");
     }

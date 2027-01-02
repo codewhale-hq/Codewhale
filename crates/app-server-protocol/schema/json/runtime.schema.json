@@ -448,6 +448,10 @@
           "type": "boolean",
           "default": false
         },
+        "fleet_selected_models": {
+          "type": "boolean",
+          "default": false
+        },
         "thread_fleet_members": {
           "type": "boolean",
           "default": false
@@ -480,6 +484,11 @@
         "thread_goals": {
           "type": "boolean",
           "description": "`GET/PUT/DELETE /v1/threads/{id}/goal` and the `complete`/`block`\nlifecycle actions are available.",
+          "default": false
+        },
+        "session_roles": {
+          "type": "boolean",
+          "description": "`GET /v1/roles` lists the session roles a workspace and the personal\nfolders resolve, `GET /v1/roles/{id}` resolves one, and `PUT` /\n`DELETE /v1/roles/{id}` create, replace or remove a Markdown role file.\nThread records accept `role` / `role_text` at creation and before the\nfirst turn.",
           "default": false
         },
         "memory": {
@@ -536,6 +545,14 @@
           "type": "boolean",
           "default": false
         },
+        "search_explicit_ask": {
+          "type": "boolean",
+          "default": false
+        },
+        "thread_search_provider": {
+          "type": "boolean",
+          "default": false
+        },
         "worker_wake_and_revive": {
           "type": "boolean",
           "default": false
@@ -548,11 +565,19 @@
           "type": "boolean",
           "default": false
         },
+        "account_connectors": {
+          "type": "boolean",
+          "default": false
+        },
         "fleet_worker_expected_assignment": {
           "type": "boolean",
           "default": false
         },
         "plugin_expected_installation": {
+          "type": "boolean",
+          "default": false
+        },
+        "thread_file_scope": {
           "type": "boolean",
           "default": false
         }
@@ -605,6 +630,7 @@
         "fleet_worker_provider_pins",
         "fleet_mission_board",
         "fleet_worker_model_pool",
+        "fleet_selected_models",
         "thread_fleet_members",
         "thread_fleet_member_durable_operations_v1",
         "fleet_run_start",
@@ -613,6 +639,7 @@
         "fleet_local_target",
         "fleet_worker_thread_executor",
         "thread_goals",
+        "session_roles",
         "memory",
         "mcp_server_management",
         "skill_lifecycle",
@@ -624,18 +651,23 @@
         "approval_remember_workspace",
         "approval_grants_list",
         "search_consent",
+        "search_explicit_ask",
+        "thread_search_provider",
         "worker_wake_and_revive",
         "fleet_worker_model_hotswitch",
         "fleet_saved_whale_revision_check",
+        "account_connectors",
         "fleet_worker_expected_assignment",
-        "plugin_expected_installation"
+        "plugin_expected_installation",
+        "thread_file_scope"
       ],
       "description": "Fixed capability map advertised by `GET /v1/runtime/info`.\n\nAll fields are required on serialization so clients can rely on the shape."
     },
     "ApprovalKind": {
       "type": "string",
       "enum": [
-        "third_party_search"
+        "third_party_search",
+        "account_connector"
       ]
     },
     "FleetProfileDocument": {

@@ -52,12 +52,51 @@ pub trait AuthContext: Send + Sync {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpAccountSource {
+    Session,
+    Device,
+    Granted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpAccountEndpoint {
+    pub enabled_tools: Vec<String>,
+    pub disabled_tools: Vec<String>,
+    pub url: String,
+    pub source: McpAccountSource,
+    pub identity: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpAccountStatus {
+    pub endpoint: Option<McpAccountEndpoint>,
+    pub revision: Option<String>,
+    pub expires_at: Option<String>,
+    pub problem: Option<String>,
+}
+
 pub trait McpAccountConnector: Send + Sync {
-    fn bind(&self, definition: &serde_json::Value) -> Option<u64>;
-    fn generation(&self) -> Option<u64>;
-    fn authorization(&self, generation: u64, target: &str) -> Option<reqwest::header::HeaderValue>;
+    fn endpoint(&self) -> Option<McpAccountEndpoint>;
+    fn status(&self) -> McpAccountStatus;
+    fn bind(&self, url: &str) -> Option<u64>;
+    fn bound(&self) -> Option<(u64, McpAccountEndpoint)>;
+    fn authorization(
+        &self,
+        generation: u64,
+        target: &str,
+        rejected: Option<&reqwest::header::HeaderValue>,
+    ) -> anyhow::Result<reqwest::header::HeaderValue>;
     fn current(&self, generation: u64) -> bool;
     fn revoke(&self, generation: u64);
+    fn observed(&self, generation: u64, problem: Option<&str>);
+    fn always_allows(&self, generation: u64, tool: &str) -> bool;
+    fn always_allow(&self, generation: u64, tool: &str);
+
+    fn generation(&self) -> Option<u64> {
+        self.bound().map(|(generation, _)| generation)
+    }
 }
 
 /// The real process environment.

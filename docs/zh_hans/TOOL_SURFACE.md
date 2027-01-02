@@ -4,10 +4,11 @@
 > 最后与英文同步日期（last synced with English revision）：2026-12-27。
 > 2026-10-06 补齐本地解释器权限与后端限制；现有 MCP 有界发现段落已核对。
 
-本文描述当前面向模型的工具（tool）契约。产生它的 v0.9.1 切换记录在
-`docs/RUNTIME_SIMPLIFICATION_DESIGN.md` 中；工作区版本请从 `Cargo.toml` 读取，
-不要从本文这一处读。注册表（registry）仍比首回合（turn）目录更大，
-这样已保存的对话记录可以重放，不常见的能力也能按需加载。
+本页描述**候选源码**。查看已发布版本时，请使用[发布记录](../public-surface-facts.json)
+中的标签读取对应版本的本文件。源码版本见 [Cargo.toml](../../Cargo.toml)。
+
+工具注册表（registry）收录的工具多于首回合（turn）的工具目录，
+这样既能重放已保存的对话记录，也能按需加载不常用的功能。
 模型对每种常见操作应当只学一个规范名称。
 
 `[features]` 中的 `web_search` 开关默认开启。策略允许时，你可以使用 `Web` 和 `web.run`，
@@ -27,7 +28,6 @@
 - `crates/engine/src/tools/registry.rs` 注册规范工具与隐藏别名。
 - `crates/engine/src/tools/{file,file_tool,shell}.rs` 掌管小型前台原语的行为与 schema；
   其余原生工具仍可被搜索。
-- `docs/RUNTIME_SIMPLIFICATION_DESIGN.md` 记录了 v0.9.1 切换及其回执（receipt）。
 
 `speech` 工具可在标准 MiniMax 路由上合成音频。设置 `[features].speech_host = true`
 可在内置宿主（bundled host）中完成其选项与格式准备；引擎负责发送请求并写入音频文件。
@@ -64,9 +64,10 @@ Plan 模式下的每次嵌套调用仍须通过只读检查。只读取证子智
 Plan 不向模型提供 shell 工具。`get_goal` 和 `update_goal`
 在已有目标时按需激活。`task_shell_wait` 与 `retrieve_tool_result`
 在 Standard 和 Full 表面上（该模式注册它们时）从一开始就预加载，因此首次命令转入后台或结果首次被截短时，
-都不会在会话中途新增工具、挪动已缓存的工具前缀；Compact 表面会延迟这两者，
-显式的工具名单只在其列出时（或列在 `[tools].always_load` 时）才会公开
-`retrieve_tool_result`。仅凭路由大小不得改变这套核心词汇。
+都不会在会话中途新增工具、挪动已缓存的工具前缀。Compact 表面默认延迟加载这两者。
+首次请求以本回合指定的工具名单为准，`[tools].always_load` 和先前回合激活的工具都不能覆盖它。
+若工具结果提供了已保存的证据，仍可按需激活 `retrieve_tool_result`，除非本回合明确禁止使用它。
+仅凭路由大小不得改变这套核心词汇。
 `workflow` 和 `context_archive_search` 在策略允许时仍可获得
 （由程序调用、用 `tools.load` 加入 `workflow` 的 schema，或在提供 `tool_search` 的
 表面上搜索）；它们不再是预加载名称。

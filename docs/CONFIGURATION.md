@@ -157,9 +157,24 @@ source counts once, as the revision the per-model rows select; a session named
 by two tasks stays with the first task visited. Tasks without a linked session,
 or whose session adds no countable usage, stay out of the sums and surface as
 inspection gaps. A currency without an authoritative price for every source
-prints `unknown`. Latest prepared-request components and compaction economics
-not captured by the audit remain unavailable. The report does not infer
-provider invoices or prove complete historical coverage.
+prints `unknown`. The report does not infer provider invoices or prove complete
+historical coverage.
+
+The latest captured request shows estimated input tokens for the system prompt,
+tool schemas, message history, tool results, readable reasoning and framing.
+The terminal saves only the latest numeric breakdown. Runtime records estimates
+with the prepared tool snapshot. Older snapshots may have only the tool JSON
+byte count. These estimates describe the prepared request before the provider
+transforms it. They do not establish delivery or billed usage.
+
+For saved transcripts, an exact retry starts after a recorded failure in the
+same user turn and repeats the tool name and serialized arguments. The next
+such attempt counts as a recovery on explicit success or a repeat on identical
+retained error text. Changed errors, missing results and conflicting outcomes
+stay out of the rate. JSON reports recoveries divided by judged retries as a
+fraction, or `null` without evidence. The most frequent exact failure count
+groups identical tool names, arguments and error text across the selected
+sessions. Neither the arguments nor the errors appear in these statistics.
 
 `--project WORKSPACE` filters current saved/thread/Fleet views. Original source
 workspace is not yet captured, so native money, model subtotals and compaction
@@ -1237,19 +1252,31 @@ instead of failing startup.
 
 #### What's new after an update
 
-The first time Codewhale starts after its version goes up, it says so once and
-links that version's release notes on codewhale.net:
+On the first start after an upgrade, Codewhale shows a short summary in
+your interface language. With automatic language selection, Codewhale uses
+your system locale when supported. If you change languages during setup,
+the pending notice follows your choice.
+
+For example, an English interface shows this summary for 0.10.6.
 
 ```text
-Updated to 0.10.2. Got 12 features, 31 fixes and 8 other changes.
-Release notes: https://codewhale.net/en/changelog/0.10.2
+Updated to 0.10.6. Search models offline and follow Fleet workers with F6. Use /connect to choose a provider or a local model.
+Release notes: https://codewhale.net/en/changelog/0.10.6
 ```
 
-The counts come from the changelog compiled into the binary. Entries under
-Added or New count as features; Fixed, Security and Latest fixes count as
-fixes; Contributors, Thanks, Community and Known limits or issues are not
-counted; every other section counts as other changes. The link uses your UI
-language where the site has it (`zh` for Chinese) and English otherwise.
+If you skipped releases, the newest summary appears first. For a release
+without a translated summary, a non-English interface shows localized
+change counts when available. The counts come from the bundled changelog.
+Added and New entries count as features. Fixed, Security and Latest fixes
+count as fixes. Credits and known issues are excluded. Other sections
+count as other changes.
+
+The launch summary uses bundled translations and never sends a model request.
+When you run `/change`, Codewhale shows the bundled English notes. If you use
+another interface language and have a model set up, it also asks the model
+to translate the notes unless you are offline. The website link uses the
+corresponding language route (`zh` for Chinese and `es` for Latin American
+Spanish). Some website content is available only in English.
 
 The TUI shows the notice on the startup card and moves it into the transcript
 when the card leaves (at once when the session opens from `--resume`,
@@ -2335,13 +2362,43 @@ Composer shortcuts keep the same role throughout a session:
   **Cmd+Enter** behavior is unchanged.
 - **Ctrl+G** and **Ctrl+S** only stash drafts; they never send or steer.
 
+### Composer suggestions
+
+Grey text after the cursor is a suggestion. **Tab** puts it in the draft, where
+you can edit it; **Enter** still sends, and never sends grey text. Typing the
+same characters keeps the suggestion, typing anything else drops it, and **Esc**
+dismisses it. Two separate settings control it, both under `/config`:
+
+- `history_suggestions` (settings.toml, on by default) finishes a draft of three
+  or more characters from a prompt you already sent in the same workspace. It
+  uses no model and sends nothing. Commands, multi-line prompts and text that
+  looks like a credential are never offered. To tell workspaces apart it keeps
+  one-way keys, not text, in `~/.codewhale/composer_history_workspaces.txt`.
+  Only prompts sent since this setting existed can be offered.
+- `prompt_suggestion` (config.toml, off by default) asks the model you are using
+  for a likely next message and shows it in the empty composer. Codewhale skips
+  the request when you have a draft or a follow-up queued, while typing or
+  pasting (including input still being buffered), or when viewing a worker.
+  Each request costs tokens that `/cost` does not include. It sends the first
+  line, up to 120 characters, of each of the last eight messages to the same
+  provider, endpoint and account that ran the turn.
+  Providers without a Chat Completions endpoint are not supported. A new turn,
+  another conversation, model or workspace, or typing cancels the request.
+
 ### Composer stash (`/stash`, Ctrl+G / Ctrl+S)
 
 Press **Ctrl+G** in the composer to park the current draft to
 `~/.codewhale/composer_stash.jsonl`. `/stash list` shows parked
 drafts with one-line previews and timestamps; `/stash pop`
 restores the most recently parked draft (LIFO); `/stash clear`
-wipes the file. Capped at 200 entries; multiline drafts round-trip intact.
+wipes the file. Multiline drafts round-trip intact. The stash holds 200 drafts.
+Damaged lines move to `~/.codewhale/composer_stash.damaged.jsonl` when you next
+save or restore a draft, and the readable drafts stay in the stash.
+The recovery file may contain draft text. It has no automatic size limit and
+survives `/stash clear`. Once you recover the drafts you need, you can remove
+that file separately.
+If it is full or saving fails, your draft stays in the composer. Copy it
+somewhere safe before using `/stash pop` to restore a draft and free a slot.
 **Ctrl+S** remains an alias in terminals that forward it; Cursor and VS Code
 reserve Ctrl+S for Save, so Ctrl+G is the portable default.
 
@@ -2367,11 +2424,12 @@ saved; `/settings text` prints the resolved values instead. `/config <key>
 
 Common settings keys:
 
-- `theme` (`system`, `terminal`, `underwater`, `underwater-retro`,
+- `theme` (`system`, `terminal`, `deep`, `shallows`, `underwater`, `underwater-retro`,
   `shoreline`, `shoreline-light`, `dark`, `light`, `grayscale`,
   `catppuccin-mocha`, `tokyo-night`, `dracula`, `gruvbox-dark`, `claude`,
   `matrix`, `solarized-light`, `uwu`; default `underwater`): `underwater` is
-  the dark navy fresh-install default, `shoreline` is its warm charcoal
+  the dark navy fresh-install default. `deep` and `shallows` are dark and light
+  underwater palettes. `shoreline` is its warm charcoal
   alternative and `shoreline-light` the light variant, `system` follows terminal
   background detection, `dark`/`light` use the Codewhale Whale pair,
   `terminal` inherits the host terminal, `grayscale` is the low-opinion
@@ -2420,31 +2478,37 @@ Common settings keys:
   terminals with known compatibility issues, such as Ptyxis. `on` overrides
   the automatic fallback for normal redraws. Use `off` if the terminal flashes
   on redraw.
-- `work_surface_placement` (`bottom`, `top`, `left`, `right`, or `off`;
-  default `bottom`): places the workbar — Tasks / To-do / Workers — under the
-  composer (the default bottom workbar), above the transcript, in a side
-  workbar, or hides it entirely (`off`). Side choices fall back to the top
-  layout on narrow terminals without changing the saved preference. Set it
-  live with `/config work_surface_placement right --save` (or `left` / `top` /
-  `bottom` / `off`).
-- `rail_panel` (`tasks`, `agents`, `background`, `files`, `notepad`,
-  `context`, `git`, `price`; default `tasks`, alias key `rail`): which panel
-  the workbar shows. Panel selection is orthogonal to placement. `tasks` is
-  the full live work list (to-dos, then sub-agents); `agents` narrows to the
-  sub-agent rows; `background` lists background shells and automations;
-  `files` lists touched files; `notepad` shows the workspace notes; `context`
-  is a read-only session-facts list; `git` shows branch status; `price`
-  shows cost. In every panel except `context`, rows are selectable and
-  clickable and open their detail surface. `Alt+!`/`Alt+@`/`Alt+#`/`Alt+$`
-  switch panels live.
-- `work_surface_top_height` (5–40) and `work_surface_side_width` (26–120):
-  ceilings for the top/bottom strip's height and the side workbar's width. Both are
-  normally persisted by dragging the divider rather than edited by hand; the
-  strip still auto-fits its content below the ceiling.
-- `composer_density` (`compact`, `comfortable`, or `spacious`; default
-  `comfortable`): vertical padding inside the composer.
-- `composer_border` (`true`/`false`; default `true`): draws the composer's
-  border.
+- `work_surface_placement` puts the workbar above the transcript by default
+  (`top`). You can move it to the `left`, `right` or `bottom`, or hide it
+  with `off`. An older saved `bottom` moves to the top once. Choose
+  `/config work_surface_placement bottom --save` to keep it below the
+  conversation. Narrow terminals temporarily show side bars at the top.
+  Drag an empty part of the bar to an edge, or press Ctrl+Alt+B, choose an
+  edge with an arrow key and press Enter. Escape cancels the move.
+- `work_surface_compact` (`on`/`off`; default `on`) keeps the closed workbar
+  to one row at the top or bottom, with short conversation titles. Clicking
+  the active title opens the session list, `+ New` starts a conversation, and
+  the context reading shows how full the window is, such as
+  `Context 42% · 84k / 200k`. `~` marks an estimate made here. Without it,
+  the provider reported the count. Turn it off for longer titles and a row of
+  space under the bar.
+- `rail_panel` chooses the panel to open. Click a reading or use Ctrl+]
+  to cycle through Tasks (`tasks`), Fleet (`agents`), Terminal (`terminal`),
+  Files (`files`), Context (`context`), Git (`git`), Cost (`price`),
+  Jobs (`background`) and Notes (`notepad`). Live activity updates the bar
+  without opening panels. Empty Jobs and Notes stay hidden until opened.
+  Click the same icon again or press Escape to close the panel.
+  Alt+!, Alt+@, Alt+# and Alt+$ open Tasks, Fleet, Context and Files.
+  Alt+1 through Alt+8 keep their hotbar actions.
+- `work_surface_top_height` (5–40) limits the height of an open panel above
+  or below the conversation. Drag the divider to open or close the panel.
+- `work_surface_side_width` (26–120) saves the preferred side width. The
+  bar uses up to 48 columns and leaves room for the conversation. Drag
+  the divider to change the saved width.
+- `composer_density` (`compact`, `comfortable`, or `spacious`) defaults to
+  `comfortable`. Choose `spacious` to reserve a second line for writing.
+- `composer_border` defaults to `true`. The bottom bar shares its edge with
+  the message box, which uses a borderless layout there.
 - `thinking_highlight` (`true`/`false`; default `true`): fills the background
   behind model reasoning while `calm_mode` is off; calm mode, on by default,
   never fills it. The dashed reasoning rule stays when it is off.
@@ -2470,10 +2534,11 @@ Common settings keys:
   `@`-mention completions are populated. `fuzzy` searches the workspace and
   applies mention frecency. `browser` lists only the immediate children of the
   currently typed directory segment in deterministic alphabetical order.
-- `show_thinking` (on/off, default on): shows model thinking in the transcript,
-  live while it streams and collapsed under a `Thought for …` header once the
-  answer starts. Off hides it; answers and tools stay visible. A value already
-  saved in `settings.toml` is kept.
+- `show_thinking` (on/off, default on): lets you open the model's thinking. While
+  it streams, press Space or click the line above the message box to read along.
+  Afterwards it is one of the steps under the turn's line, or a `Thought for …`
+  line of its own when the turn did nothing else. Off hides it; answers and
+  tools stay visible. A value already saved in `settings.toml` is kept.
 - `thinking_default_expanded` (on/off, default off): renders thinking blocks
   expanded initially when `show_thinking` is enabled. Space still toggles the
   selected block, and it decides only the blocks you have not touched: a block
@@ -2481,15 +2546,25 @@ Common settings keys:
   setting later. This is useful in SSH/tmux environments where the Space
   binding may be intercepted.
 - `thinking_preview_lines` (integer, default `2`): how many body rows a
-  **collapsed** completed thought still shows. `0` is header-only; `10` is
-  the older dump. Live streaming preview is unchanged. Expand a block with
-  Space, or set `thinking_default_expanded` to open every block.
+  **collapsed** completed thought still shows while `calm_mode` is off; calm
+  mode, on by default, shows only its header. `0` is header-only; `10` is
+  the older dump. Expand a block with Space, or set `thinking_default_expanded`
+  to open every block.
 - `help_expand_groups` (on/off, default off): start Help/shortcuts with every
   group expanded. Default folds the long tail (Grok-style); type-to-filter
   still unfolds matches.
 - `pin_last_prompt` (on/off, default on): pin the last user prompt at the top
   of the transcript viewport after it scrolls off.
 - `show_tool_details` (on/off)
+- `tool_collapse_mode` (`compact`, `calm`, or `expanded`; default `compact`):
+  how much of a turn's work the conversation shows. `compact` keeps it to one
+  line you can open: a count of steps while the turn runs, then how long it took
+  and what changed. Click the line to list its steps, and a step to see its
+  command and output. A failure that nothing put right, a command that pushes,
+  publishes or could do lasting damage, work still running after the turn, and a
+  question for you keep a line of their own. `calm` does this only while `calm_mode` is on.
+  `expanded` keeps every step and thought in the conversation. Save the choice
+  with `/config tool_collapse_mode <mode> --save`.
 - `inline_diffs` (`full`, `summary`, or `off`; default `full`): controls the
   inline presentation of successful structured File mutations. `full` shows a
   bounded red/green diff and semantic statistics, `summary` keeps only the
@@ -2507,7 +2582,8 @@ Common settings keys:
   transcript and in anything that copies it. Save the choice with
   `/config inline_diff_external_paths true --save`.
 - `locale` (`auto`, `en`, `ja`, `zh-Hans`, `zh-Hant`, `pt-BR`, `es-419`, `vi`,
-  `ko`; default `auto`): UI chrome locale. `auto` checks `LC_ALL`,
+  `ko`, `ru`, `uk`, `ca`, `de`, `fr`, `hi`, `id`) sets the interface language.
+  The default is `auto`. `auto` checks `LC_ALL`,
   `LC_MESSAGES`, then `LANG`; unsupported locale selections resolve to English.
   Every shipped pack holds full `en.json` parity, so no string falls back
   to English. The runtime also exposes the resolved locale in the system
@@ -2554,6 +2630,17 @@ Common settings keys:
   which session was skipped and why. It applies to the interactive launch only
   — `codewhale "<prompt>"` and `codewhale exec` are never silently prefixed
   with a prior conversation.
+- `archive_idle` defaults to `"never"`. Choose 1, 3, 7 or 30 days in
+  **Settings → Work**, or run `/config archive_idle 7 --save`. The session
+  picker checks recently closed sessions in the current workspace when it
+  opens. Both the last activity and the last read must be old enough.
+  Pinned, unread, open, waiting and working sessions stay in the list. So do
+  drafts, queued work, recovery checkpoints and sessions whose state cannot
+  be verified. The check skips a session for six hours after inspecting it
+  unless you change the interval. Archiving keeps the transcript on disk.
+  In `/sessions`, press `x` to show archived sessions and `e` to restore one.
+  A restored session stays visible until it has new activity. Use
+  `/config archive_idle never --save` to turn this off.
 - `agent_view_on_start` (`on`/`off`; default `off`; alias `agent_view`):
   open Agent View when the terminal app starts, instead of a single
   conversation. Agent View (`F6` or `/view`) groups every conversation,
@@ -3137,8 +3224,10 @@ deferred follow-up.
   `interactive_max_launch` key is accepted as an alias, with the new key
   winning when both are set). `[subagents] api_timeout_secs`
   controls the per-step API timeout for sub-agent model calls and is clamped to
-  `1..=3600`, with `0` or unset preserving the 600 second default. A timeout
-  after possible dispatch interrupts with a preserved checkpoint and unknown
+  `1..=3600`, with `0` or unset preserving the 600 second default. Active time
+  accumulates across HTTP attempts within one stream open. Admitted retry
+  waits use their own recovery budget. A timeout after possible dispatch
+  interrupts with a preserved checkpoint and unknown
   outcome. Only a transient connection timeout proven to precede dispatch uses
   exponential backoff, up to 5 retries.
   `[subagents] heartbeat_timeout_secs` controls stale running agent cleanup,
@@ -3253,6 +3342,11 @@ deferred follow-up.
     `~/.codewhale/snapshots/<project_hash>/<worktree_hash>/.git` (startup
     migration moves a legacy `~/.deepseek/snapshots` tree into the canonical
     root), and never use the workspace's own `.git` directory
+- `sessions.compact_in_background` (bool, default `false`): compress archived
+  sessions idle for seven days or more after each launch. No new file is
+  started after one minute, and quitting stops the work.
+  Older Codewhale versions cannot see compacted sessions. See
+  [Session storage](#session-storage).
 - `context.*` (optional):
   - `[context].project_pack` (bool, default `false`): include a deterministic
     project context pack (a large pretty-printed directory listing) in the
@@ -3354,8 +3448,7 @@ deferred follow-up.
   can switch once to HTTP/1.1; a header stall cannot. Both inference clients
   disable redirects and reqwest protocol retries. Explicit plan-window
   exhaustion is a terminal quota error. Server failures and interrupted streams
-  after any output preserve unknown coverage and stop without automatically
-  reissuing inference. Three bounded exceptions retry before any output is
+  after output preserve unknown usage coverage. Three bounded exceptions retry before any output is
   streamed: a response-header timeout is sent again `stream.open_retries` times
   (default once) with a `Retry attempt: stream-open-timeout` line; a
   pre-output transport failure or stream closed before `[DONE]`/`finish_reason`
@@ -3367,10 +3460,17 @@ deferred follow-up.
   with a `Retry attempt: stream-server-error` line. Each resend waits for the
   `[retry]` backoff or the provider's `Retry-After`, whichever is longer. It
   stops if the provider sends `x-should-retry: false` or asks for a wait longer
-  than the rate-limit recovery budget. Both opt-in retries can be billed twice:
+  than the rate-limit recovery budget or one hour, whichever is shorter.
+  Both opt-in retries can be billed twice:
   a provider may have started or charged for work before it reported the error.
-  Partial output is never
-  replayed, and `QuotaExhausted`, auth `4xx`, and billing/subscription/credit
+  After a transport drop partway through a step, Codewhale keeps any visible
+  text as context and asks for the rest in a fresh request. A tool call from the
+  dropped step never runs, even if it arrived whole. If only reasoning or a tool
+  call had arrived, the step is asked for again. The limit is
+  `stream.partial_output_retries` (default 2, maximum 5, 0 disables). Each
+  continuation reports `Retry attempt: stream-partial-output` and can incur
+  additional charges. Cancellation stops continuation.
+  `QuotaExhausted`, auth `4xx`, and billing/subscription/credit
   errors remain terminal. The provider may have processed and billed an earlier
   unknown-outcome request, so its usage stays recorded as unknown. Read-only catalog GETs retain bounded
   retries at their actual method owner. The `[stream]` keys below bound safe
@@ -3396,6 +3496,7 @@ deferred follow-up.
   once no agent, workflow or durable task is still running; a running shell
   (a dev server, a watcher) never holds it back. `always` sends one per item.
 - `notifications.quiet`: boolean, default `false`.
+- `notifications.quiet_hours`: `"HH:MM-HH:MM"` in local time, or `"off"` (default).
 - `notifications.events`: six boolean categories, all enabled by default; see below.
 - `notifications.completion_sound`: legacy completion cue, default `off`, with the
   same values as `sound`. Used only when `sound` is absent.
@@ -3456,6 +3557,7 @@ commands (`codewhale`, `exec`, `doctor`) only accept runtime `--set` keys
 | `open_timeout_secs` | 180 | Positive values clamp to 5–600; 0 or omission falls through to the environment/default | `stream_open_timeout_secs` |
 | `open_retries` | 1 | Times one request is sent again after it received no response headers within `open_timeout_secs`; 0 disables, maximum 3 | none |
 | `server_error_retries` | 0 | Opt-in times one request is sent again after the provider answered a 5xx before any output; waits for backoff or `Retry-After` between attempts, and the provider may bill both requests. 0 disables, maximum 3 | none |
+| `partial_output_retries` | 2 | Times a step whose stream dropped partway is asked for again in a fresh request that keeps any already-streamed text as context; an unfinished tool call never runs. 0 disables, maximum 5 | none |
 | `unknown_outcome_retries` | 0 | Opt-in times one request is sent again after a pre-output transport failure or stream closed before `[DONE]`/`finish_reason` with unknown outcome; never replays after partial output or on quota/billing/auth errors; 0 disables, maximum 3 | none |
 | `chunk_timeout_secs` | 900 | 0 selects default; positive values clamp to 1–3600 | `stream_chunk_timeout_secs` |
 | `max_resumes` | 3 | Proven transient pre-dispatch recovery only; 0 disables, maximum 10 | `stream_max_resumes` |
@@ -3542,6 +3644,20 @@ Notes:
   command surface.
 
 ### Goal loop (`[goal]`)
+
+Codewhale asks before starting a goal proposed by the model. To skip that
+question for future goals, press **g** on the goal card or open `/config`
+and search for **Start goals automatically**. Use the arrow keys to select
+**On** and press **Enter** to save. Answer the current card separately.
+Select **Off** in the same place to restore prompts. If saving fails, this
+session will still ask, but check the saved choice before restarting.
+Use `/goal pause` or `/goal clear` to stop a running goal.
+
+This personal terminal preference applies across local workspaces. It is
+saved in the Codewhale home under `preferences/goal-confirmation`. Project
+configuration, prompt text and session grants cannot set it. Tool approvals,
+policy holds, configured spending limits and unattended runs stay unchanged.
+Child agents and remote turns cannot use this preference.
 
 Goals run to their completion gate with no default token, time, or
 continuation ceiling (#5052). A token budget, when supplied, is telemetry
@@ -3684,6 +3800,9 @@ hidden reasoning. This option is off by default. Output-limit retries carry the
 nudge immediately and share the same `max_reprompts` allowance. Set
 `max_reprompts = 0` to disable both reasoning-only and output-limit recovery;
 transport and empty-stop recovery have their own existing limits.
+An empty or reasoning-only reply does not restore spent partial-output,
+unknown-outcome or server-error retries. An accepted answer or tool call
+starts a fresh allowance for the next model step.
 
 This applies to ordinary interactive, exec and Runtime API engines and Fleet
 workers. Workers use the captured parent configuration. RLM keeps its separate
@@ -3734,6 +3853,8 @@ codewhale config unset notifications.quiet
 /config notifications sound whale --save
 /config notifications condition unfocused --save
 /config notifications quiet true
+/config notifications quiet_hours 22:00-07:00 --save
+/config notifications quiet_hours off --save
 /config notifications status
 ```
 
@@ -3752,6 +3873,7 @@ threshold_secs = 30
 include_summary = false
 sound = "whale"        # optional; sound is opt-in, not enabled by default
 quiet = false
+quiet_hours = "off"    # or a local-time window such as "22:00-07:00"
 
 [notifications.events]
 turn-complete = true
@@ -3776,6 +3898,16 @@ transport bell. With `sound = "off"`, that transport is silent. `osc9`, `kitty`
 and `ghostty` use their terminal notification protocols; tmux passthrough is
 preserved. Terminal/OS notification preferences still govern display, attribution
 and any sound the host itself adds.
+
+`quiet_hours` mutes the same notifications and sounds during a daily window in
+this computer's local time. The start minute is included and the end minute is
+not. A start later than the end, such as `"22:00-07:00"`, runs overnight. Equal
+or malformed times are rejected. Each notification checks the clock when it
+would be sent, so a window opens and closes without a restart. Notifications
+muted during the window are not replayed afterwards.
+`/config notifications status` says whether the window is active now. Approval
+and input prompts, waiting markers in the window title, and task results stay
+in the app, and approval decisions are unchanged.
 
 By default the terminal must stay unfocused for two seconds. `condition =
 "always"` allows foreground notifications and bypasses the duration threshold;
@@ -3821,7 +3953,8 @@ expiry; a later routine update does not hide an unresolved warning at completion
 Optional plugin suggestion toasts and contextual tips share one session guidance
 budget: Codewhale volunteers at most one of them per session. A contextual tip is
 one line in the conversation after something you just did, such as a third
-approval, a turn longer than ten minutes or one that changed ten files, or an
+approval, a turn longer than ten minutes, one that changed ten files or, once,
+after five finished turns, that next-message suggestions exist, or an
 example `/fleet` prompt in the empty composer after file changes. Each tip stops
 for good after two showings or once you use what it names. Separately, the first
 failed MCP call of a session names `/mcp validate`. The example prompt
@@ -4078,7 +4211,7 @@ model from rewriting history, disable it:
 ```
 
 The tool then leaves the catalog for direct calls, Python programs and tool
-search, and the notice that suggests it at half the context window is not sent.
+search. New context advisories omit the pruning suggestion.
 Automatic compaction and `/purge` still work.
 
 ### `request_user_input` limits
@@ -4203,6 +4336,31 @@ graduate behind real gated flags.
 
 ## Web Search Provider
 
+Open `/search-provider` to see the active service and saved preference.
+Type a name, alias or capability such as `ddg`, `image` or `fetch`. Use the
+arrow keys and Enter or click a row for details. Esc goes back. **Change**
+on the consent card opens the same list without sending the pending query.
+Return to the card and choose **Enable** to continue.
+
+**Use this session** affects the next search here. **Save as default** also
+updates other sessions on their next search unless overridden. Select
+**Automatic** and **Reset to automatic** to remove a pin, or run
+`/config search.provider any --save`. Omit `--save` for this session only.
+Choosing a service does not grant permission to search. A profile, managed
+setting or environment override can prevent changes.
+
+Exa offers hosted MCP with a limited keyless quota (`exa`) and a separate
+API (`exa-api`, `EXA_API_KEY`). The keyless service never switches to the
+paid API. Use a dedicated key for each service. The connection check asks
+before sending **Codewhale documentation** once, without fallback or
+changing your selection. Paid services can charge for the check.
+
+To set image search separately, open DuckDuckGo or DeepSeek and choose
+**Use for image search**. `[search] image_provider` defaults to
+`"duckduckgo_images"` (no key). `"deepseek_search"` is paid and needs
+`DEEPSEEK_API_KEY` or a search key belonging to DeepSeek. Choosing DeepSeek
+for text alone does not opt you into paid image searches.
+
 `web_search` uses keyless Firecrawl by default. Runtime failure or an exhausted
 keyless quota degrades visibly through DuckDuckGo and Bing. Baidu HTML scraping
 is never called by default; China deployments can opt in to keyless Baidu HTML
@@ -4210,9 +4368,11 @@ with `[search] provider = "baidu_html"` (or select keyed Baidu, Metaso,
 Volcengine, or a trusted SearXNG endpoint). Codewhale does not guess geography
 from locale or model provider.
 
-Configured API providers are attempted first. Runtime failure or an empty
-result visibly degrades through DuckDuckGo and then Bing; the structured search
-receipt records every hop. When a Han-only query falls back from DuckDuckGo
+With a provider pin, Codewhale tries that provider first unless you explicitly
+enable native search. If consent and network policy allow, many providers can
+fall back to DuckDuckGo and then Bing on failure or when no results match.
+Both Exa options, Bing, Baidu HTML and private DuckDuckGo endpoints keep the
+query on the selected service. The search receipt records each attempt. When a Han-only query falls back from DuckDuckGo
 without `provider = "baidu_html"`, the note or error suggests opting in to
 `[search] provider = "baidu_html"` or configuring a keyed search provider.
 Missing configuration and network-policy denials fail closed without sending
@@ -4251,7 +4411,8 @@ interactive session follows the person's answer and, until there is one, does
 not contact a third-party search service. `"off"` is honored everywhere: in a
 profile or managed `[search]` table it also holds over the person's own saved
 choice, and a person's own `"off"` holds under a managed `"on"`. Change it with
-`/config search.third_party ask|on|off`; `ask` removes the key. Running
+`/config search.third_party ask|on|off|reset`. `ask` saves an explicit prompt
+even with a pinned provider. Only `reset` removes the key. Running
 sessions read it and the saved `provider` together before each web search, so
 a provider saved in one session applies to the others from their next search.
 `CODEWHALE_SEARCH_PROVIDER`, a profile or managed `[search]` table, and a
@@ -4302,6 +4463,7 @@ ignored:
 | SearchApi | `time_period=last_day/last_week/last_month/last_year` | `hl` language, `gl` country |
 | SpecStream | not sent (no time window parameter) | two-letter `language`, `country` |
 | TinyFish | `recency_minutes` for the day, week, month or year | two-letter `language`, `location` country; ignored when neither can be sent |
+| SerpApi | `tbs=qdr:d/w/m/y` | `hl` language, `gl` country; Chinese `Hans`/`Hant` select `zh-cn`/`zh-tw` |
 | DeepSeek | not sent | not sent (`localization` takes an IP address) |
 | Provider-native | declined; the search falls through to the configured provider | not sent |
 
@@ -4441,6 +4603,25 @@ what you send, including your search queries, to train and improve its AI models
 We found no opt-out in the terms as read on 2026-12-24. Do not send searches
 that should not be used this way.
 
+**SerpApi** ([Google Search API](https://serpapi.com/search-api)) uses
+`GET https://serpapi.com/search.json` with `engine=google`. Set
+`[search] provider = "serpapi"` (also `serp-api` or `serp_api`). Codewhale
+uses `[search] api_key` first, then `SERPAPI_API_KEY`. Setting that environment
+variable alone makes SerpApi available on the consent card but does not
+select it. SearchApi (`searchapi`) is a separate service with a different key.
+
+Each request reads one page of `organic_results` in order, with title, link
+and optional snippet. Codewhale filters domains locally and caps the result
+count at `max_results` (up to 10). An empty search and a provider failure
+both use the usual fallback chain, with different reasons in the receipt.
+A response over 1 MiB stops the search without fallback.
+
+SerpApi receives the search text, any supported filters and the API key in
+the HTTPS query string. Avoid logging request URLs, including at proxies.
+Codewhale does not follow redirects. SerpApi can store searches in your
+[search archive](https://serpapi.com/search-archive-api); do not send private
+queries.
+
 **DeepSeek** ([docs](https://api-docs.deepseek.com/guides/search)) uses
 `POST https://api.deepseek.com/v1/tools/search`. Set `provider = "deepseek"`
 (`deep-seek` and `deepseek-search` are also accepted) and supply `[search] api_key`
@@ -4465,7 +4646,7 @@ any non-empty `[search] api_key` and is configured by that key or
 
 ```toml
 [search]
-provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish
+provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | searxng | baidu | volcengine | sofya | serply | deepseek | searchapi | specstream | tinyfish | serpapi
 # base_url = "https://search.example/" # optional with provider = "duckduckgo"; required with "searxng"
 # api_key = "YOUR_KEY" # optional for firecrawl; required by the other API providers
 # native = false # provider-native search: unset = only when no provider is configured
@@ -4747,3 +4928,61 @@ codewhale sessions scrub-secrets --apply  # rewrite the affected files
 so it never loses a concurrent save. A session that is still open can write
 its in-memory copy back on its next save, so close open sessions first, and
 rotate any credential that was exposed — masking a stored copy cannot un-leak it.
+
+### Session storage
+
+Each conversation is one JSON file in `~/.codewhale/sessions`. Those files are
+the record. Every save raises `metadata.revision`, so two copies of one session
+can be put in order. Codewhale 0.10.6 and earlier drop this number when they
+save; the next save by a current version sets it again from the clock, above the
+earlier values unless the clock was set back. Two things sit beside the files.
+
+**Index.** When a store has 64 or more sessions, Codewhale keeps a small
+SQLite index in `sessions/.index` so the session list, picker, search and
+retention read only the files that changed. It holds titles and workspace
+paths, so it is readable only by you. It is never sent anywhere. It is only a
+cache: delete it or damage it and Codewhale rebuilds it from the session
+files. Files written by another version or another running copy of Codewhale
+are noticed and read again. Smaller stores have no index, and one left from a
+larger store is removed.
+
+**Compacted sessions.** Archived sessions can be compressed. This is never
+automatic unless you turn it on:
+
+```sh
+codewhale sessions compact                    # report only
+codewhale sessions compact --apply            # compress
+codewhale sessions compact --restore          # report only
+codewhale sessions compact --restore --apply  # back to plain files
+```
+
+`--apply` moves each archived session that has been idle for at least seven
+days to `sessions/.archived/YYYY/MM/DD/<id>.json.xz`, by creation date. The
+compressed copy is read back and compared with the original before the original
+is removed. Sessions that are open, in use by a running Codewhale server or
+waiting for crash recovery are left alone, and so are attachments and saved
+tool output. One run starts no new file after 30 minutes; run it again to
+continue. Files that cannot be read are listed and skipped. Use
+`--older-than-days` to choose a longer idle time.
+
+Compacted sessions keep their ids. They stay in the list and still open,
+export, fork, search and delete. Changing one turns it back into a plain file.
+The files are ordinary xz, so `xz -d` also reads them.
+
+**Before you use an older version.** Codewhale 0.10.6 and earlier cannot see
+compacted sessions. Run `codewhale sessions compact --restore --apply` first.
+It restores every file exactly as it was. Until you do, do not run
+`sessions archive prune --orphans-only` with the older version: it would treat
+the saved history of compacted sessions as left over.
+
+To compact a little after each launch, set this in `config.toml`. Each launch
+starts no new file after one minute. Quitting stops the work at once and keeps
+the original of any file in progress:
+
+```toml
+[sessions]
+compact_in_background = true
+```
+
+`codewhale exec --ephemeral` saves no session. See [MODES.md](MODES.md) for what
+it does keep.

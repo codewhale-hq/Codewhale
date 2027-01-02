@@ -363,7 +363,7 @@ fn compaction_assistant_clause(kept: bool, locale: Locale) -> Cow<'static, str> 
     }
 }
 
-fn last_round_messages(messages: &[codewhale_models::Message]) -> &[codewhale_models::Message] {
+fn last_round_messages<M: AsRef<codewhale_models::Message>>(messages: &[M]) -> &[M] {
     let start = last_round_start(messages).min(messages.len());
     &messages[start..]
 }
@@ -845,7 +845,10 @@ impl ContextInspectorView {
 
     pub(crate) fn refresh_from_app(&mut self, app: &App) {
         let (used, max, percent) = context_usage(app);
-        let system_tokens = estimate_input_tokens_for_pressure(&[], app.system_prompt.as_ref());
+        let system_tokens = estimate_input_tokens_for_pressure(
+            &[] as &[codewhale_models::Message],
+            app.system_prompt.as_ref(),
+        );
         let message_tokens = used.saturating_sub(system_tokens);
         let free_tokens = usize::try_from(max)
             .unwrap_or(usize::MAX)

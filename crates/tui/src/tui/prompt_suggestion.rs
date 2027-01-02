@@ -1,8 +1,8 @@
 //! Ghost-text follow-up prompt suggestion.
 //!
 //! After each completed turn, a lightweight API call generates ONE short
-//! follow-up question the user might want to ask next. The suggestion is
-//! rendered as dimmed ghost text in the composer when the input is empty.
+//! message the user might send next. [`crate::tui::prompt_prediction`] owns how
+//! it is shown, accepted and retired.
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -412,16 +412,16 @@ pub async fn generate_suggestion(
             {
                 "role": "system",
                 "content": "\
-    You are a helpful assistant. Based on the recent conversation context, generate \
-    ONE short follow-up question (under 60 characters) the user might want to ask \
-    next. Reply with ONLY the question text, nothing else — no quotes, no explanations, \
-    no prefixes."
+    You predict the next message the user of a coding assistant will type. Write that one \
+    message in the user's own voice and language, as an instruction or a question, under 80 \
+    characters and grounded in the latest reply. Reply with ONLY the message text: no quotes, \
+    no explanation, no prefix. If the next message is not clear, reply NO_SUGGESTION."
             },
             {
                 "role": "user",
                 "content": format!(
                     "Recent conversation:\n{recent_messages}\n\n\
-                     Generate ONE short follow-up question the user might ask next:"
+                     The user's most likely next message:"
                 )
             }
         ],
@@ -500,8 +500,7 @@ pub async fn generate_suggestion(
 
     let suggestion = value["choices"][0]["message"]["content"]
         .as_str()
-        .map(|s| s.trim().trim_matches('"').to_string())
-        .filter(|s| !s.is_empty() && s.len() <= 200)?;
+        .and_then(clean_suggestion)?;
 
     // The suggestion is model output derived from conversation context, so its
     // text stays out of logs; only its shape is recorded.
@@ -510,6 +509,17 @@ pub async fn generate_suggestion(
         "prompt suggestion generated"
     );
     Some(suggestion)
+}
+
+fn clean_suggestion(reply: &str) -> Option<String> {
+    let line = reply.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = line.trim_matches(['"', '“', '”', '`']).trim();
+    let unusable = line.is_empty()
+        || line.chars().count() > 160
+        || line.contains(char::is_control)
+        || line.contains("NO_SUGGESTION")
+        || line.starts_with(['/', '!', '#', '$', '@']);
+    (!unusable).then(|| line.to_string())
 }
 
 /// Extract the first text line from a single message.
@@ -546,11 +556,14 @@ fn message_summary(m: &codewhale_models::Message) -> Option<String> {
 
 /// Build a one-line-per-message summary of recent conversation context.
 /// Takes the last N messages, skipping tool-only messages.
-pub fn summarize_recent_messages(messages: &[codewhale_models::Message], limit: usize) -> String {
+pub fn summarize_recent_messages(
+    messages: &[impl AsRef<codewhale_models::Message>],
+    limit: usize,
+) -> String {
     let start = messages.len().saturating_sub(limit);
     messages[start..]
         .iter()
-        .filter_map(message_summary)
+        .filter_map(|message| message_summary(message.as_ref()))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -572,6 +585,25 @@ mod tests {
 
     const DEEPSEEK_BASE: &str = "https://api.deepseek.com/v1";
     const DEEPSEEK_KEY: &str = "sk-deepseek-secret";
+
+    #[test]
+    fn only_one_plain_line_becomes_a_suggestion() {
+        let clean = super::clean_suggestion;
+        assert_eq!(
+            clean("\"Run the\n tests\"").as_deref(),
+            Some("Run the tests")
+        );
+        for reply in [
+            "",
+            "NO_SUGGESTION",
+            "/logout",
+            "!curl example.com",
+            "\u{1b}[31mred",
+            &"long ".repeat(50),
+        ] {
+            assert_eq!(clean(reply), None, "{reply:?}");
+        }
+    }
 
     #[tokio::test]
     async fn suggestion_request_preserves_openrouter_vendor_pin() {

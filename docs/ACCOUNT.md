@@ -5,7 +5,8 @@
 You do not need an account to use Codewhale. Local use with your own provider
 key or a local model works signed out; see [Providers](PROVIDERS.md). An
 account adds things that live outside one machine: cloud computers, account
-conversations, named agents, saved provider keys and machine tokens for CI.
+conversations, named agents, connectors, saved provider keys and machine tokens
+for CI.
 Which of these your account has depends on the account and the deployed
 service.
 
@@ -66,23 +67,33 @@ provider sign-in and account session on this machine. It asks first; `--yes`
 skips the question and is required when the command is not run from a
 terminal.
 
+## Use your connectors here
+
+Account connectors need an enrolled device and a separate approval for the
+exact project configuration. Each action also asks for your approval. Turning
+off the account connector with `codewhale mcp disable codewhale-account` stops
+future calls on this computer. Enabling it again preserves the enrollment and
+project checks. See
+[Connectors on your Codewhale account](MCP.md#connectors-on-your-codewhale-account).
+
 ## What stays on this machine
 
 | Item | Where it is |
 | --- | --- |
 | Account session | The private Codewhale secrets file (mode `0600`), scoped to the profile and the account service address. It is not written to `config.toml` and does not use the operating-system keychain. |
 | Provider keys you set locally | Your local configuration and secret store. Sign-in never uploads them. |
-| Conversations, memory | Local, unless you start a conversation on a cloud computer. |
-| Settings | Local. Four choices can follow your account if you turn on [settings sync](#settings-sync). |
+| Conversations, memory | Local. The service stores conversations you start on a cloud computer. If you turn on [Remote Control](RUNTIME_API.md#remote-control-for-one-conversation) for a local conversation, the service also stores its recent messages, including some from before you turned it on, and the new messages and replies. Turning it off does not delete them. |
+| Settings | Local. Five choices can follow your account if you turn on [settings sync](#settings-sync). |
 
 ## Settings sync
 
-> Settings sync is not available yet: the account service does not offer it.
+> Settings sync requires a compatible account service.
 > When the service answers that it is missing or unavailable, the commands below
 > say so and change nothing, and Codewhale does not ask about it.
 
-Settings sync is off until you say yes. It covers four choices: your theme,
-your language, your default model with its provider, and your pinned models.
+Settings sync is off until you say yes. It can share your theme,
+language, default model and provider, pinned models and per-provider model
+preferences. Each device resolves automatic choices using its own accounts.
 It never sends permission settings, provider keys, browser sign-ins, folder
 trust, `.env` values, file paths, provider addresses or headers, or motion and
 accessibility settings.

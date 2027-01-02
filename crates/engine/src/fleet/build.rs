@@ -148,6 +148,12 @@ impl Bundle {
                 continue;
             }
             let relative = format!("{prefix}{}", entry.name);
+            ensure!(
+                entry.undecodable_name.is_none()
+                    || !(entry.is_dir || media_type(&relative).is_some()),
+                "Rename {}. Web files and folders need valid UTF-8 names",
+                sanitize_line(&relative)
+            );
             if entry.is_dir {
                 self.collect(workspace, root, &format!("{relative}/"), owner)?;
                 continue;

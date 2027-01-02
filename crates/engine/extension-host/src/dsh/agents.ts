@@ -3,10 +3,10 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import type { OwnerRecord, ToolInvocation } from '../root.ts'
 import { teamStateRequest } from './webserver.ts'
-import { Service } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import { ErrorCode } from '../protocol.ts'
 import { RpcError } from '../rpc.ts'
-import { PERSONA_PREFIX_SECTION } from './dsh-message-compat.js'
+import { PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
 import type { AdapterHost, DshAdapter } from './adapters.ts'
 
 export function teamStorageWorkspace(owner: OwnerRecord, workspace: string) {
@@ -490,7 +490,7 @@ function defineSubagents(host: AdapterHost): new (ctx: any) => Service {
           }),
         }),
       })
-      const listeners = (((this.ctx as any).root?.events?._hooks?.['agent/created']) ?? [])
+      const listeners = (((this.ctx as any)[Context.root]?.events?._hooks?.['agent/created']) ?? [])
         .filter((hook: any) => !hook.global && hook.ctx !== undefined && host.ownerOf(hook.ctx) === owner)
         .map((hook: any) => hook.callback)
       const call = invocation

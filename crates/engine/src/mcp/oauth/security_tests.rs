@@ -1,4 +1,34 @@
 #[test]
+fn stored_resource_metadata_is_only_a_path_on_the_bound_server() {
+    use super::authorization::stored_metadata_challenge;
+    let base = "https://resource.example:8443/mcp?version=one";
+    assert_eq!(stored_metadata_challenge(base, None).unwrap(), None);
+    assert_eq!(
+        stored_metadata_challenge(base, Some("/tenant/docs%20team"))
+            .unwrap()
+            .as_deref(),
+        Some(r#"Bearer resource_metadata="https://resource.example:8443/tenant/docs%20team""#)
+    );
+    for path in [
+        "",
+        "relative",
+        "//other.example/metadata",
+        "https://other.example/metadata",
+        "/x?value=discard",
+        "/x#anchor",
+        "/../other",
+        "/x\r\n",
+        "/\"",
+    ] {
+        assert!(
+            stored_metadata_challenge(base, Some(path)).is_err(),
+            "{path:?}"
+        );
+    }
+    assert!(stored_metadata_challenge(base, Some(&format!("/{}", "a".repeat(2048)))).is_err());
+}
+
+#[test]
 fn oauth_endpoints_must_be_https_or_loopback_without_credentials_or_fragment() {
     for allowed in [
         "https://auth.example/authorize",
@@ -107,4 +137,66 @@ async fn oauth_discovery_rejects_public_http_endpoints() {
         "{error}"
     );
     task.abort();
+}
+
+#[test]
+fn additional_scope_notice_preserves_only_bounded_scope_names() {
+    use reqwest::header::{HeaderMap, HeaderValue, WWW_AUTHENTICATE};
+    let url = reqwest::Url::parse("http://localhost:41001/mcp").unwrap();
+    let mut headers = HeaderMap::new();
+    let valid = HeaderValue::from_static(
+        r#"Bearer scope="mcp:write tasks.read", error="insufficient_scope", error_description="sensitive text""#,
+    );
+    headers.insert(WWW_AUTHENTICATE, valid.clone());
+    let notice = super::scope_challenge(&headers, &url).unwrap();
+    assert!(notice.contains("[mcp:write tasks.read]"));
+    assert!(!notice.contains("sensitive"));
+    headers.append(WWW_AUTHENTICATE, valid);
+    assert!(super::scope_challenge(&headers, &url).is_none());
+    for invalid in [
+        r#"Bearer scope="read", error="invalid_token""#,
+        r#"Bearer scope="--flag", error="insufficient_scope""#,
+        r#"Bearer error="insufficient_scope""#,
+        r#"Basic scope="read", error="insufficient_scope""#,
+        r#"Bearer scope="a,write", error="insufficient_scope""#,
+    ] {
+        headers.clear();
+        headers.insert(WWW_AUTHENTICATE, HeaderValue::from_static(invalid));
+        assert!(
+            super::scope_challenge(&headers, &url).is_none(),
+            "{invalid}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn one_time_client_secret_requires_an_operator_registration_before_network_access() {
+    let mut server: super::McpServerConfig = serde_json::from_value(serde_json::json!({
+        "url": "http://127.0.0.1:1/mcp",
+        "oauth": { "client_id": "test" }
+    }))
+    .unwrap();
+    for runtime in [false, true] {
+        if runtime {
+            server.runtime_added = true;
+            server.oauth.as_mut().unwrap().issuer = Some("http://127.0.0.1:2".to_string());
+        }
+        let error = super::login_with_client_secret(
+            "fixture",
+            &server,
+            None,
+            None,
+            None,
+            None,
+            "sensitive-input",
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("locally configured MCP client ID")
+        );
+        assert!(!format!("{error:#}").contains("sensitive-input"));
+    }
 }

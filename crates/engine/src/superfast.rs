@@ -43,11 +43,11 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::client::system_one::AutoRouterFailure;
 use crate::client::system_one::SystemOneResponse;
 use crate::cost_status::{
     EffectiveRouteEnvelope, NativeUsageSource, RuntimeDecisionReceipt, RuntimeUsageBatch,
 };
-use crate::model_routing::AutoRouterFailure;
 
 const REMOVED_ENV_VARS: [&str; 5] = [
     "SUPERFAST_ENABLED",
@@ -170,8 +170,10 @@ pub(crate) async fn record_shadow_response(
     request_route: &EffectiveRouteEnvelope,
     source: &NativeUsageSource,
 ) -> ShadowOutcome {
-    let intent =
-        crate::model_routing::validated_choice(response.answers.get("intent"), &INTENT_OPTIONS);
+    let intent = crate::client::system_one::validated_choice(
+        response.answers.get("intent"),
+        &INTENT_OPTIONS,
+    );
     let receipt = RuntimeDecisionReceipt {
         source_id: source.source_id(),
         route: request_route.sanitized_for_persistence(),
@@ -310,11 +312,13 @@ fn derive_route(response: &SystemOneResponse) -> Route {
     }
 
     // Clearly chat, with a calibrated intent and a present, low tool-need signal.
-    let intent_is_calibrated_chat =
-        crate::model_routing::validated_choice(response.answers.get("intent"), &INTENT_OPTIONS)
-            .is_some_and(|intent| {
-                !intent.abstained && intent.choice == "chat" && intent.confidence_bp >= 5_000
-            });
+    let intent_is_calibrated_chat = crate::client::system_one::validated_choice(
+        response.answers.get("intent"),
+        &INTENT_OPTIONS,
+    )
+    .is_some_and(|intent| {
+        !intent.abstained && intent.choice == "chat" && intent.confidence_bp >= 5_000
+    });
     if intent_is_calibrated_chat && needs_tool.is_some_and(|nt| nt <= 0.2) {
         return Route::PlainChat;
     }

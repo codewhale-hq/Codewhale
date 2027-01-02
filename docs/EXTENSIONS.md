@@ -1,7 +1,7 @@
 # Writing a plugin tool or command
 
-The experimental TypeScript plugin host runs reviewed plugin code in a
-shared Node process (or, as an opt-in, Bun). Rust still owns sessions, tool admission, approval and
+The experimental TypeScript plugin host runs each reviewed plugin in a
+Node process of its own (or, as an opt-in, Bun). Rust still owns sessions, tool admission, approval and
 execution. Plugins currently contribute tools and slash commands; they
 cannot provide an approval service, run a second agent loop or replace
 built-in tools or commands.
@@ -82,10 +82,18 @@ requests carry Rust-approved protocol metadata and headers without a session id.
 A typed discovery refusal can admit a legacy handshake. Only an explicit HTTP
 transport refusal during that handshake can admit legacy SSE with a fresh exact
 Rust grant. Legacy HTTP retains its GET preflight and bounded OAuth refresh;
-modern HTTP does not inherit those session or resend behaviors. Incomplete result
-flows are reported without automatically repeating the operation. Credentials,
+modern HTTP does not inherit those session or resend behaviors. On a modern
+tool call, the host can decline an embedded form and continue the same
+request with its opaque state. The host bounds the number of continuations
+and refuses unsupported input types. Credentials,
 configured URLs, OAuth browser/login operations and Computer Use decision keys
 stay in Rust.
+
+The connectors on a signed-in Codewhale account (`codewhale-account`) always use
+the Rust client, also under the host default, so the account sign-in, the
+person's decision and the computer's name never enter the host process. That
+small HTTP client stays when the other native protocol adapters retire, unless
+the host route first gains a way to add them in Rust.
 
 Both backends share recorded semantic MCP goldens and retain separate transport
 goldens, including discovery, authentication and session evidence. The Host default
@@ -369,8 +377,8 @@ keeps its existing tool-loading policy. Non-boolean values are refused.
 Nonempty registration options, `when`, `projectContent`, `finalizeContent`
 and `timeoutMs` remain unsupported and are refused. The shared
 [`compatibility.json`](../crates/engine/extension-host/src/dsh/compatibility.json)
-pins the definition API to DSH 0.2.2-rc.1 and records service, row-bridge and
-module mappings. Its bytes participate in Native content and capability review,
+names the supported DSH versions and records the services, row bridges and
+shared modules. Its bytes participate in Native content and capability review,
 so changing the compatibility contract invalidates prior trust.
 
 Successful and soft-failure tool results carry Rust-stamped `extension`
@@ -492,22 +500,19 @@ read-only strings (`exec` and the invocation are frozen). Nothing else about the
 machine is passed: no home directory, no other workspace, no credential path.
 A call id or plugin trust grants no new privileges.
 
-The workspace is where the *call* comes from, so read it per call: one host
-serves every session in the Codewhale process, and a tool called from another
-workspace sees that one. The host process's working directory is its data
-directory, not the caller's workspace; do not use `process.chdir` in this
-shared process, and resolve relative paths against `exec.workspace` yourself.
-Reading a workspace file is your code's own filesystem access, under the host's
-sandbox, not something the core checks per file.
+Read `exec.workspace` on each call. A plugin process can serve several sessions
+with different workspaces. Its working directory is its own data directory.
+The sandbox blocks direct repository reads. Use a granted workspace service
+for file access so that Codewhale can check each request.
 
 `dataDir` is `~/.codewhale/extension-host/data/plugins/<name>-<id>` for plugins you reviewed,
 or `~/.codewhale/extension-host/data-agent/<digest>/plugins/<name>-<id>` for plugins the agent approved
 (where `<digest>` is a 128-bit hex digest of the normalized project path), created by
 Codewhale (mode 0700 on Unix) before the plugin activates, and the same
 directory for every generation and every entry of that plugin, so it keeps
-files across restarts and updates. It sits inside the host's one writable
-root, which is where the sandbox allows writes. It is not a boundary between
-plugins in the same host: they share a process, and one can write into another's directory.
+files across restarts and updates. It is the plugin process's one writable
+root, its working directory and its `HOME`. The sandbox keeps other plugins'
+directories out of reach.
 Codewhale never deletes it, including on uninstall.
 
 ## Configuration
@@ -539,7 +544,7 @@ such setting.
 - `/plugin show <name> details` lists the configured keys (not the values) and
   says why a config is refused. `/plugin show <name>` only counts a refused
   config as a problem. Do not put a secret in it: the plugin's code
-  reads every value, and so does any other plugin in the shared process.
+  reads every value.
 - Codewhale reads `[plugins]` at start, and again at `/plugin reload` (or any
   plugin command that changes plugins). A plugin whose table changed is revoked
   and activated again as a new generation, with the new values; one whose table
@@ -631,13 +636,17 @@ tool asked the core to run is recorded (bounded) in your tool result's
 
 ## Host services
 
-A host service is something the core does for a plugin beyond running a
-core tool: workspace files and commands, the model provider, network requests,
-settings, the plugin catalog, terminal sessions and remote pairing. Each is
-served by the core, never by the host process, and each is off until a review
-grants it. This version of Codewhale offers every service except attachments.
-The core serves one only during a live tool call by a plugin whose review
-granted it, so no service is available while a plugin activates.
+The core checks each service request against the plugin's review. The
+`workspace`, `llm`, `network`, `settings`, `catalog`, `terminal`, `remote`,
+`attachments`, `fs` and `subprocess` grants apply only during a live tool call.
+The narrower `fs` grant reads small workspace text files. The `subprocess`
+grant allows only bounded, read-only Git queries at the workspace root.
+
+The `mcp_manager` grant applies at activation. It permits a DSH connector to
+propose exactly the HTTPS server shown in its review. The Engine checks the
+name and destination again, owns authentication and records registration.
+The plugin receives no credentials. This bridge covers Linear, Notion and
+Tencent Docs at their reviewed default URLs.
 
 **Asking.** Name the services in the manifest. A name outside this list fails
 validation.
@@ -652,11 +661,11 @@ For an imported DeepSeek Harness package the importer writes this list from the
 package's own `inject` declarations. What a bundle asks for is part of its
 capability hash, so changing the list needs a new review.
 
-**Granting.** Only a review grants a service, and only when the review showed
-it: the review lists each service in plain words, the reviewed plugins that
-already hold it, and any plugin that is turned on without it. Approval is bound
-to exactly that list. If it changed between showing and approving, the approval
-is refused and nothing is recorded. A review that did not show the services
+**Granting.** The review lists each service in plain words. Approval is bound
+to the plugin, its content, capabilities and current review state. If any of
+these change, read the new review before approving. A service token without
+explicit choices cannot expand a previous grant. The `fs`, `subprocess` and
+`mcp_manager` grants always require an explicit selection. A review that did not show the services
 (`/plugin trust` today) records trust and grants none. A review recorded before
 this feature holds no grant.
 
@@ -687,9 +696,9 @@ takes is the bundle review token (`<content-hash>.<capability-hash>`), not the
 host-service review token: an unmarked trust passes no host-service token, and
 a marked one passes the token of the review composed for the agent.
 A plugin the agent approved is active only in the project its record names,
-and runs in an agent host process of its own for that project, apart from the
-plugins you reviewed. When you review it, it moves into the reviewed host process
-and its data folder moves with it; if a data folder for it is already there, the
+and runs in a process of its own for that project, under the stricter rules for
+agent-approved plugins. When you review it, it restarts under your review and its
+data folder moves with it; if a data folder for it is already there, the
 move is refused and the plugin stays off until you resolve it. Your own review
 replaces the agent's record. Who
 turned a plugin on is recorded the same way, separately from who approved it.
@@ -700,19 +709,18 @@ whose folder resolves outside the project.
 It turns on only a plugin whose record it made for this project. Everything
 else is left to you.
 
-**One process, one rule.** Plugins in the same host process cannot be
-isolated from each other inside it. Plugins you reviewed share one host process;
-plugins the agent approved share a separate host process per project. A service
-is therefore given to a tool call only while every plugin loaded in that cohort's
-process holds the same grant. The rule, and the list of plugins a review says a
-service is shared with, cover only plugins in the same cohort: the plugins you
-reviewed are counted together, and plugins in an agent cohort are counted only
-within their project's host. If one
-does not, the service is off for all of them, and the host diagnostics name the
-plugin without it. Code that was loaded cannot be unloaded, so after a
-plugin is turned off, changed or fails, every service stays off until the
-host process has restarted, which Codewhale does by itself once the host is
-idle.
+**One service, one grant.** Each service is its own line in the review and its
+own grant. Allowing one never allows another, and a person can allow some of the
+services a plugin asks for and leave the rest off. Only people can grant the
+workspace, terminal, remote pairing, network, model provider, file read, Git
+query and MCP server registration services.
+Agent approvals, including earlier ones, do not grant those services.
+
+**One plugin, one process.** Each plugin runs in a process of its own. The core
+knows which plugin is asking from the process the request came from, not from
+anything the plugin says, and a grant given to one plugin reaches no other.
+Turning a plugin off, revoking it or changing it ends its process and leaves the
+others running.
 
 **Using a service.** A grant says a plugin may ask; the session's permission
 mode decides each act, like any other action the agent takes. An act that
@@ -734,14 +742,13 @@ Codewhale's own built-in creator module holds it, and only for the session's
 own agent, not a sub-agent.
 
 **What a refused call receives.** `REFUSED` with `data.dsh_refusal`:
-`not_granted` (the same answer whether your own review lacks the service or
-another plugin's does), `limit` (this tool call used up its calls to that
+`not_granted`, `limit` (this tool call used up its calls to that
 service), `ticket_refused`, `cancelled`, or the service's own typed refusal.
 Turning a plugin off, revoking it or reviewing it again withdraws its grant
 at once: a call already running is dropped and its answer withheld.
 
-Known limits: a grant is all of what the review showed or none of it; there is
-no per-service choice inside one review. The review record is protected by its
+Known limits: a service you left off still shows as `not_offered`, the same as
+one this build does not provide. The review record is protected by its
 private directory, not by a signature: another program running as you, outside
 the sandbox, can write it, as it can write trust itself. A change made by
 another Codewhale process reaches a running call within about 50 ms; a side
@@ -774,11 +781,10 @@ Dispose within 2 seconds and avoid leaving background work behind.
 
 ## Sandbox
 
-Trust is not a complete security boundary. Native plugins reviewed by a person
-share one process and data-access cohort, while agent-approved plugins run in their
-own host process per project with data isolated under `data-agent/<digest>`.
-Plugins within the same host process can interfere with each other; owner labels and
-JavaScript method locks do not isolate mutually untrusted plugins in the same process.
+Trust is not a complete security boundary. Each Native plugin runs in its own
+process with its own data directory, and the sandbox refuses it every other
+plugin's data. Plugins the agent approved keep their data under
+`data-agent/<digest>`, apart from the plugins you reviewed.
 
 Native hosts use a positive filesystem-read policy on macOS Seatbelt and
 Linux bubblewrap (`/usr/bin/bwrap`). Grants cover the selected runtime and
@@ -789,9 +795,8 @@ inherit the same boundary. Direct network access is denied; writes stay in
 the Native data and private temporary directories. The general shell profile's
 Cargo, npm and Darwin cache write grants do not apply to this Native profile.
 
-Snapshot-store grants include other reviewed snapshots in the shared Native
-cohort, not just the currently selected entry. They do not grant repository
-access. A plugin that directly runs `git` over the user's project therefore
+Each plugin can read its own reviewed snapshot store. Other plugins'
+stores and the project repository stay outside the grant. A plugin that directly runs `git` over the user's project therefore
 needs a separately scoped operation bridge before it can work in this profile.
 
 Native plugins require a verified OS wrapper at each launch. On Linux,
@@ -803,7 +808,7 @@ an explicitly diagnosed unsandboxed exception; every effect still requires
 Rust operation tickets. That exception does not qualify Native plugins or
 the mandatory-host/default-runtime cutover. Planning creates the sibling
 Builtin data directory before masking it for Native launch. Review the
-[current design limits](design/TS_EXTENSION_HOST.md) before enabling
+[host limits](#limits) before enabling
 third-party code.
 
 ## Limits
@@ -821,8 +826,8 @@ the JavaScript heap is also limited to 256 MiB. The host has a
 limit (plus a reserved heartbeat), 128 tools per owner and 1024 per host, and
 64 commands per owner and 256 per host. One tool call may make 50 core tool
 calls in all, counting those a host service makes for it, and 50 calls to each
-host service. Eight invalid tickets in a minute end the host process for every
-plugin in it; a ticket whose tool call ended in the last 10 seconds is
+host service. Eight invalid tickets in a minute end that plugin's host
+process. A ticket whose tool call ended in the last 10 seconds is
 refused without counting. Tool
 descriptions are at most 4 KiB and schemas 64 KiB. Tool calls have a 120-second
 deadline and commands a 30-second one. The feature stays Experimental and off by default; local fixture

@@ -1,10 +1,12 @@
-# Legacy `.deepseek/` compatibility paths — audit & migration status (#3068)
+# Legacy `.deepseek/` compatibility paths
 
 > 阅读简体中文版：[zh_hans/LEGACY_PATHS.md](zh_hans/LEGACY_PATHS.md)。
 
+For upgrade and recovery steps, see [moving from DeepSeek TUI](REBRAND.md).
+
 ## v0.10.6 migration decision
 
-Codewhale was renamed from DeepSeek-TUI. Since 0.10.6, the first normal
+Codewhale was renamed from DeepSeek-TUI. After the 0.10.6 rename, the first normal
 startup relocates legacy `~/.deepseek/` state into the canonical
 `~/.codewhale/` tree once and tells the user what moved. Normal reads and
 writes use only `~/.codewhale/` (or an explicit `CODEWHALE_HOME`); the earlier
@@ -56,30 +58,6 @@ remove.
   or deletion targets. `~/.deepseek/skills` remains a compatible skills root;
   the home migration skips the `skills` directory.
 
-## v0.9.10 cleanse ledger
-
-This is the release-window decision record for residue that can otherwise look
-interchangeable in a text search. A compatibility entry must name the contract
-that still requires it; new production code must use a current path.
-
-| Class | Surface | Decision / contract |
-|---|---|---|
-| DELETE | Retired underwater build-version test override | Removed in `1cc4d1d1b`; the owner test was already deleted and the production-only build version remains authoritative. |
-| MIGRATE | Cross-task Agent Mail | `bd998495a` and managed-app `4ff7bc50d` replace guessed event aliases and same-session mailbox conflation with one durable typed runtime protocol. |
-| MIGRATE | TUI `status_message` writes | Active residue; touched flows must move to the typed toast/current-state owner. No new writes are allowed. |
-| MIGRATE | `.deepseek/` state | Since 0.10.6 startup moves the legacy tree into `~/.codewhale/` once with a user notice. Stored provider aliases remain compatibility decoding. Details are above and below. |
-| COMPATIBILITY | `agent_message` transcript/protocol decoding | Persisted transcripts and tool wire values require decoding; it is not the cross-task Agent Mail transport. |
-| COMPATIBILITY | Managed runtime envelope schema 1 | Previously persisted/enrolled runner replay; current local Codewhale Agent Mail producer is schema 2 and both normalize to the managed envelope. |
-| CURRENT | DeepSeek provider support | A real selectable provider, not product branding; provider-scoped names and configuration remain. |
-| CURRENT | Same-session subagent mailbox | Start/status/peek/message/followup/interrupt/wait/cancel stays scoped to a parent runtime session. |
-| CURRENT | Web locale dictionaries | The application and documentation routes have no page-local `isZh` branches; new copy continues through dictionaries. |
-| CURRENT | Safety, authorization, protocol, persistence, migration, and data-integrity tests | These protect external or durable contracts and are not copy/layout cleanup candidates. |
-
-Snapshot on 2026-08-19: `10,954` Rust `#[test]` attributes under
-`crates/tui`, `523` TUI `status_message` source lines, and zero page-local
-`isZh` files under `apps/web/app` in the paired managed-app candidate. Counts
-are inventory signals, not deletion targets.
-
 ## The canonical resolver (use this for new code)
 
 State-dir APIs are exported by `codewhale-config`; their implementation is
@@ -103,31 +81,10 @@ outside that root.
 Compatible harness roots are read-only discovery inputs, not owned migration
 or deletion targets.
 
-## Per-path decisions
+## Checking a change
 
-| Reference | Routed through the canonical resolver? | Decision |
-|---|---|---|
-| `crates/config/src/legacy_migration.rs` | n/a (migration owner) | MIGRATE — one-time startup home migration, preserving primary data and retrying partial failures. |
-| `config::resolve_state_dir` / `ensure_state_dir` | n/a (the resolver itself) | CURRENT — canonical read/write paths; on-demand relocation stays for direct callers. |
-| `crates/skills/src/roots.rs` (`~/.deepseek/skills`) | no — compatible-root enumeration | Keep read-only compatible-root discovery; the home migration skips top-level `skills`. |
-| `crates/engine/src/prompts.rs` (`handoff.md`) | yes — `migrate_project_legacy_entry` | MIGRATE — legacy `.deepseek/handoff.md` is copied to `.codewhale/handoff.md` on access; reads use only the canonical file. |
-| `crates/engine/src/project_context.rs` | yes — `migrate_project_legacy_entry` | MIGRATE — project `instructions.md` and global `AGENTS.md`/`instructions.md` read only `.codewhale`/`.agents`; root `instructions.md` migrates on load. |
-| `crates/runtime/src/workspace_trust.rs` | yes — `ensure_state_dir` | CURRENT — writes under `~/.codewhale`; an old `workspace-trust.json` moves with the home migration. |
-| `crates/engine/src/session_manager.rs` | yes — `ensure_state_dir` | CURRENT — canonical session store; missing legacy session files are copied without overwriting primary data, and the home migration moves the legacy directory. |
-| `crates/runtime/src/skill_state.rs` | yes — `codewhale_home()` | CURRENT — canonical `~/.codewhale/skills_state.toml`; the legacy file moves with the home migration. |
-| `crates/engine/src/tools/skill.rs` | implementation uses skills roots | CURRENT — messages name canonical roots; `~/.deepseek/skills` remains compatible discovery. |
-| `crates/snapshot/src/paths.rs` | yes — `resolve_state_dir("snapshots")` | CURRENT — canonical `~/.codewhale/snapshots`; legacy snapshots move with the home migration. |
-| `crates/runtime/src/workspace_discovery.rs` | no — workspace file discovery | CURRENT — `.deepseek` stays an always-discoverable workspace dot-directory for `@`-mention/file discovery. |
-| `crates/secrets/src/lib.rs` | own one-shot import marker | MIGRATE — legacy secret entries are copied once into the canonical store without replacing existing entries; the legacy store is never read as a normal path. |
-| `crates/sandbox/src/read_guard.rs`, `crates/engine/src/tools/credential_paths.rs`, `crates/engine/src/extension_host/supervisor.rs` | no — security guards | KEEP — continue blocking reads of legacy secret/credential/private paths and homes. |
-| `crates/tui/src/lib.rs` doctor `legacy_state` | read-only audit | KEEP — reports legacy vs canonical presence and session filename recovery without migrating, rewriting, or deleting. |
-| `/etc/deepseek/` managed files | replaced by `system_config_dir()` | MIGRATE — canonical path is `/etc/codewhale/` (`%ProgramData%\Codewhale` on Windows); administrators move system files. |
-| `<workspace>/.deepseek/` project state | yes — `migrate_project_legacy_entry` | MIGRATE — project config/notes/anchors/handoff/instructions/commands/state migrate or are ignored per entry; writes always target `.codewhale`. |
-
-## Follow-up source changes
-
-When touching a legacy reference, confirm its current owner and reuse the
-canonical resolver or migration helper. Preserve explicit-home isolation,
-primary-data precedence, symlink refusal, secret permissions, and security
-guards. This document does not authorize moving or deleting another harness's
-roots.
+Exercise the primary-only, legacy-only and mixed cases. Check an explicit
+home separately. A read must leave both trees alone. Before changing writes,
+check the subsystem's migration policy for existing destination files and
+recovery after interruptions. Keep discovery of
+[compatible skills](../crates/skills/src/roots.rs) separate from migration.

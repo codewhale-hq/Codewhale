@@ -250,10 +250,14 @@ pub enum NestedCallRequest {
     },
 }
 
+pub type AccountCallSlot =
+    Arc<parking_lot::Mutex<Option<crate::mcp::account_connector::AccountCall>>>;
+
 pub struct NestedToolCallRequest {
     pub name: String,
     pub input: Value,
     pub reply: oneshot::Sender<NestedCallVerdict>,
+    pub account: AccountCallSlot,
     /// Fires when the caller no longer wants an answer (an extension's host
     /// cancelled the request, its owner was revoked, the host exited, the
     /// invocation ended). The server must not start work for a request whose
@@ -433,7 +437,8 @@ impl NestedCallGate {
         input: Value,
         withdraw: Option<CancellationToken>,
     ) -> NestedCallVerdict {
-        self.ask_request(name, input, withdraw, false).await
+        self.ask_request(name, input, withdraw, false, AccountCallSlot::default())
+            .await
     }
 
     async fn ask_request(
@@ -442,6 +447,7 @@ impl NestedCallGate {
         input: Value,
         withdraw: Option<CancellationToken>,
         child_activation: bool,
+        account: AccountCallSlot,
     ) -> NestedCallVerdict {
         let unavailable = || NestedCallVerdict::Refused {
             error: ToolError::not_available(
@@ -458,6 +464,7 @@ impl NestedCallGate {
             name,
             input,
             reply,
+            account,
             withdraw: withdraw.clone(),
             child_activation,
         });
@@ -1062,7 +1069,7 @@ impl CodemodeInvoker {
                 // Calls a program makes never carry a person's decision.
                 None,
                 context.account_fence.as_deref(),
-                context.mcp_binding,
+                context.mcp_binding.clone(),
                 child
                     .as_ref()
                     .and_then(|_| registry.delegated_mcp_read(&name)),
@@ -1421,11 +1428,13 @@ impl CodemodeInvoker {
             Some(pool) if tool.to_ascii_lowercase().contains("mcp") => pool.lock().await.sign_ins(),
             _ => Default::default(),
         };
+        let account = AccountCallSlot::default();
         let (name, input, supports_parallel, decision, hook_context) = match self.gate.as_ref() {
             Some(gate) => {
                 let verdict = {
                     let _paused = self.pause();
-                    gate.ask_withdrawable(tool.clone(), input, withdraw.cloned())
+                    let (name, withdraw) = (tool.clone(), withdraw.cloned());
+                    gate.ask_request(name, input, withdraw, false, account.clone())
                         .await
                 };
                 match verdict {
@@ -1480,6 +1489,7 @@ impl CodemodeInvoker {
         let mcp_binding = crate::mcp::McpCallBinding {
             always: None,
             sign_in: sign_ins.of(&name, input["server"].as_str()),
+            account: account.lock().take(),
         };
         self.finish(seq, |receipt| {
             if name != tool {
@@ -1540,8 +1550,15 @@ impl CodemodeInvoker {
         let seq = self.begin("agent");
         let verdict = {
             let _paused = self.pause();
-            gate.ask_request("agent".to_string(), input, Some(withdraw.clone()), true)
-                .await
+            let withdraw = Some(withdraw.clone());
+            gate.ask_request(
+                "agent".to_string(),
+                input,
+                withdraw,
+                true,
+                Default::default(),
+            )
+            .await
         };
         let (input, decision, hook_context) = match verdict {
             NestedCallVerdict::Run {

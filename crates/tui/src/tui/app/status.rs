@@ -58,6 +58,14 @@ pub struct StatusToast {
     pub ttl_ms: Option<u64>,
     pub(crate) kind: StatusToastKind,
     event_id: Option<String>,
+    draft: Option<u64>,
+}
+
+fn draft_fingerprint(draft: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    draft.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +86,7 @@ pub(crate) enum StatusToastKind {
     DeferredInitialPrompt,
     /// An explicit command result stays visible over a completed turn.
     CommandReceipt,
+    TurnReceipt,
     ActionRequired,
     RedactionGate(RedactionGateNotice),
     PluginSuggestion,
@@ -108,6 +117,7 @@ impl StatusToast {
             ttl_ms,
             kind: StatusToastKind::Ordinary,
             event_id: None,
+            draft: None,
         }
     }
 
@@ -137,6 +147,7 @@ impl StatusToast {
             ttl_ms: None,
             kind: StatusToastKind::Standing,
             event_id: Some(event_id.into()),
+            draft: None,
         }
     }
 
@@ -169,6 +180,7 @@ impl StatusToast {
             ttl_ms: None,
             kind: StatusToastKind::ContextPressure(level),
             event_id: None,
+            draft: None,
         }
     }
 
@@ -181,6 +193,18 @@ impl StatusToast {
 }
 
 impl App {
+    pub(crate) fn agent_baseline(&self) -> (bool, bool, ApprovalMode) {
+        if self.mode.uses_agent_baseline() {
+            (self.allow_shell, self.trust_mode, self.approval_mode)
+        } else {
+            (
+                self.mode_prefs.agent_allow_shell,
+                self.mode_prefs.agent_trust_mode,
+                self.mode_prefs.agent_approval_mode,
+            )
+        }
+    }
+
     pub(crate) fn show_owned_command_result(
         &mut self,
         kind: StatusToastKind,
@@ -196,6 +220,22 @@ impl App {
     pub(crate) fn show_command_result(&mut self, text: impl Into<String>, level: StatusToastLevel) {
         let receipt =
             StatusToast::new(text, level, Some(level.feedback_ttl_ms())).for_command_receipt();
+        self.publish_recent_notice(receipt);
+    }
+
+    pub(crate) const PENDING_TURN_STOP: &str = "pending-turn-stop";
+
+    pub(crate) fn show_turn_cancellation(&mut self, kind: StatusToastKind) {
+        const CANCELLED: &str = "Request cancelled";
+        let text = crate::tui::subagent_routing::parent_stop_status(self, CANCELLED);
+        let level = StatusToastLevel::Warning;
+        let mut receipt = StatusToast::new(text, level, Some(level.feedback_ttl_ms()));
+        receipt.kind = kind;
+        // A later interruption record covers only the stop. Keep the names
+        // of detached workers that are still running.
+        if receipt.text == CANCELLED {
+            receipt = receipt.for_event(Self::PENDING_TURN_STOP);
+        }
         self.publish_recent_notice(receipt);
     }
 
@@ -335,6 +375,33 @@ impl App {
         self.show_input_feedback(text, StatusToastLevel::Info, 4_000);
     }
 
+    pub(crate) fn show_draft_hint(&mut self, text: impl Into<String>) {
+        self.show_input_hint(text);
+        let draft = draft_fingerprint(&self.input);
+        if let Some(hint) = self
+            .status_toasts
+            .back_mut()
+            .filter(|notice| notice.kind == StatusToastKind::InputHint)
+        {
+            hint.draft = Some(draft);
+        }
+    }
+
+    pub(crate) fn retire_stale_draft_hints(&mut self) {
+        if self
+            .status_toasts
+            .iter()
+            .all(|notice| notice.draft.is_none())
+        {
+            return;
+        }
+        let draft = draft_fingerprint(&self.input);
+        let before = self.status_toasts.len();
+        self.status_toasts
+            .retain(|notice| notice.draft.is_none_or(|bound| bound == draft));
+        self.needs_redraw |= self.status_toasts.len() != before;
+    }
+
     pub(crate) fn show_input_feedback(
         &mut self,
         text: impl Into<String>,
@@ -366,6 +433,19 @@ impl App {
         self.status_toasts
             .retain(|notice| notice.kind != receipt.kind);
         self.push_status_toast_record(receipt);
+    }
+
+    pub(crate) fn show_turn_receipt(&mut self, text: String) {
+        self.set_receipt_text(text.clone());
+        self.retire_progress_notice(StatusToastKind::TurnReceipt);
+        let mut notice = StatusToast::new(text, StatusToastLevel::Info, Some(10_000));
+        notice.kind = StatusToastKind::TurnReceipt;
+        self.push_status_toast_record(notice);
+    }
+
+    pub(crate) fn retire_turn_receipt(&mut self) {
+        self.clear_receipt();
+        self.retire_progress_notice(StatusToastKind::TurnReceipt);
     }
 
     pub fn push_status_toast(
@@ -616,6 +696,27 @@ impl App {
     }
 
     pub(crate) fn report_engine_status(&mut self, message: String) {
+        let latest = self
+            .virtual_cell_count()
+            .checked_sub(1)
+            .and_then(|index| self.cell_at_virtual_index(index));
+        match latest {
+            Some(HistoryCell::Notice(notice))
+                if notice.compaction_id().is_some() && notice.title == message =>
+            {
+                return;
+            }
+            // The engine may echo a durable turn receipt immediately after
+            // completion. Keep warnings, errors and off-screen updates visible.
+            Some(HistoryCell::System { content })
+                if *content == message
+                    && self.viewport.transcript_scroll.is_at_tail()
+                    && Self::classify_engine_status(&message).0 == StatusToastLevel::Info =>
+            {
+                return;
+            }
+            _ => {}
+        }
         if message.trim().is_empty()
             || (message.starts_with("Switched to ") && message.ends_with(" mode"))
         {
@@ -671,7 +772,9 @@ impl App {
         self.prune_expired_status_toasts(now);
 
         let eligible = |toast: &&StatusToast| {
-            if toast.is_expired(now) {
+            if toast.is_expired(now)
+                || (self.is_loading && toast.kind == StatusToastKind::TurnReceipt)
+            {
                 return false;
             }
             phase != crate::tui::underwater::ShellPhase::Done
@@ -721,6 +824,51 @@ mod tests {
             crate::tui::test_support::test_tui_options(std::path::PathBuf::from(".")),
             &codewhale_runtime::config::Config::default(),
         )
+    }
+
+    #[test]
+    fn turn_receipt_hides_during_dispatch_and_only_retires_on_a_new_turn() {
+        use crate::tui::underwater::ShellPhase;
+        let mut app = app();
+        let text = "✓ turn completed";
+        app.push_status_toast_record(
+            StatusToast::new(text, StatusToastLevel::Info, None).for_command_receipt(),
+        );
+        app.show_turn_receipt(text.into());
+        assert_eq!(app.receipt_text.as_deref(), Some(text));
+        assert_eq!(
+            app.active_status_toast(ShellPhase::Typing).unwrap().kind,
+            StatusToastKind::TurnReceipt
+        );
+        app.is_loading = true;
+        assert_eq!(
+            app.active_status_toast(ShellPhase::Working).unwrap().kind,
+            StatusToastKind::CommandReceipt
+        );
+        app.is_loading = false;
+        assert_eq!(
+            app.active_status_toast(ShellPhase::Typing).unwrap().kind,
+            StatusToastKind::TurnReceipt
+        );
+        app.push_status_toast_record(
+            StatusToast::new("Approval needed", StatusToastLevel::Warning, None).for_action("a"),
+        );
+        app.retire_turn_receipt();
+        assert!(app.receipt_text.is_none() && app.receipt_started_at.is_none());
+        assert_eq!(
+            app.active_status_toast(ShellPhase::Approval).unwrap().kind,
+            StatusToastKind::ActionRequired
+        );
+        assert_eq!(
+            app.status_toasts
+                .iter()
+                .map(|toast| toast.kind)
+                .collect::<Vec<_>>(),
+            [
+                StatusToastKind::CommandReceipt,
+                StatusToastKind::ActionRequired
+            ]
+        );
     }
 
     #[test]

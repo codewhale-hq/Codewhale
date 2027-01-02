@@ -62,7 +62,7 @@ const START: &[KeyGroup] = &[
     &["remote"],
     &["runtime"],
 ];
-const ROSTER: &[KeyGroup] = &[];
+const ROSTER: &[KeyGroup] = &[&["offset"], &["limit"]];
 const STATUS: &[KeyGroup] = &[
     AGENT_REF,
     &["detail", "verbose"],
@@ -511,9 +511,9 @@ mod tests {
 
         let error = rejected(
             AgentToolAction::Roster,
-            json!({"action": "roster", "limit": 2}),
+            json!({"action": "roster", "prompt": "go"}),
         );
-        assert!(error.contains("takes no other fields"), "{error}");
+        assert!(error.contains("Accepted: offset, limit."), "{error}");
     }
 
     #[test]

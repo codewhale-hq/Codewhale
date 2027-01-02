@@ -78,7 +78,7 @@
   },
   {
     "name": "create_goal",
-    "description": "Propose a persistent goal for a verifiable multi-turn objective. The user must confirm the objective and optional budget before work continues across turns. Never propose goals for questions or one-shot edits. Keep the full objective. Only one unfinished goal at a time. The user can /goal pause or /goal clear.",
+    "description": "Propose a persistent goal for a verifiable multi-turn objective. The user chooses whether to review the objective and optional budget. Never propose goals for questions or one-shot edits. Keep the full objective. Only one unfinished goal at a time. The user can /goal pause or /goal clear.",
     "input_schema": {
       "additionalProperties": false,
       "properties": {
@@ -156,37 +156,41 @@
   },
   {
     "name": "file_search",
-    "description": "Find workspace files by name, path, or glob (e.g. src/**/*.rs). Space-separated terms must all match. Literal matches rank above fuzzy matches; results return {files, total_matches, truncated}. Respects ignore files and skips build/dependency directories and hidden dot-directories by default (search inside one by setting path to it or naming it in the query). Use extensions to filter suffixes.",
+    "description": "Find files. All terms must match. Literal ranks above fuzzy. Returns files, total_matches and truncated. Honors ignore files. Skips build and dependency folders by default. Name hidden directories in path or query to include them.",
     "input_schema": {
       "properties": {
+        "cursor": {
+          "description": "Use next_cursor with unchanged inputs.",
+          "type": "string"
+        },
         "exclude": {
-          "description": "Extra exclusion globs appended to the defaults (e.g. [\"fixtures/**\"]) unless replace_default_excludes=true.",
+          "description": "Extra globs to skip, e.g. fixtures/**.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "extensions": {
-          "description": "Optional list of file extensions to include (e.g. [\"rs\", \"md\"]).",
+          "description": "Include these suffixes, e.g. rs or md.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "limit": {
-          "description": "Maximum number of ranked results to return (default: 20, maximum: 200).",
+          "description": "Results per page (default 20, max 200).",
           "type": "integer"
         },
         "path": {
-          "description": "Optional base path to search (relative to workspace).",
+          "description": "Workspace-relative base.",
           "type": "string"
         },
         "query": {
-          "description": "File name, path fragment, space-separated terms, or glob (e.g. **/engine*.rs).",
+          "description": "Name, path, space-separated terms or glob like **/*.rs.",
           "type": "string"
         },
         "replace_default_excludes": {
-          "description": "If true, exclude replaces the default build/dependency exclusions instead of appending (default: false).",
+          "description": "Replace default exclusions with exclude (default false).",
           "type": "boolean"
         }
       },
@@ -266,11 +270,15 @@
   },
   {
     "name": "list_dir",
-    "description": "List a workspace directory. Over 500 entries, returns an object with `entries`, `listed_entries`, `total_entries` and `truncated`.",
+    "description": "List a directory. Over 500 entries, returns `entries`, `listed_entries`, `total_entries` and `truncated`.",
     "input_schema": {
       "properties": {
+        "cursor": {
+          "description": "Use next_cursor with the same path.",
+          "type": "string"
+        },
         "path": {
-          "description": "Path to inspect (relative to workspace, absolute, or ~/ home-relative; default: .)",
+          "description": "Workspace path (default .), absolute path or ~/.",
           "type": "string"
         }
       },

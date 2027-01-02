@@ -146,14 +146,6 @@ async fn reconnect_after_login(state: &RuntimeApiState, name: &str) -> Result<()
     Ok(())
 }
 
-fn stored_tokens(
-    name: &str,
-    cfg: &codewhale_mcp::config::McpServerConfig,
-) -> Option<oauth::StoredMcpOAuthTokens> {
-    let url = cfg.url.as_deref()?;
-    oauth::load_oauth_tokens(name, url).ok().flatten()
-}
-
 #[derive(Debug, Deserialize)]
 pub(super) struct McpAuthRequest {
     command: String,
@@ -245,7 +237,8 @@ async fn start_auth_flow(
     let begin = match begin_result {
         Ok(begin) => begin,
         Err(error) => {
-            let cleared = intent.forces_account_choice() && stored_tokens(&name, &cfg).is_none();
+            let cleared = intent.forces_account_choice()
+                && oauth::stored_session_for_server(&name, &cfg).is_none();
             if cleared {
                 slot.state.lock().terminal = Some(McpAuthTerminal {
                     state: "signed_out",
@@ -263,7 +256,12 @@ async fn start_auth_flow(
                 )),
                 2048,
             );
-            return Err(ApiError::bad_request(message));
+            let refused = ApiError::bad_request(message);
+            return Err(if error.is::<oauth::McpSignInServiceUnchecked>() {
+                refused.with_code("mcp_sign_in_service_unchecked")
+            } else {
+                refused
+            });
         }
     };
     tracing::debug!(
@@ -283,7 +281,7 @@ async fn start_auth_flow(
     let cancel = CancellationToken::new();
     let task_state = state.clone();
     let task_name = name.clone();
-    let server_url = cfg.url.clone();
+
     let task_url = Arc::clone(&authorization_url);
     let task_prompt = Arc::clone(&prompt);
     let task_outcome = Arc::clone(&outcome);
@@ -309,9 +307,7 @@ async fn start_auth_flow(
         let outcome_value = match login_result {
             Ok(()) => match reconnect_after_login(&task_state, &task_name).await {
                 Ok(()) => FlowOutcome::Connected {
-                    account: server_url
-                        .as_deref()
-                        .and_then(|url| oauth::stored_oauth_account(&task_name, url)),
+                    account: oauth::oauth_account_for_server(&task_name, &cfg),
                 },
                 Err(error) => FlowOutcome::Failed(truncate_text(
                     &oauth::mask_oauth_secrets(
@@ -385,11 +381,11 @@ async fn status_response(
             "prompt": prompt,
         }));
     }
-    let tokens = stored_tokens(name, &cfg);
-    if let Some(tokens) = &tokens {
+    let session = oauth::stored_session_for_server(name, &cfg);
+    if let Some(session) = &session {
         return Ok(serde_json::json!({
             "state": "connected",
-            "account": tokens.account,
+            "account": session.account,
         }));
     }
     if let Some(terminal) = guard.terminal.as_ref() {
@@ -422,10 +418,10 @@ async fn cancel_response(
     }
     let mut guard = slot.state.lock();
     settle_slot(&mut guard);
-    let tokens = stored_tokens(name, &cfg);
-    let had_grant = tokens.is_some() || previous_grant_cleared;
-    let (state_name, account) = if let Some(tokens) = tokens {
-        ("connected", tokens.account)
+    let session = oauth::stored_session_for_server(name, &cfg);
+    let had_grant = session.is_some() || previous_grant_cleared;
+    let (state_name, account) = if let Some(session) = session {
+        ("connected", session.account)
     } else if previous_grant_cleared
         || guard
             .terminal
@@ -458,7 +454,9 @@ pub(super) async fn logout_mcp_server(
     if let Some(flow) = flow {
         stop_flow(flow).await;
     }
-    let had_grant = if cfg.reviewed_plugin.is_some() || cfg.url.is_none() {
+    let had_grant = if cfg.url.is_none()
+        || (cfg.reviewed_plugin.is_some() && !oauth::server_supports_oauth_login(&cfg))
+    {
         false
     } else {
         oauth::delete_oauth_tokens_for_server(&name, &cfg).map_err(|error| {
@@ -503,11 +501,11 @@ pub(super) async fn oauth_display_for(
             auth_state: Some("awaiting_browser"),
         };
     }
-    let tokens = stored_tokens(name, cfg);
-    if let Some(tokens) = &tokens {
+    let session = oauth::stored_session_for_server(name, cfg);
+    if let Some(session) = &session {
         return McpOAuthDisplay {
             supported,
-            account: tokens.account.clone(),
+            account: session.account.clone(),
             auth_state: Some("connected"),
         };
     }
@@ -519,7 +517,9 @@ pub(super) async fn oauth_display_for(
     };
     McpOAuthDisplay {
         supported,
-        account: terminal.and_then(|terminal| terminal.account.clone()),
+        account: terminal
+            .filter(|_| cfg.reviewed_plugin.is_none())
+            .and_then(|terminal| terminal.account.clone()),
         auth_state,
     }
 }

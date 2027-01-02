@@ -149,6 +149,39 @@ impl PoolFiles {
     }
 }
 
+pub(crate) fn can_bind_queue(config: &Config, identity: &ProviderIdentity) -> bool {
+    config
+        .readonly_health_credential_generation(identity)
+        .is_some()
+        || crate::provider_catalog_live::connection_scope(config, identity)
+            .is_ok_and(|(_, _, account_bound)| account_bound)
+}
+
+pub(crate) fn queued_connection(
+    config: &Config,
+    identity: &ProviderIdentity,
+    create: bool,
+) -> Result<String> {
+    if config
+        .readonly_health_credential_generation(identity)
+        .is_none()
+    {
+        let (binding, _, account_bound) =
+            crate::provider_catalog_live::connection_scope(config, identity)
+                .map_err(anyhow::Error::msg)?;
+        ensure!(
+            account_bound,
+            "Cannot verify this connection across restarts. Choose a provider with a verifiable account or API key."
+        );
+        return Ok(format!("account:{binding}"));
+    }
+    let files = PoolFiles::for_connection(config, identity)?;
+    if create {
+        WorkspaceFile::open_resolved_root(&files.home, &files.slot, true)?;
+    }
+    files.credential(config, identity, create)
+}
+
 pub fn read(config: &Config, identity: &ProviderIdentity) -> Result<Option<WorkerPoolView>> {
     let files = PoolFiles::for_connection(config, identity)?;
     Ok(files
@@ -156,7 +189,11 @@ pub fn read(config: &Config, identity: &ProviderIdentity) -> Result<Option<Worke
         .map(|stored| files.view(config, identity, stored)))
 }
 
-fn eligible(row: &ExactRouteModel, inventory: &ExactRouteInventory, verified_chat: bool) -> bool {
+pub(crate) fn eligible(
+    row: &ExactRouteModel,
+    inventory: &ExactRouteInventory,
+    verified_chat: bool,
+) -> bool {
     let evidence = (matches!(inventory.status, CatalogStatus::Fresh)
         && row.evidence == InventoryEvidence::Advertised)
         || (!inventory.discovery_supported

@@ -34,6 +34,8 @@ use codewhale_config::hooks::HooksConfig;
 // visibility; `has_api_key_for` is a thin wrapper over it (#pi-auth-port).
 mod credential_resolve;
 pub use credential_resolve::resolve_credential_source;
+mod http_headers;
+use http_headers::parse_http_headers;
 mod managed_ownership;
 use managed_ownership::engine_can_replace;
 mod managed_posture;
@@ -321,7 +323,7 @@ fn is_live_go_model_selector(provider: ProviderKind, model: &str) -> bool {
         && crate::catalog_cache::valid_catalog_model_id(model.trim())
 }
 
-pub fn opencode_go_model_id(model: &str) -> Option<&'static str> {
+pub fn opencode_go_model_id(model: &str) -> Option<String> {
     codewhale_config::opencode_go_model_id(model)
 }
 
@@ -506,9 +508,7 @@ where
     }))
 }
 
-/// Canonical model-stream and transport settings. The existing `Config`
-/// accessors own resolution; `[tui]` spellings remain read-only compatibility.
-/// Transport changes apply to newly constructed clients, not active requests.
+/// Canonical model-stream and transport settings; `Config` accessors resolve them.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StreamConfig {
@@ -516,6 +516,7 @@ pub struct StreamConfig {
     pub open_retries: Option<u32>,
     pub unknown_outcome_retries: Option<u32>,
     pub server_error_retries: Option<u32>,
+    pub partial_output_retries: Option<u32>,
     pub chunk_timeout_secs: Option<u64>,
     pub force_http1: Option<bool>,
     pub max_resumes: Option<u32>,
@@ -524,11 +525,9 @@ pub struct StreamConfig {
     pub max_duration_secs: Option<u64>,
     pub max_content_mb: Option<u64>,
     pub connect_timeout_secs: Option<u64>,
-    /// Omitted keeps 30 seconds; zero disables TCP keepalive.
+    /// Omitted keeps 30s; zero disables TCP keepalive.
     pub tcp_keepalive_secs: Option<u64>,
-    /// Omitted keeps 15 seconds; zero disables HTTP/2 PINGs.
     pub http2_keep_alive_interval_secs: Option<u64>,
-    /// Omitted or zero keeps the 20-second PING acknowledgement deadline.
     pub http2_keep_alive_timeout_secs: Option<u64>,
 }
 
@@ -600,16 +599,17 @@ pub struct TuiConfig {
     /// in `~/.codewhale/config.toml`.
     #[serde(default, deserialize_with = "deser_status_items")]
     pub status_items: Option<Vec<StatusItem>>,
-    /// How much of the posture bar — the first row under the composer — to
-    /// paint: `full` (default), `compact`, or `hidden`. `hidden` gives the
-    /// row back to the transcript; `compact` keeps the row and starts its
-    /// shed ladder past the clocks, counts and hints (#5950).
+    /// How much of the posture bar — the bottom line of the message box — to
+    /// paint: `full` (default), `compact`, or `hidden`. `hidden` leaves the
+    /// permission and the keys; `compact` starts its shed ladder past the
+    /// clocks, counts and hints (#5950).
     ///
     /// `status_items` still composes what is *in* the row; this only decides
     /// the row's size. Absent from an older `config.toml` means `full`.
     #[serde(default)]
     pub posture_bar: Option<ChromeRowPreset>,
-    /// The same three settings for the metrics line under the posture bar.
+    /// The same three settings for the metrics line under the message box,
+    /// where `hidden` gives the row back to the transcript.
     /// `compact` is the default: it keeps the route, the context reading, the cost and the
     /// balance, the cache rate, and drops the other telemetry and the help hint (#5950, #6565).
     #[serde(default)]
@@ -647,10 +647,10 @@ pub struct TuiConfig {
     pub composer_arrows_scroll: Option<bool>,
 }
 
-/// How much of one bottom-chrome row to paint (#5950). One value for each
-/// of the two rows under the composer — [`TuiConfig::posture_bar`] and
-/// [`TuiConfig::metrics_line`] — so a small tmux pane can give one or both
-/// rows back to the transcript without touching `status_items`.
+/// How much of one bottom-chrome row to paint (#5950). One value each for the
+/// message box's bottom line ([`TuiConfig::posture_bar`]) and the row under it
+/// ([`TuiConfig::metrics_line`]), so a small tmux pane can quiet the first and
+/// give the second back to the transcript without touching `status_items`.
 ///
 /// `compact` is not a second renderer: it starts the row's existing shed
 /// ladder at a fixed rung and lets width shed the rest, so what it keeps is
@@ -663,7 +663,7 @@ pub enum ChromeRowPreset {
     Full,
     /// The row's shed ladder started past its most expendable rungs.
     Compact,
-    /// No row: the transcript takes the line.
+    /// None of the row's own facts.
     Hidden,
 }
 
@@ -785,6 +785,7 @@ impl SnapshotsConfig {
 // re-exported below so `crate::config::SearchProvider` (and siblings) resolve
 // unchanged (#3311).
 mod search;
+pub mod sessions;
 pub use search::*;
 
 /// Model-visible tool catalog controls (`[tools]` table in config.toml).
@@ -1005,7 +1006,7 @@ pub enum StatusItem {
     /// Provider output tokens divided by measured request time.
     OutputRate,
     /// Leaf directory of the session workspace, left-truncated when long.
-    /// Opt-in (#6112); off the default footer.
+    /// On by default: clicking it opens the folder picker.
     Workspace,
     /// Current git branch from the cached workspace context — the short SHA
     /// when HEAD is detached, absent outside a repository. Opt-in (#6112);
@@ -1025,6 +1026,7 @@ impl StatusItem {
             StatusItem::Model,
             StatusItem::ContextPercent,
             StatusItem::Cost,
+            StatusItem::Workspace,
         ]
     }
 
@@ -2112,6 +2114,9 @@ pub struct Config {
     #[serde(default)]
     pub snapshots: Option<SnapshotsConfig>,
 
+    #[serde(default)]
+    pub sessions: Option<sessions::SessionsConfig>,
+
     /// Web search provider configuration. When absent, defaults to keyless
     /// Firecrawl. Other API services require credentials; SearXNG requires a
     /// trusted `base_url`.
@@ -2671,6 +2676,10 @@ pub struct ProviderConfig {
     #[serde(alias = "baseUrl")]
     pub base_url: Option<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_policy: Option<codewhale_config::ModelPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_family: Option<String>,
     #[serde(
         default,
         alias = "contextWindow",
@@ -2756,6 +2765,23 @@ pub struct ProviderConfig {
 }
 
 impl ProviderConfig {
+    fn validate_model_policy(&self, name: &str) -> Result<()> {
+        use codewhale_config::ModelPolicy;
+        let present = |v: &String| !v.trim().is_empty() && !v.chars().any(char::is_control);
+        match self.model_policy {
+            Some(ModelPolicy::Pinned) => anyhow::ensure!(
+                self.model.as_ref().is_some_and(present),
+                "{name}.model is required for pinned selection"
+            ),
+            Some(ModelPolicy::LatestFamily) => anyhow::ensure!(
+                self.model_family.as_ref().is_some_and(present),
+                "{name}.model_family is required for latest_family selection"
+            ),
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// True when this entry selects the OpenAI-compatible custom wire protocol.
     ///
     /// `kind` is matched case-insensitively against `openai-compatible` (and the
@@ -3038,11 +3064,13 @@ impl ProvidersConfig {
             ("providers.xai", &self.xai),
         ];
         for (name, config) in builtins {
+            config.validate_model_policy(name)?;
             validate_provider_context_window(name, config.context_window)?;
             validate_model_context_windows(name, config.model_context_windows.as_ref())?;
         }
         for (name, config) in &self.custom {
             let name = format!("providers.{name}");
+            config.validate_model_policy(&name)?;
             validate_provider_context_window(&name, config.context_window)?;
             validate_model_context_windows(&name, config.model_context_windows.as_ref())?;
         }
@@ -3707,23 +3735,13 @@ impl Config {
 
     #[must_use]
     pub fn search_provider_options(&self) -> Vec<SearchProviderOption> {
-        search_provider_options(self.search_provider(), self.active_search_key())
+        self.ready_search_providers()
     }
 
     /// Store a session/config provider choice and return the effective runtime
     /// provider after applying the documented environment precedence.
     pub fn set_search_provider(&mut self, provider: SearchProvider) -> SearchProvider {
-        let previous = self.search_key_owner();
-        self.search
-            .get_or_insert_with(SearchConfig::default)
-            .provider = Some(provider);
-        let selected = self.search_provider();
-        if self.search_key_owner() != previous
-            && let Some(search) = self.search.as_mut()
-        {
-            search.api_key = None;
-        }
-        selected
+        self.select_search_provider(Some(provider))
     }
 
     /// Return `true` if the `[auto] cost_saving = true` opt-in is set
@@ -4084,6 +4102,12 @@ impl Config {
             let Ok(identity) = self.legacy_selection_identity(&key) else {
                 continue;
             };
+            if self
+                .provider_config_for(&identity)
+                .is_some_and(|e| e.model_policy.is_some())
+            {
+                continue;
+            }
             let provider = identity.provider;
             let mut scoped = self.clone();
             if scoped.scope_to_provider_identity(&identity).is_err() {
@@ -7560,6 +7584,7 @@ impl Config {
             stream.and_then(|cfg| cfg.open_retries),
             stream.and_then(|cfg| cfg.unknown_outcome_retries),
             stream.and_then(|cfg| cfg.server_error_retries),
+            stream.and_then(|cfg| cfg.partial_output_retries),
         )
     }
 
@@ -7647,6 +7672,7 @@ impl Config {
             open_retries: Some(limits.open_retries),
             unknown_outcome_retries: Some(limits.unknown_outcome_retries),
             server_error_retries: Some(limits.server_error_retries),
+            partial_output_retries: Some(limits.partial_output_retries),
             chunk_timeout_secs: Some(self.stream_chunk_timeout_secs()),
             force_http1: Some(self.force_http1()),
             max_resumes: Some(limits.max_resumes),
@@ -9881,121 +9907,7 @@ pub fn validate_kimi_code_api_model_id(
 }
 
 #[cfg(test)]
-mod kimi_code_pairing_tests {
-    use super::*;
-
-    #[test]
-    fn membership_roster_passes_on_kimi_code_endpoint() {
-        for model in [
-            KIMI_CODE_K3_MODEL,
-            KIMI_CODE_K3_256K_MODEL,
-            DEFAULT_KIMI_CODE_MODEL,
-            KIMI_CODE_HIGHSPEED_MODEL,
-        ] {
-            assert!(
-                validate_kimi_code_api_model_id(
-                    ProviderKind::Moonshot,
-                    DEFAULT_KIMI_CODE_BASE_URL,
-                    model,
-                )
-                .is_ok(),
-                "{model} must be accepted on the exact Kimi Code membership endpoint"
-            );
-        }
-    }
-
-    #[test]
-    fn direct_platform_ids_fail_on_kimi_code_endpoint() {
-        for model in [
-            MOONSHOT_KIMI_K3_MODEL,
-            DEFAULT_MOONSHOT_MODEL,
-            MOONSHOT_KIMI_K2_6_MODEL,
-        ] {
-            let err = validate_kimi_code_api_model_id(
-                ProviderKind::Moonshot,
-                DEFAULT_KIMI_CODE_BASE_URL,
-                model,
-            )
-            .expect_err("direct-platform ids are not Kimi Code membership roster models");
-            assert!(err.contains(model), "{err}");
-            assert!(err.contains("api.moonshot.ai/v1"), "{err}");
-        }
-    }
-
-    #[test]
-    fn membership_ids_fail_on_direct_moonshot_endpoint() {
-        for model in [
-            KIMI_CODE_K3_MODEL,
-            KIMI_CODE_K3_256K_MODEL,
-            DEFAULT_KIMI_CODE_MODEL,
-            KIMI_CODE_HIGHSPEED_MODEL,
-        ] {
-            let err = validate_kimi_code_api_model_id(
-                ProviderKind::Moonshot,
-                DEFAULT_MOONSHOT_BASE_URL,
-                model,
-            )
-            .expect_err("membership ids are not direct-platform catalog models");
-            assert!(err.contains(model), "{err}");
-            assert!(err.contains("api.kimi.com/coding/v1"), "{err}");
-        }
-    }
-
-    #[test]
-    fn canonical_pairs_pass_and_custom_gateways_are_untouched() {
-        // Canonical pairs pass on both endpoints.
-        for (base_url, model) in [
-            (DEFAULT_KIMI_CODE_BASE_URL, KIMI_CODE_K3_MODEL),
-            (DEFAULT_KIMI_CODE_BASE_URL, KIMI_CODE_K3_256K_MODEL),
-            (DEFAULT_KIMI_CODE_BASE_URL, DEFAULT_KIMI_CODE_MODEL),
-            (DEFAULT_KIMI_CODE_BASE_URL, KIMI_CODE_HIGHSPEED_MODEL),
-            (DEFAULT_MOONSHOT_BASE_URL, MOONSHOT_KIMI_K3_MODEL),
-            (DEFAULT_MOONSHOT_BASE_URL, DEFAULT_MOONSHOT_MODEL),
-            (DEFAULT_MOONSHOT_BASE_URL, MOONSHOT_KIMI_K2_6_MODEL),
-        ] {
-            assert!(
-                validate_kimi_code_api_model_id(ProviderKind::Moonshot, base_url, model).is_ok(),
-                "{base_url} / {model}"
-            );
-        }
-        // The pre-existing cross-pairings still fail closed.
-        assert!(
-            validate_kimi_code_api_model_id(
-                ProviderKind::Moonshot,
-                DEFAULT_KIMI_CODE_BASE_URL,
-                MOONSHOT_KIMI_K3_MODEL,
-            )
-            .is_err()
-        );
-        assert!(
-            validate_kimi_code_api_model_id(
-                ProviderKind::Moonshot,
-                DEFAULT_MOONSHOT_BASE_URL,
-                KIMI_CODE_K3_MODEL,
-            )
-            .is_err()
-        );
-        // Custom gateways keep their own wire contract, membership ids
-        // included: only the two canonical endpoints enforce pairings.
-        for model in [
-            KIMI_CODE_K3_MODEL,
-            KIMI_CODE_K3_256K_MODEL,
-            DEFAULT_KIMI_CODE_MODEL,
-            KIMI_CODE_HIGHSPEED_MODEL,
-            MOONSHOT_KIMI_K3_MODEL,
-        ] {
-            assert!(
-                validate_kimi_code_api_model_id(
-                    ProviderKind::Moonshot,
-                    "https://proxy.example/v1",
-                    model,
-                )
-                .is_ok(),
-                "{model} on a custom gateway"
-            );
-        }
-    }
-}
+mod kimi_code_pairing_tests;
 
 /// Short route label for header/diagnostics without credentials (#4687).
 pub fn moonshot_k3_route_display_name(base_url: &str, model: &str) -> Option<&'static str> {
@@ -10075,29 +9987,6 @@ pub fn normalize_base_url(base: &str) -> String {
         return trimmed.trim_end_matches("/v1").to_string();
     }
     trimmed.to_string()
-}
-
-fn parse_http_headers(raw: &str) -> Result<HashMap<String, String>> {
-    let mut headers = HashMap::new();
-    for pair in raw.trim().split(',') {
-        let pair = pair.trim();
-        if pair.is_empty() {
-            continue;
-        }
-        let Some((name, value)) = pair.split_once('=') else {
-            anyhow::bail!("invalid header pair '{pair}', expected name=value");
-        };
-        let name = name.trim();
-        let value = value.trim();
-        if name.is_empty() {
-            anyhow::bail!("header name cannot be empty");
-        }
-        if value.is_empty() {
-            continue;
-        }
-        headers.insert(name.to_string(), value.to_string());
-    }
-    Ok(headers)
 }
 
 // A higher file layer's legacy root model must not be masked by an inherited
@@ -10342,6 +10231,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
                 unknown_outcome_retries: over
                     .unknown_outcome_retries
                     .or(base.unknown_outcome_retries),
+                partial_output_retries: over.partial_output_retries.or(base.partial_output_retries),
                 chunk_timeout_secs: over.chunk_timeout_secs.or(base.chunk_timeout_secs),
                 force_http1: over.force_http1.or(base.force_http1),
                 max_resumes: over.max_resumes.or(base.max_resumes),
@@ -10385,6 +10275,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         advisor: override_cfg.advisor.or(base.advisor),
         skills: merge_skills_config(base.skills, override_cfg.skills),
         snapshots: override_cfg.snapshots.or(base.snapshots),
+        sessions: override_cfg.sessions.or(base.sessions),
         search: search::layer_search(
             base.search,
             override_cfg.search,
@@ -10526,7 +10417,23 @@ fn merge_provider_config(base: ProviderConfig, override_cfg: ProviderConfig) -> 
         vendor: override_cfg.vendor.or(base.vendor),
         api_key: override_cfg.api_key.or(base.api_key),
         base_url: override_cfg.base_url.or(base.base_url),
-        model: override_cfg.model.or(base.model),
+        model_policy: override_cfg.model_policy.or_else(|| {
+            override_cfg
+                .model
+                .is_none()
+                .then_some(base.model_policy)
+                .flatten()
+        }),
+        model_family: if override_cfg.model_policy.is_some() || override_cfg.model.is_some() {
+            override_cfg.model_family
+        } else {
+            base.model_family
+        },
+        model: if override_cfg.model_policy.is_some() {
+            override_cfg.model
+        } else {
+            override_cfg.model.or(base.model)
+        },
         context_window: override_cfg.context_window.or(base.context_window),
         model_context_windows: override_cfg
             .model_context_windows
@@ -13111,378 +13018,7 @@ mod model_resolution_golden;
 /// #5045 regression coverage: credential writes must never land in a
 /// workspace-scoped `.codewhale/config.toml`.
 #[cfg(test)]
-mod credential_scope_tests {
-    use super::*;
-    use crate::test_support::{EnvVarGuard, lock_test_env};
-
-    /// With the ambient config path pointing at a workspace-local
-    /// `.codewhale/config.toml` (a checkout the user works in), saving an
-    /// API key must write the user-global config under the isolated
-    /// `CODEWHALE_HOME`, never the project file. The `.git` marker stands in
-    /// for cwd-inside-the-workspace: chdir is process-global and unsafe in a
-    /// parallel test binary, and production classifies on either signal.
-    #[test]
-    fn api_key_save_rescopes_workspace_config_to_user_global() -> Result<()> {
-        let _lock = lock_test_env();
-        let temp = tempfile::tempdir()?;
-        let workspace = temp.path().join("repo");
-        fs::create_dir_all(workspace.join(".git"))?;
-        let project_dir = workspace.join(".codewhale");
-        fs::create_dir_all(&project_dir)?;
-        let project_config = project_dir.join("config.toml");
-        fs::write(&project_config, "approval_policy = \"never\"\n")?;
-
-        let user_home = temp.path().join("user-global-home");
-        let _home = EnvVarGuard::set("CODEWHALE_HOME", user_home.as_os_str());
-        let _config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", project_config.as_os_str());
-        let _legacy_config = EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
-        // No explicit secret backend: under cfg(test) the save takes the
-        // plaintext config-file path, which is exactly the surface this
-        // regression guards.
-        let _backend = EnvVarGuard::remove("CODEWHALE_SECRET_BACKEND");
-        let _legacy_backend = EnvVarGuard::remove("DEEPSEEK_SECRET_BACKEND");
-
-        let saved = save_api_key("workspace-rescope-test-key")?;
-
-        let global_config = user_home.join("config.toml");
-        // Compare canonicalized paths: the resolved config path runs through
-        // `normalize_config_file_path`, which canonicalizes the parent, so on
-        // macOS the lexical `/var/folders/…` tempdir and its canonical
-        // `/private/var/folders/…` form are the same file. A lexical compare
-        // both false-fails and false-passes on that symlink.
-        let saved_path = match saved {
-            SavedCredential::ConfigFile(path) => path,
-            other => panic!("expected a config-file save, got {}", other.describe()),
-        };
-        assert_eq!(
-            canonicalize_or_keep(&saved_path),
-            canonicalize_or_keep(&global_config),
-            "credential save must surface the user-global destination"
-        );
-        let global = fs::read_to_string(&global_config)?;
-        assert!(
-            global.contains("workspace-rescope-test-key"),
-            "user-global config must hold the saved key: {global}"
-        );
-        let project = fs::read_to_string(&project_config)?;
-        assert!(
-            !project.contains("workspace-rescope-test-key"),
-            "credential leaked into workspace config: {project}"
-        );
-        assert!(
-            !project.contains("api_key"),
-            "workspace config must stay credential-free: {project}"
-        );
-        Ok(())
-    }
-
-    /// Provider-table saves go through the same resolver: an OpenRouter key
-    /// saved with a workspace-scoped ambient config path must land in the
-    /// user-global document.
-    #[test]
-    fn provider_api_key_save_rescopes_workspace_config_to_user_global() -> Result<()> {
-        let _lock = lock_test_env();
-        let temp = tempfile::tempdir()?;
-        let workspace = temp.path().join("repo");
-        fs::create_dir_all(workspace.join(".git"))?;
-        let project_dir = workspace.join(".codewhale");
-        fs::create_dir_all(&project_dir)?;
-        let project_config = project_dir.join("config.toml");
-        fs::write(&project_config, "approval_policy = \"never\"\n")?;
-
-        let user_home = temp.path().join("user-global-home");
-        let _home = EnvVarGuard::set("CODEWHALE_HOME", user_home.as_os_str());
-        let _config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", project_config.as_os_str());
-        let _legacy_config = EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
-        let _backend = EnvVarGuard::remove("CODEWHALE_SECRET_BACKEND");
-        let _legacy_backend = EnvVarGuard::remove("DEEPSEEK_SECRET_BACKEND");
-
-        let path = save_api_key_for(ProviderKind::Openrouter, "workspace-rescope-openrouter-key")?;
-
-        // Canonicalized comparison: see the root-key test above.
-        assert_eq!(
-            canonicalize_or_keep(&path),
-            canonicalize_or_keep(&user_home.join("config.toml")),
-            "provider save must report the user-global destination"
-        );
-        let global = fs::read_to_string(&path)?;
-        assert!(global.contains("workspace-rescope-openrouter-key"));
-        let project = fs::read_to_string(&project_config)?;
-        assert!(
-            !project.contains("workspace-rescope-openrouter-key"),
-            "credential leaked into workspace config: {project}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn managed_auto_review_disabled_replaces_user_table_and_refuses_auto_policy() -> Result<()> {
-        let _lock = lock_test_env();
-        let temp = tempfile::tempdir()?;
-        let home = temp.path().join("home");
-        fs::create_dir_all(&home)?;
-        let _home = EnvVarGuard::set("CODEWHALE_HOME", home.as_os_str());
-        let user_config = home.join("config.toml");
-        let managed_config = temp.path().join("managed.toml");
-        let _managed =
-            EnvVarGuard::set("CODEWHALE_MANAGED_CONFIG_PATH", managed_config.as_os_str());
-        let _policy = EnvVarGuard::remove("CODEWHALE_APPROVAL_POLICY");
-        let _legacy_policy = EnvVarGuard::remove("DEEPSEEK_APPROVAL_POLICY");
-
-        fs::write(
-            &user_config,
-            r#"
-[[auto_review.allow]]
-tool = "read"
-reason = "user allow"
-"#,
-        )?;
-        fs::write(
-            &managed_config,
-            r#"
-[auto_review]
-disabled = true
-"#,
-        )?;
-
-        let loaded = Config::load(Some(user_config.clone()), None)?;
-        assert!(loaded.auto_review_disabled());
-        assert!(
-            loaded
-                .auto_review
-                .as_ref()
-                .is_some_and(|cfg| cfg.allow.is_empty() && cfg.block.is_empty()),
-            "managed [auto_review] table must replace the user table"
-        );
-
-        fs::write(&user_config, "approval_policy = \"auto\"\n")?;
-        let file_err = Config::load(Some(user_config.clone()), None)
-            .expect_err("approval_policy = auto must fail when auto_review.disabled = true");
-        assert!(
-            file_err.to_string().contains("auto_review.disabled = true"),
-            "unexpected error for config approval_policy: {file_err:#}"
-        );
-
-        fs::write(&user_config, "")?;
-        let _env_policy = EnvVarGuard::set("CODEWHALE_APPROVAL_POLICY", "auto");
-        let env_err = Config::load(Some(user_config), None).expect_err(
-            "CODEWHALE_APPROVAL_POLICY=auto must fail when auto_review.disabled = true",
-        );
-        assert!(
-            env_err.to_string().contains("auto_review.disabled = true"),
-            "unexpected error for CODEWHALE_APPROVAL_POLICY: {env_err:#}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn auto_review_reviewer_model_parses_validates_merges_and_ignores_subagents() -> Result<()> {
-        let _lock = lock_test_env();
-        let temp = tempfile::tempdir()?;
-        let home = temp.path().join("home");
-        fs::create_dir_all(&home)?;
-        let _home = EnvVarGuard::set("CODEWHALE_HOME", home.as_os_str());
-        let _managed = EnvVarGuard::remove("CODEWHALE_MANAGED_CONFIG_PATH");
-        let user_config = home.join("config.toml");
-
-        fs::write(
-            &user_config,
-            r#"
-[auto_review]
-reviewer_model = "claude-sonnet-5-5"
-
-[subagents]
-reviewer_model = "subagent-only-model"
-"#,
-        )?;
-        let loaded = Config::load(Some(user_config.clone()), None)?;
-        assert_eq!(
-            loaded.auto_review_reviewer_model(),
-            Some("claude-sonnet-5-5")
-        );
-
-        fs::write(
-            &user_config,
-            r#"
-[subagents]
-reviewer_model = "subagent-only-model"
-"#,
-        )?;
-        let without_ar_model = Config::load(Some(user_config.clone()), None)?;
-        assert_eq!(without_ar_model.auto_review_reviewer_model(), None);
-
-        fs::write(
-            &user_config,
-            r#"
-[auto_review]
-reviewer_model = "  "
-"#,
-        )?;
-        let empty_err = Config::load(Some(user_config.clone()), None)
-            .expect_err("blank auto_review.reviewer_model must fail validation");
-        assert!(
-            empty_err.to_string().contains("reviewer_model"),
-            "{empty_err:#}"
-        );
-
-        fs::write(
-            &user_config,
-            r#"
-[auto_review]
-reviewer_model = "bad model\nid"
-"#,
-        )?;
-        let ws_err = Config::load(Some(user_config.clone()), None)
-            .expect_err("whitespace in auto_review.reviewer_model must fail validation");
-        assert!(ws_err.to_string().contains("reviewer_model"), "{ws_err:#}");
-
-        fs::write(
-            &user_config,
-            r#"
-[auto_review]
-reviewer_model = "gpt-5.5"
-
-[profiles.fast]
-[profiles.fast.auto_review]
-reviewer_model = "gpt-5.6"
-"#,
-        )?;
-        let profiled = Config::load(Some(user_config.clone()), Some("fast"))?;
-        assert_eq!(profiled.auto_review_reviewer_model(), Some("gpt-5.6"));
-
-        let managed_config = temp.path().join("managed.toml");
-        let _managed_set =
-            EnvVarGuard::set("CODEWHALE_MANAGED_CONFIG_PATH", managed_config.as_os_str());
-        fs::write(
-            &managed_config,
-            r#"
-[auto_review]
-reviewer_model = "managed-reviewer"
-"#,
-        )?;
-        let managed_loaded = Config::load(Some(user_config.clone()), Some("fast"))?;
-        assert_eq!(
-            managed_loaded.auto_review_reviewer_model(),
-            Some("managed-reviewer")
-        );
-        drop(_managed_set);
-        let _ = fs::remove_file(&managed_config);
-
-        fs::write(
-            &user_config,
-            r#"
-[auto_review]
-environment = [
-    "trusted git remote: origin = https://github.com/org/repo",
-    "trusted staging host: https://staging.example.internal",
-]
-"#,
-        )?;
-        let env_loaded = Config::load(Some(user_config.clone()), None)?;
-        assert_eq!(
-            env_loaded.auto_review_environment(),
-            &[
-                "trusted git remote: origin = https://github.com/org/repo".to_string(),
-                "trusted staging host: https://staging.example.internal".to_string(),
-            ]
-        );
-
-        fs::write(
-            &user_config,
-            r#"
-[auto_review]
-environment = ["   "]
-"#,
-        )?;
-        let blank_env_err = Config::load(Some(user_config.clone()), None)
-            .expect_err("blank auto_review.environment entry must fail validation");
-        assert!(
-            blank_env_err
-                .to_string()
-                .contains("auto_review.environment"),
-            "{blank_env_err:#}"
-        );
-
-        fs::write(
-            &user_config,
-            r#"
-[auto_review]
-environment = ["bad\nline"]
-"#,
-        )?;
-        let control_env_err = Config::load(Some(user_config.clone()), None)
-            .expect_err("control chars in auto_review.environment must fail validation");
-        assert!(
-            control_env_err
-                .to_string()
-                .contains("auto_review.environment"),
-            "{control_env_err:#}"
-        );
-
-        fs::write(
-            &user_config,
-            r#"
-[auto_review]
-environment = ["user remote: github.com/acme/repo"]
-"#,
-        )?;
-        let _managed_env_set =
-            EnvVarGuard::set("CODEWHALE_MANAGED_CONFIG_PATH", managed_config.as_os_str());
-        fs::write(
-            &managed_config,
-            r#"
-[auto_review]
-environment = ["managed remote: github.internal/corp/repo"]
-"#,
-        )?;
-        let managed_env = Config::load(Some(user_config), None)?;
-        assert_eq!(
-            managed_env.auto_review_environment(),
-            &["managed remote: github.internal/corp/repo".to_string()]
-        );
-
-        let review_shell_dir = tempfile::tempdir()?;
-        let review_shell_user = review_shell_dir.path().join("config.toml");
-        let review_shell_managed = review_shell_dir.path().join("managed.toml");
-        let _managed_unset = EnvVarGuard::remove("CODEWHALE_MANAGED_CONFIG_PATH");
-        fs::write(
-            &review_shell_user,
-            r#"
-[auto_review]
-review_all_shell = true
-"#,
-        )?;
-        let default_cfg = Config::default();
-        assert!(!default_cfg.auto_review_review_all_shell());
-        let loaded_review_shell = Config::load(Some(review_shell_user.clone()), None)?;
-        assert!(loaded_review_shell.auto_review_review_all_shell());
-
-        let _managed_override = EnvVarGuard::set(
-            "CODEWHALE_MANAGED_CONFIG_PATH",
-            review_shell_managed.as_os_str(),
-        );
-        fs::write(
-            &review_shell_managed,
-            r#"
-[auto_review]
-review_all_shell = false
-"#,
-        )?;
-        let managed_override_cfg = Config::load(Some(review_shell_user), None)?;
-        assert!(!managed_override_cfg.auto_review_review_all_shell());
-        Ok(())
-    }
-
-    #[test]
-    fn config_with_retired_verify_tool_flag_still_loads() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let config_path = dir.path().join("config.toml");
-        fs::write(&config_path, "[features]\nverify_tool = false\n")?;
-        let loaded = Config::load(Some(config_path), None)?;
-        assert_eq!(loaded.features(), Features::with_defaults());
-        Ok(())
-    }
-}
+mod credential_scope_tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

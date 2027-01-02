@@ -1,0 +1,89 @@
+{
+  "about": "Palettes that start in this kit. Slot names are the fields of UiTheme in Codewhale's crates/palette, so the app can take each one as it is. When it does, tools/export-tui-palettes.py reads it from there and it leaves this file. `roles` replaces a role the slots would give, where the new look needs a color of its own.",
+  "palettes": [
+    {
+      "variant": "Deep",
+      "name": "deep",
+      "light": false,
+      "slots": {
+        "surface_bg": [7, 12, 29],
+        "header_bg": [12, 21, 49],
+        "footer_bg": [12, 21, 49],
+        "panel_bg": [16, 28, 64],
+        "elevated_bg": [26, 44, 99],
+        "composer_bg": [20, 35, 82],
+        "selection_bg": [36, 58, 122],
+        "border": [42, 63, 114],
+        "text_body": [237, 241, 247],
+        "text_soft": [200, 211, 232],
+        "text_muted": [182, 192, 212],
+        "text_hint": [154, 167, 192],
+        "text_dim": [122, 136, 164],
+        "accent_primary": [148, 190, 255],
+        "accent_secondary": [127, 223, 200],
+        "accent_action": [240, 190, 130],
+        "error_fg": [244, 168, 160],
+        "success": [127, 223, 200],
+        "warning": [240, 190, 130],
+        "info": [148, 190, 255],
+        "status_working": [127, 223, 200],
+        "permission_ask": [182, 192, 212],
+        "permission_auto_review": [182, 192, 212],
+        "permission_full_access": [244, 168, 160],
+        "mode_agent": [148, 190, 255],
+        "mode_plan": [187, 169, 255],
+        "mode_operate": [240, 155, 217],
+        "diff_added_bg": [20, 50, 64],
+        "diff_deleted_bg": [56, 36, 62]
+      },
+      "roles": {
+        "BorderStrong": [127, 142, 180],
+        "Primary": [36, 88, 196],
+        "PrimaryForeground": [255, 255, 255],
+        "LivePeak": [200, 244, 232]
+      }
+    },
+    {
+      "variant": "Shallows",
+      "name": "shallows",
+      "light": true,
+      "slots": {
+        "surface_bg": [243, 247, 253],
+        "header_bg": [250, 252, 255],
+        "footer_bg": [250, 252, 255],
+        "panel_bg": [251, 253, 255],
+        "elevated_bg": [255, 255, 255],
+        "composer_bg": [255, 255, 255],
+        "selection_bg": [210, 227, 248],
+        "border": [191, 208, 230],
+        "text_body": [18, 35, 63],
+        "text_soft": [47, 82, 124],
+        "text_muted": [67, 84, 109],
+        "text_hint": [77, 92, 114],
+        "text_dim": [104, 118, 140],
+        "accent_primary": [27, 86, 198],
+        "accent_secondary": [9, 100, 92],
+        "accent_action": [123, 75, 6],
+        "error_fg": [171, 47, 64],
+        "success": [9, 100, 92],
+        "warning": [123, 75, 6],
+        "info": [27, 86, 198],
+        "status_working": [9, 100, 92],
+        "permission_ask": [67, 84, 109],
+        "permission_auto_review": [67, 84, 109],
+        "permission_full_access": [171, 47, 64],
+        "mode_agent": [27, 86, 198],
+        "mode_plan": [91, 67, 184],
+        "mode_operate": [158, 43, 130],
+        "diff_added_bg": [204, 221, 224],
+        "diff_deleted_bg": [237, 222, 227]
+      },
+      "roles": {
+        "BorderStrong": [94, 111, 138],
+        "Primary": [23, 111, 208],
+        "PrimaryForeground": [255, 255, 255],
+        "LivePeak": [18, 67, 78]
+      }
+    }
+  ]
+}

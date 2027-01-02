@@ -67,6 +67,7 @@ type PublicSurfaceMatrix = {
     };
   };
   toolSurface: {
+    sources: string[];
     defaultActive: string[];
     schemas: Record<string, string[]>;
     schemaDefaults: Record<string, Record<string, unknown>>;
@@ -513,7 +514,10 @@ done
     expect(toolDoc).toContain(`${cache.maximumNames} names and ${cache.maximumSchemaBytes / 1024} KiB`);
     expect(toolsPage).toContain("read_file, write_file and edit_file");
     expect(toolsPage).toContain("Web search/fetch");
-    expect(toolsPage).not.toContain("docs/TOOL_LIFECYCLE.md");
+    for (const source of matrix.toolSurface.sources) {
+      expect(existsSync(new URL(source, root)), source).toBe(true);
+    }
+    expect(matrix.toolSurface.sources).toContain("docs/TOOL_SURFACE.md");
   });
 
   it("states the hosted-provider privacy boundary without a false local-only promise", () => {

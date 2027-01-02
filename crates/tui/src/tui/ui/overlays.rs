@@ -221,7 +221,7 @@ pub(crate) async fn cycle_permission_posture(
 
 pub(crate) fn open_connection_question(app: &mut App) {
     let question = crate::tui::account_login::ConnectionSetupView::new(app.ui_locale)
-        .with_offline(app.needs_first_connection());
+        .for_first_connection(app.needs_first_connection());
     app.view_stack.push(question);
     app.needs_redraw = true;
 }
@@ -238,6 +238,29 @@ pub(crate) async fn apply_connection_choice(
         begin_first_connection_setup(app);
     }
     match choice {
+        Some(ConnectionChoice::Chatgpt | ConnectionChoice::Grok | ConnectionChoice::Providers) => {
+            let target = match choice {
+                Some(ConnectionChoice::Chatgpt) => Some(ProviderKind::OpenaiCodex),
+                Some(ConnectionChoice::Grok) => Some(ProviderKind::Xai),
+                _ => None,
+            };
+            let status = query_provider_runtime_status(engine_handle).await;
+            let picker = crate::tui::provider_picker::ProviderPickerView::new_for_onboarding(
+                &*app,
+                target.map(|kind| kind.as_str().into()),
+                config,
+                status,
+            )
+            .with_locale(app.ui_locale)
+            .with_provider_health(&app.provider_health)
+            .first_connection(target);
+            app.view_stack.push(picker);
+        }
+        Some(ConnectionChoice::Agents) => {
+            crate::tui::external_agent::start_external_agent_discovery(app);
+            let picker = crate::tui::model_picker::ModelPickerView::for_agents(app, config);
+            app.view_stack.push(picker);
+        }
         Some(ConnectionChoice::Account) if ACCOUNT_SIGN_IN_ENABLED => {
             open_account_model_choice(app, config)
         }
@@ -527,10 +550,6 @@ pub(crate) fn open_live_transcript_overlay(app: &mut App) {
     let mut overlay = LiveTranscriptOverlay::new();
     overlay.refresh_from_app(app);
     app.view_stack.push(overlay);
-    app.show_command_result(
-        "Live transcript: tailing (Esc to close)".to_string(),
-        StatusToastLevel::Info,
-    );
     app.needs_redraw = true;
 }
 
@@ -714,6 +733,26 @@ pub(crate) fn push_approval_request_view(
     default_selection: codewhale_runtime::config::ApprovalDefaultSelection,
     timeout: Option<std::time::Duration>,
 ) {
+    if let Some(card) = codewhale_engine::mcp::account_connector::AccountCard::from_approval(
+        approval_key,
+        tool_input,
+    ) {
+        let owner = crate::tui::pending_requests::child_agent_id(id)
+            .map(|agent_id| crate::tui::pending_requests::owner_for(app, agent_id));
+        app.view_stack.push(
+            crate::tui::views::account_card::AccountCardView::new(
+                id,
+                tool_name,
+                approval_key,
+                card,
+                tool_input,
+                app.ui_locale,
+            )
+            .with_owner(owner)
+            .with_timeout(timeout),
+        );
+        return;
+    }
     let mut request = ApprovalRequest::new_with_intent(
         id,
         tool_name,

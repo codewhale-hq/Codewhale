@@ -148,7 +148,7 @@ fn compacted_context_uses_the_typed_completed_output_receipt() {
     let mut app = test_app();
     app.clipboard = ClipboardHandler::for_test(false, false);
     add_completed_assistant(&mut app, "visible answer before compaction");
-    app.api_messages = std::sync::Arc::new(vec![
+    app.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![
         Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -175,21 +175,18 @@ fn compacted_context_uses_the_typed_completed_output_receipt() {
 }
 
 #[test]
-fn completed_receipt_survives_history_folding() {
+fn completed_receipt_survives_long_history() {
     let mut app = test_app();
-    for index in 0..(App::HISTORY_SOFT_CAP - 1) {
+    add_completed_assistant(&mut app, "first answer");
+    for index in 0..5_001 {
         app.add_message(HistoryCell::System {
             content: format!("status {index}"),
         });
     }
-    add_completed_assistant(&mut app, "completed answer before fold");
-    app.add_message(HistoryCell::System {
-        content: "trigger fold".to_string(),
-    });
 
     assert_eq!(
         app.completed_assistant_output_receipt(),
-        Some("completed answer before fold")
+        Some("first answer")
     );
 }
 

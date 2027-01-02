@@ -26,17 +26,20 @@ mod archived_context;
 mod automation;
 mod checklist;
 mod data_display;
+mod file_activity;
 mod file_mutation;
 mod human_wait;
 mod message;
 mod notice;
 mod plan;
+pub(crate) mod step;
 pub(crate) mod text;
 mod thinking;
 mod tool_failure;
 pub(super) mod tool_output;
 mod tool_run;
 mod turn_fold;
+mod turn_work;
 
 pub use approval_receipt::{ApprovalReceiptCell, ApprovalReceiptOutcome};
 use archived_context::{parse_archived_context, render_archived_context};
@@ -52,20 +55,18 @@ pub use data_display::DataDisplayCell;
 use checklist::{ChecklistChange, ChecklistItemSnapshot, ChecklistSnapshot};
 use codewhale_tui_support::history_constants as constants;
 use constants::{
-    ASSISTANT_GLYPH, CALM_HEADLINE_MIN_WIDTH, TOOL_COMMAND_LINE_LIMIT, TOOL_DONE_SYMBOL,
-    TOOL_FAILED_SYMBOL, TOOL_FAILURE_PREVIEW_LINES, TOOL_HEADER_SUMMARY_LIMIT,
-    TOOL_OUTPUT_LINE_LIMIT, TOOL_SUCCESS_OUTPUT_PREVIEW_LINES, TOOL_SUMMARY_CARD_LINES,
-    TRANSCRIPT_RAIL, USER_GLYPH,
+    CALM_HEADLINE_MIN_WIDTH, TOOL_COMMAND_LINE_LIMIT, TOOL_DONE_SYMBOL, TOOL_FAILED_SYMBOL,
+    TOOL_FAILURE_PREVIEW_LINES, TOOL_HEADER_SUMMARY_LIMIT, TOOL_OUTPUT_LINE_LIMIT,
+    TOOL_SUCCESS_OUTPUT_PREVIEW_LINES, TOOL_SUMMARY_CARD_LINES, TRANSCRIPT_RAIL, USER_GLYPH,
 };
 #[cfg(test)]
 use constants::{TOOL_RUNNING_SYMBOLS, TOOL_STATUS_SYMBOL_MS};
+pub(crate) use human_wait::question_asked;
 use message::{
-    RenderedTranscriptLine, assistant_label_style_for, escape_note_backslashes,
-    hard_break_copy_lines, message_body_style, render_message,
-    render_message_with_copy_metadata_for_palette,
-    render_message_with_copy_metadata_for_palette_and_links, render_plain_message,
-    render_user_message, system_body_style, system_label_style, update_streaming_message_render,
-    user_body_style, user_label_style,
+    ANSWER_MARK, RenderedTranscriptLine, escape_note_backslashes, hard_break_copy_lines,
+    message_body_style, render_message, render_message_with_copy_metadata_for_palette,
+    render_message_with_copy_metadata_for_palette_and_links, render_user_message,
+    system_body_style, system_label_style, update_streaming_message_render,
 };
 pub use notice::{NoticeCell, NoticeKind};
 pub(crate) use notice::{command_result_cell, display_error_code, normalize_error_code};
@@ -96,12 +97,13 @@ pub(crate) use turn_fold::superseded_todo_write_indices;
 #[cfg(test)]
 pub use turn_fold::turn_fold_diff;
 pub use turn_fold::{
-    TurnFold, TurnFoldProjection, detect_turn_folds, turn_fold_changes, turn_fold_changes_in,
-    turn_fold_diff_with_external_paths, turn_fold_headline,
+    TurnFold, TurnFoldInput, TurnFoldProjection, detect_turn_folds, turn_fold_changes,
+    turn_fold_diff_with_external_paths,
 };
+pub use turn_work::{TurnWorkCell, TurnWorkRow};
 
 #[cfg(test)]
-use thinking::{REASONING_CURSOR, REASONING_OPENER, REASONING_RAIL};
+use thinking::{REASONING_CURSOR, REASONING_INDENT, REASONING_RAIL};
 pub use tool_output::OutputProjection;
 #[cfg(test)]
 pub use tool_output::OutputRow;
@@ -263,6 +265,8 @@ pub struct TranscriptRenderOptions {
     /// Collapsed completed-thought preview rows (settings.toml).
     pub thinking_preview_lines: usize,
     pub thinking_highlight: bool,
+    pub(crate) live_thinking_elsewhere: bool,
+    pub(crate) question_elsewhere: bool,
     pub verbose: bool,
     pub show_tool_details: bool,
     pub inline_diff_mode: codewhale_runtime::settings::InlineDiffMode,
@@ -291,21 +295,18 @@ pub struct TranscriptRenderOptions {
     /// transcript; the full card stays in the transcript overlay and in the
     /// tool detail record, because the receipt that the tool ran is evidence.
     pub(crate) superseded_work_receipt: bool,
-    /// This cell is the newest user turn in the transcript. Only it carries
-    /// the elevated-surface background; every older prompt renders on the
-    /// bare ground, so the eye lands on the turn in play.
-    pub(crate) newest_user_turn: bool,
 }
 
 impl Default for TranscriptRenderOptions {
     fn default() -> Self {
         Self {
             superseded_work_receipt: false,
-            newest_user_turn: false,
             locale: Locale::En,
             show_thinking: true,
             thinking_checkpoints: Default::default(),
             thinking_highlight: true,
+            live_thinking_elsewhere: false,
+            question_elsewhere: false,
             thinking_default_expanded: false,
             thinking_preview_lines: 2,
             verbose: false,
@@ -375,7 +376,7 @@ impl HistoryCell {
                 && exec.waiting.is_none()
                 && exec.stale_elapsed_since_output_ms.is_none())
             .then_some(ActivitySweep::StatusOnly),
-            HistoryCell::Tool(_) if self.has_live_motion() => Some(ActivitySweep::VerbAndStatus),
+            HistoryCell::Tool(_) if self.has_live_motion() => Some(ActivitySweep::Name),
             _ => None,
         }
     }
@@ -432,7 +433,7 @@ impl HistoryCell {
             cache,
             content,
             width,
-            assistant_label_style_for(true, options.low_motion),
+            message_body_style(),
             message_body_style(),
             options.palette_mode,
             verified_append,
@@ -455,9 +456,9 @@ impl HistoryCell {
         match self {
             HistoryCell::User { content } => render_user_message(content, width, false),
             HistoryCell::Answer { content } => render_user_message(content, width, false),
-            HistoryCell::Assistant { content, streaming } => render_message(
-                ASSISTANT_GLYPH,
-                assistant_label_style_for(*streaming, /*low_motion*/ false),
+            HistoryCell::Assistant { content, .. } => render_message(
+                ANSWER_MARK,
+                message_body_style(),
                 message_body_style(),
                 content,
                 width,
@@ -514,6 +515,9 @@ impl HistoryCell {
                 action,
             );
         }
+        if options.question_elsewhere && self.waits_for_answer() {
+            return (Vec::new(), None);
+        }
         let mut fold_action = None;
         let mut lines = match self {
             HistoryCell::Thinking {
@@ -521,7 +525,7 @@ impl HistoryCell {
                 duration_secs,
                 ..
             } if !options.show_thinking => {
-                if *streaming {
+                if *streaming && !options.live_thinking_elsewhere {
                     render_hidden_thinking_activity(
                         width,
                         *duration_secs,
@@ -542,7 +546,10 @@ impl HistoryCell {
                     Some(TranscriptFold::Collapsed) => true,
                     None => !(options.verbose || options.thinking_default_expanded),
                 };
-                let (lines, expandable) = thinking::render_thinking_with_preview_limit(
+                if *streaming && collapsed && options.live_thinking_elsewhere {
+                    return (Vec::new(), None);
+                }
+                let (mut lines, expandable) = thinking::render_thinking_with_preview_limit(
                     content,
                     width,
                     *streaming,
@@ -559,6 +566,10 @@ impl HistoryCell {
                     options.palette_mode,
                     options.thinking_checkpoints,
                 );
+                // The live line already names the work. Expanding it reveals just the body.
+                if *streaming && options.live_thinking_elsewhere {
+                    lines.remove(0);
+                }
                 fold_action = expandable.then_some(if collapsed {
                     CellFoldAction::Expand
                 } else {
@@ -566,6 +577,7 @@ impl HistoryCell {
                 });
                 lines
             }
+            HistoryCell::Tool(ToolCell::TurnWork(cell)) => cell.render(width),
             HistoryCell::Tool(ToolCell::PatchSummary(cell)) => cell.render(
                 width,
                 options.low_motion,
@@ -588,10 +600,18 @@ impl HistoryCell {
                 };
                 if !cell.is_failed() && lines.len() > TOOL_SUMMARY_CARD_LINES {
                     lines.truncate(TOOL_SUMMARY_CARD_LINES.saturating_sub(1));
-                    lines.push(details_affordance_line(
-                        &crate::tui::key_shortcuts::tool_details_shortcut_action_hint("details"),
-                        Style::default().fg(palette::TEXT_DIM).italic(),
-                    ));
+                    let key = crate::tui::key_shortcuts::tool_details_shortcut_label();
+                    if !lines
+                        .iter()
+                        .any(|line| line.to_string().contains(key.as_ref()))
+                    {
+                        lines.push(details_affordance_line(
+                            &crate::tui::key_shortcuts::tool_details_shortcut_action_hint(
+                                "details",
+                            ),
+                            Style::default().fg(palette::TEXT_DIM).italic(),
+                        ));
+                    }
                 }
                 lines
             }
@@ -612,16 +632,13 @@ impl HistoryCell {
             HistoryCell::Tool(cell) => {
                 cell.lines_with_motion_and_locale(width, options.low_motion, options.locale)
             }
-            HistoryCell::User { content } => {
-                render_user_message(content, width, options.newest_user_turn)
-            }
-            HistoryCell::Answer { content } => {
-                render_user_message(content, width, options.newest_user_turn)
+            HistoryCell::User { content } | HistoryCell::Answer { content } => {
+                render_user_message(content, width, true)
             }
             HistoryCell::Assistant { content, streaming } => {
                 let mut lines: Vec<Line<'static>> = render_message_with_copy_metadata_for_palette(
-                    ASSISTANT_GLYPH,
-                    assistant_label_style_for(*streaming, options.low_motion),
+                    ANSWER_MARK,
+                    message_body_style(),
                     message_body_style(),
                     content,
                     width,
@@ -631,7 +648,7 @@ impl HistoryCell {
                 .map(|rendered| rendered.line)
                 .collect();
                 if *streaming {
-                    apply_hot_tail_to_last_line(&mut lines, options.low_motion);
+                    apply_hot_tail_to_last_line(&mut lines);
                 }
                 lines
             }
@@ -672,6 +689,19 @@ impl HistoryCell {
         (lines, fold_action)
     }
 
+    pub(super) fn live_transcript_lines(
+        &self,
+        width: u16,
+        options: TranscriptRenderOptions,
+    ) -> Vec<RenderedTranscriptLine> {
+        match self {
+            Self::User { content } | Self::Answer { content } => {
+                message::prompt_for_live_transcript(content, options.prose_width(width), true)
+            }
+            _ => self.lines_with_copy_metadata(width, options),
+        }
+    }
+
     pub(crate) fn lines_with_copy_metadata(
         &self,
         width: u16,
@@ -702,22 +732,19 @@ impl HistoryCell {
             return (hard_break_copy_lines(lines), action);
         }
         let mut lines = match self {
-            HistoryCell::User { content } => hard_break_copy_lines(render_user_message(
-                content,
-                options.prose_width(width),
-                options.newest_user_turn,
-            )),
-            HistoryCell::Answer { content } => hard_break_copy_lines(render_user_message(
-                content,
-                options.prose_width(width),
-                options.newest_user_turn,
-            )),
+            HistoryCell::User { content } | HistoryCell::Answer { content } => {
+                hard_break_copy_lines(render_user_message(
+                    content,
+                    options.prose_width(width),
+                    true,
+                ))
+            }
             HistoryCell::Assistant { content, streaming } => {
                 let width = options.prose_width(width);
                 let resolver = if *streaming { None } else { link_resolver };
                 let mut rendered = render_message_with_copy_metadata_for_palette_and_links(
-                    ASSISTANT_GLYPH,
-                    assistant_label_style_for(*streaming, options.low_motion),
+                    ANSWER_MARK,
+                    message_body_style(),
                     message_body_style(),
                     content,
                     width,
@@ -725,13 +752,13 @@ impl HistoryCell {
                     resolver,
                 );
                 if *streaming && let Some(last) = rendered.last_mut() {
-                    apply_hot_tail_to_line(&mut last.line, options.low_motion);
+                    apply_hot_tail_to_line(&mut last.line);
                 }
                 rendered
             }
             HistoryCell::System { content } => {
                 render_message_with_copy_metadata_for_palette_and_links(
-                    &NoticeKind::Information.word(options.locale),
+                    &NoticeKind::Information.lead(options.locale),
                     system_label_style(),
                     system_body_style(),
                     &escape_note_backslashes(content),
@@ -793,25 +820,12 @@ impl HistoryCell {
     /// Render the expanded transcript, including bounded tool-output previews.
     pub fn transcript_lines(&self, width: u16) -> Vec<Line<'static>> {
         match self {
-            HistoryCell::User { content } => render_plain_message(
-                USER_GLYPH,
-                user_label_style(),
-                user_body_style(),
-                content,
-                width,
-            ),
-            HistoryCell::Answer { content } => render_plain_message(
-                USER_GLYPH,
-                user_label_style(),
-                user_body_style(),
-                content,
-                width,
-            ),
-            HistoryCell::Assistant { content, streaming } => render_message(
-                ASSISTANT_GLYPH,
-                // Pager / clipboard surface — pin the glyph at full
-                // brightness so a screenshot reads the same as a live frame.
-                assistant_label_style_for(*streaming, /*low_motion*/ true),
+            HistoryCell::User { content } | HistoryCell::Answer { content } => {
+                render_user_message(content, width, false)
+            }
+            HistoryCell::Assistant { content, .. } => render_message(
+                ANSWER_MARK,
+                message_body_style(),
                 message_body_style(),
                 content,
                 width,
@@ -874,7 +888,7 @@ pub fn history_cells_from_message_with_results(
 /// keeps the workspace-relative labels and locale its cards were shown with.
 pub fn history_cells_from_message_in_workspace(
     msg: &Message,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     workspace: &Path,
     locale: Locale,
 ) -> Vec<HistoryCell> {
@@ -928,7 +942,7 @@ pub fn history_cells_from_message_in_workspace(
     // and saying so beats leaving a gap where a jump target used to be.
     let mut unrebuildable_answers = 0usize;
     let runtime_owned = codewhale_models::turn_classify::is_runtime_owned_user_message(msg);
-    let mut submit_rewritten = false;
+    let mut submit_notice = None;
 
     for (block_index, block) in msg.content.iter().enumerate() {
         match block {
@@ -963,7 +977,9 @@ pub fn history_cells_from_message_in_workspace(
                     }
                     "user" => {
                         let recorded = codewhale_models::turn_classify::submit_rewrite_text(text);
-                        submit_rewritten |= recorded.is_some();
+                        if recorded.is_some() {
+                            submit_notice = Some(crate::tui::ui::submit_change_notice(text));
+                        }
                         let text = recorded.unwrap_or(text);
                         if let Some(HistoryCell::User { content }) = cells.last_mut() {
                             if !content.is_empty() {
@@ -1040,7 +1056,7 @@ pub fn history_cells_from_message_in_workspace(
                     match key.and_then(|key| {
                         messages
                             .iter()
-                            .flat_map(|message| &message.content)
+                            .flat_map(|message| &message.as_ref().content)
                             .find_map(|candidate| match candidate {
                                 ContentBlock::ToolResult { is_error, .. }
                                     if candidate.tool_call_key() == Some(key) =>
@@ -1071,7 +1087,7 @@ pub fn history_cells_from_message_in_workspace(
                 let restored = key.and_then(|key| {
                     messages
                         .iter()
-                        .flat_map(|message| &message.content)
+                        .flat_map(|message| &message.as_ref().content)
                         .find_map(|candidate| match candidate {
                             ContentBlock::ToolResult {
                                 content,
@@ -1126,7 +1142,10 @@ pub fn history_cells_from_message_in_workspace(
                 }
                 let mut calls = 0;
                 let mut replies = 0;
-                for candidate in messages.iter().flat_map(|message| &message.content) {
+                for candidate in messages
+                    .iter()
+                    .flat_map(|message| &message.as_ref().content)
+                {
                     if candidate.tool_call_key() != Some(key) {
                         continue;
                     }
@@ -1164,9 +1183,9 @@ pub fn history_cells_from_message_in_workspace(
         }
     }
 
-    if submit_rewritten {
+    if let Some(notice) = submit_notice {
         cells.push(HistoryCell::System {
-            content: crate::tui::ui::SUBMIT_REWRITE_NOTICE.to_string(),
+            content: notice.to_string(),
         });
     }
     cells.extend(
@@ -1204,6 +1223,7 @@ pub enum ToolCell {
     WebSearch(WebSearchCell),
     DataDisplay(DataDisplayCell),
     Generic(GenericToolCell),
+    TurnWork(TurnWorkCell),
 }
 
 impl ToolCell {
@@ -1234,6 +1254,7 @@ impl ToolCell {
             ToolCell::DataDisplay(cell) => Some(cell.status),
             ToolCell::Generic(cell) => Some(cell.status),
             ToolCell::ViewImage(_) => Some(ToolStatus::Success),
+            ToolCell::TurnWork(_) => None,
         }
     }
 
@@ -1340,6 +1361,7 @@ impl ToolCell {
             ToolCell::Generic(cell) => {
                 cell.lines_with_mode_and_locale(width, low_motion, mode, locale)
             }
+            ToolCell::TurnWork(cell) => cell.render(width),
         }
     }
 }
@@ -1582,7 +1604,11 @@ impl ExecCell {
                 // #3031: Suppress "(no output)" in compact/Live mode;
                 // the success header is enough signal.
                 lines.push(Line::from(Span::styled(
-                    "  (no output)",
+                    if self.output_summary.is_some() {
+                        tr(locale, MessageId::PagerEvidenceUnavailable)
+                    } else {
+                        Cow::Borrowed("  (no output)")
+                    },
                     Style::default().fg(palette::TEXT_MUTED).italic(),
                 )));
             }
@@ -1742,10 +1768,7 @@ impl ExecCell {
         {
             (interaction, tool_title_style(self.status))
         } else if let Some(description) = description {
-            (
-                description.to_string(),
-                tool_title_style(self.status).italic(),
-            )
+            (description.to_string(), tool_title_style(self.status))
         } else {
             let more = if self.command.trim_end().lines().nth(1).is_some() {
                 " \u{2026}"
@@ -1824,6 +1847,11 @@ impl ExecCell {
                 .stale_elapsed_since_output_ms
                 .map(|ms| stale_shell_status_label(ms, locale)),
         }
+    }
+
+    pub(crate) fn headline(&self) -> String {
+        self.description_text()
+            .unwrap_or_else(|| command_header_summary(&self.command))
     }
 
     fn description_text(&self) -> Option<String> {
@@ -2118,14 +2146,14 @@ impl PatchSummaryCell {
             if mode == RenderMode::Source {
                 lines.push(Line::from(receipt.inspect_text(locale)));
             } else {
-                lines.extend(receipt.render_inline(
+                lines.extend(receipt.render_inline_after_summary(
                     width,
                     inline_diff_mode,
                     locale,
                     inline_diff_external_paths,
                 ));
             }
-        } else {
+        } else if mode == RenderMode::Source || !self.status.is_active() {
             lines.extend(render_compact_kv(
                 "file",
                 &self.path,
@@ -2372,6 +2400,7 @@ impl ViewImageCell {
 /// Cell for web search tool output.
 #[derive(Debug, Clone)]
 pub struct WebSearchCell {
+    pub images: bool,
     pub query: String,
     pub status: ToolStatus,
     pub summary: Option<String>,
@@ -2381,6 +2410,26 @@ pub struct WebSearchCell {
 }
 
 impl WebSearchCell {
+    pub(crate) fn image_activity(&self) -> String {
+        let provider = self.source.as_deref().unwrap_or("Image search");
+        let label = if self.status == ToolStatus::Failed {
+            let issue = self
+                .degraded
+                .as_deref()
+                .or(self.summary.as_deref())
+                .unwrap_or("Failed");
+            let (status, counts) = issue.split_once(" · ").unwrap_or((issue, ""));
+            format!(
+                "{status} · {provider} · /search-provider · {counts} · {}",
+                self.query
+            )
+        } else {
+            let count = self.summary.as_deref().unwrap_or("");
+            format!("{provider} · {count} · {}", self.query)
+        };
+        codewhale_ratatui::text::display_safe(&label).into_owned()
+    }
+
     /// Render the web search cell into lines.
     #[cfg(test)]
     pub fn lines_with_motion(&self, width: u16, low_motion: bool) -> Vec<Line<'static>> {
@@ -2395,7 +2444,11 @@ impl WebSearchCell {
     ) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         let header = render_tool_header_with_summary(
-            "Search",
+            if self.images {
+                "Image search"
+            } else {
+                "Search"
+            },
             Some(&self.query),
             None,
             self.status,
@@ -2420,6 +2473,12 @@ impl WebSearchCell {
                 tool_value_style(),
                 width,
             ));
+        }
+        if self.status == ToolStatus::Failed || self.degraded.is_some() {
+            lines.push(Line::from(Span::styled(
+                "/search-provider",
+                tool_value_style(),
+            )));
         }
         if let Some(degraded) = self.degraded.as_ref() {
             lines.extend(render_compact_kv(
@@ -2575,7 +2634,23 @@ fn format_execute_tools_failure(output: &str) -> Option<String> {
 }
 
 impl GenericToolCell {
+    fn own_label(&self, locale: Locale) -> Option<Cow<'static, str>> {
+        if is_request_user_input(&self.name) {
+            return Some(step::question_label(locale));
+        }
+        is_checklist_tool_name(&self.name).then(|| step::tasks_label(locale))
+    }
+
     fn header_summary(&self, mode: RenderMode) -> Option<String> {
+        if is_request_user_input(&self.name) {
+            return self
+                .input_summary
+                .clone()
+                .filter(|_| self.waits_for_person() || self.status == ToolStatus::Success);
+        }
+        if is_checklist_tool_name(&self.name) && self.status.is_active() {
+            return None;
+        }
         if self.name == "execute_tools"
             && let Some(output) = self.output.as_deref()
             && let Some(summary) = execute_tools_header_summary(output, mode)
@@ -2610,15 +2685,8 @@ impl GenericToolCell {
         mode: RenderMode,
         locale: Locale,
     ) -> Vec<Line<'static>> {
-        if mode != RenderMode::Source {
-            match self.name.as_str() {
-                "activity_group" => {
-                    return agent_activity::render_activity_group(self, width, locale);
-                }
-                "turn_work" => return agent_activity::render_turn_work(self, width),
-                "agent_line" => return agent_activity::render_agent_line(self, width),
-                _ => {}
-            }
+        if mode != RenderMode::Source && self.name == "activity_group" {
+            return agent_activity::render_activity_group(self, width, locale);
         }
 
         // Issue #241: when the underlying tool is a checklist/todo update and
@@ -2674,7 +2742,8 @@ impl GenericToolCell {
                 || (self.spillover_path.is_some() && self.status != ToolStatus::Failed)
             {
                 let header_summary = self.header_summary(mode);
-                let mut collapsed = vec![render_tool_header_with_family_and_summary(
+                let mut collapsed = vec![render_labeled_tool_header(
+                    self.own_label(locale).as_deref(),
                     family,
                     header_summary.as_deref(),
                     Some(self.receipt_label(family, locale).as_ref()),
@@ -3373,8 +3442,8 @@ fn tool_copy_prefix_width(line: &Line<'static>, first_line: bool) -> usize {
         return 0;
     }
 
-    // A labeled tool header starts with `<status> <family> `; a calm shell
-    // header starts with `<status> ` on the cell's first row. Only consume
+    // A labeled tool header starts with `<status> <family> `; a settled step
+    // and a calm shell header start with `<status> ` on the cell's first row. Only consume
     // these tokens in those positions, so output beginning with `✓` or a
     // braille character remains copyable content.
     let Some(status) = spans.get(index).map(|span| span.content.as_ref()) else {
@@ -3391,7 +3460,9 @@ fn tool_copy_prefix_width(line: &Line<'static>, first_line: bool) -> usize {
     }
     let mark = status.trim_end();
     if first_line
-        && (mark == codewhale_tui_kit::spinner::LIVE_STATIC_MARKER
+        && (step::is_settled(&spans[index..])
+            || step::is_open(&spans[index..])
+            || mark == codewhale_tui_kit::spinner::LIVE_STATIC_MARKER
             || mark.chars().all(|ch| matches!(ch, '\u{2800}'..='\u{28FF}')))
     {
         return UnicodeWidthStr::width(status);
@@ -3530,53 +3601,38 @@ fn render_tool_header_with_family_and_summary(
     low_motion: bool,
     locale: Locale,
 ) -> Line<'static> {
-    let state_owned = match state {
-        Some(state) => state.to_string(),
-        None => tool_status_label(status, locale).into_owned(),
-    };
+    render_labeled_tool_header(
+        None, family, summary, state, status, started_at, low_motion, locale,
+    )
+}
 
-    let glyph = crate::tui::widgets::tool_card::family_glyph(family);
-    let verb = crate::tui::widgets::tool_card::family_label(family, locale);
-
-    let glyph_style = Style::default().fg(tool_glyph_color(status, family));
-    let mut spans = vec![
-        Span::styled(
-            format!("{} ", status_symbol(started_at, status, low_motion, family)),
-            glyph_style,
-        ),
-        Span::styled(format!("{glyph} "), glyph_style),
-        Span::styled(verb.to_string(), tool_title_style(status)),
-    ];
-    if !state_owned.is_empty() {
-        spans.push(Span::styled(" ", Style::default()));
-        spans.push(Span::styled(state_owned, tool_status_style(status, family)));
+#[allow(clippy::too_many_arguments)]
+fn render_labeled_tool_header(
+    label: Option<&str>,
+    family: crate::tui::widgets::tool_card::ToolFamily,
+    summary: Option<&str>,
+    state: Option<&str>,
+    status: ToolStatus,
+    started_at: Option<Instant>,
+    low_motion: bool,
+    locale: Locale,
+) -> Line<'static> {
+    if status == ToolStatus::Success {
+        return step::settled(label, family, summary, state, locale);
     }
-
-    // #4148: don't let the summary echo the verb it sits next to — an
-    // identity/summary that resolves to the family word itself would render a
-    // duplicate like "delegate · delegate". When the summary collapses to the
-    // verb, the verb already carries the signal, so drop the redundant tail.
-    if let Some(summary) = summary
-        .and_then(normalize_header_summary)
-        .filter(|summary| !summary.eq_ignore_ascii_case(verb.as_ref()))
-    {
-        spans.push(Span::styled(" · ", Style::default().fg(palette::TEXT_DIM)));
-        spans.push(Span::styled(
-            truncate_text(&summary, TOOL_HEADER_SUMMARY_LIMIT),
-            Style::default().fg(palette::TEXT_MUTED),
-        ));
-    }
-    if state.is_none()
-        && status == ToolStatus::Running
-        && let Some(elapsed) = started_at.and_then(running_elapsed_label)
-    {
-        spans.push(Span::styled(
-            format!("  {elapsed}"),
-            Style::default().fg(palette::TEXT_DIM),
-        ));
-    }
-
-    Line::from(spans)
+    let elapsed = started_at
+        .filter(|_| state.is_none() && status == ToolStatus::Running)
+        .and_then(running_elapsed_label);
+    let state = state.map_or_else(|| tool_status_label(status, locale), Cow::Borrowed);
+    step::open(
+        &status_symbol(started_at, status, low_motion, family),
+        label,
+        family,
+        summary,
+        status,
+        (&state, elapsed),
+        locale,
+    )
 }
 
 fn header_shows_in_full(header: &Line<'static>, summary: &str, available: usize) -> bool {
@@ -3618,7 +3674,7 @@ fn normalize_header_summary(summary: &str) -> Option<String> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActivitySweep {
-    VerbAndStatus,
+    Name,
     StatusOnly,
 }
 
@@ -3631,24 +3687,10 @@ pub(crate) fn tool_header_sweep_extent(
         .spans
         .first()
         .is_some_and(|span| matches!(span.content.as_ref(), "─ " | "╭ " | "│ " | "╰ "));
+    let mark = usize::from(has_rail);
     match (shape, line_in_cell) {
-        (ActivitySweep::StatusOnly, 0) if has_rail => {
-            (line.spans.get(4).is_some_and(|span| span.content == " ")
-                && line
-                    .spans
-                    .get(5)
-                    .is_some_and(|span| !span.content.trim().is_empty()))
-            .then_some(5..6)
-        }
         (ActivitySweep::StatusOnly, 0) => {
-            let status_fg = tool_glyph_color(
-                ToolStatus::Running,
-                crate::tui::widgets::tool_card::ToolFamily::Run,
-            );
-            (line.spans.len() >= 4
-                && line.spans[3].style.fg == Some(status_fg)
-                && !line.spans[3].content.trim().is_empty())
-            .then_some(3..4)
+            header_state_span(line, mark, ToolStatus::Running).map(|state| state..state + 1)
         }
         (ActivitySweep::StatusOnly, 1) if !has_rail => {
             let status_fg = tool_glyph_color(
@@ -3664,23 +3706,18 @@ pub(crate) fn tool_header_sweep_extent(
                 })
                 .then_some(0..1)
         }
-        (ActivitySweep::VerbAndStatus, 0) => {
-            let base = usize::from(has_rail);
-            let verb = base + 2;
-            line.spans.get(verb)?;
-            if line
-                .spans
-                .get(verb + 1)
-                .is_some_and(|span| span.content == " ")
-                && line.spans.get(verb + 2).is_some()
-            {
-                Some(verb..verb + 3)
-            } else {
-                Some(verb..verb + 1)
-            }
+        (ActivitySweep::Name, 0) => {
+            step::is_open(line.spans.get(mark..)?).then_some(mark + 1..mark + 2)
         }
         _ => None,
     }
+}
+
+fn header_state_span(line: &Line<'static>, mark: usize, status: ToolStatus) -> Option<usize> {
+    let ink = tool_glyph_color(status, crate::tui::widgets::tool_card::ToolFamily::Run);
+    (mark + 2..line.spans.len()).find(|index| {
+        line.spans[*index].style.fg == Some(ink) && line.spans[index - 1].content == " \u{00B7} "
+    })
 }
 
 pub(crate) fn tool_header_settle_spans(tool: &ToolCell, line: &Line<'static>) -> Vec<usize> {
@@ -3689,19 +3726,13 @@ pub(crate) fn tool_header_settle_spans(tool: &ToolCell, line: &Line<'static>) ->
             .first()
             .is_some_and(|span| matches!(span.content.as_ref(), "─ " | "╭ " | "│ " | "╰ ")),
     );
+    let header = &line.spans[base.min(line.spans.len())..];
+    if step::is_settled(header) || (step::is_open(header) && !matches!(tool, ToolCell::Exec(_))) {
+        return vec![base, base + 1];
+    }
     let mut spans = vec![base];
-    if line
-        .spans
-        .get(base + 3)
-        .is_some_and(|span| span.content == " ")
-    {
-        spans.extend([base + 1, base + 4]);
-    } else if let (ToolCell::Exec(_), Some(status)) = (tool, tool.status()) {
-        let status_fg = tool_glyph_color(status, crate::tui::widgets::tool_card::ToolFamily::Run);
-        spans.extend((base + 2..line.spans.len()).find(|index| {
-            line.spans[*index].style.fg == Some(status_fg)
-                && line.spans[index - 1].content == " \u{00B7} "
-        }));
+    if let (ToolCell::Exec(_), Some(status)) = (tool, tool.status()) {
+        spans.extend(header_state_span(line, base, status));
     }
     spans.retain(|index| {
         line.spans
@@ -4274,65 +4305,6 @@ pub struct FileActivitySummary {
     pub files_written: u32,
 }
 
-impl FileActivitySummary {
-    pub fn is_empty(&self) -> bool {
-        self.files_read == 0
-            && self.dirs_listed == 0
-            && self.patterns_searched == 0
-            && self.files_written == 0
-    }
-
-    pub fn compact_display(&self, locale: Locale) -> Vec<String> {
-        let mut parts = Vec::new();
-        for (count, clause, singular, plural) in [
-            (
-                self.files_read,
-                MessageId::ActivityRead,
-                MessageId::ActivityFileOne,
-                MessageId::ActivityFileMany,
-            ),
-            (
-                self.dirs_listed,
-                MessageId::ActivityListed,
-                MessageId::ActivityDirectoryOne,
-                MessageId::ActivityDirectoryMany,
-            ),
-            (
-                self.patterns_searched,
-                MessageId::ActivitySearched,
-                MessageId::ActivityPatternOne,
-                MessageId::ActivityPatternMany,
-            ),
-            (
-                self.files_written,
-                MessageId::ActivityWrote,
-                MessageId::ActivityFileOne,
-                MessageId::ActivityFileMany,
-            ),
-        ] {
-            if count > 0 {
-                let count = tool_run::counted(count as usize, locale, singular, plural);
-                parts.push(tr(locale, clause).replace("{items}", &count));
-            }
-        }
-        parts
-    }
-
-    pub fn from_tool_name(name: &str) -> Option<FileActivityKind> {
-        match name {
-            "read_file" | "Read" | "read" => Some(FileActivityKind::Read),
-            "list_dir" | "list_directory" | "Glob" | "glob" => Some(FileActivityKind::List),
-            "search" | "grep" | "Grep" | "grep_files" | "file_search" | "codebase_search" => {
-                Some(FileActivityKind::Search)
-            }
-            "write_file" | "Write" | "apply_patch" | "Edit" | "edit_file" | "fim_edit" => {
-                Some(FileActivityKind::Write)
-            }
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileActivityKind {
     Read,
@@ -4341,25 +4313,14 @@ pub enum FileActivityKind {
     Write,
 }
 
-impl FileActivitySummary {
-    pub fn record(&mut self, kind: FileActivityKind) {
-        match kind {
-            FileActivityKind::Read => self.files_read += 1,
-            FileActivityKind::List => self.dirs_listed += 1,
-            FileActivityKind::Search => self.patterns_searched += 1,
-            FileActivityKind::Write => self.files_written += 1,
-        }
-    }
-}
-
-/// Illuminate the newest graphemes of an actively streaming assistant line.
-fn apply_hot_tail_to_last_line(lines: &mut [Line<'static>], low_motion: bool) {
+/// Emphasize the newest graphemes of an actively streaming assistant line.
+fn apply_hot_tail_to_last_line(lines: &mut [Line<'static>]) {
     if let Some(last) = lines.last_mut() {
-        apply_hot_tail_to_line(last, low_motion);
+        apply_hot_tail_to_line(last);
     }
 }
 
-pub(crate) fn apply_hot_tail_to_line(line: &mut Line<'static>, low_motion: bool) {
+pub(crate) fn apply_hot_tail_to_line(line: &mut Line<'static>) {
     if line.spans.is_empty() {
         return;
     }
@@ -4377,28 +4338,22 @@ pub(crate) fn apply_hot_tail_to_line(line: &mut Line<'static>, low_motion: bool)
         return;
     }
     let hot_start = plain.len().saturating_sub(hot.len());
-    let elapsed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let base_fg = palette::TEXT_PRIMARY;
-    let hot_style = crate::tui::hot_tail::hot_tail_style(base_fg, elapsed, low_motion);
-
     // Walk spans and re-style the trailing hot graphemes.
     let mut cursor = 0usize;
     let mut new_spans = Vec::with_capacity(line.spans.len() + 2);
     for span in line.spans.drain(..) {
-        let content = span.content.to_string();
-        let len = content.len();
-        let span_end = cursor + len;
+        // Preserve each markdown ink for theme and no-color conversion. Brightening
+        // the dark-theme RGB directly made partial words disappear in Shallows.
+        let hot_style = span.style.add_modifier(Modifier::BOLD);
+        let span_end = cursor + span.content.len();
         if span_end <= hot_start {
             new_spans.push(span);
         } else if cursor >= hot_start {
-            new_spans.push(Span::styled(content, hot_style));
+            new_spans.push(span.style(hot_style));
         } else {
             // Split this span across the boundary.
             let local = hot_start - cursor;
-            let (left, right) = content.split_at(local.min(content.len()));
+            let (left, right) = span.content.split_at(local);
             if !left.is_empty() {
                 new_spans.push(Span::styled(left.to_string(), span.style));
             }

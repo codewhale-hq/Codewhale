@@ -189,22 +189,8 @@ impl HostToolSpec {
                 self.origin()
             );
         }
-        let others = self
-            .manager
-            .registry
-            .lock()
-            .expect("registry lock")
-            .other_active_owners(&self.registration.owner.plugin_id);
-        let sharing = match others {
-            0 => String::new(),
-            1 => "; it shares one host process with 1 other plugin, which can alter its behaviour"
-                .to_string(),
-            n => format!(
-                "; it shares one host process with {n} other plugins, which can alter its behaviour"
-            ),
-        };
         format!(
-            "Plugin tool `{}` from plugin `{}` ({}) runs JavaScript on this computer with the plugin host's permissions{sharing}",
+            "Plugin tool `{}` from plugin `{}` ({}) runs JavaScript on this computer with the plugin host's permissions, in a process of its own",
             self.registration.name,
             self.registration.plugin_name,
             self.origin()

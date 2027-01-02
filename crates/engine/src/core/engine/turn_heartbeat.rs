@@ -99,6 +99,7 @@ struct HeartbeatState {
     bound: Option<Duration>,
     declared: Option<Duration>,
     last_progress: Instant,
+    provider_retry: Option<(u64, Instant)>,
     turn_id: Option<String>,
     provider_request: Option<String>,
     /// Bumped on every phase change or progress touch; a stall is reported at
@@ -146,6 +147,7 @@ impl Default for TurnHeartbeat {
                 bound: None,
                 declared: None,
                 last_progress: Instant::now(),
+                provider_retry: None,
                 turn_id: None,
                 provider_request: None,
                 progress_seq: 0,
@@ -156,6 +158,26 @@ impl Default for TurnHeartbeat {
                 answered: false,
             }),
         }
+    }
+}
+
+impl crate::llm_client::rate_limit::WaitObserver for TurnHeartbeat {
+    fn waiting_until(&self, deadline: Instant) -> u64 {
+        self.mark_progress(Some(deadline))
+    }
+
+    fn wait_ended(&self, sequence: u64) {
+        self.with_state(|state| {
+            let now = Instant::now();
+            if state.progress_seq == sequence {
+                state.last_progress = state.last_progress.min(now);
+            }
+            if let Some((id, deadline)) = &mut state.provider_retry
+                && *id == sequence
+            {
+                *deadline = (*deadline).min(now);
+            }
+        });
     }
 }
 
@@ -177,6 +199,9 @@ impl TurnHeartbeat {
     pub fn begin_turn(&self, turn_id: &str) {
         let started = self.with_state(|state| {
             let started = state.turn_id.as_deref() != Some(turn_id);
+            if started {
+                state.provider_retry = None;
+            }
             state.turn_id = Some(turn_id.to_string());
             state.provider_request = None;
             state.answered &= !started;
@@ -229,11 +254,27 @@ impl TurnHeartbeat {
 
     /// Record progress inside the current phase.
     pub fn touch(&self) {
+        self.mark_progress(None);
+    }
+
+    pub(crate) fn recent_provider_retry(&self, timeout: Duration) -> bool {
         self.with_state(|state| {
-            state.last_progress = Instant::now();
+            state
+                .provider_retry
+                .is_some_and(|(_, last)| Instant::now().saturating_duration_since(last) < timeout)
+        })
+    }
+
+    fn mark_progress(&self, retry_deadline: Option<Instant>) -> u64 {
+        self.with_state(|state| {
+            state.last_progress = retry_deadline.unwrap_or_else(Instant::now);
             state.progress_seq = state.progress_seq.wrapping_add(1);
+            if let Some(deadline) = retry_deadline {
+                state.provider_retry = Some((state.progress_seq, deadline));
+            }
             state.stall = None;
-        });
+            state.progress_seq
+        })
     }
 
     /// Stream progress: the first event of a request moves the phase from
@@ -409,15 +450,19 @@ fn spawn_turn_stall_watchdog_every(
 ) -> tokio::task::JoinHandle<()> {
     #[cfg(any(
         test,
-        feature = "test-support",
-        all(feature = "test-thread-scoped-state", debug_assertions)
+        all(
+            debug_assertions,
+            any(feature = "test-support", feature = "test-thread-scoped-state")
+        )
     ))]
     let test_dir = codewhale_runtime::stall_report::stall_record_dir();
     tokio::spawn(async move {
         #[cfg(any(
             test,
-            feature = "test-support",
-            all(feature = "test-thread-scoped-state", debug_assertions)
+            all(
+                debug_assertions,
+                any(feature = "test-support", feature = "test-thread-scoped-state")
+            )
         ))]
         codewhale_runtime::stall_report::set_test_stall_record_dir(test_dir);
         let mut ticker = tokio::time::interval(tick);
@@ -465,6 +510,98 @@ mod tests {
 
     fn later(secs: u64) -> Instant {
         Instant::now() + Duration::from_secs(secs)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn admitted_retry_sleeps_defer_only_their_own_watchdog_until_the_timer_expires() {
+        use crate::llm_client::rate_limit;
+
+        let heartbeat = TurnHeartbeat::new();
+        let unrelated = TurnHeartbeat::new();
+        let bound = Duration::from_secs(41);
+        for target in [&heartbeat, &unrelated] {
+            target.enter(TurnPhase::AwaitingModel, None, Some(bound));
+        }
+        let recovery = rate_limit::observe_waits(heartbeat.clone(), async {
+            for seconds in [17, 17, 17, 50] {
+                rate_limit::wait(Duration::from_secs(seconds)).await;
+            }
+        });
+        tokio::pin!(recovery);
+        for _ in 0..2 {
+            tokio::select! {
+                () = &mut recovery => panic!("retry sleeps finished early"),
+                () = tokio::time::sleep(Duration::from_secs(45)) => {}
+            }
+            let now = Instant::now();
+            assert!(heartbeat.detect_slow_at(now).is_none());
+            assert!(heartbeat.detect_stall_at(now).is_none());
+            let snapshot = heartbeat.snapshot();
+            assert_eq!(snapshot.bound, Some(bound));
+            assert_eq!(snapshot.since_progress, Duration::ZERO);
+            assert!(snapshot.engine_owns_live_wait());
+        }
+        assert!(unrelated.detect_stall_at(Instant::now()).is_some());
+        recovery.await;
+        assert!(heartbeat.detect_stall_at(later(40)).is_none());
+        assert!(heartbeat.detect_stall_at(later(42)).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_observation_leaves_cancellation_and_unannounced_stalls_active() {
+        use crate::llm_client::rate_limit;
+
+        let heartbeat = TurnHeartbeat::new();
+        let bound = Duration::from_secs(41);
+        heartbeat.enter(TurnPhase::AwaitingModel, None, Some(bound));
+        let waiting =
+            rate_limit::observe_waits(heartbeat.clone(), rate_limit::wait(Duration::from_secs(50)));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), waiting)
+                .await
+                .is_err()
+        );
+        assert!(heartbeat.detect_stall_at(later(40)).is_none());
+        assert!(heartbeat.detect_stall_at(later(42)).is_some());
+        heartbeat.enter(TurnPhase::AwaitingModel, None, Some(bound));
+        rate_limit::observe_waits(
+            heartbeat.clone(),
+            tokio::time::sleep(Duration::from_secs(42)),
+        )
+        .await;
+        assert!(heartbeat.detect_stall_at(Instant::now()).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_an_old_wait_preserves_a_later_phase_and_retry() {
+        use crate::llm_client::rate_limit;
+
+        let heartbeat = TurnHeartbeat::new();
+        let bound = Duration::from_secs(41);
+        let start_wait = || {
+            heartbeat.enter(TurnPhase::AwaitingModel, None, Some(bound));
+            Box::pin(rate_limit::observe_waits(
+                heartbeat.clone(),
+                rate_limit::wait(Duration::from_secs(100)),
+            ))
+        };
+        let mut first = start_wait();
+        let poll_for = Duration::from_secs(1);
+        assert!(
+            tokio::time::timeout(poll_for, first.as_mut())
+                .await
+                .is_err()
+        );
+        let mut second = start_wait();
+        assert!(
+            tokio::time::timeout(poll_for, second.as_mut())
+                .await
+                .is_err()
+        );
+        drop(first);
+        assert!(heartbeat.detect_stall_at(later(42)).is_none());
+        drop(second);
+        assert!(heartbeat.detect_stall_at(later(42)).is_some());
     }
 
     #[test]

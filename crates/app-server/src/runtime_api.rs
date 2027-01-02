@@ -78,6 +78,9 @@ use codewhale_engine::fleet::manager::{
     FleetManager, FleetWorkerInspection, FleetWorkerRuntimeProjection, ManagedFleetRunDescriptor,
 };
 use codewhale_engine::mcp::McpPool;
+use codewhale_engine::mcp::account_connector::{
+    SERVER as ACCOUNT_CONNECTOR, effective_config, set_switch,
+};
 use codewhale_engine::runtime_threads::{
     MAX_RUNTIME_EVENT_REPLAY_TAIL, ThreadRecord, TurnRecord, manager::CompactThreadRequest,
     manager::CreateThreadRequest, manager::ExternalApprovalDecision,
@@ -114,11 +117,14 @@ use codewhale_protocol::fleet::{
 use codewhale_runtime::skill_state::SkillStateStore;
 
 mod account;
+mod account_connectors;
 mod auth;
 mod authority;
 mod automations;
 mod avatars;
 mod builtin_commands;
+mod capabilities;
+use self::capabilities::default_runtime_capabilities;
 mod catalog_refresh;
 mod computer_display;
 mod context;
@@ -127,18 +133,26 @@ mod diagnostics;
 mod external_agent_options;
 mod external_agent_sign_in;
 mod external_agents;
+mod file_scope;
 use self::external_agent_sign_in::external_agent_refusal;
 pub use self::external_agents::{
     ExternalAgentDiscoveryRow, discover_external_agent, discover_external_agents,
 };
 mod desktop_connectors;
+mod dsh_slots;
 mod fleet;
+mod fleet_models;
 mod git;
+#[cfg(any(unix, windows))]
+pub(crate) mod host_admission;
+#[cfg(any(unix, windows))]
+use host_admission::{RuntimeHostAdmission, admit_runtime_host};
 mod jobs;
 pub mod listener;
 mod lsp;
 use mcp_tools::list_mcp_tools;
 mod mcp_auth;
+mod mcp_catalog;
 mod mcp_import;
 mod mcp_tools;
 mod members;
@@ -150,9 +164,14 @@ mod plugins;
 mod remote_control;
 mod remote_pairings;
 pub(crate) mod review;
+mod roles;
+mod search_discovery;
 mod secrets;
 mod snapshot_restore;
+mod state;
+mod thread_search;
 pub use self::secrets::{SetAccountModelAccessRequest, install_account_model_access};
+pub use self::state::{RuntimeApiContext, RuntimeApiState};
 pub(crate) mod sessions;
 mod targets;
 mod terminal;
@@ -280,64 +299,6 @@ fn runtime_token_alias_warning(
 ) -> Option<&'static str> {
     let cli_token_is_used = cli_token.is_some_and(|token| !token.trim().is_empty());
     (!cli_token_is_used && environment.legacy_alias_used).then_some(LEGACY_RUNTIME_TOKEN_WARNING)
-}
-
-#[derive(Clone)]
-pub struct RuntimeApiState {
-    config: Arc<parking_lot::RwLock<Config>>,
-    workspace: PathBuf,
-    plugin_discovery: Arc<codewhale_plugins::PluginDiscoveryContext>,
-    plugin_ui_grants: Arc<plugins::PluginUiGrants>,
-    task_manager: SharedTaskManager,
-    runtime_threads: SharedRuntimeThreadManager,
-    cors_origins: Vec<String>,
-    sessions_dir: PathBuf,
-    /// Original `--config` path (if any) used to load the initial config.
-    /// Passed to `Config::load` on reload and to persistence helpers so
-    /// GUI-driven config changes target the same file the server was
-    /// started with, instead of falling back to the default discovery.
-    config_path: Option<PathBuf>,
-    /// Effective initial profile (`--profile` or `DEEPSEEK_PROFILE`).
-    /// Reload must retain this overlay so profile-scoped routes do not vanish.
-    config_profile: Option<String>,
-    automations: SharedAutomationManager,
-    sub_agent_manager: SharedSubAgentManager,
-    runtime_token: Option<String>,
-    desktop_browser_owner: Option<String>,
-    skill_state: Arc<Mutex<SkillStateStore>>,
-    auth_required: bool,
-    bind_host: String,
-    bind_port: u16,
-    mobile_enabled: bool,
-    mobile: Option<mobile::RuntimeMobileState>,
-    web: Option<web::RuntimeWebState>,
-    /// Executable used by Runtime API-owned Fleet manager loops. Stored on
-    /// state so tests and embedded callers can provide a hermetic worker.
-    fleet_codewhale_binary: String,
-    /// Held by the actual owner, shared by all matching listener scopes.
-    workspace_scopes: Arc<RuntimeWorkspaceScopes>,
-    workspace_scope: Arc<RuntimeWorkspaceScope>,
-    /// The computer this Engine runs on: display socket, human control
-    /// lease, device client tokens and `computer.*` events (§3.3).
-    computer: computer_display::ComputerState,
-    /// Fires when the server stops on purpose, so open thread event streams
-    /// end with a typed `stream.end` rather than a bare EOF.
-    shutdown: RuntimeServerShutdown,
-    /// Serializes this runtime's git writes (stage/unstage/discard/commit/
-    /// branch) so a precondition check and its write are atomic with respect
-    /// to other windows on the same server (#6647).
-    git_writes: Arc<tokio::sync::Mutex<()>>,
-    /// Serializes provider switches: each one saves, applies and, when the
-    /// apply is refused, takes back its own save before the next one starts.
-    provider_switches: Arc<tokio::sync::Mutex<()>>,
-    provider_connect: secrets::ProviderConnect,
-    mcp_auth: Arc<mcp_auth::McpAuthRegistry>,
-    remote_control: Arc<crate::remote_control::threads::ThreadRemoteControls>,
-    remote_computer: Arc<crate::remote_control::computer::ComputerRemote>,
-    #[cfg(test)]
-    compat_stream_test_hook: Option<tokio::sync::mpsc::UnboundedSender<CompatStreamTestPoint>>,
-    #[cfg(test)]
-    automation_admission_test_hook: Arc<parking_lot::Mutex<Option<AutomationAdmissionTestHook>>>,
 }
 
 // This is a cache bound inside the existing owner, matching the daemon's
@@ -664,151 +625,7 @@ where
 }
 
 #[cfg(test)]
-mod supervise_frontends_tests {
-    use super::{RuntimeServerShutdown, supervise_frontends};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
-
-    fn shutdown_handle() -> RuntimeServerShutdown {
-        RuntimeServerShutdown {
-            requested: tokio_util::sync::CancellationToken::new(),
-            stopped: tokio_util::sync::CancellationToken::new(),
-        }
-    }
-
-    /// A stand-in for `serve_runtime_api` that drains when asked, the way the
-    /// real one does. A fake that ignored the token would hang for reasons that
-    /// have nothing to do with the supervision being tested.
-    fn draining_server(
-        shutdown: &RuntimeServerShutdown,
-    ) -> impl std::future::Future<Output = std::io::Result<()>> {
-        let requested = shutdown.requested.clone();
-        async move {
-            requested.cancelled().await;
-            Ok(())
-        }
-    }
-
-    /// The degraded start: HTTP only. Stopping the server must end the whole
-    /// supervision instead of waiting for an endpoint task that does not exist.
-    #[tokio::test]
-    async fn a_server_without_an_endpoint_stops_instead_of_waiting_forever() {
-        let shutdown = shutdown_handle();
-        let stdio = std::future::pending::<anyhow::Result<()>>();
-        let (served, owner) = tokio::time::timeout(
-            Duration::from_secs(5),
-            supervise_frontends(
-                async { Ok(()) },
-                stdio,
-                None::<(
-                    tokio::task::JoinHandle<Result<(), crate::daemon_socket::DaemonSocketError>>,
-                    fn(),
-                )>,
-                &shutdown,
-            ),
-        )
-        .await
-        .expect("a missing endpoint must not hold shutdown open");
-        served.expect("the server result is passed through");
-        owner.expect("a stop with no endpoint to wait for is a completed stop");
-    }
-
-    /// An endpoint that stops on its own is an error: nothing is serving the
-    /// Runtime host any more, so pretending the shutdown was clean would hide it.
-    #[tokio::test]
-    async fn an_endpoint_that_stops_first_is_reported() {
-        let shutdown = shutdown_handle();
-        let endpoint = Some((tokio::spawn(async { Ok(()) }), || {}));
-        let stdio = std::future::pending::<anyhow::Result<()>>();
-        let (_served, owner) = tokio::time::timeout(
-            Duration::from_secs(5),
-            supervise_frontends(draining_server(&shutdown), stdio, endpoint, &shutdown),
-        )
-        .await
-        .expect("an endpoint that ends must end the supervision");
-        let error = owner.expect_err("a stopped endpoint is not a clean shutdown");
-        assert!(
-            error
-                .to_string()
-                .contains("stopped before its Runtime host"),
-            "{error}"
-        );
-    }
-
-    /// The normal start: stopping the server asks the endpoint to stop and then
-    /// waits for it, so a second client is not left with a dead socket.
-    #[tokio::test]
-    async fn stopping_the_server_stops_and_joins_the_endpoint() {
-        let shutdown = shutdown_handle();
-        let asked = Arc::new(AtomicBool::new(false));
-        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-        let endpoint = Some((
-            tokio::spawn(async move {
-                let _ = stop_rx.await;
-                Ok(())
-            }),
-            {
-                let asked = asked.clone();
-                move || {
-                    asked.store(true, Ordering::SeqCst);
-                    let _ = stop_tx.send(());
-                }
-            },
-        ));
-        let stdio = std::future::pending::<anyhow::Result<()>>();
-        let (served, owner) = tokio::time::timeout(
-            Duration::from_secs(5),
-            supervise_frontends(async { Ok(()) }, stdio, endpoint, &shutdown),
-        )
-        .await
-        .expect("the endpoint must be asked to stop and then joined");
-        served.expect("the server result is passed through");
-        owner.expect("the endpoint stopped when asked");
-        assert!(
-            asked.load(Ordering::SeqCst),
-            "the endpoint was never asked to stop"
-        );
-    }
-
-    /// A stdio frontend ending stops both the server and the endpoint.
-    #[tokio::test]
-    async fn a_finished_stdio_frontend_stops_the_other_components() {
-        let shutdown = shutdown_handle();
-        let asked = Arc::new(AtomicBool::new(false));
-        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-        let endpoint = Some((
-            tokio::spawn(async move {
-                let _ = stop_rx.await;
-                Ok(())
-            }),
-            {
-                let asked = asked.clone();
-                move || {
-                    asked.store(true, Ordering::SeqCst);
-                    let _ = stop_tx.send(());
-                }
-            },
-        ));
-        let (served, owner) = tokio::time::timeout(
-            Duration::from_secs(5),
-            supervise_frontends(
-                draining_server(&shutdown),
-                async { Ok(()) },
-                endpoint,
-                &shutdown,
-            ),
-        )
-        .await
-        .expect("stdio ending must end the supervision");
-        served.expect("the drained server has no error");
-        owner.expect("the endpoint stopped when asked");
-        assert!(
-            asked.load(Ordering::SeqCst),
-            "the endpoint was never asked to stop"
-        );
-    }
-}
+mod supervise_frontends_tests;
 
 /// Serve `app` until `shutdown` is requested, then drain gracefully so the
 /// final frames of open streams reach their clients before connections close.
@@ -1681,6 +1498,7 @@ struct DecideApprovalBody {
 enum RememberScope {
     Thread,
     Workspace,
+    Account,
 }
 
 #[derive(Debug, Serialize)]
@@ -1792,88 +1610,6 @@ async fn runtime_sandbox_info(state: &RuntimeApiState) -> RuntimeSandboxInfo {
     }
 }
 
-fn default_runtime_capabilities() -> RuntimeCapabilities {
-    RuntimeCapabilities {
-        client_token_intents: true,
-        account_session: true,
-        thread_remote_control: true,
-        computer_remote_control: true,
-        account_model_owner: true,
-        session_provider_keys: false,
-        threads: true,
-        thread_graph: true,
-        thread_child_outcomes: true,
-        thread_child_outcome_close: true,
-        thread_turn_expected_revision: true,
-        thread_pull_request_refs: true,
-        thread_create_idempotency: true,
-        exact_route_thread_create: true,
-        thread_idle_precondition: true,
-        thread_patch_undo_turn_id: true,
-        thread_model_hotswitch: true,
-        thread_scoped_reads: true,
-        thread_scoped_git_writes: true,
-        thread_scoped_file_writes: true,
-        thread_scoped_snapshots: true,
-        // The terminal family follows the routes' own gate: the owner is
-        // `#[cfg(unix)]` end to end, and the Windows and OpenHarmony builds
-        // answer 501. A client must be able to feature-detect that before it
-        // offers a pane, so the flag must never outrun the handler.
-        thread_scoped_terminals: cfg!(all(unix, not(target_env = "ohos"))),
-        worktrees: true,
-        job_operations: true,
-        thread_shell_consent: true,
-        thread_standing_context: true,
-        workspace_customizations: true,
-        turns: true,
-        turn_operation_idempotency: true,
-        turn_operation_lookup: true,
-        watch_event_turns: true,
-        structured_review_turns: true,
-        structured_review_version: 2,
-        automation_mutation_preconditions: true,
-        turn_image_inputs: true,
-        turn_output_token_limit: true,
-        profile_constitution: true,
-        turn_steer: true,
-        turn_interrupt: true,
-        event_replay: true,
-        external_tools: true,
-        environments: false,
-        worker_runtime: true,
-        fleet_run_create: true,
-        fleet_worker_provider_pins: true,
-        fleet_mission_board: true,
-        fleet_worker_model_pool: true,
-        thread_fleet_members: true,
-        thread_fleet_member_durable_operations_v1: true,
-        fleet_run_start: true,
-        fleet_event_replay: true,
-        fleet_event_stream: true,
-        fleet_local_target: true,
-        fleet_worker_thread_executor: true,
-        thread_goals: true,
-        memory: true,
-        mcp_server_management: true,
-        skill_lifecycle: true,
-        skill_detail: true,
-        plugin_management: true,
-        agent_mail: true,
-        // SSE journal frames carry their durable `seq` as the event id, and the
-        // thread event stream resumes from `Last-Event-ID`.
-        event_stream_resume: true,
-        permission_rules: true,
-        approval_remember_workspace: true,
-        approval_grants_list: true,
-        search_consent: true,
-        worker_wake_and_revive: true,
-        fleet_worker_model_hotswitch: true,
-        fleet_saved_whale_revision_check: true,
-        fleet_worker_expected_assignment: true,
-        plugin_expected_installation: true,
-    }
-}
-
 fn runtime_api_sub_agent_manager(
     workspace: &FsPath,
     workers: usize,
@@ -1901,6 +1637,8 @@ struct McpServerEntry {
     oauth_supported: bool,
     oauth_account: Option<codewhale_engine::mcp::oauth::McpOAuthAccount>,
     auth_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<account_connectors::AccountRow>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2267,79 +2005,6 @@ pub(crate) fn open_runtime_threads_for_host(
     Ok((manager, workshop_activation))
 }
 
-#[cfg(any(unix, windows))]
-enum RuntimeHostAdmission {
-    Attached(Box<crate::daemon_client::OwnerClient>),
-    Bootstrap {
-        lock: codewhale_engine::runtime_threads::RuntimeProcessOwnerLock,
-        binding: Option<codewhale_engine::runtime_threads::RuntimeStoreBinding>,
-        recovery: Option<Arc<crate::daemon_client::UnavailablePublication>>,
-    },
-}
-
-/// Observe first, then hold the existing store lease through all recovery.
-/// Only pre-write publication changes or lease contention can re-observe.
-#[cfg(any(unix, windows))]
-async fn admit_runtime_host(
-    config_path: Option<PathBuf>,
-    selected_socket: Option<PathBuf>,
-    selected_store: PathBuf,
-) -> Result<RuntimeHostAdmission> {
-    use crate::daemon_client::{HostOwnerProbe, PublicationChangedBeforeAttach};
-    use codewhale_runtime::runtime_control::owner_work;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let probe = match crate::daemon_client::probe_owner_for_host_startup(
-                config_path.clone(), selected_socket.clone(), &selected_store,
-            ).await {
-                Err(error) if error.is::<PublicationChangedBeforeAttach>() => {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                    continue;
-                }
-                result => result?,
-            };
-            let (binding, recovery) = match probe {
-                HostOwnerProbe::Attached(client) => return Ok(RuntimeHostAdmission::Attached(client)),
-                HostOwnerProbe::Absent => (None, None),
-                HostOwnerProbe::Unavailable(publication) => {
-                    let binding = validate_selected_owner_receipt(publication.receipt().clone(), selected_store.clone()).await?;
-                    (Some(binding), Some(publication))
-                }
-            };
-            let store = selected_store.clone();
-            let existing = binding.clone();
-            let create = recovery.is_none();
-            let lock = owner_work(move || {
-                if let Some(binding) = existing.as_ref() { binding.validate_existing_store()?; }
-                codewhale_engine::runtime_threads::RuntimeProcessOwnerLock::try_acquire_for_host(&store, create)
-            }).await?;
-            let Some(lock) = lock else {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-                continue;
-            };
-            let store = selected_store.clone();
-            let existing = binding.clone();
-            let lock = owner_work(move || {
-                lock.validate_at_root(&store)?;
-                if let Some(binding) = existing.as_ref() { binding.validate_existing_store()?; }
-                Ok(lock)
-            }).await?;
-            let current = match recovery.as_ref() {
-                Some(publication) => publication.revalidate().await?,
-                None => crate::daemon_client::publication_is_absent(
-                    config_path.clone(), selected_socket.clone(),
-                ).await?,
-            };
-            if !current {
-                drop(lock);
-                tokio::time::sleep(Duration::from_millis(25)).await;
-                continue;
-            }
-            return Ok(RuntimeHostAdmission::Bootstrap { lock, binding, recovery });
-        }
-    }).await.context("Runtime host admission deadline expired; attachment outcome may be uncertain and is not replayed")?
-}
-
 /// Prefix of the first line the Runtime prints once it holds its listener.
 pub const RUNTIME_LISTENING_PREFIX: &str = "Runtime API listening on http://";
 
@@ -2411,11 +2076,22 @@ pub async fn run_http_server(
     );
     #[cfg(windows)]
     let control_socket = selected_control_socket(&options);
+    #[cfg(unix)]
+    let alternate_endpoints = match control_socket.as_ref() {
+        Some(selected) if selected_control_socket(&options).is_none() => {
+            host_admission::alternate_owner_endpoints(selected.clone(), selected_store.clone())
+                .await?
+        }
+        _ => Vec::new(),
+    };
+    #[cfg(windows)]
+    let alternate_endpoints = Vec::new();
     #[cfg(any(unix, windows))]
     let admission = admit_runtime_host(
         options.config_path.clone(),
         control_socket.clone(),
-        RuntimeThreadManagerConfig::from_task_data_dir(task_cfg.data_dir.clone()).data_dir,
+        selected_store.clone(),
+        alternate_endpoints,
     )
     .await?;
     #[cfg(any(unix, windows))]
@@ -2443,6 +2119,8 @@ pub async fn run_http_server(
         );
         validate_selected_owner(&control, selected_store.clone()).await?;
         let observed_owner = control.receipt().clone();
+        #[cfg(unix)]
+        let control_socket = Some(observed_owner.socket_path.clone());
         let client = match options.control_frontend.as_ref() {
             Some(codewhale_runtime::runtime_control::RuntimeControlFrontend::Acp { model }) => {
                 drop(control);
@@ -2591,7 +2269,7 @@ pub async fn run_http_server(
 
     // Repair the saved-session store once per server start (#6144); this
     // server's own store is open by now, so it reads as in use.
-    codewhale_engine::session_reconcile::spawn_background_reconcile(None);
+    codewhale_engine::session_reconcile::spawn_background_reconcile(None, Default::default());
     let runtime_token_env = runtime_token_environment(&runtime_env_var);
     let runtime_token_alias_warning =
         runtime_token_alias_warning(options.auth_token.as_deref(), &runtime_token_env);
@@ -2636,7 +2314,7 @@ pub async fn run_http_server(
         }
     });
 
-    let state = RuntimeApiState {
+    let state = RuntimeApiState(Arc::new(crate::runtime_api::RuntimeApiContext {
         config: Arc::new(parking_lot::RwLock::new(config.clone())),
         workspace,
         plugin_discovery,
@@ -2673,7 +2351,7 @@ pub async fn run_http_server(
         compat_stream_test_hook: None,
         #[cfg(test)]
         automation_admission_test_hook: Default::default(),
-    };
+    }));
     tokio::spawn(catalog_refresh::keep_current(Arc::downgrade(&state.config)));
     #[cfg(any(unix, windows))]
     let (owner_endpoint, control_state) = bind_captured_runtime_frontends(
@@ -3251,6 +2929,12 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
             "/v1/agent-runs/{run_id}/followup",
             post(follow_up_agent_run),
         )
+        .route(
+            "/v1/fleet/selected/models",
+            get(fleet_models::read)
+                .put(fleet_models::update)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route("/v1/fleet/profiles", get(list_fleet_profiles))
         .route(
             "/v1/fleet/profiles/{id}/document",
@@ -3472,6 +3156,12 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
             "/v1/threads/{id}/members/operations/{operation_key}",
             get(members::get_member_operation),
         )
+        .route(
+            "/v1/threads/{id}/search-provider",
+            get(thread_search::read)
+                .put(thread_search::select)
+                .delete(thread_search::reset),
+        )
         .route("/v1/threads/{id}/plan", get(plans::get_thread_plan))
         .route("/v1/threads/{id}/todo", get(plans::get_thread_todo))
         .route("/v1/plan", get(plans::latest_plan))
@@ -3614,6 +3304,10 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
                 .put(upsert_thread_goal)
                 .delete(delete_thread_goal),
         )
+        .route(
+            "/v1/threads/{id}/file-scope",
+            get(file_scope::get_file_scope).put(file_scope::put_file_scope),
+        )
         .route("/v1/threads/{id}/goal/complete", post(complete_thread_goal))
         .route("/v1/threads/{id}/goal/block", post(block_thread_goal))
         .route("/v1/goals", get(list_goals))
@@ -3643,6 +3337,13 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
         .route("/v1/tasks/{id}/cancel", post(cancel_task))
         .route("/v1/skills", get(list_skills))
         .route("/v1/modes", get(list_modes))
+        .route("/v1/roles", get(roles::list_roles))
+        .route(
+            "/v1/roles/{id}",
+            get(roles::get_role)
+                .put(roles::save_role)
+                .delete(roles::delete_role),
+        )
         .route("/v1/commands", get(list_commands))
         .route("/v1/threads/{id}/commands", post(run_thread_command))
         .route(
@@ -3671,6 +3372,7 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
                 auth::require_host_token,
             )),
         )
+        .route("/v1/apps/mcp/catalog", get(mcp_catalog::list_mcp_catalog))
         .route(
             "/v1/apps/mcp/servers",
             get(list_mcp_servers).post(create_mcp_server),
@@ -3824,6 +3526,10 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
         .route("/v1/automations/{id}/resume", post(resume_automation))
         .route("/v1/automations/{id}/adopt", post(automations::adopt))
         .route("/v1/automations/{id}/runs", get(list_automation_runs))
+        .route(
+            "/v1/automations/{id}/runs/{run_id}/settle",
+            post(automations::settle_run),
+        )
         .route("/v1/automations/missed", get(automations::list_missed))
         .route("/v1/automations/{id}/missed", get(automations::get_missed))
         .route(
@@ -3889,7 +3595,7 @@ fn runtime_routes(state: RuntimeApiState) -> Router {
         .route("/v1/providers/{id}/models", get(list_provider_models))
         .route(
             "/v1/providers/{id}/worker-model-pool",
-            get(read_worker_model_pool).put(update_worker_model_pool),
+            get(fleet_models::read_worker_model_pool).put(fleet_models::update_worker_model_pool),
         )
         .route(
             "/v1/providers/{id}/models/refresh",
@@ -4337,6 +4043,12 @@ fn runtime_request_model(config: &Config, requested: Option<&str>) -> Result<Str
     if let Some(error) = config.configured_model_error() {
         return Err(ApiError::bad_request(error));
     }
+    if codewhale_engine::model_preference::uses_policy(config, &identity)
+        || codewhale_engine::model_preference::unavailable_launch_recommendation(config).is_some()
+    {
+        return codewhale_engine::model_preference::try_launch_model(config)
+            .map_err(ApiError::bad_request);
+    }
     let model = provider_default_model_for_api(config, &identity);
     if model.is_empty() {
         let reason = codewhale_engine::local_ollama::missing_default_reason(config, &identity);
@@ -4389,6 +4101,7 @@ async fn create_prepared_thread(
     state: RuntimeApiState,
     mut req: CreateThreadRequest,
 ) -> Result<(StatusCode, Json<ThreadRecord>), ApiError> {
+    file_scope::require_scope_route(req.trust_mode)?;
     if req.workspace.is_none() {
         req.workspace = Some(state.workspace.clone());
     }
@@ -6486,13 +6199,14 @@ async fn decide_approval(
     Path(approval_id): Path<String>,
     Json(req): Json<DecideApprovalBody>,
 ) -> Result<Json<DecideApprovalResponse>, ApiError> {
+    let for_account = state
+        .runtime_threads
+        .approval_is_for_account_connector(&approval_id);
+    let on_account = req.remember_scope == Some(RememberScope::Account);
+    let remember = req.remember && for_account == on_account;
     let decision = match req.decision.as_str() {
-        "allow" => ExternalApprovalDecision::Allow {
-            remember: req.remember,
-        },
-        "deny" => ExternalApprovalDecision::Deny {
-            remember: req.remember,
-        },
+        "allow" => ExternalApprovalDecision::Allow { remember },
+        "deny" => ExternalApprovalDecision::Deny { remember },
         other => {
             return Err(ApiError::bad_request(format!(
                 "invalid decision '{other}'; expected \"allow\" or \"deny\""
@@ -6511,6 +6225,12 @@ async fn decide_approval(
     if standing_rule && !matches!(decision, ExternalApprovalDecision::Allow { .. }) {
         return Err(ApiError::bad_request(
             "remember_scope \"workspace\" is valid only with decision \"allow\"",
+        )
+        .with_code("invalid_remember_scope"));
+    }
+    if on_account && !for_account {
+        return Err(ApiError::bad_request(
+            "remember_scope \"account\" is valid only for a connector on the Codewhale account",
         )
         .with_code("invalid_remember_scope"));
     }
@@ -6606,15 +6326,28 @@ async fn pin_consent_search_provider(
         }
     }
     let normalized = provider.trim().to_ascii_lowercase();
-    if normalized == SEARCH_PROVIDER_ANY {
-        return Ok(None);
+    if !state
+        .runtime_threads
+        .search_consent_allows_selection(approval_id, &normalized)
+    {
+        if normalized == SEARCH_PROVIDER_ANY {
+            return Ok(None);
+        }
+        return Err(invalid(
+            "This provider was not offered on the pending search card.".into(),
+        ));
+    }
+    if state.config.read().saved_search_provider_is_outranked() {
+        return Err(invalid(
+            "Search provider is controlled by a higher-priority setting.".into(),
+        ));
     }
     let offered = state.config.read().search_provider_options();
-    let Some(provider) = SearchProvider::parse(&normalized)
-        .filter(|provider| offered.iter().any(|option| option.id == provider.as_str()))
-    else {
+    let provider = SearchProvider::parse(&normalized)
+        .filter(|provider| offered.iter().any(|option| option.id == provider.as_str()));
+    if normalized != SEARCH_PROVIDER_ANY && provider.is_none() {
         return Err(invalid(format!(
-            "unknown search_provider '{provider}'; expected one of {}",
+            "unknown search_provider '{normalized}'; expected one of {}",
             offered
                 .iter()
                 .map(|option| option.id.as_str())
@@ -6628,11 +6361,9 @@ async fn pin_consent_search_provider(
     let (_, undo) = tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        codewhale_runtime::config_persistence::persist_table_string_key_undoable(
+        codewhale_runtime::config_persistence::persist_search_selection_undoable(
             config_path.as_deref(),
-            "search",
-            "provider",
-            provider.as_str(),
+            provider,
         )
     })
     .await
@@ -6644,6 +6375,15 @@ async fn pin_consent_search_provider(
         ApiError::internal(format!("Failed to persist [search] provider: {error}"))
             .with_code("search_provider_persist_failed")
     })?;
+    if !state
+        .runtime_threads
+        .bind_search_choice(approval_id, provider)
+    {
+        let _ = tokio::task::spawn_blocking(move || undo.undo()).await;
+        return Err(invalid(
+            "The pending search choice changed. Request approval again.".into(),
+        ));
+    }
     Ok(Some(undo))
 }
 
@@ -6802,6 +6542,8 @@ fn map_approval_answer_error(error: anyhow::Error) -> ApiError {
         ApiError::forbidden(error.to_string())
     } else if error.is::<codewhale_engine::runtime_threads::manager::ApprovalOwnerRequired>() {
         ApiError::forbidden(error.to_string()).with_code("owner_required")
+    } else if error.is::<codewhale_engine::runtime_threads::manager::StandingRuleIneligible>() {
+        ApiError::unprocessable(error.to_string()).with_code("remember_ineligible")
     } else if error
         .downcast_ref::<std::io::Error>()
         .is_some_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists)
@@ -7006,12 +6748,18 @@ fn mcp_management_config(
     .map_err(|e| ApiError::internal(format!("Failed to load MCP config: {e}")))?;
     let global = codewhale_engine::mcp::load_config(&global_path)
         .map_err(|e| ApiError::internal(format!("Failed to load MCP config: {e}")))?;
+    let context = state
+        .runtime_threads
+        .workspace_mcp_auth_context(&state.workspace);
+    let config = effective_config(config, &global, context.as_ref());
     let project = codewhale_engine::mcp::project_server_names(&global_path, &state.workspace);
     let origins = config
         .servers
         .iter()
         .map(|(name, server)| {
-            let origin = if server.reviewed_plugin.is_some() {
+            let origin = if name == ACCOUNT_CONNECTOR {
+                account_connectors::ORIGIN
+            } else if server.reviewed_plugin.is_some() {
                 "plugin"
             } else if project.contains(name) {
                 "project"
@@ -7181,6 +6929,7 @@ async fn mcp_pool_handle(
         if let Some((admitted, pool)) = slot.as_ref() {
             let policy_changed = *state.workspace_scope.mcp_policy.lock() != policy;
             if *admitted == generation && !policy_changed {
+                pool.lock().await.sync_account_connector();
                 return Ok(Some(pool.clone()));
             }
             let mut held = pool.clone().lock_owned().await;
@@ -7343,6 +7092,7 @@ async fn list_mcp_servers(
             oauth_supported: codewhale_engine::mcp::oauth::server_supports_oauth_login(server_cfg),
             oauth_account: None,
             auth_state: None,
+            account: None,
         };
         mcp_auth::apply_entry(&state, name, server_cfg, &mut entry).await;
         servers.push(entry);
@@ -7374,10 +7124,12 @@ async fn list_mcp_servers(
             oauth_supported: codewhale_engine::mcp::oauth::server_supports_oauth_login(server_cfg),
             oauth_account: None,
             auth_state: None,
+            account: None,
         };
         mcp_auth::apply_entry(&state, name, server_cfg, &mut entry).await;
         servers.push(entry);
     }
+    account_connectors::describe(&state, pool.as_deref(), &mut servers).await?;
     servers.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Json(McpServersResponse { servers, revision }))
 }
@@ -7508,6 +7260,11 @@ async fn create_mcp_server(
 
     if name.trim().is_empty() {
         return Err(ApiError::bad_request("'name' must not be empty"));
+    }
+    if name == ACCOUNT_CONNECTOR {
+        return Err(ApiError::conflict(
+            "The account's connectors are built in; enable or disable them instead",
+        ));
     }
 
     let runtime = match body.get("scope") {
@@ -7680,6 +7437,10 @@ async fn enable_mcp_server(
 ) -> Result<Json<McpServerActionReceipt>, ApiError> {
     let target_name = name.clone();
     let (_, revision) = mutate_mcp_management(state.clone(), headers, move |state, cfg| {
+        if target_name == ACCOUNT_CONNECTOR {
+            set_switch(cfg, true);
+            return Ok(());
+        }
         require_writable_mcp_server(state, &target_name)?;
         let server = cfg
             .servers
@@ -7710,6 +7471,11 @@ async fn disable_mcp_server(
 ) -> Result<Json<McpServerActionReceipt>, ApiError> {
     let target_name = name.clone();
     let (_, revision) = mutate_mcp_management(state.clone(), headers, move |state, cfg| {
+        if target_name == ACCOUNT_CONNECTOR {
+            set_switch(cfg, false);
+            state.runtime_threads.clear_global_mcp_bearers(&target_name);
+            return Ok(());
+        }
         require_writable_mcp_server(state, &target_name)?;
         let server = cfg
             .servers
@@ -8047,6 +7813,14 @@ struct AutomationPreconditionQuery {
     expected_revision: Option<u64>,
 }
 
+#[derive(Debug, Deserialize)]
+struct AutomationSettleQuery {
+    #[serde(default)]
+    expected_revision: Option<u64>,
+    #[serde(default)]
+    owner_confirmed_gone: bool,
+}
+
 static AUTOMATION_IDEMPOTENCY_GATES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 > = std::sync::LazyLock::new(Default::default);
@@ -8210,15 +7984,8 @@ async fn require_destination_thread(
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
-struct TriggerListQuery {
-    #[serde(default)]
-    thread_id: Option<String>,
-    #[serde(default)]
-    status: Option<DelayedTriggerStatus>,
-    #[serde(default)]
-    limit: Option<usize>,
-}
+mod trigger_pages;
+use trigger_pages::list_triggers;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CreateTriggerApiRequest {
@@ -8233,23 +8000,6 @@ struct CreateTriggerApiRequest {
     workspace: Option<PathBuf>,
     #[serde(default)]
     owner_session_id: Option<String>,
-}
-
-async fn list_triggers(
-    State(state): State<RuntimeApiState>,
-    Query(query): Query<TriggerListQuery>,
-) -> Result<Json<Vec<DelayedTriggerRecord>>, ApiError> {
-    let mut triggers = state
-        .automations
-        .lock()
-        .await
-        .list_triggers(query.status, None)
-        .map_err(|e| ApiError::internal(format!("Failed to list triggers: {e}")))?;
-    if let Some(thread_id) = query.thread_id.as_deref() {
-        triggers.retain(|trigger| trigger.destination_thread_id.as_deref() == Some(thread_id));
-    }
-    triggers.truncate(query.limit.unwrap_or(50).clamp(1, 200));
-    Ok(Json(triggers))
 }
 
 async fn get_trigger(
@@ -10287,6 +10037,7 @@ async fn start_thread_turn_for_caller(
     if scope.is_some() {
         remote_pairings::sanitize_turn_request(&mut req)?;
     }
+    file_scope::require_scope_route(req.trust_mode)?;
     let target = state
         .runtime_threads
         .get_thread(&id)
@@ -11420,6 +11171,7 @@ async fn stream_turn(
     State(state): State<RuntimeApiState>,
     Json(req): Json<StreamTurnRequest>,
 ) -> Result<Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+    file_scope::require_scope_route(req.trust_mode)?;
     if req.prompt.trim().is_empty() {
         return Err(ApiError::bad_request("prompt is required"));
     }
@@ -12301,6 +12053,10 @@ fn snapshot_entries_for_workspace(
 /// provider configuration.
 #[derive(Debug, Clone, Serialize)]
 struct ProviderEntry {
+    model_preference: Option<codewhale_account_cli::settings_sync::PortablePreference>,
+    resolved_model: Option<String>,
+    legacy_model: Option<String>,
+    recommended_model: Option<String>,
     /// Stable generic provider kind — matches `ProviderKind::as_str()` and is
     /// suitable for `CreateThreadRequest.model_provider`. This is not always
     /// the exact configured route id: named custom routes also require
@@ -12458,6 +12214,10 @@ struct RefreshProviderModelsResponse {
 /// Entry in `GET /v1/providers/{id}/models`.
 #[derive(Debug, Clone, Serialize)]
 struct ProviderModelEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_date: Option<String>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     model_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -12779,6 +12539,8 @@ fn provider_model_entry_for_api(
 
     let provider = identity.provider;
     let mut entry = ProviderModelEntry {
+        model_family: None,
+        release_date: None,
         model_type: None,
         capabilities: None,
         route: None,
@@ -12806,6 +12568,12 @@ fn provider_model_entry_for_api(
     .ok();
     if let Some(offering) = offering.as_ref() {
         let pricing = codewhale_config::pricing::OfferingPricing::from_catalog_offering(offering);
+        entry.model_family = Some(codewhale_engine::model_preference::selection_family(
+            &entry.id,
+            offering.family.as_deref(),
+        ))
+        .filter(|f| !f.is_empty());
+        entry.release_date.clone_from(&offering.release_date);
         entry.facts = Some(serde_json::json!({
             "wire_model_id": offering.wire_model_id,
             "canonical_model_id": offering.canonical_model,
@@ -13132,7 +12900,24 @@ fn provider_entry_for_api(
     claude_org_available: bool,
 ) -> ProviderEntry {
     let writeability = secrets::credential_writeability(config, identity);
+    use codewhale_engine::model_preference::{ModelPreference, preference, resolve_preference};
+    let choice = preference(config, identity);
+    let recommended_model =
+        resolve_preference(config, identity, &ModelPreference::Recommended).ok();
+    let resolved_model = if choice == ModelPreference::Recommended {
+        recommended_model.clone()
+    } else {
+        resolve_preference(config, identity, &choice).ok()
+    };
     ProviderEntry {
+        model_preference: choice.portable(),
+        legacy_model: if let ModelPreference::Legacy(model) = choice {
+            Some(model)
+        } else {
+            None
+        },
+        resolved_model,
+        recommended_model,
         id: identity.persisted_kind().to_string(),
         model_provider_id: identity.persisted_id().map(str::to_string),
         display_name: identity
@@ -13169,16 +12954,19 @@ async fn list_providers(
     let claude_org_available = state.provider_connect.claude_org_available();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let shared_config = Arc::clone(&state.config);
+    let runtime_threads = Arc::clone(&state.runtime_threads);
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let config = state.config.read().clone();
+        let config = shared_config.read().clone();
         let (live_generation, cloud_generation) = codewhale_engine::provider_lake::catalog_revision();
         secrets::invalidate_stale_account_catalog(&config);
         let active_identity = config.active_provider_identity().ok();
         let current = active_identity.as_ref().map_or_else(|| config.provider.clone().unwrap_or_else(|| "unavailable".into()), |identity| identity.persisted_kind().to_string());
-        let mut providers = config.provider_identities().iter().filter(|identity| identity.provider != ProviderKind::Antigravity).map(|identity| provider_entry_for_api(&config, identity, state.runtime_threads.provider_last_check(identity), claude_org_available)).collect::<Vec<_>>();
+        let mut providers = config.provider_identities().iter().filter(|identity| identity.provider != ProviderKind::Antigravity).map(|identity| provider_entry_for_api(&config, identity, runtime_threads.provider_last_check(identity), claude_org_available)).collect::<Vec<_>>();
         providers.extend(config.unadmitted_provider_keys().into_iter().map(|key| ProviderEntry {
+            model_preference: None, resolved_model:None, legacy_model:None, recommended_model:None,
             id: key.to_string(), model_provider_id: Some(key.to_string()), display_name: format!("{key} (unavailable)"),
             default_model: String::new(), has_model_catalog: false, model_list_refresh: "manual",
             credential_state: ProviderCredentialState::Legacy, credential_source: secrets::ProviderCredentialSource::None,
@@ -13243,66 +13031,6 @@ fn provider_models_identity(
     Ok(identity)
 }
 
-async fn read_worker_model_pool(
-    State(state): State<RuntimeApiState>,
-    Path(id): Path<String>,
-) -> Result<Json<Option<codewhale_engine::worker_model_pool::WorkerPoolView>>, ApiError> {
-    let config = state.config.read().clone();
-    #[cfg(any(test, feature = "test-support"))]
-    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
-    tokio::task::spawn_blocking(move || {
-        #[cfg(any(test, feature = "test-support"))]
-        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let identity = config
-            .resolve_provider_pin_identity(&id)
-            .map_err(ApiError::bad_request)?;
-        codewhale_engine::worker_model_pool::read(&config, &identity)
-            .map(Json)
-            .map_err(|error| ApiError::internal(error.to_string()))
-    })
-    .await
-    .map_err(|error| ApiError::internal(error.to_string()))?
-}
-
-async fn update_worker_model_pool(
-    State(state): State<RuntimeApiState>,
-    Path(id): Path<String>,
-    Json(request): Json<codewhale_engine::worker_model_pool::SetWorkerPool>,
-) -> Result<Json<codewhale_engine::worker_model_pool::WorkerPoolView>, ApiError> {
-    let _switch = state.provider_switches.lock().await;
-    let config = state.config.read().clone();
-    let health = state.runtime_threads.provider_readiness_snapshot();
-    #[cfg(any(test, feature = "test-support"))]
-    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
-    tokio::task::spawn_blocking(move || {
-        #[cfg(any(test, feature = "test-support"))]
-        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let identity = config
-            .resolve_provider_pin_identity(&id)
-            .map_err(ApiError::bad_request)?;
-        codewhale_engine::worker_model_pool::update(&config, &identity, request, &health)
-            .map(Json)
-            .map_err(|error| {
-                use codewhale_engine::worker_model_pool::WorkerPoolConflict;
-                let response = ApiError::conflict(error.to_string());
-                match error.downcast_ref::<WorkerPoolConflict>() {
-                    Some(WorkerPoolConflict::Revision) => {
-                        response.with_code("worker_pool_revision_conflict")
-                    }
-                    Some(WorkerPoolConflict::Binding) => {
-                        response.with_code("provider_binding_changed")
-                    }
-                    Some(WorkerPoolConflict::Inventory) => {
-                        response.with_code("provider_inventory_changed")
-                    }
-                    None => response,
-                }
-            })
-    })
-    .await
-    .map_err(|error| ApiError::internal(error.to_string()))?
-}
-
 async fn list_provider_models(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
@@ -13310,16 +13038,18 @@ async fn list_provider_models(
 ) -> Result<Json<ProviderModelsResponse>, ApiError> {
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let shared_config = Arc::clone(&state.config);
+    let runtime_threads = Arc::clone(&state.runtime_threads);
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let config = state.config.read().clone();
+        let config = shared_config.read().clone();
         secrets::invalidate_stale_account_catalog(&config);
         let identity = provider_models_identity(&config, &id, params.model_provider_id.as_deref())?;
         let inventory = codewhale_engine::model_inventory::exact_route_inventory(
             &config,
             &identity,
-            &state.runtime_threads.provider_readiness_snapshot(),
+            &runtime_threads.provider_readiness_snapshot(),
             &[],
         )
         .map_err(ApiError::bad_request)?;
@@ -13376,10 +13106,11 @@ async fn refresh_provider_models(
     let runtime = tokio::runtime::Handle::current();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    let shared_config = Arc::clone(&state.config);
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let config = state.config.read().clone();
+        let config = shared_config.read().clone();
         let identity = provider_models_identity(&config, &id, params.model_provider_id.as_deref())?;
         Ok(Json(runtime.block_on(async {
             let before = public_catalog_status();
@@ -13425,6 +13156,8 @@ async fn refresh_provider_models(
 /// is normalized and persisted in the target provider's canonical model slot.
 #[derive(Debug, Deserialize, Default)]
 struct SwitchProviderRequest {
+    #[serde(default)]
+    model_preference: Option<codewhale_account_cli::settings_sync::PortablePreference>,
     #[serde(default)]
     model: Option<String>,
     /// Exact configured provider id for the target route.
@@ -13538,7 +13271,7 @@ async fn switch_provider(
     // active route — except here we validate against the target provider,
     // because the active route is about to change.
     // Read normalization and persistence identity from the same route snapshot.
-    let (model_override, provider_identity) = {
+    let (model_override, provider_identity, choice) = {
         let config = state.config.read();
         // An additive exact id is the stronger selector: it names one
         // configured route, so it resolves through the same pinned-identity
@@ -13559,7 +13292,13 @@ async fn switch_provider(
             None | Some("") => None,
             Some(raw) => Some(normalize_runtime_config_model(&scoped, &identity, raw)?),
         };
-        (model, identity)
+        let mut choice = req
+            .model_preference
+            .map(codewhale_engine::model_preference::ModelPreference::from);
+        if let Some(codewhale_engine::model_preference::ModelPreference::Pinned(id)) = &mut choice {
+            *id = normalize_runtime_config_model(&scoped, &identity, id.trim())?;
+        }
+        (model, identity, choice)
     };
 
     // Persist `provider` (always) + `model` (only when explicitly given).
@@ -13574,6 +13313,14 @@ async fn switch_provider(
     let task_state = state.clone();
     let task_identity = provider_identity.clone();
     let task_model = model_override.clone();
+
+    if let (Some(choice), Some(model)) = (&choice, &task_model)
+        && !matches!(choice,codewhale_engine::model_preference::ModelPreference::Pinned(id) if id==model)
+    {
+        return Err(ApiError::bad_request(
+            "A model override must match the pinned preference.",
+        ));
+    }
     let runtime = tokio::runtime::Handle::current();
     #[cfg(any(test, feature = "test-support"))]
     let env_ticket = codewhale_engine::test_support::env_scope_ticket();
@@ -13585,12 +13332,16 @@ async fn switch_provider(
         tokio::task::spawn_blocking(move || {
             #[cfg(any(test, feature = "test-support"))]
             let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-            let (config_toml, undo) = codewhale_engine::route_preferences::persist_provider_selection(
-                state.config_path.as_deref(),
-                &task_identity,
-                task_model.as_deref(),
-            )
-            .map_err(|e| ApiError::internal(format!("Failed to persist provider selection: {e}")))?;
+            let (config_toml, undo) = if let Some(choice)=choice {
+                let current=state.config.read().clone();
+                codewhale_engine::model_preference::resolve_preference(&current,&task_identity,&choice).map_err(ApiError::bad_request)?;
+                let path=codewhale_runtime::config_persistence::config_toml_path(state.config_path.as_deref()).map_err(|e|ApiError::internal(e.to_string()))?;
+                codewhale_engine::model_preference::persist(&path,&task_identity,&choice).map(|undo|(path,undo))
+            } else {
+                codewhale_engine::route_preferences::persist_provider_selection(
+                    state.config_path.as_deref(), &task_identity, task_model.as_deref(),
+                )
+            }.map_err(|e| ApiError::internal(format!("Failed to persist provider selection: {e}")))?;
 
             // Reload config from disk and sync to active engines. This matches
             // `POST /v1/config/reload` exactly: load → validate thread routes →
@@ -13714,13 +13465,8 @@ struct GuiConfigResponse {
     sandbox_mode: String,
     strict_tool_mode: bool,
     memory_enabled: bool,
-    search_provider: String,
-    /// How `search_provider` was chosen: `default` / `config` /
-    /// `env override` / `tavily key`. Runtime-only — never persisted.
-    search_provider_source: String,
-    search_third_party: String,
-    search_third_party_source: String,
-    search_providers: Vec<codewhale_runtime::config::SearchProviderOption>,
+    #[serde(flatten)]
+    search: search_discovery::SearchDiscovery,
     prompt_suggestion: bool,
     /// Effective device settings, using the same leaf vocabulary as CLI/TUI.
     notifications: std::collections::BTreeMap<String, String>,
@@ -13729,6 +13475,8 @@ struct GuiConfigResponse {
 /// Request body for `POST /v1/config` (set a single config key).
 #[derive(Debug, Deserialize)]
 struct SetConfigRequest {
+    #[serde(default)]
+    pin: bool,
     key: String,
     #[serde(default, deserialize_with = "present_config_value")]
     value: Option<String>,
@@ -13829,8 +13577,15 @@ struct ReloadConfigResponse {
 async fn get_config(
     State(state): State<RuntimeApiState>,
 ) -> Result<Json<GuiConfigResponse>, ApiError> {
-    let config = state.config.read();
-    let settings = codewhale_runtime::settings::Settings::load_persisted().unwrap_or_default();
+    codewhale_runtime::runtime_control::owner_work(move || Ok(config_snapshot(&state)))
+        .await
+        .map_err(|_| ApiError::internal("Could not read the configuration snapshot"))?
+}
+
+fn config_snapshot(state: &RuntimeApiState) -> Result<Json<GuiConfigResponse>, ApiError> {
+    let config = state.config.read().clone();
+    let settings =
+        codewhale_runtime::settings::Settings::load_persisted_read_only().unwrap_or_default();
     let mcp_config_path = config.mcp_config_path().display().to_string();
 
     let resolved_model = runtime_request_model(&config, None);
@@ -13868,9 +13623,6 @@ async fn get_config(
         .map_err(ApiError::bad_request)?;
     let default_model = deepseek_config.default_model();
     let base_url = config.active_route_base_url().to_string();
-    let search_third_party =
-        config.live_search_third_party_resolution(state.config_path.as_deref());
-    let search_provider = config.live_search_provider_resolution(state.config_path.as_deref());
 
     Ok(Json(GuiConfigResponse {
         model,
@@ -13914,11 +13666,7 @@ async fn get_config(
             .unwrap_or_else(|| "workspace-write".to_string()),
         strict_tool_mode: config.strict_tool_mode.unwrap_or(false),
         memory_enabled: config.memory_enabled(),
-        search_provider: search_provider.provider.as_str().to_string(),
-        search_provider_source: search_provider.source.as_str().to_string(),
-        search_third_party: search_third_party.value.as_str().to_string(),
-        search_third_party_source: search_third_party.source.as_str().to_string(),
-        search_providers: config.search_provider_options(),
+        search: search_discovery::SearchDiscovery::read(&config, state.config_path.as_deref()),
         prompt_suggestion: config.prompt_suggestion_enabled(),
         notifications: codewhale_config::notifications::NotificationSetting::ALL
             .into_iter()
@@ -13933,56 +13681,88 @@ async fn get_config(
 }
 
 fn set_search_choice(
+    config: &Config,
     config_path: Option<&std::path::Path>,
     key: &str,
     value: &str,
     persist: bool,
-) -> Result<Option<SetConfigResponse>, ApiError> {
-    use codewhale_runtime::config::{SEARCH_PROVIDER_ANY, SearchThirdParty};
+    pin: bool,
+) -> Result<SetConfigResponse, ApiError> {
+    use codewhale_runtime::config::{
+        SEARCH_PROVIDER_ANY, SearchProvider, SearchProviderSource, SearchThirdParty,
+    };
     use codewhale_runtime::config_persistence;
 
     let normalized = value.trim().to_ascii_lowercase();
-    let unset = match key {
-        "search_third_party" => match SearchThirdParty::parse(&normalized) {
-            Some(SearchThirdParty::Ask) => true,
-            Some(_) => false,
-            None => {
-                return Err(ApiError::bad_request(format!(
-                    "Invalid value '{value}' for search_third_party: expected one of ask, on, off"
-                )));
-            }
-        },
-        "search_provider" if normalized == SEARCH_PROVIDER_ANY => true,
-        _ => return Ok(None),
-    };
-    let leaf = if key == "search_third_party" {
-        "third_party"
-    } else {
-        "provider"
-    };
-    if persist {
-        let written = if unset {
-            config_persistence::persist_unset_table_key(config_path, "search", leaf)
-        } else {
-            config_persistence::persist_table_string_key(config_path, "search", leaf, &normalized)
-        };
-        written
-            .map_err(|error| ApiError::internal(format!("Failed to persist config: {error}")))?;
-    }
-    let message = match (persist, key) {
-        (false, _) => "Config not persisted (add persist: true to save)",
-        (true, "search_third_party") => {
-            "Search preference saved. Profile and managed restrictions still apply."
+    let mut persisted = persist;
+    let mut message = "Config not persisted (add persist: true to save)".to_owned();
+    if key == "search_third_party" {
+        if normalized != "reset" && SearchThirdParty::parse(&normalized).is_none() {
+            return Err(ApiError::bad_request("Expected ask, on, off or reset."));
         }
-        (true, _) => "Config persisted. Call /v1/config/reload to apply.",
-    };
-    Ok(Some(SetConfigResponse {
-        key: key.to_string(),
+        if persist {
+            if normalized == "reset" {
+                config_persistence::persist_unset_table_key(config_path, "search", "third_party")
+            } else {
+                config_persistence::persist_table_string_key(
+                    config_path,
+                    "search",
+                    "third_party",
+                    &normalized,
+                )
+            }
+            .map_err(|error| ApiError::internal(format!("Failed to persist config: {error}")))?;
+            message =
+                "Search preference saved. Profile and managed restrictions still apply.".into();
+        }
+    } else {
+        let provider = if normalized == SEARCH_PROVIDER_ANY {
+            None
+        } else {
+            Some(
+                SearchProvider::parse(&normalized)
+                    .ok_or_else(|| ApiError::bad_request("Unknown search provider."))?,
+            )
+        };
+        let resolution = config.live_search_provider_resolution(config_path);
+        if persist
+            && !pin
+            && provider == Some(resolution.provider)
+            && matches!(
+                resolution.source,
+                SearchProviderSource::Default
+                    | SearchProviderSource::TavilyKey
+                    | SearchProviderSource::EnvOverride
+            )
+        {
+            persisted = false;
+            message = format!(
+                "Config not persisted: '{}' is the resolved {} (source: {}), not a pin. Send pin=true to save explicitly.",
+                normalized,
+                resolution.provider.as_str(),
+                resolution.source.as_str()
+            );
+        } else if persist {
+            if config.saved_search_provider_is_outranked() {
+                return Err(ApiError::bad_request(
+                    "Search provider is controlled by a higher-priority setting.",
+                ));
+            }
+            config_persistence::persist_search_selection(config_path, provider).map_err(
+                |error| {
+                    ApiError::bad_request(format!("Failed to save the search provider: {error}"))
+                },
+            )?;
+            message = "Config persisted. Call /v1/config/reload to apply.".into();
+        }
+    }
+    Ok(SetConfigResponse {
+        key: key.to_owned(),
         value: normalized,
-        message: message.to_string(),
-        persisted: persist,
+        message,
+        persisted,
         requires_reload: persist && key != "search_third_party",
-    }))
+    })
 }
 
 async fn set_config(
@@ -14039,19 +13819,24 @@ async fn set_config(
 
     if matches!(key.as_str(), "search_third_party" | "search_provider") {
         let config_path = state.config_path.clone();
-        let (search_key, search_value) = (key.clone(), value.clone());
+        let config = state.config.read().clone();
         #[cfg(any(test, feature = "test-support"))]
         let env_ticket = codewhale_engine::test_support::env_scope_ticket();
         let chosen = tokio::task::spawn_blocking(move || {
             #[cfg(any(test, feature = "test-support"))]
             let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-            set_search_choice(config_path.as_deref(), &search_key, &search_value, persist)
+            set_search_choice(
+                &config,
+                config_path.as_deref(),
+                &key,
+                &value,
+                persist,
+                req.pin,
+            )
         })
         .await
         .map_err(|_| ApiError::internal("search config save task failed"))??;
-        if let Some(response) = chosen {
-            return Ok(Json(response));
-        }
+        return Ok(Json(chosen));
     }
 
     // Reuse the shared validator and locked leaf writer, including the active
@@ -14340,46 +14125,6 @@ async fn set_config(
                     "memory",
                     "enabled",
                     enabled,
-                )
-            }
-            "search_provider" => {
-                let normalized = value.to_lowercase();
-                // GET returns the *resolved* provider. A settings save that
-                // round-trips that value must not turn autodetect (or the
-                // Firecrawl default) into a disk pin — `provider = "firecrawl"`
-                // would flip the source to `config` and permanently block a
-                // later Tavily key. A POST that differs from the resolved
-                // provider is an explicit change and still persists.
-                let resolution = state
-                    .config
-                    .read()
-                    .live_search_provider_resolution(config_path);
-                let posted = codewhale_runtime::config::SearchProvider::parse(&normalized);
-                if posted == Some(resolution.provider)
-                    && matches!(
-                        resolution.source,
-                        codewhale_runtime::config::SearchProviderSource::Default
-                            | codewhale_runtime::config::SearchProviderSource::TavilyKey
-                    )
-                {
-                    return Ok(Json(SetConfigResponse {
-                        key,
-                        value,
-                        message: format!(
-                            "Config not persisted: '{}' is the resolved {} (source: {}), not a pin. Set a different provider, or pin it in config.toml.",
-                            normalized,
-                            resolution.provider.as_str(),
-                            resolution.source.as_str()
-                        ),
-                        persisted: false,
-                        requires_reload: true,
-                    }));
-                }
-                config_persistence::persist_table_string_key(
-                    config_path,
-                    "search",
-                    "provider",
-                    &normalized,
                 )
             }
             "prompt_suggestion" => {
@@ -14691,11 +14436,20 @@ async fn get_settings_schema(
     let notifications_persisted = |key: &str| -> Option<bool> {
         let setting = NotificationSetting::parse(key)?;
         let document = config_document.as_ref()?;
+        let profile = state
+            .config_profile
+            .as_deref()
+            .and_then(|name| toml_value_at_path(document, &["profiles", name]));
+        let owner = |table: &str| {
+            profile
+                .filter(|value| value.get(table).is_some())
+                .unwrap_or(document)
+        };
         Some(
-            toml_value_at_path(document, &setting.segments()).is_some()
-                // Legacy location the loader still honors.
+            toml_value_at_path(owner("notifications"), &setting.segments()).is_some()
                 || (matches!(setting, NotificationSetting::Condition)
-                    && toml_value_at_path(document, &["tui", "notification_condition"]).is_some()),
+                    && toml_value_at_path(owner("tui"), &["tui", "notification_condition"])
+                        .is_some()),
         )
     };
 
@@ -14925,6 +14679,7 @@ fn config_schema_value(
             Some(codewhale_engine::telemetry_notice::saved_preference_enabled(config).to_string())
         }
         "allow_shell" => Some(interactive_allow_shell.to_string()),
+        "prompt_suggestion" => Some(config.prompt_suggestion_enabled().to_string()),
         "base_url" => config
             .active_provider_identity()
             .ok()
@@ -15226,7 +14981,8 @@ async fn list_memory(
     Query(query): Query<ListMemoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
     let store = native_store_for_state(&state);
-    tokio::task::spawn_blocking(move || list_memory_sync(store, state.workspace, query))
+    let workspace = state.workspace.clone();
+    tokio::task::spawn_blocking(move || list_memory_sync(store, workspace, query))
         .await
         .map_err(|error| ApiError::internal(format!("memory list worker stopped: {error}")))?
 }
@@ -15460,6 +15216,8 @@ fn cors_layer(extra_origins: &[String], authenticated: bool) -> CorsLayer {
             HeaderName::from_static("x-deepseek-runtime-token"),
         ])
         .expose_headers([
+            HeaderName::from_static("x-codewhale-next-cursor"),
+            HeaderName::from_static("x-codewhale-has-more"),
             HeaderName::from_static("x-codewhale-stream-end"),
             HeaderName::from_static("x-codewhale-event-progress"),
         ])
@@ -15863,7 +15621,7 @@ base_url = "http://127.0.0.1:9/v1"
         let workspace_scopes =
             RuntimeWorkspaceScopes::new(runtime_threads.clone(), sub_agent_manager.clone());
         let workspace_scope = workspace_scopes.admit(workspace.clone()).await?;
-        let state = RuntimeApiState {
+        let state = RuntimeApiState(Arc::new(crate::runtime_api::RuntimeApiContext {
             config: Arc::new(parking_lot::RwLock::new(config)),
             workspace: workspace.clone(),
             plugin_discovery: codewhale_plugins::PluginDiscoveryContext::capture_pre_dotenv(),
@@ -15903,7 +15661,7 @@ base_url = "http://127.0.0.1:9/v1"
             compat_stream_test_hook: None,
             #[cfg(test)]
             automation_admission_test_hook: Default::default(),
-        };
+        }));
         let router = build_router(state.clone());
         let server = tokio::spawn(async move {
             axum::serve(

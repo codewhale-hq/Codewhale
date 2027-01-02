@@ -17,7 +17,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::protocol::{DshService, RegisterKind, RegisterParams};
-use super::tier::{HostCohort, HostTier, PluginCohort};
+use super::tier::{HostCohort, HostTier};
 use codewhale_config::PluginAuthority;
 use codewhale_config::{EntryRef, OwnerRef};
 
@@ -75,6 +75,8 @@ pub struct OwnerEntry {
     pub host_services: Vec<DshService>,
     pub state: OwnerState,
     pub scopes: HashMap<EntryRef, OwnerState>,
+    /// Named parts that did not start while the rest of the plugin runs.
+    pub inactive: Vec<super::native_report::InactivePart>,
 }
 
 impl OwnerEntry {
@@ -430,6 +432,11 @@ impl OwnerRegistry {
         let cohort = cohort.into();
         let tier = cohort.tier();
         tier.check_owner_id(plugin_id)?;
+        if !cohort.admits_owner(plugin_id) {
+            return Err(format!(
+                "`{plugin_id}` cannot load in the host process of another plugin ({cohort})"
+            ));
+        }
         match (tier, authority.is_some()) {
             (HostTier::Plugin, false) => {
                 return Err(format!(
@@ -462,9 +469,16 @@ impl OwnerRegistry {
                 host_services: Vec::new(),
                 state: OwnerState::Activating,
                 scopes: HashMap::new(),
+                inactive: Vec::new(),
             },
         );
         Ok(owner)
+    }
+
+    pub(super) fn owner_entry_mut(&mut self, owner: &OwnerRef) -> Option<&mut OwnerEntry> {
+        self.owners
+            .get_mut(&owner.plugin_id)
+            .filter(|entry| entry.owner == *owner)
     }
 
     /// Record which config `owner`'s activation was given.
@@ -514,7 +528,11 @@ impl OwnerRegistry {
 
     #[must_use]
     pub fn plugin_host_authorities(&self) -> Vec<PluginAuthority> {
-        self.cohort_authorities(&HostCohort::reviewed())
+        self.owners
+            .values()
+            .filter(|entry| entry.cohort.is_reviewed() && entry.live())
+            .filter_map(|entry| entry.authority.clone())
+            .collect()
     }
 
     #[must_use]
@@ -568,7 +586,7 @@ impl OwnerRegistry {
             }
             if self.departed_cohorts.contains(cohort) {
                 let label = match cohort {
-                    HostCohort::Plugin(PluginCohort::Agent { .. }) => {
+                    cohort if cohort.is_agent() => {
                         format!("agent cohort `{}` host services are off until its host restarts: a plugin that was turned off, changed or failed is still loaded in it", cohort)
                     }
                     _ => "host services are off until the plugin host restarts: a plugin that was turned off, changed or failed is still loaded in it".to_string(),
@@ -713,6 +731,7 @@ impl OwnerRegistry {
                 host_services: Vec::new(),
                 state: OwnerState::Failed(reason),
                 scopes: HashMap::new(),
+                inactive: Vec::new(),
             },
         );
     }
@@ -1879,14 +1898,14 @@ impl OwnerRegistry {
 
     pub fn forget_inactive_for_cohort(&mut self, cohort: &HostCohort) {
         for owner in self.owners.values_mut() {
-            if &owner.cohort == cohort {
+            if cohort.covers(&owner.cohort) {
                 owner.scopes.retain(|_, state| {
                     matches!(state, OwnerState::Activating | OwnerState::Active)
                 });
             }
         }
         self.owners.retain(|_, entry| {
-            &entry.cohort != cohort
+            !cohort.covers(&entry.cohort)
                 || matches!(entry.state, OwnerState::Activating | OwnerState::Active)
         });
     }
@@ -2107,22 +2126,6 @@ impl OwnerRegistry {
             .owners
             .get(&owner.plugin_id)
             .is_some_and(|entry| entry.owner == *owner && entry.state == OwnerState::Active)
-    }
-
-    #[must_use]
-    pub fn other_active_owners(&self, plugin_id: &str) -> usize {
-        let Some(entry) = self.owners.get(plugin_id) else {
-            return 0;
-        };
-        let cohort = &entry.cohort;
-        self.owners
-            .values()
-            .filter(|other| {
-                other.cohort == *cohort
-                    && other.owner.plugin_id != plugin_id
-                    && other.state == OwnerState::Active
-            })
-            .count()
     }
 
     /// The plugin authority of the exact current owner: `None` for a stale

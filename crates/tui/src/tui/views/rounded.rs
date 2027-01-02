@@ -11,6 +11,16 @@ use unicode_width::UnicodeWidthStr;
 use crate::tui::views::{ActionHint, action_footer_lines};
 use codewhale_palette as palette;
 
+pub(crate) fn typing_hints(
+    locale: codewhale_localization::Locale,
+    enter: codewhale_localization::MessageId,
+    esc: codewhale_localization::MessageId,
+) -> Vec<ActionHint> {
+    [("Enter", enter), ("Esc", esc)]
+        .map(|(key, id)| ActionHint::new(key, codewhale_localization::tr(locale, id)))
+        .into()
+}
+
 pub(crate) const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
     top_left: "+",
     top_right: "+",

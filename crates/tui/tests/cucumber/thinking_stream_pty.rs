@@ -303,6 +303,7 @@ fn launch(
             workspace.workspace().to_str().unwrap(),
             "--no-project-config",
             "--skip-onboarding",
+            "--mouse-capture",
             session,
         ])
         .size(rows, cols)
@@ -388,23 +389,26 @@ fn assert_status_and_water(tui: &mut Harness, label: &str) {
             if !is_ambient {
                 return false;
             }
-            let start = idx.saturating_sub(2);
-            let end = (idx + 2).min(cells.len().saturating_sub(1));
+            // Air between a picture and a word keeps them separate. The
+            // number of additional empty columns varies with the scene.
+            let start = idx.saturating_sub(1);
+            let end = (idx + 1).min(cells.len().saturating_sub(1));
             (start..=end).any(|near| !ambient[near] && cells[near].is_alphanumeric())
         });
         assert!(
             !crowds_text,
-            "{label}: ambient art within clearance of transcript text on row {row} `{text}`:\n{}",
+            "{label}: ambient art touching transcript text on row {row} `{text}`:\n{}",
             frame.debug_dump()
         );
     }
 }
 
-fn thinking_rows(tui: &mut Harness) -> usize {
+fn thinking_rows(tui: &mut Harness) -> Vec<String> {
     let frame = tui.frame();
     (0..frame.rows())
-        .filter(|&row| frame.row(row).contains("Thinking…"))
-        .count()
+        .map(|row| frame.row(row))
+        .filter(|row| row.contains("Thinking"))
+        .collect()
 }
 
 fn stream_first_turn(tui: &mut Harness, provider: &PacedProvider, thinking_shown: bool) {
@@ -418,40 +422,68 @@ fn stream_first_turn(tui: &mut Harness, provider: &PacedProvider, thinking_shown
 
     provider.release(1);
     let tail = reasoning_line(REASONING_LINES);
-    if thinking_shown {
-        expect(tui, "the live thinking block", |frame| {
-            frame.contains("Thinking…") && frame.contains(&tail)
-        });
-    } else {
-        expect(tui, "the thinking activity line", |frame| {
-            frame.contains("Thinking…")
-        });
-    }
+    expect(tui, "the thinking activity line", |frame| {
+        frame.contains("Thinking  ")
+    });
     std::thread::sleep(Duration::from_millis(1300));
     report(tui, "thinking");
     assert_status_and_water(tui, "thinking");
-    assert_eq!(thinking_rows(tui), 1, "one Thinking line");
+    let rows = thinking_rows(tui);
+    assert_eq!(rows.len(), 1, "one Thinking line: {rows:?}");
+    assert!(
+        rows[0].contains("Thinking  ") && rows[0].contains(|c: char| c.is_ascii_digit()),
+        "the clock stands with the phase: {rows:?}"
+    );
     let (_, status) = footer_row(tui);
     assert!(
-        status.contains("thinking ") && !status.contains("reasoning"),
-        "the clock names the phase: {status}"
+        !status.to_lowercase().contains("thinking"),
+        "the phase is told once: {status}"
     );
     let frame = tui.frame();
     assert!(!frame.contains("reasoning..."), "{}", frame.debug_dump());
-    assert_eq!(frame.contains(&tail), thinking_shown);
     assert!(
-        !frame.contains(&reasoning_line(1)),
-        "a long trace stays inside its window:\n{}",
+        !frame.contains("thinking fixture"),
+        "the trace must stay closed until requested:\n{}",
         frame.debug_dump()
     );
+    let (row, col) = frame.find_text("Thinking  ").unwrap();
+    tui.send(keys::mouse::click(row, col)).unwrap();
+    if thinking_shown {
+        expect(tui, "the whole trace after a click", |frame| {
+            (1..=REASONING_LINES).all(|index| frame.contains(&reasoning_line(index)))
+        });
+        report(tui, "thinking opened");
+        tui.send(" ").unwrap();
+        expect(tui, "the trace put away by Space", |frame| {
+            frame.contains("Thinking  ") && !frame.contains("thinking fixture")
+        });
+    } else {
+        settle(tui);
+        assert!(!tui.frame().contains("thinking fixture"));
+        tui.send(" ").unwrap();
+        settle(tui);
+        let frame = tui.frame();
+        assert!(
+            !frame.contains("thinking fixture"),
+            "{}",
+            frame.debug_dump()
+        );
+        tui.send(keys::key::ctrl('u')).unwrap();
+        settle(tui);
+    }
 
     provider.release(1);
-    expect(tui, "the streamed answer", |frame| frame.contains(ANSWER));
+    expect(tui, "the streamed answer", |frame| {
+        if frame.synchronized_output_pending() || !frame.contains(ANSWER) {
+            return false;
+        }
+        // Check the first presented answer, before pumping another update.
+        assert!(!frame.contains("Thinking"), "{}", frame.debug_dump());
+        assert_eq!(frame.contains("Thought for "), thinking_shown);
+        assert!(!frame.contains(&tail), "{}", frame.debug_dump());
+        true
+    });
     report(tui, "answer");
-    let frame = tui.frame();
-    assert!(!frame.contains("Thinking…"), "{}", frame.debug_dump());
-    assert_eq!(frame.contains("Thought for "), thinking_shown);
-    assert!(!frame.contains(&tail), "{}", frame.debug_dump());
 
     provider.release(1);
     expect(tui, "the settled turn", |frame| {
@@ -474,13 +506,16 @@ fn thinking_streams_stops_and_restores_at_the_shipped_widths() {
         tui.type_line(PROMPTS[1]).unwrap();
         expect(&mut tui, "the second request", |_| provider.turns() == 2);
         provider.release(1);
-        let tail = reasoning_line(REASONING_LINES);
         expect(&mut tui, "thinking before the stop", |frame| {
-            frame.contains("Thinking…") && frame.contains(&tail)
+            frame.contains("Thinking  ")
+        });
+        tui.send(" ").unwrap();
+        expect(&mut tui, "the whole trace after Space", |frame| {
+            (1..=REASONING_LINES).all(|index| frame.contains(&reasoning_line(index)))
         });
         tui.send(keys::key::esc()).unwrap();
         expect(&mut tui, "the stopped turn", |frame| {
-            !frame.contains("Esc to interrupt") && !frame.contains("Thinking…")
+            !frame.contains("Esc to interrupt") && !frame.contains("Thinking")
         });
         settle(&mut tui);
         report(&mut tui, "stopped");
@@ -501,7 +536,7 @@ fn thinking_streams_stops_and_restores_at_the_shipped_widths() {
         report(&mut tui, "restored");
         assert_status_and_water(&mut tui, "restored");
         let frame = tui.frame();
-        assert!(!frame.contains("Thinking…"), "{}", frame.debug_dump());
+        assert!(!frame.contains("Thinking"), "{}", frame.debug_dump());
         tui.shutdown();
     }
 }
@@ -544,9 +579,10 @@ fn sign_in(workspace: &SealedWorkspace, provider: &PacedProvider, session: &str)
 fn run_ungated_turn(tui: &mut Harness, provider: &PacedProvider) {
     provider.release(3);
     tui.type_line(PROMPTS[0]).unwrap();
-    expect(tui, "the answer", |frame| frame.contains(ANSWER));
-    expect(tui, "the settled turn", |frame| {
-        !frame.contains("Esc to interrupt")
+    // The account notice can occupy the interrupt hint's place while the
+    // answer is still streaming. Wait for the turn itself to finish.
+    expect(tui, "the finished reply", |frame| {
+        frame.contains(ANSWER) && frame.contains("Finished") && !frame.contains("Esc to interrupt")
     });
 }
 
@@ -580,6 +616,12 @@ fn account_preferences_notice_is_shown_once_per_sign_in_and_esc_dismisses_it() {
             !frame.contains(NOTICE)
         });
         report(&mut tui, "account notice dismissed");
+        let frame = tui.frame();
+        assert!(
+            frame.contains(ANSWER) && !frame.contains("Turn interrupted"),
+            "dismissing the notice must leave the reply intact:\n{}",
+            frame.debug_dump()
+        );
         tui.shutdown();
     }
 

@@ -6,6 +6,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
+use codewhale_config::ephemeral_sessions::{
+    SessionWritePermit, SessionWriterLease, session_write_permit,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -328,6 +331,7 @@ fn reject_root_relative_symlinks(root: &Path, path: &Path) -> Result<()> {
 /// Maximum bytes read from a sub-agent state or transcript artifact file.
 /// Generous for long session histories; anything larger is corrupt.
 pub(super) const MAX_SUBAGENT_STATE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_RETAINED_PUBLICATION_BYTES: usize = 64 * 1024;
 pub(super) const SUBAGENT_STORE_SIZE_LIMIT_MARKER: &str =
     "delegated store exceeds the 16 MiB limit";
 const COMPACT_STORE_TEXT_PREVIEW_CHARS: usize = 1024;
@@ -394,6 +398,7 @@ pub(super) fn create_private_subagent_transcript(
     path: &Path,
     bytes: &[u8],
 ) -> Result<()> {
+    let _permit = session_write_permit(state_root)?;
     prepare_subagent_transcript_parent(state_root, path)?;
     let mut file = open_private_subagent_transcript(path, false)?;
     file.write_all(bytes)?;
@@ -407,6 +412,7 @@ pub(super) fn append_private_subagent_transcript(
     bytes: &[u8],
     durable: bool,
 ) -> Result<()> {
+    let _permit = session_write_permit(state_root)?;
     reject_state_path_symlinks(state_root, path)?;
     let mut file = open_private_subagent_transcript(path, true)?;
     if !bytes.is_empty() {
@@ -449,7 +455,7 @@ fn open_private_subagent_transcript(path: &Path, append: bool) -> Result<fs::Fil
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct DurableSubAgentStore {
     store_schema: u32,
-    revision: u64,
+    pub(super) revision: u64,
     pub(super) state: PersistedSubAgentState,
     #[serde(default)]
     pub(super) record_writers: HashMap<String, String>,
@@ -518,6 +524,7 @@ impl DurableSubAgentStore {
 
 pub(super) struct SubAgentStoreTransaction {
     _file: fs::File,
+    _permit: Option<SessionWritePermit<'static>>,
     thread: std::thread::ThreadId,
     pub(super) image: DurableSubAgentStore,
     pub(super) publishes: u64,
@@ -527,7 +534,8 @@ pub(super) struct SubAgentStoreAuthority {
     pub(super) state_root: PathBuf,
     pub(super) path: PathBuf,
     pub(super) writer: String,
-    _lease: fs::File,
+    _lease: Arc<SessionWriterLease>,
+    published_bytes: parking_lot::Mutex<Option<Box<[u8]>>>,
     pub(super) owned: parking_lot::Mutex<HashMap<String, u64>>,
     pub(super) evicted: parking_lot::Mutex<HashSet<String>>,
     pub(super) transaction: parking_lot::Mutex<Option<SubAgentStoreTransaction>>,
@@ -839,6 +847,7 @@ impl SubAgentStoreAuthority {
             valid_store_writer(writer),
             "invalid delegated writer identity"
         );
+        let permit = session_write_permit(root)?;
         let _opening = acquire_store_transaction(root, path)?;
         ensure_subagent_store_cutover(root, path)?;
         let image = read_durable_subagent_store(root, path)?;
@@ -859,7 +868,8 @@ impl SubAgentStoreAuthority {
             state_root: root.to_path_buf(),
             path: path.to_path_buf(),
             writer: writer.into(),
-            _lease: lease,
+            _lease: SessionWriterLease::retain(lease, permit.as_ref())?,
+            published_bytes: parking_lot::Mutex::new(None),
             owned: parking_lot::Mutex::new(HashMap::new()),
             evicted: parking_lot::Mutex::new(HashSet::new()),
             transaction: parking_lot::Mutex::new(None),
@@ -881,13 +891,24 @@ impl SubAgentStoreAuthority {
             .is_some_and(|tx| tx.thread == std::thread::current().id())
     }
 
+    fn read_locked_image(&self) -> Result<DurableSubAgentStore> {
+        let raw = read_subagent_state_file(&self.state_root, &self.path)?;
+        let published = self.published_bytes.lock().as_deref() == Some(raw.as_bytes());
+        if published && let Ok(mut image) = serde_json::from_str::<DurableSubAgentStore>(&raw) {
+            image.validate()?;
+            return Ok(image);
+        }
+        decode_subagent_store(&raw, false)
+    }
+
     pub(super) fn begin(self: &Arc<Self>) -> Result<SubAgentStoreTransactionLease> {
+        let permit = session_write_permit(&self.state_root)?;
         anyhow::ensure!(
             self.transaction.lock().is_none(),
             "delegated store transaction already belongs to another thread"
         );
         let file = acquire_store_transaction(&self.state_root, &self.path)?;
-        let image = read_durable_subagent_store(&self.state_root, &self.path)?;
+        let image = self.read_locked_image()?;
         let observed = self.revision.load(std::sync::atomic::Ordering::Acquire);
         anyhow::ensure!(
             image.revision >= observed,
@@ -912,6 +933,7 @@ impl SubAgentStoreAuthority {
         }
         *self.transaction.lock() = Some(SubAgentStoreTransaction {
             _file: file,
+            _permit: permit,
             thread: std::thread::current().id(),
             image,
             publishes: 0,
@@ -936,6 +958,7 @@ impl SubAgentStoreAuthority {
         terminal: Option<&str>,
         generation_prepare: Option<&str>,
     ) -> Result<HashSet<String>> {
+        let _permit = session_write_permit(&self.state_root)?;
         let mut current = self.transaction.lock();
         if let Some(tx) = current.as_mut()
             && tx.thread == std::thread::current().id()
@@ -951,7 +974,7 @@ impl SubAgentStoreAuthority {
             "generation preparation requires its owned store transaction"
         );
         let _file = acquire_store_transaction(&self.state_root, &self.path)?;
-        let mut image = read_durable_subagent_store(&self.state_root, &self.path)?;
+        let mut image = self.read_locked_image()?;
         self.merge_publish(&mut image, value, terminal, false, None)
     }
 
@@ -983,6 +1006,7 @@ impl SubAgentStoreAuthority {
                         if let Some(value) = value.as_object_mut() {
                             value.remove("updated_at_ms");
                             value.remove("duration_ms");
+                            value.remove("queued_mail");
                             value.remove("usage");
                         }
                         Ok(value)
@@ -1257,15 +1281,25 @@ impl SubAgentStoreAuthority {
             } else {
                 origins.remove(&id);
             }
-            next.state
-                .resume_targets
-                .retain(|source, target| source != &id && target != &id);
+            let writers = &next.record_writers;
+            next.state.resume_targets.retain(|source, target| {
+                (source != &id && target != &id)
+                    || (source == &id
+                        && writers
+                            .get(target)
+                            .is_some_and(|writer| writer != &self.writer))
+            });
             for (source, target) in &value.resume_targets {
                 if source == &id || target == &id {
                     next.state
                         .resume_targets
                         .insert(source.clone(), target.clone());
                 }
+            }
+        }
+        for agent in &mut next.state.agents {
+            if next.state.resume_targets.contains_key(&agent.id) {
+                agent.queued_mail.clear();
             }
         }
         if coordination {
@@ -1330,6 +1364,8 @@ impl SubAgentStoreAuthority {
         )?;
         next.validate()?;
         write_serialized_store_atomic(&self.state_root, &self.path, &payload)?;
+        *self.published_bytes.lock() =
+            (payload.len() <= MAX_RETAINED_PUBLICATION_BYTES).then(|| payload.into_boxed_slice());
         self.revision
             .store(next.revision, std::sync::atomic::Ordering::Release);
         self.published_sequence.store(
@@ -1814,3 +1850,6 @@ pub(super) fn write_json_atomic(
     let payload = serialize_durable_store(value)?;
     write_serialized_store_atomic(state_root, path, &payload)
 }
+
+#[cfg(test)]
+mod tests;

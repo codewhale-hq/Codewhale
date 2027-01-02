@@ -332,7 +332,7 @@ impl SetupDiskProbeInput {
         Self {
             config_path: app.config_path.clone(),
             locale: app.ui_locale,
-            trust_mode: app.trust_mode,
+            trust_mode: app.trust_mode || app.yolo,
             tools_mcp: tools_mcp::ToolsMcpProbeInput::from_app_config(app, config, codewhale_home),
         }
     }
@@ -3418,7 +3418,14 @@ impl ModalView for SetupWizardView {
         let inner = render_underwater_surface(area, buf, self.surface_title());
         let simple_constitution =
             self.selected_step() == SetupStep::Constitution && !self.constitution_advanced;
-        let hints = if self.progressive_guide {
+        let typing = self.selected_step() == SetupStep::Constitution && self.editing_freeform_note;
+        let hints = if typing {
+            crate::tui::views::rounded::typing_hints(
+                self.locale,
+                MessageId::AgentViewHintDone,
+                MessageId::AgentViewHintDone,
+            )
+        } else if self.progressive_guide {
             self.progressive_action_hints()
         } else if simple_constitution {
             vec![
@@ -3527,20 +3534,10 @@ impl ModalView for SetupWizardView {
 
 impl SetupWizardView {
     fn progressive_action_hints(&self) -> Vec<ActionHint> {
-        let back = || ActionHint::new("B", tr(self.locale, MessageId::SetupActionBack).to_string());
-        let exit = || {
-            ActionHint::new(
-                "Esc",
-                tr(self.locale, MessageId::SetupActionCancel).to_string(),
-            )
-        };
-        let details = || {
-            ActionHint::new(
-                "I",
-                tr(self.locale, MessageId::CtxMenuOpenDetails).to_string(),
-            )
-        };
-        let skip = || ActionHint::new("S", tr(self.locale, MessageId::SetupActionSkip).to_string());
+        let back = || ActionHint::new("B", tr(self.locale, MessageId::SetupActionBack));
+        let exit = || ActionHint::new("Esc", tr(self.locale, MessageId::SetupActionCancel));
+        let details = || ActionHint::new("I", tr(self.locale, MessageId::CtxMenuOpenDetails));
+        let skip = || ActionHint::new("S", tr(self.locale, MessageId::SetupActionSkip));
         let mut hints = match self.selected_step() {
             SetupStep::ProviderModel => vec![
                 ActionHint::new(
@@ -3552,60 +3549,41 @@ impl SetupWizardView {
                         } else {
                             MessageId::SetupActionProvider
                         },
-                    )
-                    .to_string(),
+                    ),
                 ),
                 skip(),
                 details(),
                 exit(),
             ],
             SetupStep::TrustSandbox => vec![
-                ActionHint::new(
-                    "Enter",
-                    tr(self.locale, MessageId::SetupActionKeepExisting).to_string(),
-                ),
+                ActionHint::new("Enter", tr(self.locale, MessageId::SetupActionKeepExisting)),
                 skip(),
                 details(),
                 exit(),
             ],
             SetupStep::RemoteRuntime => vec![
-                ActionHint::new(
-                    "R",
-                    tr(self.locale, MessageId::CmdRemoteControlDescription).to_string(),
-                ),
+                ActionHint::new("R", tr(self.locale, MessageId::CmdRemoteControlDescription)),
                 skip(),
                 details(),
                 exit(),
             ],
             SetupStep::ToolsMcp => vec![
-                ActionHint::new(
-                    "Enter",
-                    tr(self.locale, MessageId::SetupActionContinue).to_string(),
-                ),
+                ActionHint::new("Enter", tr(self.locale, MessageId::SetupActionContinue)),
                 skip(),
                 details(),
                 exit(),
             ],
             SetupStep::Verification => {
                 let mut hints = vec![
-                    ActionHint::new(
-                        "Enter",
-                        tr(self.locale, MessageId::OnboardReadyStart).to_string(),
-                    ),
-                    ActionHint::new(
-                        "C",
-                        tr(self.locale, MessageId::SetupActionCustomize).to_string(),
-                    ),
+                    ActionHint::new("Enter", tr(self.locale, MessageId::OnboardReadyStart)),
+                    ActionHint::new("C", tr(self.locale, MessageId::SetupActionCustomize)),
                     details(),
                     exit(),
                 ];
                 if !self.facts.provider_ready {
                     hints.insert(
                         0,
-                        ActionHint::new(
-                            "P",
-                            tr(self.locale, MessageId::SetupActionProvider).to_string(),
-                        ),
+                        ActionHint::new("P", tr(self.locale, MessageId::SetupActionProvider)),
                     );
                 }
                 hints
@@ -3628,42 +3606,42 @@ impl SetupWizardView {
             SetupStep::Constitution if self.constitution_advanced => {
                 hints.push(ActionHint::new(
                     "1-6",
-                    tr(self.locale, MessageId::SetupActionTuneGuided).to_string(),
+                    tr(self.locale, MessageId::SetupActionTuneGuided),
                 ));
                 hints.push(ActionHint::new(
                     "G",
-                    tr(self.locale, MessageId::SetupActionGuided).to_string(),
+                    tr(self.locale, MessageId::SetupActionGuided),
                 ));
                 hints.push(ActionHint::new(
                     "F",
-                    tr(self.locale, MessageId::SetupActionFreeform).to_string(),
+                    tr(self.locale, MessageId::SetupActionFreeform),
                 ));
             }
             SetupStep::ProviderModel => {
                 hints.push(ActionHint::new(
                     "P",
-                    tr(self.locale, MessageId::SetupActionProvider).to_string(),
+                    tr(self.locale, MessageId::SetupActionProvider),
                 ));
                 hints.push(ActionHint::new(
                     "M",
-                    tr(self.locale, MessageId::SetupActionModel).to_string(),
+                    tr(self.locale, MessageId::SetupActionModel),
                 ));
             }
             SetupStep::OperateFleet => hints.push(ActionHint::new(
                 "F",
-                tr(self.locale, MessageId::SetupActionFleet).to_string(),
+                tr(self.locale, MessageId::SetupActionFleet),
             )),
             SetupStep::Hotbar => hints.push(ActionHint::new(
                 "H",
-                tr(self.locale, MessageId::SetupActionHotbar).to_string(),
+                tr(self.locale, MessageId::SetupActionHotbar),
             )),
             SetupStep::ToolsMcp | SetupStep::RemoteRuntime => hints.push(ActionHint::new(
                 "R",
-                tr(self.locale, MessageId::SetupActionRetry).to_string(),
+                tr(self.locale, MessageId::SetupActionRetry),
             )),
             SetupStep::TrustSandbox => hints.push(ActionHint::new(
                 "C",
-                tr(self.locale, MessageId::SetupActionConfig).to_string(),
+                tr(self.locale, MessageId::SetupActionConfig),
             )),
             _ => {}
         }
@@ -5579,7 +5557,7 @@ fn inherited_facts_for_app(app: &App, config: &Config) -> InheritedConfigFacts {
         language: Some(app.ui_locale.tag().to_string()),
         has_provider_route: !config.default_model().trim().is_empty(),
         has_credentials_or_local_runtime: has_api_key(config),
-        trust_chosen: app.trust_mode || !codewhale_runtime::config::needs_trust(&app.workspace),
+        trust_chosen: !crate::tui::onboarding::trust_decision_required(app),
         has_expert_override: expert_override.is_active(),
         has_user_constitution,
         user_constitution_validity,
@@ -5941,7 +5919,11 @@ mod progressive_tests {
             facts(false),
         );
         view.constitution_advanced = true;
+        assert!(render_text(&view, 120, 40).contains("F own words"));
         view.editing_freeform_note = true;
+        let typing = render_text(&view, 120, 40);
+        assert!(!typing.contains("F own words") && !typing.contains("B back"));
+        assert!(typing.contains("Enter done"), "{typing}");
 
         ModalView::handle_key(
             &mut view,

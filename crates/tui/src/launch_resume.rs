@@ -95,12 +95,20 @@ pub fn cloud_flag_refusal(flag: &str) -> String {
 
 fn is_local_session(selector: &str) -> bool {
     selector == "latest"
-        || SessionManager::default_location().map_or(true, |manager| {
-            !matches!(
-                manager.resolve_recoverable_session_id_prefix(selector),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            )
-        })
+        || SessionManager::default_location()
+            .map_or(true, |manager| has_local_candidate(&manager, selector))
+}
+
+fn has_local_candidate(manager: &SessionManager, selector: &str) -> bool {
+    if uuid::Uuid::try_parse(selector).is_ok()
+        && (manager.session_document_exists(selector) || manager.session_has_checkpoint(selector))
+    {
+        return true;
+    }
+    !matches!(
+        manager.resolve_recoverable_session_id_prefix(selector),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 pub(crate) async fn cloud_session(cli: &Cli, selector: Option<&str>) -> Option<CloudLaunch> {
@@ -136,6 +144,53 @@ pub(crate) async fn cloud_session(cli: &Cli, selector: Option<&str>) -> Option<C
             )
             .replace("{id}", id),
         ),
+    }
+}
+
+pub(crate) fn initial_model(config: &Config, resuming: bool) -> Result<String> {
+    if resuming {
+        return Ok(codewhale_engine::model_preference::launch_model(config));
+    }
+    Ok(interactive_launch_model(config)
+        .map_err(anyhow::Error::msg)?
+        .unwrap_or_default())
+}
+
+pub(crate) fn follows_family(config: &Config) -> bool {
+    use codewhale_engine::model_preference::{ModelPreference, preference, uses_policy};
+    config.active_provider_identity().is_ok_and(|identity| {
+        uses_policy(config, &identity)
+            && matches!(
+                preference(config, &identity),
+                ModelPreference::LatestFamily(family) if !family.trim().is_empty()
+            )
+    })
+}
+
+pub(crate) fn interactive_launch_model(config: &Config) -> Result<Option<String>, String> {
+    use codewhale_engine::local_ollama::{NO_CHAT_MODEL, NOT_ANSWERING};
+
+    match codewhale_engine::model_preference::try_launch_model(config) {
+        Err(reason)
+            if matches!(reason.as_str(), NOT_ANSWERING | NO_CHAT_MODEL)
+                && config.active_provider_identity().is_ok_and(|identity| {
+                    identity.provider == ProviderKind::Ollama && identity.key.as_str() == "ollama"
+                }) =>
+        {
+            Ok(Some(
+                codewhale_config::descriptors::defaults::DEFAULT_OLLAMA_MODEL.to_owned(),
+            ))
+        }
+        Err(_)
+            if follows_family(config)
+                || codewhale_engine::model_preference::unavailable_launch_recommendation(
+                    config,
+                )
+                .is_some() =>
+        {
+            Ok(None)
+        }
+        result => result.map(Some),
     }
 }
 
@@ -242,4 +297,47 @@ pub(crate) fn resolve_session_id(
         return Ok(id);
     }
     pick_session_id()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mounted_session_id_cannot_retarget_a_new_prefix_match() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = SessionManager::new(dir.path().join("sessions"))?;
+        let mut saved = session_manager::create_saved_session(&[], "test", dir.path(), 0, None);
+        saved.metadata.id = "mounted-123".to_string();
+        manager.save_session(&saved)?;
+        let mut second = session_manager::create_saved_session(&[], "test", dir.path(), 0, None);
+        second.metadata.id = "mounted-1234".to_string();
+        manager.save_session(&second)?;
+        assert!(manager.attach_session_by_prefix("mounted-").is_err());
+        let (attached, lease) = manager.attach_session(&saved.metadata.id)?;
+        assert_eq!(attached.session.metadata.id, saved.metadata.id);
+        drop(lease);
+        assert!(manager.attach_session("mounted-12").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn local_launch_recognizes_documents_checkpoints_and_prefixes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = SessionManager::new(dir.path().join("sessions"))?;
+        let saved = session_manager::create_saved_session(&[], "test", dir.path(), 0, None);
+        let recovering = session_manager::create_saved_session(&[], "test", dir.path(), 0, None);
+        manager.save_session(&saved)?;
+        manager.save_checkpoint(&recovering)?;
+        for session in [&saved, &recovering] {
+            let id = &session.metadata.id;
+            assert!(has_local_candidate(&manager, id));
+            assert!(has_local_candidate(&manager, &id[..12]));
+        }
+        assert!(!has_local_candidate(
+            &manager,
+            &uuid::Uuid::new_v4().to_string()
+        ));
+        Ok(())
+    }
 }

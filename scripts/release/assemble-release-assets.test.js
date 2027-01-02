@@ -10,11 +10,13 @@ const test = require("node:test");
 const { parsePackJson } = require("./npm-wrapper-smoke");
 
 const {
+  allAssetNames,
   allReleaseAssetNames,
   BUNDLE_ASSET_NAMES,
   BUNDLE_CHECKSUM_MANIFEST,
   CHECKSUM_MANIFEST,
   checksummedReleaseAssetNames,
+  LEGACY_TUI_BRIDGE_ASSET_NAMES,
 } = require("../../npm/codewhale/scripts/artifacts");
 const {
   assemble,
@@ -90,10 +92,23 @@ function makeIntermediateArtifacts(root) {
   );
 }
 
-test("authoritative release inventory contains eight targets and 38 bridge assets", () => {
+test("every runtime ships its command shim, compatibility filename and archive", () => {
   const assets = allReleaseAssetNames();
-  assert.equal(assets.length, 38);
-  assert.equal(checksummedReleaseAssetNames().length, 37);
+  const binaries = allAssetNames();
+  const runtimes = binaries.filter((name) => name.startsWith("codewhale-"));
+  const expectedAliases = runtimes.map((name) => name.replace("codewhale-", "codewhale-tui-"));
+  assert.deepEqual([...LEGACY_TUI_BRIDGE_ASSET_NAMES].sort(), expectedAliases.sort());
+  for (const runtime of runtimes) {
+    const shim = runtime.replace("codewhale-", "codew-");
+    const archive = runtime.endsWith(".exe") ? runtime.slice(0, -4) + ".zip" : runtime + ".tar.gz";
+    assert.ok(binaries.includes(shim), `missing ${shim}`);
+    assert.ok(BUNDLE_ASSET_NAMES.includes(archive), `missing ${archive}`);
+  }
+  assert.equal(new Set(assets).size, assets.length);
+  assert.deepEqual(
+    [...checksummedReleaseAssetNames(), CHECKSUM_MANIFEST].sort(),
+    assets.slice().sort(),
+  );
   for (const required of [
     "codewhale-android-arm64",
     "codew-android-arm64",
@@ -211,7 +226,8 @@ test("bundle helper creates reproducible archives from paths with spaces under a
       "bundle checksum manifest should be reproducible",
     );
 
-    const noticeFiles = ["LICENSE", "THIRD_PARTY_NOTICES.md", "docs/THIRD_PARTY_NOTICES.md"];
+    const noticeFiles = ["LICENSE", "THIRD_PARTY_NOTICES.md", "docs/THIRD_PARTY_NOTICES.md", "PROVIDER_NOTICES.md"];
+    const noticeSource = (file) => path.join(repoRoot, file === "PROVIDER_NOTICES.md" ? "crates/tui/assets" : "", file);
     const noticeEntries = (stem) => ["", "docs/", ...noticeFiles].map((entry) => stem + "/codewhale-notices/" + entry);
     const linuxEntries = execFileSync(
       "tar",
@@ -242,7 +258,7 @@ test("bundle helper creates reproducible archives from paths with spaces under a
       );
     }
     for (const file of noticeFiles) {
-      assert.deepEqual(fs.readFileSync(path.join(extracted, "codewhale-linux-x64/codewhale-notices", file)), fs.readFileSync(path.join(repoRoot, file)));
+      assert.deepEqual(fs.readFileSync(path.join(extracted, "codewhale-linux-x64/codewhale-notices", file)), fs.readFileSync(noticeSource(file)));
     }
     const expectedLauncher = toCrlf(
       fs.readFileSync(path.join(repoRoot, "scripts/installer/codewhale.bat"), "utf8"),
@@ -299,7 +315,7 @@ test("bundle helper creates reproducible archives from paths with spaces under a
       ["codewhale-windows-arm64-portable.zip", "codewhale-windows-arm64-portable", false],
     ]) {
       for (const file of noticeFiles) {
-        assert.deepEqual(zipFile(archive, prefix + "/codewhale-notices/" + file), fs.readFileSync(path.join(repoRoot, file)));
+        assert.deepEqual(zipFile(archive, prefix + "/codewhale-notices/" + file), fs.readFileSync(noticeSource(file)));
       }
       const launcher = zipFile(archive, `${prefix}/codewhale.bat`);
       assert.deepEqual(

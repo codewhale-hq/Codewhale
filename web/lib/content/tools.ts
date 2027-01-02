@@ -27,7 +27,7 @@ export const TOOLS_COPY = {
   leadSource: { en: "By default, tool_search loads deferred tool schemas for direct calls. Enabling code mode offers execute_tools from the first request for batching calls in Python.", zh: "默认情况下，tool_search 按需加载工具的参数定义，供模型直接调用。开启代码模式后，模型从首次请求起就能用 execute_tools 在 Python 中批量调用工具。" },
   reference: { en: "Tool contract and design rationale", zh: "工具约定与设计说明" },
   rows: [
-    { name: "read", detail: { en: "path · offset? · limit? · pages?", zh: "path · offset? · limit? · pages?" } },
+    { name: "read", detail: { en: "path · column? · expected_hash? · limit? · max_bytes? · offset? · pages?", zh: "path · column? · expected_hash? · limit? · max_bytes? · offset? · pages?" } },
     { name: "write", detail: { en: "path · content", zh: "path · content" } },
     { name: "edit", detail: { en: "path · edits", zh: "path · edits" } },
     { name: "list_dir", detail: { en: "List a workspace directory.", zh: "列出工作区目录。" } },

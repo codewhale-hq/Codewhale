@@ -1,5 +1,5 @@
 
- ╭ theme · live preview ──────────────────────────────────────────────────────────────────────────────────────── 5/17 ╮
+ ╭ theme · live preview ──────────────────────────────────────────────────────────────────────────────────────── 5/19 ╮
  │       1. System                                │ Underwater  ● active                                              │
  │       2. Terminal                              │ The painted ocean field: ombre water, ambient life, the whale     │
  │       3. Shoreline                             │                                                                   │
@@ -17,8 +17,8 @@
  │      15. Matrix                                │                                                                   │
  │      16. Solarized Light                       │                                                                   │
  │      17. Uwu                                   │                                                                   │
- │                                                │                                                                   │
- │                                                │                                                                   │
+ │      18. Deep                                  │                                                                   │
+ │      19. Shallows                              │                                                                   │
  │                                                │                                                                   │
  │                                                │                                                                   │
  │                                                │                                                                   │

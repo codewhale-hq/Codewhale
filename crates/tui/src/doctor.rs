@@ -10,6 +10,40 @@ use serde::Serialize;
 
 use codewhale_runtime::config::Config;
 
+pub(crate) mod effective;
+pub(crate) mod endpoint;
+pub(crate) mod executable;
+pub(crate) mod fleet_readiness;
+pub(crate) mod legacy_state;
+pub(crate) mod mcp;
+pub(crate) mod report;
+pub(crate) mod report_json;
+pub(crate) mod secrets;
+pub(crate) mod setup_state;
+
+#[cfg(test)]
+#[path = "doctor/detail_tests.rs"]
+mod doctor_detail_tests;
+#[cfg(test)]
+#[path = "doctor/endpoint_tests.rs"]
+mod doctor_endpoint_tests;
+#[cfg(test)]
+#[path = "doctor/legacy_state_tests.rs"]
+mod doctor_legacy_state_tests;
+#[cfg(test)]
+#[path = "doctor/live_probe_tests.rs"]
+mod doctor_live_probe_tests;
+#[cfg(test)]
+#[path = "doctor/setup_state_tests.rs"]
+mod doctor_setup_state_tests;
+#[cfg(test)]
+#[path = "doctor/verdict_tests.rs"]
+mod doctor_verdict_tests;
+#[cfg(test)]
+mod mcp_tests;
+#[cfg(test)]
+mod secret_scan_tests;
+
 /// Canonical user-scoped paths reported by both human and JSON doctor output.
 ///
 /// Resolution is read-only: this type does not construct managers, create
@@ -140,6 +174,15 @@ pub(crate) fn latest_session_route_line(
                 && entry.file_type().is_ok_and(|kind| kind.is_file())
         })
         .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .chain(
+            codewhale_engine::session_manager::unshadowed_cold_documents(sessions)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|document| {
+                    let modified = document.path.metadata().ok()?.modified().ok()?;
+                    Some((modified, document.path))
+                }),
+        )
         .collect();
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
@@ -961,47 +1004,6 @@ pub(crate) fn short_report_lines(verdict: &str, checks: &[DoctorShortCheck]) -> 
     lines
 }
 
-mod endpoint;
-mod legacy_state;
-mod report;
-mod setup_state;
-
-#[cfg(test)]
-pub(crate) use endpoint::{
-    doctor_api_key_source_label, doctor_api_target, doctor_auth_scheme, doctor_route_report,
-    provider_capability_report,
-};
-#[cfg(test)]
-pub(crate) use report::{doctor_api_key_providers, doctor_should_probe_api};
-pub(crate) use report::{
-    doctor_config_error_text, run_doctor, run_doctor_context_json, run_doctor_json,
-    run_doctor_json_config_error, run_doctor_repair_sessions,
-};
-#[cfg(test)]
-pub(crate) use setup_state::{
-    doctor_has_credentials_or_local_runtime, doctor_operate_fleet_report_json,
-    doctor_provider_model_report_json, doctor_setup_report_json,
-};
-pub(crate) use setup_state::{doctor_runtime_default_mode, doctor_runtime_telemetry};
-
-#[cfg(test)]
-#[path = "doctor/detail_tests.rs"]
-mod doctor_detail_tests;
-#[cfg(test)]
-#[path = "doctor/endpoint_tests.rs"]
-mod doctor_endpoint_tests;
-#[cfg(test)]
-#[path = "doctor/legacy_state_tests.rs"]
-mod doctor_legacy_state_tests;
-#[cfg(test)]
-#[path = "doctor/live_probe_tests.rs"]
-mod doctor_live_probe_tests;
-#[cfg(test)]
-#[path = "doctor/setup_state_tests.rs"]
-mod doctor_setup_state_tests;
-#[cfg(test)]
-#[path = "doctor/verdict_tests.rs"]
-mod doctor_verdict_tests;
 #[cfg(test)]
 #[path = "doctor/tests.rs"]
 mod tests;

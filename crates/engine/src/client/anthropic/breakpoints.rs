@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 
-/// Maximum `cache_control` breakpoints accepted by a request on the marker routes.
+#[cfg(test)]
 pub(super) use crate::client::wire::MAX_CACHE_BREAKPOINTS;
+use crate::client::wire::{cache_route_url, cap_cache_breakpoints, mark_cache_boundary};
 
 fn last_with_role(messages: &[Value], role: &str) -> Option<usize> {
     messages
@@ -9,13 +10,24 @@ fn last_with_role(messages: &[Value], role: &str) -> Option<usize> {
         .rposition(|message| message.get("role").and_then(Value::as_str) == Some(role))
 }
 
+fn mark_messages_boundary(block: &mut Value, native: bool) -> bool {
+    if native {
+        return mark_cache_boundary(block);
+    }
+    let Some(fields) = block.as_object_mut() else {
+        return false;
+    };
+    fields.insert("cache_control".into(), json!({"type":"ephemeral"}));
+    true
+}
+
 fn mark_last_system_block(body: &mut Value, convert_text: bool) {
     let Some(system) = body.get_mut("system") else {
         return;
     };
     if let Some(blocks) = system.as_array_mut() {
-        if let Some(last) = blocks.last_mut().and_then(Value::as_object_mut) {
-            last.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+        if let Some(last) = blocks.last_mut() {
+            mark_messages_boundary(last, convert_text);
         }
         return;
     }
@@ -46,16 +58,19 @@ fn mark_last_system_block(body: &mut Value, convert_text: bool) {
 /// On native Anthropic routes the last system block is also marked so a tool
 /// catalog change does not invalidate the system prefix. Caller-provided
 /// breakpoints are preserved, but the total is capped at
-/// [`MAX_CACHE_BREAKPOINTS`] by dropping the earliest markers first (the
+/// [`crate::client::wire::MAX_CACHE_BREAKPOINTS`] by dropping the earliest markers first (the
 /// latest markers cover the longest prefixes).
-pub(super) fn apply_anthropic_cache_breakpoints(body: &mut Value, mark_system: bool) {
+pub(super) fn apply_anthropic_cache_breakpoints(body: &mut Value, base_url: &str) {
+    let mark_system = cache_route_url(base_url).is_some_and(|url| {
+        url.host_str()
+            .is_some_and(|host| host.trim_end_matches('.').ends_with(".anthropic.com"))
+    });
     // Place breakpoint 1: prefer the last tool; otherwise last system block.
     let mut placed_prefix = false;
     if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut)
         && let Some(last) = tools.last_mut()
     {
-        last["cache_control"] = json!({ "type": "ephemeral" });
-        placed_prefix = true;
+        placed_prefix = mark_messages_boundary(last, mark_system);
     }
     if mark_system || !placed_prefix {
         mark_last_system_block(body, mark_system);
@@ -74,51 +89,12 @@ pub(super) fn apply_anthropic_cache_breakpoints(body: &mut Value, mark_system: b
                 .and_then(Value::as_array_mut)
                 .and_then(|blocks| blocks.last_mut())
             {
-                last_block["cache_control"] = json!({ "type": "ephemeral" });
+                mark_messages_boundary(last_block, mark_system);
             }
         }
     }
 
-    // Cap at MAX_CACHE_BREAKPOINTS in render order (tools → system →
-    // messages), dropping the earliest extras.
-    let mut marked: Vec<*mut Value> = Vec::new();
-    let collect = |value: Option<&mut Value>| {
-        let Some(array) = value.and_then(Value::as_array_mut) else {
-            return Vec::new();
-        };
-        array
-            .iter_mut()
-            .filter(|item| item.get("cache_control").is_some())
-            .map(|item| item as *mut Value)
-            .collect::<Vec<_>>()
-    };
-    marked.extend(collect(body.get_mut("tools")));
-    marked.extend(collect(body.get_mut("system")));
-    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
-        for message in messages.iter_mut() {
-            if let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) {
-                marked.extend(
-                    blocks
-                        .iter_mut()
-                        .filter(|block| block.get("cache_control").is_some())
-                        .map(|block| block as *mut Value),
-                );
-            }
-        }
-    }
-    if marked.len() > MAX_CACHE_BREAKPOINTS {
-        let excess = marked.len() - MAX_CACHE_BREAKPOINTS;
-        for pointer in marked.into_iter().take(excess) {
-            // SAFETY: the pointers were collected from `body`, which is
-            // exclusively borrowed for the duration of this function, and
-            // each pointer targets a distinct JSON node.
-            unsafe {
-                if let Some(map) = (*pointer).as_object_mut() {
-                    map.remove("cache_control");
-                }
-            }
-        }
-    }
+    cap_cache_breakpoints(body, mark_system);
 }
 
 #[cfg(test)]
@@ -145,19 +121,79 @@ mod tests {
     }
 
     #[test]
+    fn native_system_cache_marker_uses_the_parsed_https_origin() {
+        let plain =
+            json!({"tools":[{"name":"read"}],"system":"shared","messages":[message("user",1)]});
+        let mut custom = plain.clone();
+        apply_anthropic_cache_breakpoints(&mut custom, "https://proxy.example/v1");
+        assert_eq!(custom["system"], "shared");
+        assert_eq!(custom["tools"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(marked(&custom), [(0, 0)]);
+        for endpoint in [
+            "http://api.anthropic.com",
+            "https://api.anthropic.com:8443/v1",
+            "https://api.anthropic.com:443@proxy.example/v1",
+            "https://api.anthropic.com.example/v1",
+            "https://user@api.anthropic.com/v1",
+        ] {
+            let mut body = plain.clone();
+            apply_anthropic_cache_breakpoints(&mut body, endpoint);
+            assert_eq!(body, custom, "{endpoint}");
+        }
+        for endpoint in [
+            "HTTPS://API.ANTHROPIC.COM:443/v1",
+            "https://api.anthropic.com./v1",
+        ] {
+            let mut body = plain.clone();
+            apply_anthropic_cache_breakpoints(&mut body, endpoint);
+            assert_eq!(
+                body["system"][0]["cache_control"]["type"], "ephemeral",
+                "{endpoint}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_markers_keep_explicit_cache_lifetimes() {
+        let marker = json!({"type":"ephemeral","ttl":"1h"});
+        let mut body = json!({
+            "tools": [{"name":"read", "cache_control": marker}],
+            "system": [{"type":"text","text":"x","cache_control":marker}],
+            "messages":[message("user",1)]
+        });
+        body["messages"][0]["content"][0]["cache_control"] = marker.clone();
+        let original = body.clone();
+        apply_anthropic_cache_breakpoints(&mut body, "https://api.anthropic.com/v1");
+        assert_eq!(body, original);
+        apply_anthropic_cache_breakpoints(&mut body, "https://proxy.example/v1");
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+        assert_eq!(
+            body["tools"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"],
+            json!({"type":"ephemeral"})
+        );
+    }
+
+    #[test]
     fn a_wide_tool_step_still_marks_where_the_previous_request_cached() {
         let mut first = json!({
             "tools": [{ "name": "eager", "cache_control": { "type": "ephemeral" } }, { "name": "last" }],
             "messages": [message("user", 1), message("assistant", 1), message("user", 2)],
         });
         let mut second = first.clone();
-        apply_anthropic_cache_breakpoints(&mut first, false);
+        apply_anthropic_cache_breakpoints(&mut first, "https://proxy.example/v1");
         assert_eq!(marked(&first), [(0, 0), (2, 1)]);
 
         let messages = second["messages"].as_array_mut().unwrap();
         messages.push(message("assistant", 15));
         messages.push(message("user", 15));
-        apply_anthropic_cache_breakpoints(&mut second, false);
+        apply_anthropic_cache_breakpoints(&mut second, "https://proxy.example/v1");
         assert_eq!(marked(&second), [(2, 1), (4, 14)]);
         for tool in second["tools"].as_array().unwrap() {
             assert!(tool.get("cache_control").is_some(), "{second}");
@@ -167,7 +203,7 @@ mod tests {
     #[test]
     fn a_first_request_marks_only_its_user_turn() {
         let mut body = json!({ "messages": [message("user", 3)] });
-        apply_anthropic_cache_breakpoints(&mut body, false);
+        apply_anthropic_cache_breakpoints(&mut body, "https://proxy.example/v1");
         assert_eq!(marked(&body), [(0, 2)]);
     }
 
@@ -185,7 +221,7 @@ mod tests {
             ],
             "messages": [message("user", 1), message("assistant", 1), message("user", 2)],
         });
-        apply_anthropic_cache_breakpoints(&mut body, true);
+        apply_anthropic_cache_breakpoints(&mut body, "https://api.anthropic.com/v1");
         assert_eq!(
             body.pointer("/system/1/cache_control/type")
                 .and_then(Value::as_str),
@@ -215,7 +251,7 @@ mod tests {
             "system": [{ "type": "text", "text": "base" }],
             "messages": [message("user", 1)],
         });
-        apply_anthropic_cache_breakpoints(&mut custom, false);
+        apply_anthropic_cache_breakpoints(&mut custom, "https://proxy.example/v1");
         assert!(custom.pointer("/system/0/cache_control").is_none());
         assert_eq!(
             custom
@@ -231,7 +267,7 @@ mod tests {
             "system": "be helpful",
             "messages": [message("user", 1)],
         });
-        apply_anthropic_cache_breakpoints(&mut body, true);
+        apply_anthropic_cache_breakpoints(&mut body, "https://api.anthropic.com/v1");
         assert_eq!(
             body.pointer("/system/0/cache_control/type")
                 .and_then(Value::as_str),
@@ -247,7 +283,7 @@ mod tests {
             "system": "be helpful",
             "messages": [message("user", 1)],
         });
-        apply_anthropic_cache_breakpoints(&mut custom, false);
+        apply_anthropic_cache_breakpoints(&mut custom, "https://proxy.example/v1");
         assert_eq!(
             custom.pointer("/system").and_then(Value::as_str),
             Some("be helpful")

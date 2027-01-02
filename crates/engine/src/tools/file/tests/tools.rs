@@ -1914,7 +1914,7 @@ fn test_c_preprocessor_rejects_missing_close() {
     let after = "#if FEATURE\nnew code\n";
     assert_eq!(
         invalid_preprocessor_edit(Path::new("source.c"), before, after),
-        Some(PREPROCESSOR_CONDITIONAL_ERROR)
+        Some(preprocessor::PREPROCESSOR_CONDITIONAL_ERROR)
     );
 }
 
@@ -1924,7 +1924,7 @@ fn test_c_preprocessor_rejects_extra_close() {
     let after = "#if FEATURE\nnew code\n#endif\n#endif\n";
     assert_eq!(
         invalid_preprocessor_edit(Path::new("source.hpp"), before, after),
-        Some(PREPROCESSOR_CONDITIONAL_ERROR)
+        Some(preprocessor::PREPROCESSOR_CONDITIONAL_ERROR)
     );
 }
 
@@ -2326,6 +2326,23 @@ fn edit_payload_still_rejects_extreme_shrinkage() {
 }
 
 #[tokio::test]
+async fn list_dir_scratch_treats_empty_cursors_as_absent() {
+    let tmp = tempdir().expect("tempdir");
+    let ctx = ToolContext::new(tmp.path().to_path_buf());
+    for (cursor, expected) in [
+        (Value::Null, "Session notes unavailable"),
+        (json!(""), "Session notes unavailable"),
+        (json!("next"), "Scratch listings have no cursor"),
+    ] {
+        let error = ListDirTool
+            .execute(json!({"path": "scratch://", "cursor": cursor}), &ctx)
+            .await
+            .expect_err("no session is attached");
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn test_list_dir_tool() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
@@ -2390,12 +2407,16 @@ async fn test_list_dir_small_dir_keeps_plain_array_response() {
 async fn test_list_dir_caps_entries_with_truncation_metadata() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
-    let extra = 7;
-    for i in 0..LIST_DIR_MAX_ENTRIES + extra {
+    let extra = 1;
+    for i in 0..LIST_DIR_MAX_ENTRIES {
         fs::write(tmp.path().join(format!("f{i:04}.txt")), "").expect("write");
     }
 
     let tool = ListDirTool;
+    let exact = tool.execute(json!({}), &ctx).await.unwrap();
+    let exact: Value = serde_json::from_str(&exact.content).unwrap();
+    assert_eq!(exact.as_array().unwrap().len(), 500);
+    fs::write(tmp.path().join("f0500.txt"), "").unwrap();
     let result = tool.execute(json!({}), &ctx).await.expect("execute");
 
     let parsed: Value = serde_json::from_str(&result.content).expect("json");
@@ -2413,6 +2434,20 @@ async fn test_list_dir_caps_entries_with_truncation_metadata() {
         parsed["entries"].as_array().unwrap().len(),
         LIST_DIR_MAX_ENTRIES
     );
+    assert_eq!(parsed["entries"], exact);
+    for (i, entry) in exact.as_array().unwrap().iter().enumerate() {
+        assert_eq!(entry["name"], format!("f{i:04}.txt"));
+    }
+    let next = json!({"cursor":parsed["next_cursor"]});
+    let last = tool.execute(next.clone(), &ctx).await.unwrap();
+    let last: Value = serde_json::from_str(&last.content).unwrap();
+    assert_eq!(
+        last["entries"],
+        json!([{"name":"f0500.txt","is_dir":false}])
+    );
+    assert_eq!(last["truncated"], false);
+    fs::remove_file(tmp.path().join("f0000.txt")).unwrap();
+    assert!(tool.execute(next, &ctx).await.is_err());
 }
 
 #[tokio::test]
@@ -3391,4 +3426,27 @@ async fn write_file_refuses_symlinks_to_git_hooks_and_strict_trust_escape() {
         "clean-outside\n"
     );
     assert!(!outside_dir.path().join("created.txt").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn list_dir_shows_undecodable_names_beside_their_lookalikes() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = tempdir().unwrap();
+    let ctx = ToolContext::new(tmp.path());
+    fs::create_dir(tmp.path().join("bad-�")).unwrap();
+    fs::write(
+        tmp.path().join(std::ffi::OsStr::from_bytes(b"bad-\xff")),
+        "",
+    )
+    .unwrap();
+    let result = ListDirTool.execute(json!({}), &ctx).await.unwrap();
+    let rows: Value = serde_json::from_str(&result.content).unwrap();
+    assert_eq!(
+        rows,
+        json!([
+            {"name":"bad-\u{fffd}","is_dir":true},
+            {"name":"bad-\u{fffd}","is_dir":false,"name_not_utf8":true}
+        ])
+    );
 }

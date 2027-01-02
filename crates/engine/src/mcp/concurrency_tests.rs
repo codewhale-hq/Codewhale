@@ -676,7 +676,7 @@ async fn cancel_during_connect_clears_connecting_and_wakes_waiter() -> Result<()
             json!({}),
             &[],
             None,
-            None,
+            McpCallBinding::default(),
             &c1,
             |_| Ok(()),
         )
@@ -695,7 +695,7 @@ async fn cancel_during_connect_clears_connecting_and_wakes_waiter() -> Result<()
             json!({}),
             &[],
             None,
-            None,
+            McpCallBinding::default(),
             &c2,
             |_| Ok(()),
         )
@@ -711,7 +711,7 @@ async fn cancel_during_connect_clears_connecting_and_wakes_waiter() -> Result<()
             json!({}),
             &[],
             None,
-            None,
+            McpCallBinding::default(),
             &c3,
             |_| Ok(()),
         )
@@ -1346,7 +1346,10 @@ async fn a_new_connection_must_match_the_approved_sign_in() -> Result<()> {
         json!({}),
         &[],
         None,
-        Some(42),
+        McpCallBinding {
+            sign_in: Some(42),
+            ..Default::default()
+        },
         &CancellationToken::new(),
         |_| Ok(()),
     )

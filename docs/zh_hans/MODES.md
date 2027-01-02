@@ -243,7 +243,7 @@ Kimi Code 在提交 [`1414d4602898f406e540b23342cb18db23ff9efc`](https://github.
 
 `/trust on --save` 会同时做两件事：在本会话中允许访问文件夹之外的文件，并保存对此文件夹的 `.env` 密钥、Fleet、项目技能、命令和上下文的信任。项目钩子和 MCP 服务器仍需要 `/hooks approve` 和 `/mcp approve`。
 
-Full Access 自动启用信任模式。
+切换到「询问」会把文件工具的访问范围恢复为项目内。切回 Full Access 不会自动恢复整台电脑的访问权限。Full Access 只决定哪些调用需要审批，不会改变文件工具可以访问的范围。即使以已保存的 Full Access 启动，文件工具仍限制在项目内，直到你运行 `/trust on` 并确认。
 
 ## MCP 行为
 
@@ -258,7 +258,7 @@ MCP 工具以 `mcp_<server>_<tool>` 暴露，走审批流程（Full Access 下�
 运行 `codewhale --help` 获取完整的规范列表。常见标志：
 
 - `-p, --prompt <TEXT>`：打开交互式会话，并把该提示词作为第一条消息提交；非交互式运行请使用 `codewhale exec`
-- `codewhale exec --auto --output-format stream-json <PROMPT>`：运行带工具的非交互式智能体，并为 harness 和后端封装层每行输出一个 JSON 对象。传入 `--json-schema <JSON|@file>`（不可与 `--agent` 同用）可对最终回复执行失败关闭校验：文本模式仅输出校验通过的 JSON，`--json` 和 `stream-json` 的 `metadata` 携带 `structured_output`，非法 JSON 或模式校验失败会以 `termination_reason: "unresolved"` 返回退出码 `1`。`--auto` 默认启用 Full Access（完全访问；没有 Codewhale shell 沙箱，开启信任模式）；加上 `--sandbox workspace-write` 可保留 shell 沙箱和文件工具的工作区限制，并关闭信任模式。除 `danger-full-access` 外的任何 `--sandbox`（或配置中对应的 `sandbox_mode`）都会保持信任模式关闭；`external-sandbox` 依赖你自行提供的隔离。`codewhale exec` 遵循[受管审批策略](CONFIGURATION.md#受管配置与需求managed-configuration-and-requirements)的方式与终端相同。向模型提供工具的 exec 运行会在所有输出格式下保存。退出码：`0` 表示成功，`1` 表示失败。使用 `--json` 时，每次运行都会输出一个汇总对象，包括在调用模型之前就失败的运行：`success`、`status`、`termination_reason`、`stop_reason`（引擎的停止原因，未观察到时为 `null`）、`usage`（提供商未报告时为 `null`）、`usage_status`（`complete`、`partial` 或 `unreported`；当某个请求、某次被丢弃的结算或某个子智能体没有用量回执时为 `partial`）以及 `agents`（每个子智能体的 `id`、`model` 和 `usage`）。流式输出末尾的 `metadata` 事件携带 `usage_status`，观察到停止原因时携带 `stop_reason`，并省略提供商未报告的 token 计数；在回合开始之前就失败的运行改为输出一个 `error` 事件。网络和超时错误不能授权监督进程重复执行命令：原请求可能已经执行，或用户消息可能已经保存。流式输出末尾的 `metadata` 事件保留 `error_category` 供诊断使用，但它不是幂等性回执。
+- `codewhale exec --auto --output-format stream-json <PROMPT>`：运行带工具的非交互式智能体，并为 harness 和后端封装层每行输出一个 JSON 对象。传入 `--json-schema <JSON|@file>`（不可与 `--agent` 同用）可对最终回复执行失败关闭校验：文本模式仅输出校验通过的 JSON，`--json` 和 `stream-json` 的 `metadata` 携带 `structured_output`，非法 JSON 或模式校验失败会以 `termination_reason: "unresolved"` 返回退出码 `1`。`--auto` 默认启用 Full Access（完全访问；没有 Codewhale shell 沙箱，开启信任模式）；加上 `--sandbox workspace-write` 可保留 shell 沙箱和文件工具的工作区限制，并关闭信任模式。除 `danger-full-access` 外的任何 `--sandbox`（或配置中对应的 `sandbox_mode`）都会保持信任模式关闭；`external-sandbox` 依赖你自行提供的隔离。`codewhale exec` 遵循[受管审批策略](CONFIGURATION.md#受管配置与需求managed-configuration-and-requirements)的方式与终端相同。向模型提供工具的 exec 运行会在所有输出格式下保存。退出码：`0` 表示成功，`1` 表示失败。使用 `--json` 时，每次运行都会输出一个汇总对象，包括在调用模型之前就失败的运行：`success`、`status`、`termination_reason`、`stop_reason`（引擎的停止原因，未观察到时为 `null`）、`usage`（提供商未报告时为 `null`）、`usage_status`（`complete`、`partial` 或 `unreported`；当某个请求、某次被丢弃的结算或某个子智能体没有用量回执时为 `partial`）以及 `agents`（每个子智能体的 `id`、`model` 和 `usage`）。流式输出末尾的 `metadata` 事件携带 `usage_status`，观察到停止原因时携带 `stop_reason`，并省略提供商未报告的 token 计数；在回合开始之前就失败的运行改为输出一个带有 `error_category` 和 `termination_reason` 的 `error` 事件。`termination_reason: "input_error"` 且 `error_category: "invalid_input"` 表示命令本身需要更正：提示词文件缺失、不可读、为空或不是 UTF-8，提示词为空，选项无效，或会话 ID 未知。此时没有调用模型，原样重试仍会失败，请先更正再运行。`infrastructure_error` 只用于计算机本身的故障，例如磁盘错误，或会话已在另一个窗口中打开。无效选项的退出码为 `2`，其他输入错误为 `1`。网络和超时错误不能授权监督进程重复执行命令：原请求可能已经执行，或用户消息可能已经保存。流式输出末尾的 `metadata` 事件保留 `error_category` 供诊断使用，但它不是幂等性回执。
 - 请把 exec 标志放在提示词前。以 `-` 开头的提示词需要先加上 `--`，例如 `codewhale exec -- "- explain this option"`。单独的 `-` 是字面文本。提示词之后出现的已知 exec 长标志（包括 `--flag=value`）会被拒绝，除非它们位于显式的 `--` 之后，此时才按字面提示词文本处理。
 - `codewhale exec --prompt-file <PATH>` / `cat prompt.txt | codewhale exec --prompt-file -`：从文件或 stdin 读取提示词而不是命令行参数，用于超过操作系统单个参数长度上限（Linux 约 128 KiB）的提示词。不能与位置参数形式的提示词同时使用，位置参数 `-` 按字面文本处理；`--parent-death-watch` 占用 stdin，因此 `--prompt-file -` 与它一起使用会被拒绝
 - `codewhale exec --atif-trajectory <PATH>`：写入一份原子性的 ATIF-v1.7 JSON 轨迹，内容包括未经截断的完整推理、从溢出产物中恢复的工具输出、每步 token 指标、压实标记，以及关联的子智能体轨迹。写入时机是每一步完成时，以及运行退出、报错、取消或 EOF 时。不能与 `--agent` 同用。
@@ -271,7 +271,7 @@ MCP 工具以 `mcp_<server>_<tool>` 暴露，走审批流程（Full Access 下�
 - `--workspace <DIR>`：文件工具的工作区根目录
 - `-r, --resume <ID|PREFIX|latest>`：恢复一个已保存的会话
 - `-c, --continue`：恢复此工作区最近的会话
-- `--max-subagents <N>`：取值限制在 `1..=128` 之间
+- `--max-subagents <N>`：子智能体并发上限，取值范围 `1..=128`；超出范围会被拒绝
 - `--permission-mode <ask|accept-edits|plan|auto-review|full-access>`：以指定的权限姿态启动（同时适用于 `codewhale` 和 `codewhale exec`）。`codewhale exec --auto` 仍表示 Full Access。当受管配置设置了 `auto_review.disabled = true` 时，`Shift+Tab` 会跳过 Auto-Review，且 `--permission-mode auto-review`、`/auto` 和 `approval_policy = "auto"` 都会被拒绝。
 - `--full-access`：以 Full Access 启动，不弹审批提示，也没有 Codewhale 沙箱；等同于 `yolo = true`。`serve --acp --full-access` 与 `--full-access serve --acp` 等价。
 - `--mouse-capture` / `--no-mouse-capture`：启用或关闭内部的鼠标滚动、对话记录选择、右键上下文操作和对话记录滚动条拖动。在非 Windows 终端以及 Windows Terminal/ConEmu/Cmder 上，鼠标捕获默认启用，因此拖动选择只会复制对话记录中的文本，去掉段落中因视觉换行产生的断行，并且只作用于对话记录窗格；拖动时按住 Shift，或使用 `--no-mouse-capture`，即可进行终端原生的选择。在旧版 Windows 控制台（没有 `WT_SESSION` / `ConEmuPID` 的 CMD）和 JetBrains JediTerm（PyCharm/IDEA/CLion 等）中默认关闭，因为这些终端声称支持鼠标，却把 SGR 鼠标事件当作原始文本转发（#878、#898）。在默认关闭的环境中，可用 `--mouse-capture` 主动启用。终端原生选择可能越过右侧任务面板并包含视觉换行，因为此时选择由终端而不是 TUI 掌控。

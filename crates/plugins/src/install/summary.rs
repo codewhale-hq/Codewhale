@@ -25,9 +25,7 @@ pub const MSG_REPLACES: &str = "plugin.summary.replaces";
 pub const MSG_DOWNGRADED: &str = "plugin.summary.downgraded";
 pub const MSG_SERVICES: &str = "plugin.summary.services";
 pub const MSG_SERVICES_NOW_ALSO: &str = "plugin.summary.services_now_also";
-pub const MSG_SERVICES_WITHHELD: &str = "plugin.summary.services_withheld";
 pub const MSG_SERVICES_UNOFFERED: &str = "plugin.summary.services_unoffered";
-pub const MSG_SERVICES_PAUSE: &str = "plugin.summary.services_pause";
 pub const MSG_PROVIDER_NEW_SESSION: &str = "plugin.summary.provider_new_session";
 
 const HOST_LIST_LIMIT: usize = 3;
@@ -232,14 +230,6 @@ fn rows(n: usize) -> String {
     format!("{n} {}", if n == 1 { "row" } else { "rows" })
 }
 
-fn quoted(peers: &[crate::host_services::ReviewPeer]) -> String {
-    peers
-        .iter()
-        .map(|peer| format!("`{}`", peer.name))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 fn push(clauses: &mut Vec<SummaryClause>, id: &'static str, text: String) {
     clauses.push(SummaryClause { id, text });
 }
@@ -382,20 +372,7 @@ pub fn build_summary(input: &SummaryInput<'_>) -> PluginSummary {
         match &input.previous {
             None => {
                 if !granted.is_empty() {
-                    let mut text =
-                        format!("uses host services {}", and_list(&names(granted.clone())));
-                    let mut peers: Vec<_> = review
-                        .lines
-                        .iter()
-                        .filter(|line| line.offered)
-                        .flat_map(|line| line.shared_with.iter())
-                        .collect();
-                    peers.sort_by(|a, b| a.id.cmp(&b.id));
-                    peers.dedup_by(|a, b| a.id == b.id);
-                    if !peers.is_empty() {
-                        let peers: Vec<_> = peers.into_iter().cloned().collect();
-                        text.push_str(&format!(" (shared with {})", quoted(&peers)));
-                    }
+                    let text = format!("uses host services {}", and_list(&names(granted.clone())));
                     push(&mut clauses, MSG_SERVICES, text);
                 }
             }
@@ -414,25 +391,6 @@ pub fn build_summary(input: &SummaryInput<'_>) -> PluginSummary {
                 }
             }
         }
-        let withheld: Vec<String> = review
-            .lines
-            .iter()
-            .filter(|line| line.offered && !line.withheld_by.is_empty())
-            .map(|line| {
-                format!(
-                    "{} ({} is turned on without it)",
-                    line.service.name(),
-                    quoted(&line.withheld_by)
-                )
-            })
-            .collect();
-        if !withheld.is_empty() {
-            push(
-                &mut clauses,
-                MSG_SERVICES_WITHHELD,
-                format!("off for now: {}", withheld.join(", ")),
-            );
-        }
         let unoffered: Vec<String> = review
             .lines
             .iter()
@@ -447,13 +405,6 @@ pub fn build_summary(input: &SummaryInput<'_>) -> PluginSummary {
                     "this Codewhale does not offer {} to plugins",
                     and_list(&unoffered)
                 ),
-            );
-        }
-        if !granted.is_empty() {
-            push(
-                &mut clauses,
-                MSG_SERVICES_PAUSE,
-                "services pause for every plugin in its host until the host is idle".to_string(),
             );
         }
     }
@@ -473,7 +424,7 @@ pub fn build_summary(input: &SummaryInput<'_>) -> PluginSummary {
 mod tests {
     use super::*;
     use crate::host_services::{
-        AgentApproval, AgentPosture, HostServiceLine, PersonVia, PluginCohort, ReviewPeer,
+        AgentApproval, AgentPosture, HostServiceLine, PersonVia, PluginCohort,
     };
     use crate::install::dsh::DshOutcome;
 
@@ -521,6 +472,7 @@ mod tests {
             requires_native: false,
             native_rows: Vec::new(),
             client_closures: Vec::new(),
+            npm_dependencies: Vec::new(),
         }
     }
 
@@ -763,35 +715,22 @@ mod tests {
         HostServiceReview::new("user/0/notes", "c", "k", &PluginCohort::Reviewed, lines)
     }
 
-    fn peer(name: &str) -> ReviewPeer {
-        ReviewPeer {
-            id: format!("user/0/{name}"),
-            name: name.into(),
-        }
-    }
-
     #[test]
-    fn summary_host_services_state_sharing_withheld_and_the_pause() {
+    fn summary_host_services_names_what_is_granted_and_what_is_not_offered() {
         let inventory = inventory();
         let approver = person();
         let review = review(vec![
             HostServiceLine {
                 service: HostService::Workspace,
                 offered: true,
-                shared_with: vec![peer("other")],
-                withheld_by: Vec::new(),
             },
             HostServiceLine {
                 service: HostService::Network,
                 offered: true,
-                shared_with: Vec::new(),
-                withheld_by: vec![peer("legacy")],
             },
             HostServiceLine {
                 service: HostService::Remote,
                 offered: false,
-                shared_with: Vec::new(),
-                withheld_by: Vec::new(),
             },
         ]);
         let mut request = input(&inventory, &approver);
@@ -799,21 +738,12 @@ mod tests {
         let summary = build_summary(&request);
         assert_eq!(
             text_of(&summary, MSG_SERVICES).unwrap(),
-            "uses host services workspace and network (shared with `other`)"
-        );
-        assert_eq!(
-            text_of(&summary, MSG_SERVICES_WITHHELD).unwrap(),
-            "off for now: network (`legacy` is turned on without it)"
+            "uses host services workspace and network"
         );
         assert_eq!(
             text_of(&summary, MSG_SERVICES_UNOFFERED).unwrap(),
             "this Codewhale does not offer remote to plugins"
         );
-        assert_eq!(
-            text_of(&summary, MSG_SERVICES_PAUSE).unwrap(),
-            "services pause for every plugin in its host until the host is idle"
-        );
-
         let before = [HostService::Workspace];
         let prior = PluginInventory::default();
         request.previous = Some(PreviousInstall {
@@ -833,7 +763,7 @@ mod tests {
         let empty = self::review(Vec::new());
         request.previous = None;
         request.host_services = Some(&empty);
-        assert!(text_of(&build_summary(&request), MSG_SERVICES_PAUSE).is_none());
+        assert!(text_of(&build_summary(&request), MSG_SERVICES).is_none());
     }
 
     #[test]

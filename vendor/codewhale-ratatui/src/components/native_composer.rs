@@ -479,10 +479,23 @@ impl NativeComposerFrame<'_> {
     pub fn plan(&self, area: Rect) -> NativeComposerPlan {
         self.plan_with_source(area, self.source_plan(area))
     }
+    pub fn editor_plan(&self, area: Rect, inner: Rect) -> NativeComposerPlan {
+        let geometry = NativeComposerGeometry {
+            inner,
+            text: inner,
+            submit: None,
+            prompt_x: None,
+        };
+        let source = self.source_for_geometry(&geometry);
+        self.plan_with_geometry(area, geometry, source)
+    }
     /// The wrapped rows [`Self::plan`] projects over `area`, computed once
     /// for callers that need a second plan over the same text.
     pub fn source_plan(&self, area: Rect) -> NativeComposerSourcePlan {
         let geometry = native_composer_geometry(area, self.enclosed, self.history_search);
+        self.source_for_geometry(&geometry)
+    }
+    fn source_for_geometry(&self, geometry: &NativeComposerGeometry) -> NativeComposerSourcePlan {
         let budget = native_composer_input_budget(
             geometry.inner.height,
             self.menu.reserved_rows.max(self.menu.items.len()),
@@ -510,6 +523,14 @@ impl NativeComposerFrame<'_> {
         source: NativeComposerSourcePlan,
     ) -> NativeComposerPlan {
         let geometry = native_composer_geometry(area, self.enclosed, self.history_search);
+        self.plan_with_geometry(area, geometry, source)
+    }
+    fn plan_with_geometry(
+        &self,
+        area: Rect,
+        geometry: NativeComposerGeometry,
+        source: NativeComposerSourcePlan,
+    ) -> NativeComposerPlan {
         let budget = native_composer_input_budget(
             geometry.inner.height,
             self.menu.reserved_rows.max(self.menu.items.len()),
@@ -678,6 +699,15 @@ impl NativeComposerFrame<'_> {
     }
 }
 impl NativeComposerPlan {
+    pub fn paint_editor(&self, buf: &mut Buffer) {
+        let inner = self.geometry.inner.intersection(buf.area);
+        if !inner.is_empty() {
+            Paragraph::new(self.lines.clone())
+                .wrap(Wrap { trim: false })
+                .render(inner, buf);
+        }
+    }
+
     pub fn paint(&self, buf: &mut Buffer) {
         if self.area.is_empty() {
             return;
@@ -893,6 +923,55 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    #[test]
+    fn editor_plan_keeps_host_chrome_and_uses_the_supplied_text_rectangle() {
+        use crate::{Caps, Role, Theme, color::ColorDepth, detect::Appearance};
+        use ratatui::{
+            buffer::Buffer,
+            layout::{Position, Rect},
+        };
+
+        let theme = Theme::new(Caps {
+            depth: ColorDepth::TrueColor,
+            ascii: false,
+            appearance: Appearance::Dark,
+        });
+        let host = theme.bg(Role::Surface);
+        let host_bg = host.bg.expect("host surface has a truecolor background");
+        let mut frame = frame("a\n横b", 1);
+        frame.enclosed = true;
+        frame.styles.background = theme.bg(Role::Primary);
+        assert_ne!(frame.styles.background.bg, host.bg);
+        frame.menu.pointer_rows = true;
+        frame
+            .menu
+            .items
+            .push(super::NativeComposerMenuItem::Line(Line::from("menu")));
+        let area = Rect::new(0, 0, 80, 5);
+        let inner = Rect::new(4, 1, 5, 3);
+        let plan = frame.editor_plan(area, inner);
+        assert_eq!(plan.geometry.inner, inner);
+        assert_eq!(plan.geometry.text, inner);
+        assert_eq!(plan.geometry.prompt_x, None);
+        assert_eq!(plan.geometry.submit, None);
+        assert_eq!(plan.cursor, Some(Position::new(7, 2)));
+        assert_eq!(plan.input_rows_budget, 2);
+        assert_eq!(plan.menu_rects, [(0, Rect::new(4, 3, 5, 1))]);
+        let mut buf = Buffer::empty(area);
+        buf.set_style(area, host);
+        buf[(3, 1)].set_symbol("|");
+        plan.paint_editor(&mut buf);
+        assert_eq!(buf[(3, 1)].symbol(), "|");
+        assert_eq!(buf[(4, 1)].symbol(), "a");
+        assert_eq!(buf[(4, 2)].symbol(), "横");
+        assert_eq!(buf[(4, 3)].symbol(), "m");
+        assert_eq!(buf[(4, 1)].bg, host_bg);
+        assert_eq!(buf[(8, 3)].bg, host_bg);
+        let native = frame.plan(area);
+        assert!(native.geometry.prompt_x.is_some());
+        assert!(native.geometry.submit.is_some());
     }
 
     #[test]

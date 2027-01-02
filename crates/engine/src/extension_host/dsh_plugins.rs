@@ -1671,12 +1671,12 @@ fn format_connected_tools_warning(
     scrub_warning(&summary, scrub)
 }
 
-fn plugin_host_cohort(registry: &PluginRegistry, plugin: &LoadedPlugin) -> super::tier::HostCohort {
-    if matches!(plugin.approved_by, Some(PluginApprover::Agent(_))) {
-        super::tier::HostCohort::agent(registry.workspace())
-    } else {
-        super::tier::HostCohort::reviewed()
-    }
+fn plugin_host_cohort(plugin: &LoadedPlugin) -> super::tier::HostCohort {
+    super::tier::HostCohort::owner(
+        codewhale_plugins::host_services::cohort_of(plugin.approved_by.as_ref()),
+        plugin.id.as_str(),
+        plugin.name(),
+    )
 }
 
 fn host_generation(shared: &super::ManagerShared, cohort: &super::tier::HostCohort) -> Option<u64> {
@@ -2051,7 +2051,7 @@ async fn activate_plugin_mcp_connectors(
                 if remaining.is_zero() || tokio::time::Instant::now() >= deadline {
                     return Err(McpActivationError::Failed(diag));
                 }
-                let cohort = plugin_host_cohort(registry, plugin);
+                let cohort = plugin_host_cohort(plugin);
                 wait_for_host_recycle(call, registry, plugin, &cohort, deadline, scrub, diag)
                     .await?;
             }
@@ -2137,7 +2137,7 @@ async fn activate_plugin_mcp_connectors_once(
 ) -> Result<(), McpActivationError> {
     #[cfg(test)]
     fire_pre_connect_hook_for_test();
-    let cohort = plugin_host_cohort(registry, plugin);
+    let cohort = plugin_host_cohort(plugin);
     let since_generation = host_generation(&super::manager().shared, &cohort);
     let (registry_for_fork, enabled_servers) = resolve_plugin_enabled_servers(
         call,

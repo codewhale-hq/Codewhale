@@ -22,8 +22,13 @@ use codewhale_palette as palette;
 const MIN_HEIGHT: u16 = 7;
 pub(crate) const MIN_CANVAS_HEIGHT: u16 = MIN_HEIGHT + 2;
 
+enum Question {
+    Resume { session_id: String },
+    RemoteControl { conversation: Option<String> },
+}
+
 pub struct LaunchResumeConfirmView {
-    session_id: String,
+    question: Question,
     title: String,
     detail: String,
     locale: Locale,
@@ -32,13 +37,24 @@ pub struct LaunchResumeConfirmView {
     buttons: std::cell::Cell<[Rect; 2]>,
     selected: usize,
     hovered: Option<usize>,
+    scroll: u16,
+    reading: std::cell::Cell<Reading>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Reading {
+    width: u16,
+    page: u16,
+    lines: u16,
+    seen: u16,
+    done: bool,
 }
 
 impl LaunchResumeConfirmView {
     #[must_use]
     pub fn new(session_id: String, title: String, detail: String, locale: Locale) -> Self {
         Self {
-            session_id,
+            question: Question::Resume { session_id },
             title,
             detail,
             locale,
@@ -46,13 +62,63 @@ impl LaunchResumeConfirmView {
             buttons: std::cell::Cell::new([Rect::default(); 2]),
             selected: 0,
             hovered: None,
+            scroll: 0,
+            reading: std::cell::Cell::new(Reading::default()),
         }
     }
 
-    fn confirm(&self) -> ViewAction {
-        ViewAction::EmitAndClose(ViewEvent::LaunchResumeConfirmed {
-            session_id: self.session_id.clone(),
+    #[must_use]
+    pub fn remote_control(locale: Locale, conversation: Option<String>) -> Self {
+        Self {
+            question: Question::RemoteControl { conversation },
+            ..Self::new(String::new(), String::new(), String::new(), locale)
+        }
+    }
+
+    fn must_read(&self) -> bool {
+        matches!(self.question, Question::RemoteControl { .. }) && !self.reading.get().done
+    }
+
+    fn scroll_by(&mut self, lines: i32) -> ViewAction {
+        let reading = self.reading.get();
+        let last = reading.lines.saturating_sub(reading.page);
+        self.scroll = self
+            .scroll
+            .min(last)
+            .saturating_add_signed(lines.clamp(-4096, 4096) as i16)
+            .min(last);
+        ViewAction::None
+    }
+
+    fn confirm(&mut self) -> ViewAction {
+        if self.must_read() {
+            let reading = self.reading.get();
+            self.scroll = reading.seen.min(reading.lines.saturating_sub(reading.page));
+            return ViewAction::None;
+        }
+        ViewAction::EmitAndClose(match &self.question {
+            Question::Resume { session_id } => ViewEvent::LaunchResumeConfirmed {
+                session_id: session_id.clone(),
+            },
+            Question::RemoteControl { conversation } => {
+                ViewEvent::RemoteControlAccepted(conversation.clone())
+            }
         })
+    }
+
+    fn words(&self) -> [MessageId; 3] {
+        match self.question {
+            Question::Resume { .. } => [
+                MessageId::LaunchResumeConfirmTitle,
+                MessageId::LaunchResumeConfirmBody,
+                MessageId::LaunchResumeConfirmResume,
+            ],
+            Question::RemoteControl { .. } => [
+                MessageId::RemoteControlConfirmTitle,
+                MessageId::RemoteControlConfirmBody,
+                MessageId::RemoteControlConfirmStart,
+            ],
+        }
     }
 }
 
@@ -88,6 +154,12 @@ impl ModalView for LaunchResumeConfirmView {
                 self.selected = 1 - self.selected;
                 ViewAction::None
             }
+            KeyCode::Up => self.scroll_by(-1),
+            KeyCode::Down => self.scroll_by(1),
+            KeyCode::PageUp => self.scroll_by(-i32::from(self.reading.get().page)),
+            KeyCode::PageDown => self.scroll_by(i32::from(self.reading.get().page)),
+            KeyCode::Home => self.scroll_by(-4096),
+            KeyCode::End => self.scroll_by(4096),
             // `y` is the habit every terminal confirmation teaches; Esc and
             // `n` both back out. Nothing else acts, so a stray keystroke
             // cannot resume a session by accident.
@@ -106,6 +178,11 @@ impl ModalView for LaunchResumeConfirmView {
         if matches!(mouse.kind, MouseEventKind::Moved) {
             self.hovered = target;
             return ViewAction::None;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => return self.scroll_by(-1),
+            MouseEventKind::ScrollDown => return self.scroll_by(1),
+            _ => {}
         }
         if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
             return ViewAction::None;
@@ -137,27 +214,34 @@ impl ModalView for LaunchResumeConfirmView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
+        let [title, body, confirm] = self.words();
         let popup = self.occupied_region(area);
         self.last_area.set(Some(popup));
-        let inner = render_rounded_modal(
-            area,
-            popup,
-            buf,
-            tr(self.locale, MessageId::LaunchResumeConfirmTitle),
-            None,
-            true,
-        );
+        let inner = render_rounded_modal(area, popup, buf, tr(self.locale, title), None, true);
 
         let body_height = inner.height.saturating_sub(1);
-        let warning = Paragraph::new(tr(self.locale, MessageId::LaunchResumeConfirmBody))
+        let warning = Paragraph::new(tr(self.locale, body))
             .style(Style::default().fg(palette::TEXT_SOFT))
             .wrap(Wrap { trim: true });
-        let warning_height = warning
-            .line_count(inner.width)
-            .min(usize::from(body_height)) as u16;
+        let lines = u16::try_from(warning.line_count(inner.width)).unwrap_or(u16::MAX);
+        let warning_height = lines.min(body_height);
+        let last = lines - warning_height;
+        let scroll = self.scroll.min(last);
+        let mut reading = self.reading.get();
+        if reading.width != inner.width {
+            reading.seen = 0;
+        }
+        reading.width = inner.width;
+        reading.page = warning_height;
+        reading.lines = lines;
+        if warning_height > 0 && scroll <= reading.seen {
+            reading.seen = reading.seen.max(scroll + warning_height);
+        }
+        reading.done |= warning_height > 0 && reading.seen >= lines;
+        self.reading.set(reading);
         let spare = body_height.saturating_sub(warning_height);
         let mut y = inner.y;
-        if spare > 0 {
+        if spare > 0 && !self.title.is_empty() {
             Paragraph::new(codewhale_tui_kit::ui_text::truncate_line_to_width(
                 &self.title,
                 usize::from(inner.width),
@@ -166,7 +250,7 @@ impl ModalView for LaunchResumeConfirmView {
             .render(Rect::new(inner.x, y, inner.width, 1), buf);
             y += 1;
         }
-        if spare > 1 {
+        if spare > 1 && !self.detail.is_empty() {
             Paragraph::new(codewhale_tui_kit::ui_text::truncate_line_to_width(
                 &self.detail,
                 usize::from(inner.width),
@@ -175,10 +259,29 @@ impl ModalView for LaunchResumeConfirmView {
             .render(Rect::new(inner.x, y, inner.width, 1), buf);
             y += 1;
         }
-        if spare > 2 {
+        if spare > 2 && !self.title.is_empty() {
             y += 1;
         }
-        warning.render(Rect::new(inner.x, y, inner.width, warning_height), buf);
+        warning
+            .scroll((scroll, 0))
+            .render(Rect::new(inner.x, y, inner.width, warning_height), buf);
+        if last > 0 && warning_height > 0 && popup.width > 0 {
+            let ascii = crate::tui::color_compat::ascii_safe_enabled();
+            let (up, down) = if ascii { ("^", "v") } else { ("▲", "▼") };
+            let style = Style::default().fg(palette::TEXT_PRIMARY).bold();
+            let edge = popup.right() - 1;
+            if scroll < last {
+                buf.set_string(edge, y + warning_height - 1, down, style);
+            }
+            if scroll > 0 {
+                let row = if warning_height > 1 || scroll == last {
+                    y
+                } else {
+                    popup.y
+                };
+                buf.set_string(edge, row, up, style);
+            }
+        }
 
         let button_width = inner.width.saturating_sub(1) / 2;
         let y = inner.bottom().saturating_sub(1);
@@ -192,14 +295,18 @@ impl ModalView for LaunchResumeConfirmView {
             ),
         ];
         self.buttons.set(buttons);
-        for (index, id) in [
-            MessageId::LaunchResumeConfirmResume,
-            MessageId::LaunchResumeConfirmCancel,
-        ]
-        .into_iter()
-        .enumerate()
+        for (index, id) in [confirm, MessageId::LaunchResumeConfirmCancel]
+            .into_iter()
+            .enumerate()
         {
-            let label = tr(self.locale, id);
+            let must_read = index == 0 && self.must_read();
+            let label = if must_read {
+                let ascii = crate::tui::color_compat::ascii_safe_enabled();
+                let arrow = if ascii { "v" } else { "↓" };
+                format!("{arrow} {}", tr(self.locale, MessageId::PagerActionScroll)).into()
+            } else {
+                tr(self.locale, id)
+            };
             let key = if self.selected == index {
                 "Enter"
             } else if index == 1 {
@@ -244,6 +351,142 @@ mod tests {
             "3h ago · 12 msgs".to_string(),
             Locale::En,
         )
+    }
+
+    fn remote(locale: Locale) -> LaunchResumeConfirmView {
+        LaunchResumeConfirmView::remote_control(locale, Some("asked".into()))
+    }
+
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn click(rect: Rect) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn paint(ask: &LaunchResumeConfirmView, area: Rect) -> Buffer {
+        let mut buf = Buffer::empty(area);
+        ask.render(area, &mut buf);
+        buf
+    }
+
+    fn page(ask: &LaunchResumeConfirmView, area: Rect) -> Vec<String> {
+        let buf = paint(ask, area);
+        let popup = ask.last_area.get().unwrap();
+        let pad = if popup.width >= 20 { 2 } else { 1 };
+        (popup.y + 1..popup.bottom() - 2)
+            .map(|y| {
+                (popup.x + pad..popup.right() - pad)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn letters(text: &str) -> String {
+        text.chars().filter(|ch| !ch.is_whitespace()).collect()
+    }
+
+    #[test]
+    fn remote_control_is_accepted_only_after_the_whole_notice_was_shown() {
+        for locale in Locale::shipped() {
+            let body = letters(&tr(*locale, MessageId::RemoteControlConfirmBody));
+            for (width, height) in [(24, 7), (30, 8), (36, 10), (40, 12), (80, 24)] {
+                let area = Rect::new(0, 0, width, height);
+                for accept in ["enter", "y", "mouse"] {
+                    let mut ask = remote(*locale);
+                    let mut read = Vec::new();
+                    let mut accepted = false;
+                    for _ in 0..40 {
+                        let rows = page(&ask, area);
+                        let at = usize::from(ask.scroll);
+                        for (index, row) in rows.iter().enumerate() {
+                            if read.len() == at + index {
+                                read.push(row.clone());
+                            }
+                        }
+                        let text = letters(&read.concat());
+                        let action = match accept {
+                            "enter" => ask.handle_key(press(KeyCode::Enter)),
+                            "y" => ask.handle_key(press(KeyCode::Char('y'))),
+                            _ => {
+                                let button = ask.buttons.get()[0];
+                                ask.handle_mouse(click(button))
+                            }
+                        };
+                        match action {
+                            ViewAction::EmitAndClose(ViewEvent::RemoteControlAccepted(asked)) => {
+                                assert_eq!(asked.as_deref(), Some("asked"));
+                                assert_eq!(text, body, "{locale:?} {width}x{height} {accept}");
+                                accepted = true;
+                                break;
+                            }
+                            ViewAction::None => assert_ne!(text, body),
+                            other => panic!("{other:?}"),
+                        }
+                    }
+                    assert!(accepted, "{locale:?} {width}x{height} {accept}");
+                }
+
+                let mut ask = remote(*locale);
+                let buf = paint(&ask, area);
+                let marked = buf.content.iter().any(|cell| cell.symbol() == "▼");
+                assert_eq!(marked, ask.must_read(), "{locale:?} {width}x{height}");
+                let cancel = ask.buttons.get()[1];
+                assert!(matches!(ask.handle_mouse(click(cancel)), ViewAction::Close));
+                for key in [KeyCode::Esc, KeyCode::Char('n')] {
+                    assert!(matches!(ask.handle_key(press(key)), ViewAction::Close));
+                }
+                ask.handle_key(press(KeyCode::Tab));
+                assert!(matches!(
+                    ask.handle_key(press(KeyCode::Enter)),
+                    ViewAction::Close
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn jumping_to_the_end_or_typing_ahead_does_not_accept_the_notice() {
+        let area = Rect::new(0, 0, 24, 7);
+        let mut ask = remote(Locale::En);
+        assert!(matches!(
+            ask.handle_key(press(KeyCode::Enter)),
+            ViewAction::None
+        ));
+        paint(&ask, area);
+        for _ in 0..40 {
+            assert!(matches!(
+                ask.handle_key(press(KeyCode::Enter)),
+                ViewAction::None
+            ));
+        }
+        ask.handle_key(press(KeyCode::End));
+        paint(&ask, area);
+        assert!(ask.must_read());
+        ask.handle_key(press(KeyCode::Home));
+        for _ in 0..40 {
+            paint(&ask, area);
+            ask.handle_key(press(KeyCode::Down));
+        }
+        assert!(!ask.must_read());
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            ..click(Rect::default())
+        };
+        let bottom = ask.scroll;
+        ask.handle_mouse(wheel);
+        assert_eq!(ask.scroll, bottom - 1);
+        assert!(matches!(
+            ask.handle_key(press(KeyCode::Enter)),
+            ViewAction::EmitAndClose(ViewEvent::RemoteControlAccepted(_))
+        ));
     }
 
     #[test]

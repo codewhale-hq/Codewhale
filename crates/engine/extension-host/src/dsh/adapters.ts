@@ -7,6 +7,8 @@ import { sessionsAdapter, systemPromptAdapter } from './session-prompt.ts'
 import { DSH_AGENT_ADAPTERS } from './agents.ts'
 import { remoteAdapter } from './remote.ts'
 import { workspaceAdapter } from './workspace.ts'
+import { EXECUTION_ADAPTERS } from './execution.ts'
+import { mcpManagerAdapter } from './mcp-manager.ts'
 import { llmAdapter } from './llm.ts'
 import { credentialsAdapter } from './network.ts'
 import { settingsAdapter } from './settings.ts'
@@ -24,6 +26,7 @@ export interface AdapterHost {
   liveInvocation(ctx: unknown): ToolInvocation | undefined
   brokerTicket(ctx: unknown, service: DshService): { invocation: ToolInvocation, ticket: string }
   broker(ctx: unknown, service: DshService, method: string, input: unknown, signal?: AbortSignal): Promise<unknown>
+  registerMcpServer?(ctx: unknown, name: string, url: string): () => void
   registerPromptSection?(ctx: unknown, section: { id: string, text: string }): () => void
   log(level: 'info' | 'warn' | 'error', message: string, owner?: OwnerRecord): void
 }
@@ -39,6 +42,8 @@ export const DSH_ADAPTERS: readonly DshAdapter[] = [
   ...DSH_AGENT_ADAPTERS,
   remoteAdapter,
   workspaceAdapter,
+  ...EXECUTION_ADAPTERS,
+  mcpManagerAdapter,
   llmAdapter,
   credentialsAdapter,
   settingsAdapter,

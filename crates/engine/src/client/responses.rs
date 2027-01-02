@@ -518,6 +518,10 @@ impl CodewhaleClient {
                                     yield Err(LlmError::ParseError("Invalid ChatGPT response event".into()).into());
                                     return;
                                 }
+                                if content_block_counter != 0 && !data.trim().is_empty() {
+                                    yield Err(LlmError::ParseError("Invalid JSON in a Responses stream event".into()).into());
+                                    return;
+                                }
                                 logging::warn(format!(
                                     "Failed to parse Responses SSE event: {e}"
                                 ));
@@ -924,12 +928,16 @@ impl CodewhaleClient {
                                 }
                                 let code = super::redact_model_bound_text(&code, &error_secrets);
                                 let msg = super::redact_model_bound_text(&msg, &error_secrets);
-                                if strict_terminal {
-                                    yield Err(LlmError::ModelError(format!("Responses API error [{code}]: {msg}")).into());
-                                    return;
-                                }
-                                yield Err(anyhow::anyhow!(
-                                    "Responses API error [{code}]: {msg}"
+                                let message = format!("Responses API error [{code}]: {msg}");
+                                let failure = if strict_terminal {
+                                    anyhow::Error::new(LlmError::ModelError(message))
+                                } else {
+                                    anyhow::Error::msg(message)
+                                };
+                                let nested = event.get("response")
+                                    .filter(|response| response["error"].is_object());
+                                yield Err(crate::llm_error_envelope::ProviderFailureCause::with_stream_rejection(
+                                    failure, &event, nested, &msg,
                                 ));
                                 return;
                             }

@@ -97,7 +97,21 @@ pub fn parse_verified_content(
     path: &Path,
     content: &str,
 ) -> std::result::Result<(ParsedSkill, Vec<String>), String> {
-    let (mut skill, mut warnings) = parse_skill_and_warnings(path, content)?;
+    named_skill(path, parse_skill_and_warnings(path, content)?)
+}
+
+pub fn parse_packaged_content(
+    path: &Path,
+    content: &str,
+    folder_name: &str,
+) -> std::result::Result<(ParsedSkill, Vec<String>), String> {
+    named_skill(path, parse_skill(path, content, Some(folder_name))?)
+}
+
+fn named_skill(
+    path: &Path,
+    (mut skill, mut warnings): (ParsedSkill, Vec<String>),
+) -> std::result::Result<(ParsedSkill, Vec<String>), String> {
     skill.path = path.to_path_buf();
     let normalized = normalize_skill_name(&skill.name, path);
     skill.legacy_activation_name = normalized.legacy_activation_name;
@@ -110,10 +124,25 @@ pub fn parse_skill_and_warnings(
     path: &Path,
     content: &str,
 ) -> std::result::Result<(ParsedSkill, Vec<String>), String> {
+    parse_skill(path, content, None)
+}
+
+fn parse_skill(
+    path: &Path,
+    content: &str,
+    folder_name: Option<&str>,
+) -> std::result::Result<(ParsedSkill, Vec<String>), String> {
     // Try to parse frontmatter block first. If absent, fall back to
     // extracting the first `# Heading` as the skill name so that plain
     // Markdown files (no `---` fence) are accepted instead of rejected.
-    let parsed = parse_frontmatter(content)?;
+    let mut parsed = parse_frontmatter(content)?;
+    if let (Some((metadata, _)), Some(folder_name)) = (parsed.as_mut(), folder_name)
+        && metadata
+            .get("name")
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        metadata.insert("name".to_string(), folder_name.to_string());
+    }
     let warnings = validate_skill_frontmatter(
         parsed.as_ref().map(|(metadata, _)| metadata),
         Some(path),

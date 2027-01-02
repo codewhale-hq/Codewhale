@@ -17,17 +17,19 @@ test-support = ["codewhale-runtime/test-support"]
 anyhow.workspace = true
 base64 = "0.23.1"
 chrono.workspace = true
-codewhale-config = { path = "../config", version = "0.10.6" }
-codewhale-mcp = { path = "../mcp", version = "0.10.6" }
-codewhale-net = { path = "../net", version = "0.10.6" }
-codewhale-runtime = { path = "../runtime", version = "0.10.6" }
-codewhale-sanitize = { path = "../sanitize", version = "0.10.6" }
-codewhale-secrets = { path = "../secrets", version = "0.10.6" }
-codewhale-skill-install = { path = "../skill-install", version = "0.10.6" }
-codewhale-util = { path = "../util", version = "0.10.6" }
+codewhale-config = { path = "../config", version = "0.10.7" }
+codewhale-mcp = { path = "../mcp", version = "0.10.7" }
+codewhale-net = { path = "../net", version = "0.10.7" }
+codewhale-runtime = { path = "../runtime", version = "0.10.7" }
+codewhale-sanitize = { path = "../sanitize", version = "0.10.7" }
+codewhale-secrets = { path = "../secrets", version = "0.10.7" }
+codewhale-skill-install = { path = "../skill-install", version = "0.10.7" }
+codewhale-util = { path = "../util", version = "0.10.7" }
 fd-lock = "4.0.4"
+flate2 = "1.1"
 regex = "1.11"
 reqwest = { workspace = true, features = ["blocking", "stream", "form", "http2"] }
+ring = "0.17.14"
 semver.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
@@ -49,8 +51,8 @@ libc = "0.2"
 windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-codewhale-config = { path = "../config", version = "0.10.6", features = ["schema", "test-support"] }
-codewhale-runtime = { path = "../runtime", version = "0.10.6", features = ["test-support", "test-thread-scoped-state"] }
-codewhale-skill-install = { path = "../skill-install", version = "0.10.6", features = ["test-support"] }
-codewhale-util = { path = "../util", version = "0.10.6", features = ["test-support"] }
+codewhale-config = { path = "../config", version = "0.10.7", features = ["schema", "test-support"] }
+codewhale-runtime = { path = "../runtime", version = "0.10.7", features = ["test-support", "test-thread-scoped-state"] }
+codewhale-skill-install = { path = "../skill-install", version = "0.10.7", features = ["test-support"] }
+codewhale-util = { path = "../util", version = "0.10.7", features = ["test-support"] }
 flate2 = "1.1"

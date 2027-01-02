@@ -417,7 +417,7 @@ fn a_reset_replays_history_without_losing_or_repeating_messages() {
 }
 
 #[test]
-fn folding_a_long_transcript_keeps_live_cells_attached() {
+fn a_long_transcript_keeps_past_and_live_replies_attached() {
     let (mut app, script, _temp) = watching(info());
     let reply = |event: &str, id: usize, status: &str, text: &str| {
         engine(json!({
@@ -444,8 +444,8 @@ fn folding_a_long_transcript_keeps_live_cells_attached() {
         [reply("item.completed", 9_000, "completed", "finished")],
     );
     let cells = summary(&app);
-    assert!(cells.len() < 4_990);
     let count = |text: &str| cells.iter().filter(|cell| cell.ends_with(text)).count();
+    assert_eq!(count(": old"), 4_990);
     assert_eq!(count(": finished"), 1);
     assert_eq!(count(": start"), 0);
     assert_eq!(count(": new"), 30);

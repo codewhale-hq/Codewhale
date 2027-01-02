@@ -1,5 +1,27 @@
 # Published DeepSeek Harness packages in Codewhale
 
+## Survey at DSH 0.4.0-rc.1 (2026-12-27)
+
+`scripts/dsh-plugin-acceptance/dsh_survey.py` installs, reviews, enables and
+starts each package in a real Engine with its own throwaway home. On macOS
+arm64, with a source build and no network access after the inputs were fetched:
+
+| Packages | Installed | Fully running | Running in part |
+| --- | --- | --- | --- |
+| 27 bundles DSH offers its users, at 0.4.0-rc.1 | 26 | 0 | 5 |
+| 17 marketplace packages, at their pinned versions | 17 | 6 | 0 |
+| The newest version of those 17 | 16 | 2 | 3 |
+
+None of the five official bundles that run in part adds a working tool,
+command, hook or view yet. Most official bundles stop on a service Codewhale
+does not provide: `workingDirectory`, `fs`, `subprocess`, `sandboxPolicy`,
+`typert`, `mcpManager`, `cliAccounts` or `deepseekAuth`. The marketplace
+packages that run fully are `@michengai/dsh-btw`, `@michengai/dsh-code-review`,
+`dsh-image-gen`, `@liustack/modlens`, `@linxin666/dsh-client-ui-skill-explorer`
+and `@linxin666/dsh-client-ui-task-board`. Linux and Windows were not measured.
+
+## Earlier measurements at DSH 0.2.x
+
 On the `0.10.5` source build (`6f093967ae3`, macOS arm64, default network
 policy, no model provider calls). Except for the first bullet, these figures
 were measured at that commit, not at current `main`; the pinned lifecycle table

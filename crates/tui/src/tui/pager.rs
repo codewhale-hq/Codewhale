@@ -32,7 +32,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::tui::views::rounded::{
-    render_rounded_footer, render_rounded_surface, rounded_surface_title_width,
+    render_rounded_footer, render_rounded_surface, rounded_surface_title_width, typing_hints,
 };
 use crate::tui::views::{
     ActionHint, ModalKind, ModalView, ViewAction, ViewEvent, action_footer_lines,
@@ -667,6 +667,7 @@ pub struct PagerView {
     /// First visible row. A cell because a resize re-wraps the rows during
     /// render, which remaps it to keep the same source line on top.
     scroll: Cell<usize>,
+    initial_line: Cell<Option<usize>>,
     search_input: String,
     search_index: Cell<usize>,
     search_total: Cell<usize>,
@@ -703,6 +704,7 @@ impl PagerView {
             page_index,
             names_other_page: false,
             scroll: Cell::new(0),
+            initial_line: Cell::new(None),
             search_input: String::new(),
             search_index: Cell::new(0),
             search_total: Cell::new(0),
@@ -717,6 +719,10 @@ impl PagerView {
             follow: false,
             evidence: None,
         }
+    }
+
+    pub(crate) fn editing_search(&self) -> bool {
+        self.search_mode
     }
 
     pub(crate) fn has_owned_evidence(&self) -> bool {
@@ -896,6 +902,11 @@ impl PagerView {
 
     pub fn from_text(title: impl Into<String>, text: &str, width: u16) -> Self {
         Self::from_pages(vec![PagerPage::from_text(title, text, width)], 0)
+    }
+
+    pub(crate) fn with_initial_line(self, line: usize) -> Self {
+        self.initial_line.set(Some(line));
+        self
     }
 
     pub(crate) fn from_diff(title: impl Into<String>, diff: String, width: u16) -> Self {
@@ -1110,9 +1121,13 @@ impl PagerView {
                     .copied(),
             )
         };
-        if old_width != Some(width) {
-            if let Some(top) = top {
-                self.scroll.set(page.row_for_origin(width, top));
+        let initial_line = self.initial_line.take();
+        if initial_line.is_some() || old_width != Some(width) {
+            if let Some(top) = initial_line.or(top) {
+                let row = page.row_for_origin(width, top);
+                if initial_line.is_none() || row.saturating_add(1) >= needed {
+                    self.scroll.set(row);
+                }
             }
             page.layout(width, self.scroll.get(), needed);
             if !self.search_input.trim().is_empty() {
@@ -1642,7 +1657,13 @@ impl ModalView for PagerView {
             ));
         }
         self.action_area.set(None);
-        if let Some(action) = self.destructive_action.as_ref() {
+        if self.search_mode {
+            hints = typing_hints(
+                self.locale,
+                MessageId::SessionsActionSearch,
+                MessageId::PickerActionCancel,
+            );
+        } else if let Some(action) = self.destructive_action.as_ref() {
             let key = if action.armed {
                 format!("{}/Enter", action.key)
             } else {
@@ -2525,6 +2546,30 @@ mod tests {
         let _ = p.handle_key(key(KeyCode::Char('g')));
         assert_eq!(p.search_input, "g");
         assert_eq!(p.scroll.get(), 10);
+    }
+
+    #[test]
+    fn the_footer_drops_letter_actions_while_search_takes_letters() {
+        let mut p = make_pager(50);
+        let drawn = |p: &PagerView| {
+            let area = Rect::new(0, 0, 100, 20);
+            let mut buf = Buffer::empty(area);
+            p.render(area, &mut buf);
+            buf.content
+                .chunks(100)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(drawn(&p).contains("c copy"), "{}", drawn(&p));
+        let _ = p.handle_key(key(KeyCode::Char('/')));
+        let typing = drawn(&p);
+        for gone in ["c copy", "g/G", "j/k", "q/Esc"] {
+            assert!(!typing.contains(gone), "{gone}: {typing}");
+        }
+        assert!(typing.contains("Enter search") && typing.contains("Esc cancel"));
+        let _ = p.handle_key(key(KeyCode::Esc));
+        assert!(drawn(&p).contains("c copy"));
     }
 
     #[test]

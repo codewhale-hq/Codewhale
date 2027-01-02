@@ -81,7 +81,7 @@ async fn runtime_store_binding_persists_on_exit_without_a_model_turn_body() -> a
     // been queued by this host before its TaskManager stops.
     tasks.shutdown_and_wait().await?;
     assert!(
-        super::super::event_loop::persist_settled_session_on_shutdown(&mut app, &handle)
+        super::super::session_shutdown::persist_settled_session_on_shutdown(&mut app, &handle)
             .map_err(anyhow::Error::msg)?
     );
     assert!(handle.try_send(PersistRequest::Shutdown));
@@ -153,7 +153,7 @@ async fn runtime_store_binding_exit_preserves_inflight_recovery() -> anyhow::Res
         let (handle, actor) =
             persistence_actor::spawn_persistence_actor(SessionManager::default_location()?);
         assert!(
-            !super::super::event_loop::persist_settled_session_on_shutdown(&mut app, &handle)
+            !super::super::session_shutdown::persist_settled_session_on_shutdown(&mut app, &handle)
                 .map_err(anyhow::Error::msg)?
         );
         assert!(handle.try_send(PersistRequest::Shutdown));
@@ -194,16 +194,19 @@ fn runtime_store_binding_survives_launch_snapshot_and_resume() -> anyhow::Result
 
         // Phase 1: launch over a saved conversation and bind its Runtime store.
         let (initial_id, saved_id, binding, automation) = boxed_phase(move || async move {
-            let mut app = Box::new(create_test_app());
+            let mut app = boxed_phase(|| async { Box::new(create_test_app()) }).await;
             app.workspace = root.path().into();
             let initial_id = super::super::event_loop::ensure_runtime_session_id(&mut app);
-            let tasks = TaskManager::start(
-                task_config.clone(),
-                config.clone(),
-                app.plugin_registry.clone(),
-                &initial_id,
-                None,
-            )
+            let tasks = boxed_phase(|| async {
+                TaskManager::start(
+                    task_config.clone(),
+                    config.clone(),
+                    app.plugin_registry.clone(),
+                    &initial_id,
+                    None,
+                )
+                .await
+            })
             .await?;
             app.runtime_services.task_manager = Some(tasks.clone());
             // A saved initial conversation may later be deleted while another
@@ -261,16 +264,19 @@ fn runtime_store_binding_survives_launch_snapshot_and_resume() -> anyhow::Result
         {
             let resumed_config = resumed_config.as_mut();
             boxed_phase(move || async move {
-                let mut resumed = Box::new(create_test_app());
+                let mut resumed = boxed_phase(|| async { Box::new(create_test_app()) }).await;
                 apply_loaded_session_with_goal(&mut resumed, resumed_config, loaded.clone(), None)
                     .map_err(anyhow::Error::msg)?;
-                let tasks = TaskManager::start(
-                    task_config.clone(),
-                    config.clone(),
-                    resumed.plugin_registry.clone(),
-                    &loaded.metadata.id,
-                    loaded.metadata.runtime_store.as_ref(),
-                )
+                let tasks = boxed_phase(|| async {
+                    TaskManager::start(
+                        task_config.clone(),
+                        config.clone(),
+                        resumed.plugin_registry.clone(),
+                        &loaded.metadata.id,
+                        loaded.metadata.runtime_store.as_ref(),
+                    )
+                    .await
+                })
                 .await?;
                 assert_eq!(
                     tasks.execution_scope(),
@@ -362,7 +368,7 @@ fn runtime_store_binding_survives_launch_snapshot_and_resume() -> anyhow::Result
         {
             let resumed_config = resumed_config.as_mut();
             boxed_phase(move || async move {
-                let mut other_app = Box::new(create_test_app());
+                let mut other_app = boxed_phase(|| async { Box::new(create_test_app()) }).await;
                 other_app.runtime_services.task_manager = Some(foreign.clone());
                 other_app.input = "preserve pending input".into();
                 let old_id = other_app.current_session_id.clone();
@@ -625,14 +631,17 @@ async fn picker_recovers_missing_store_into_the_idle_host_and_persists_before_re
     });
     sessions.save_session(&saved)?;
     let saved = sessions.load_session_snapshot("picker-interrupted")?;
-    let mut app = Box::new(create_test_app());
-    let tasks = TaskManager::start(
-        TaskManagerConfig::from_runtime(&config, root.path().into(), None, Some(1)),
-        config.clone(),
-        app.plugin_registry.clone(),
-        "picker-current",
-        None,
-    )
+    let mut app = crate::test_support::boxed_phase(|| async { Box::new(create_test_app()) }).await;
+    let tasks = crate::test_support::boxed_phase(|| async {
+        TaskManager::start(
+            TaskManagerConfig::from_runtime(&config, root.path().into(), None, Some(1)),
+            config.clone(),
+            app.plugin_registry.clone(),
+            "picker-current",
+            None,
+        )
+        .await
+    })
     .await?;
     let binding = tasks.session_store_binding().expect("current host");
     app.runtime_services.task_manager = Some(tasks.clone());
@@ -968,14 +977,17 @@ async fn picker_adopts_existing_empty_unheld_store_body() -> anyhow::Result<()> 
     sessions.save_session(&saved)?;
     let saved = sessions.load_session_snapshot("picker-adoptable")?;
 
-    let mut app = Box::new(create_test_app());
-    let tasks = TaskManager::start(
-        TaskManagerConfig::from_runtime(&config, root.path().into(), None, Some(1)),
-        config.clone(),
-        app.plugin_registry.clone(),
-        "picker-current",
-        None,
-    )
+    let mut app = crate::test_support::boxed_phase(|| async { Box::new(create_test_app()) }).await;
+    let tasks = crate::test_support::boxed_phase(|| async {
+        TaskManager::start(
+            TaskManagerConfig::from_runtime(&config, root.path().into(), None, Some(1)),
+            config.clone(),
+            app.plugin_registry.clone(),
+            "picker-current",
+            None,
+        )
+        .await
+    })
     .await?;
     let binding = tasks.session_store_binding().expect("current host");
     app.runtime_services.task_manager = Some(tasks.clone());

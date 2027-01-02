@@ -148,6 +148,8 @@ pub type Arm = fn(BrokerCall) -> BrokerFuture;
 
 pub const TABLE: &[(DshService, Arm)] = &[
     (DshService::Workspace, dsh_workspace::serve as Arm),
+    (DshService::Fs, dsh_workspace::restricted as Arm),
+    (DshService::Subprocess, dsh_workspace::restricted as Arm),
     (DshService::Llm, dsh_llm::serve as Arm),
     (DshService::Network, dsh_network::serve as Arm),
     (DshService::Settings, dsh_settings::serve as Arm),
@@ -270,6 +272,8 @@ pub fn arm_in(table: &[(DshService, Arm)], service: DshService) -> Option<Arm> {
 pub fn ticket_method(service: DshService) -> &'static str {
     match service {
         DshService::Workspace => "dsh/broker:workspace",
+        DshService::Fs => "dsh/broker:fs",
+        DshService::Subprocess => "dsh/broker:subprocess",
         DshService::Llm => "dsh/broker:llm",
         DshService::Network => "dsh/broker:network",
         DshService::Settings => "dsh/broker:settings",

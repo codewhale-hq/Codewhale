@@ -55,7 +55,10 @@ fn stash<A>(mut contexts: CommandContexts<'_>, arg: Option<&str>) -> CommandResu
 }
 
 fn list<A>(composer: &dyn CommandComposerContext) -> CommandResult<A> {
-    let entries = composer.parked_drafts();
+    let entries = match composer.try_parked_drafts() {
+        Ok(entries) => entries,
+        Err(err) => return CommandResult::error(err),
+    };
     if entries.is_empty() {
         return CommandResult::message(
             "Stash empty. Press Ctrl+G (or Ctrl+S) in the composer to park the current draft.",
@@ -79,8 +82,8 @@ fn clear<A>(composer: &mut dyn CommandComposerContext) -> CommandResult<A> {
 }
 
 fn pop<A>(composer: &mut dyn CommandComposerContext) -> CommandResult<A> {
-    match composer.restore_parked() {
-        Some((text, remaining)) => {
+    match composer.try_restore_parked() {
+        Ok(Some((text, remaining))) => {
             let preview = preview_first_line(&text, 60);
             let suffix = match remaining {
                 0 => " (stash now empty)".to_string(),
@@ -89,7 +92,8 @@ fn pop<A>(composer: &mut dyn CommandComposerContext) -> CommandResult<A> {
             };
             CommandResult::message(format!("Restored stashed draft: {preview}{suffix}"))
         }
-        None => CommandResult::message("Stash empty — nothing to pop."),
+        Ok(None) => CommandResult::message("Stash empty — nothing to pop."),
+        Err(err) => CommandResult::error(err),
     }
 }
 

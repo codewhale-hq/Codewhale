@@ -827,7 +827,7 @@ fn contained_bare_modules_never_walk_ambient_packages_or_escape_exports() {
 }
 
 #[test]
-fn contained_bare_native_row_imports_but_an_unresolved_sibling_never_installs_a_partial_graph() {
+fn contained_bare_native_row_imports_and_an_unresolved_sibling_is_reported_as_absent() {
     let build = |mixed: bool| {
         let f = fixture(
             Some(&format!(
@@ -862,7 +862,32 @@ fn contained_bare_native_row_imports_but_an_unresolved_sibling_never_installs_a_
         )
         .is_ok()
     );
-    refused(&build(true), "module (absent-package); no partial graph");
+
+    // The rest of the composition runs without the row, and both the
+    // composition and the receipt say which one is missing.
+    let mixed = build(true);
+    let converted = convert_package(&mixed.bundle, &mixed.output).unwrap();
+    assert!(converted.requires_native);
+    assert_eq!(converted.native_rows, ["@demo/tools-dsh"]);
+    let spec: Json =
+        serde_json::from_slice(&fs::read(mixed.output.join("native/composition.json")).unwrap())
+            .unwrap();
+    assert_eq!(spec["absent"], json!(["absent-package"]));
+    assert_eq!(spec["modules"].as_array().unwrap().len(), 1);
+    assert_eq!(spec["modules"][0]["name"], "@demo/tools-dsh");
+    assert!(
+        converted.outcomes.iter().any(|row| {
+            row.kind == "native"
+                && row.outcome == "skipped"
+                && row
+                    .package
+                    .as_deref()
+                    .is_some_and(|package| package.contains("absent-package"))
+        }),
+        "{:?}",
+        converted.outcomes
+    );
+    assert!(receipt(&mixed.output).contains("absent-package"));
 }
 
 #[test]

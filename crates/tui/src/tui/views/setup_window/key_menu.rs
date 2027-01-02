@@ -40,11 +40,12 @@ impl KeyMenuRow {
     fn answers(&self, key: &KeyEvent) -> bool {
         match (self.key.code, key.code) {
             (KeyCode::Char(wanted), KeyCode::Char(typed)) => {
+                let shifted = KeyModifiers::SHIFT;
                 wanted.eq_ignore_ascii_case(&typed)
                     && (self.key.modifiers == key.modifiers
-                        || self.key.modifiers.is_empty() && key.modifiers == KeyModifiers::SHIFT
+                        || self.key.modifiers.is_empty() && key.modifiers == shifted
                         || self.key.modifiers == KeyModifiers::ALT
-                            && key.modifiers == KeyModifiers::ALT | KeyModifiers::SHIFT)
+                            && key.modifiers == KeyModifiers::ALT | shifted)
             }
             (wanted, typed) => wanted == typed && self.key.modifiers == key.modifiers,
         }

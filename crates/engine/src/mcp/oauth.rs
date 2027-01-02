@@ -30,7 +30,23 @@ use tokio_util::sync::CancellationToken;
 use super::McpServerConfig;
 
 mod account_switch;
+mod authorization;
+mod client_identity;
+mod grants;
+mod lifetime;
+mod plugin;
+mod proof;
+mod requests;
 pub use account_switch::*;
+pub use authorization::login_with_client_secret;
+pub(crate) use authorization::scope_challenge;
+use authorization::start_authorization;
+use client_identity::CallbackUris;
+pub use grants::login_with_grant;
+use lifetime::{
+    compute_expires_at_millis, oauth_tokens_are_usable, refresh_expires_in_from_timestamp,
+    token_needs_refresh,
+};
 
 const REFRESH_SKEW_MILLIS: u64 = 30_000;
 
@@ -101,6 +117,12 @@ const OAUTH_SECRET_FIELDS: &[&str] = &[
     "client_secret",
     "id_token",
     "authorization",
+    "dpop",
+    "proof_key",
+    "client_assertion",
+    "assertion",
+    "subject_token",
+    "private_key_pem",
 ];
 
 /// What the token endpoint actually answered. rmcp collapses an
@@ -221,8 +243,11 @@ fn secret_value_span(text: &str, lower: &str, start: usize) -> Option<(usize, us
         }
         cursor
     };
-    if lower[start..].starts_with("bearer ") {
-        let value_start = skip_spaces(start + "bearer".len());
+    if let Some(scheme) = ["bearer ", "dpop "]
+        .into_iter()
+        .find(|s| lower[start..].starts_with(s))
+    {
+        let value_start = skip_spaces(start + scheme.len());
         let value_end = unquoted_end(value_start);
         return (value_end > value_start).then_some((value_start, value_end));
     }
@@ -259,8 +284,10 @@ fn secret_value_span(text: &str, lower: &str, start: usize) -> Option<(usize, us
         // front of the credential; the whole value is the secret.
         let value_start = cursor;
         let mut value_end = unquoted_end(cursor);
-        if matches!(lower[value_start..value_end].as_ref(), "bearer" | "basic")
-            && bytes.get(value_end) == Some(&b' ')
+        if matches!(
+            lower[value_start..value_end].as_ref(),
+            "bearer" | "basic" | "dpop"
+        ) && bytes.get(value_end) == Some(&b' ')
         {
             value_end = unquoted_end(skip_spaces(value_end));
         }
@@ -276,6 +303,7 @@ fn secret_value_span(text: &str, lower: &str, start: usize) -> Option<(usize, us
 pub struct RecordingOAuthHttpClient {
     client: McpHttpClient,
     last_token_response: std::sync::Mutex<Option<TokenEndpointReceipt>>,
+    proof: std::sync::OnceLock<proof::Proof>,
 }
 
 impl RecordingOAuthHttpClient {
@@ -283,6 +311,7 @@ impl RecordingOAuthHttpClient {
         Self {
             client,
             last_token_response: std::sync::Mutex::new(None),
+            proof: Default::default(),
         }
     }
 
@@ -291,66 +320,6 @@ impl RecordingOAuthHttpClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
-    }
-}
-
-impl OAuthHttpClient for RecordingOAuthHttpClient {
-    fn execute(&self, request: OAuthHttpRequest) -> OAuthHttpClientFuture<'_> {
-        Box::pin(async move {
-            let OAuthHttpRequest {
-                request,
-                timeout,
-                redirect_policy,
-                ..
-            } = request;
-            let is_token_request = request.method() == reqwest::Method::POST;
-            let mut request = reqwest::Request::try_from(request)
-                .map_err(|error| Box::new(error) as OAuthHttpClientError)?;
-            if let Some(timeout) = timeout {
-                *request.timeout_mut() = Some(timeout);
-            }
-            let mut response = self
-                .client
-                .execute(
-                    request,
-                    matches!(redirect_policy, OAuthHttpRedirectPolicy::Follow),
-                )
-                .await
-                .map_err(|error| -> OAuthHttpClientError { error.into() })?;
-            let status = response.status();
-            let version = response.version();
-            let headers = response.headers().clone();
-            let mut body = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|error| Box::new(error) as OAuthHttpClientError)?
-            {
-                if chunk.len() > MAX_OAUTH_HTTP_RESPONSE_BODY_BYTES - body.len() {
-                    return Err(anyhow!(
-                        "OAuth HTTP response body exceeds {MAX_OAUTH_HTTP_RESPONSE_BODY_BYTES} bytes"
-                    )
-                    .into());
-                }
-                body.extend_from_slice(&chunk);
-            }
-            if is_token_request {
-                *self
-                    .last_token_response
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(TokenEndpointReceipt::from_response(status, &headers, &body));
-            }
-            let mut builder = oauth2::http::Response::builder()
-                .status(status)
-                .version(version);
-            for (name, value) in &headers {
-                builder = builder.header(name, value);
-            }
-            builder
-                .body(body)
-                .map_err(|error| Box::new(error) as OAuthHttpClientError)
-        })
     }
 }
 
@@ -432,15 +401,10 @@ pub fn auth_required_login_hint(server_name: &str) -> String {
     )
 }
 
-/// The one recovery sentence for a server in the `◆ auth required` state,
-/// chosen by how that server is allowed to authenticate. OAuth-servable
-/// servers get the login command; plugin-contributed servers (OAuth is
-/// disabled for them by review policy) and servers with a manual
-/// Authorization configuration are told which environment-backed
-/// credential to supply instead, so `/mcp login` is never named for a
-/// server it would refuse. Environment variable *names* are not secrets;
-/// their values never appear here.
 pub fn auth_required_recovery_hint(server_name: &str, server: &McpServerConfig) -> String {
+    if server_supports_oauth_login(server) && plugin::accepts(server_name, server) {
+        return auth_required_login_hint(server_name);
+    }
     let mut env_vars: Vec<&str> = server
         .env_headers
         .values()
@@ -460,7 +424,7 @@ pub fn auth_required_recovery_hint(server_name: &str, server: &McpServerConfig) 
     };
     if let Some(source) = server.reviewed_plugin_source() {
         return format!(
-            "MCP server '{server_name}' is contributed by plugin '{}' and its credential comes from {credential_source} (OAuth login is disabled for plugin-contributed servers). Set the credential, then run `/mcp reload`.",
+            "MCP server '{server_name}' is contributed by plugin '{}' and its credential comes from {credential_source}. Set the credential, then run `/mcp reload`.",
             source.authority.plugin_name
         );
     }
@@ -486,6 +450,10 @@ pub fn tui_reauth_refresh_failed_hint() -> &'static str {
 pub struct McpOAuthBinding {
     pub issuer: String,
     pub resource: String,
+    /// Same-origin GET location from the login challenge, never an authority
+    /// or a substitute for revalidating the issuer and resource.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_metadata_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -511,6 +479,10 @@ pub struct McpOAuthAccount {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredMcpOAuthTokens {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proof_key: Option<proof::ProofKey>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    service_grant: bool,
     pub server_name: String,
     pub url: String,
     pub client_id: String,
@@ -527,7 +499,9 @@ pub struct StoredMcpOAuthTokens {
 
 impl PartialEq for StoredMcpOAuthTokens {
     fn eq(&self, other: &Self) -> bool {
-        if self.server_name != other.server_name
+        if self.service_grant != other.service_grant
+            || self.proof_key != other.proof_key
+            || self.server_name != other.server_name
             || self.url != other.url
             || self.client_id != other.client_id
             || self.binding != other.binding
@@ -575,7 +549,7 @@ struct McpOAuthRuntimeInner {
     binding: McpOAuthBinding,
     sign_in: u64,
     configured_client_id: Option<String>,
-    manager: Arc<Mutex<AuthorizationManager>>,
+    manager: Option<Mutex<AuthorizationManager>>,
     last_tokens: Mutex<Option<StoredMcpOAuthTokens>>,
     /// Why the held credential was invalidated (the provider's error code,
     /// e.g. `invalid_grant`, or `logged_out` when a refresh found the stored
@@ -596,6 +570,9 @@ pub struct McpOAuthDiscovery {
     pub oidc: bool,
     pub revocation_endpoint: Option<String>,
     pub userinfo_endpoint: Option<String>,
+    pub client_id_metadata_documents: bool,
+    pub issuer_in_response: bool,
+    pub dynamic_registration: bool,
 }
 
 impl McpOAuthDiscovery {
@@ -609,6 +586,13 @@ impl McpOAuthDiscovery {
             || metadata
                 .additional_fields
                 .contains_key("id_token_signing_alg_values_supported");
+        let flag = |name: &str| {
+            metadata
+                .additional_fields
+                .get(name)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        };
         Self {
             scopes_supported,
             prompt_values_supported,
@@ -617,6 +601,9 @@ impl McpOAuthDiscovery {
                 metadata.additional_fields.get("revocation_endpoint"),
             ),
             userinfo_endpoint: string_value(metadata.additional_fields.get("userinfo_endpoint")),
+            client_id_metadata_documents: flag("client_id_metadata_document_supported"),
+            issuer_in_response: flag("authorization_response_iss_parameter_supported"),
+            dynamic_registration: metadata.registration_endpoint.is_some(),
         }
     }
 }
@@ -861,11 +848,25 @@ async fn manager_from_stored_tokens(
         tokens.url == url,
         "Stored MCP credential requires OAuth reauthentication: server URL changed"
     );
-    let (mut manager, discovered, _) = prepare_authorization_manager(url, http_client).await?;
+    anyhow::ensure!(
+        !tokens.service_grant,
+        "A machine grant cannot replace a browser session"
+    );
+    proof::check_binding(&tokens.token_response.0, tokens.proof_key.as_ref())?;
+    let (mut manager, discovered, _, metadata) =
+        prepare_authorization_manager(url, http_client, GrantSource::Stored(binding)).await?;
     anyhow::ensure!(
         *binding == discovered,
         "Stored MCP credential requires OAuth reauthentication: authorization issuer or resource changed. The old credential was preserved."
     );
+    if let Some(key) = tokens.proof_key.as_ref() {
+        proof::Proof::bind(&http_client.proof, &metadata.token_endpoint, Some(key))?;
+    } else {
+        anyhow::ensure!(
+            http_client.proof.get().is_none(),
+            "The OAuth proof binding changed"
+        );
+    }
     let store = InMemoryCredentialStore::new();
     store
         .save(
@@ -901,13 +902,38 @@ async fn manager_from_stored_tokens(
     Ok(manager)
 }
 
+enum GrantSource<'a> {
+    Stored(&'a McpOAuthBinding),
+    Login { registered_issuer: Option<&'a str> },
+}
+
 async fn prepare_authorization_manager(
     url: &str,
     http_client: &Arc<RecordingOAuthHttpClient>,
-) -> Result<(AuthorizationManager, McpOAuthBinding, McpOAuthDiscovery)> {
+    source: GrantSource<'_>,
+) -> Result<(
+    AuthorizationManager,
+    McpOAuthBinding,
+    McpOAuthDiscovery,
+    rmcp::transport::auth::AuthorizationMetadata,
+)> {
     let client = Arc::clone(http_client) as Arc<dyn OAuthHttpClient>;
     let mut manager = AuthorizationManager::new_with_oauth_http_client(url, client).await?;
-    let resolution = manager.resolve_metadata().await?;
+    let (resolution, resource_metadata_path, registered_issuer) = match source {
+        GrantSource::Stored(binding) => {
+            let path = binding.resource_metadata_path.as_deref();
+            let challenge = authorization::stored_metadata_challenge(url, path)?;
+            let resolution = manager
+                .resolve_metadata_from_challenge(challenge.as_deref())
+                .await?;
+            (resolution, binding.resource_metadata_path.clone(), None)
+        }
+        GrantSource::Login { registered_issuer } => {
+            let (resolution, path) =
+                authorization::resolve_metadata(&manager, url, &http_client.client).await?;
+            (resolution, path, registered_issuer)
+        }
+    };
     anyhow::ensure!(
         resolution.source.is_discovered(),
         "MCP OAuth requires published authorization server metadata"
@@ -919,13 +945,30 @@ async fn prepare_authorization_manager(
         .clone()
         .filter(|issuer| !issuer.is_empty())
         .ok_or_else(|| anyhow!("MCP OAuth metadata omitted its validated issuer"))?;
+    if let Some(registered) = registered_issuer {
+        anyhow::ensure!(
+            registered == issuer
+                && Url::parse(&resolution.metadata.token_endpoint)?.origin()
+                    == Url::parse(registered)?.origin(),
+            "MCP client secret requires the registered issuer and a token endpoint on its origin"
+        );
+    }
     let discovery = McpOAuthDiscovery::from_metadata(&resolution.metadata);
-    manager.set_metadata(resolution.metadata);
+    manager.set_metadata(resolution.metadata.clone());
     manager.configure_client_id("codewhale-binding-preparation")?;
     let probe_url = manager.get_authorization_url(&[]).await?;
     let resource = authorization_request_parameter(&probe_url, "resource")?;
     manager.set_state_store(InMemoryStateStore::new());
-    Ok((manager, McpOAuthBinding { issuer, resource }, discovery))
+    Ok((
+        manager,
+        McpOAuthBinding {
+            issuer,
+            resource,
+            resource_metadata_path,
+        },
+        discovery,
+        resolution.metadata,
+    ))
 }
 
 fn authorization_request_parameter(url: &str, key: &str) -> Result<String> {
@@ -950,7 +993,7 @@ impl McpOAuthRuntime {
         server: &McpServerConfig,
         default_headers: HeaderMap,
     ) -> Result<Option<Self>> {
-        if server.reviewed_plugin.is_some() || server_has_manual_authorization(server) {
+        if !plugin::accepts(server_name, server) || server_has_manual_authorization(server) {
             return Ok(None);
         }
         let Some(url) = server.url.as_deref() else {
@@ -966,7 +1009,7 @@ impl McpOAuthRuntime {
         default_headers: HeaderMap,
         client: McpHttpClient,
     ) -> Result<Option<Self>> {
-        if server.reviewed_plugin.is_some() {
+        if !plugin::accepts(server_name, server) {
             return Ok(None);
         }
         let Some(url) = server.url.as_deref() else {
@@ -975,6 +1018,8 @@ impl McpOAuthRuntime {
         if server_has_manual_authorization(server) {
             return Ok(None);
         }
+        let storage_name = plugin::storage_name(server_name, server)?;
+        let server_name = storage_name.as_ref();
         let Some(tokens) = load_oauth_tokens(server_name, url)? else {
             return Ok(None);
         };
@@ -982,6 +1027,9 @@ impl McpOAuthRuntime {
             tokens.server_name == server_name,
             "Stored MCP credential requires OAuth reauthentication: server identity changed"
         );
+        if tokens.service_grant {
+            grants::validate_pins(&tokens, server)?;
+        }
         if let Some(binding) = tokens.binding.as_ref() {
             if let Some(issuer) = server
                 .oauth
@@ -1011,7 +1059,9 @@ impl McpOAuthRuntime {
             url,
             tokens,
             server.oauth_client_id(),
-            client.with_default_headers(default_headers),
+            client
+                .for_oauth(server)?
+                .with_default_headers(default_headers),
         )
         .await
         .map(Some)
@@ -1027,12 +1077,19 @@ impl McpOAuthRuntime {
         refresh_expires_in_from_timestamp(&mut tokens);
         let client = client.with_credential_transport()?;
         let http_client = Arc::new(RecordingOAuthHttpClient::new(client));
-        let manager = manager_from_stored_tokens(url, &tokens, &http_client).await?;
         let binding = tokens
             .binding
             .clone()
             .ok_or_else(|| anyhow!("MCP OAuth credential binding is absent"))?;
 
+        let manager = if tokens.service_grant {
+            grants::revalidate(&http_client.client, &binding).await?;
+            None
+        } else {
+            Some(Mutex::new(
+                manager_from_stored_tokens(url, &tokens, &http_client).await?,
+            ))
+        };
         Ok(Self {
             inner: Arc::new(McpOAuthRuntimeInner {
                 server_name: server_name.to_string(),
@@ -1040,7 +1097,7 @@ impl McpOAuthRuntime {
                 binding,
                 sign_in: tokens.sign_in,
                 configured_client_id: configured_client_id.map(str::to_owned),
-                manager: Arc::new(Mutex::new(manager)),
+                manager,
                 last_tokens: Mutex::new(Some(tokens)),
                 rejection: Mutex::new(None),
                 http_client,
@@ -1052,7 +1109,17 @@ impl McpOAuthRuntime {
         self.inner.sign_in
     }
 
+    fn browser_manager(&self) -> Result<&Mutex<AuthorizationManager>> {
+        self.inner
+            .manager
+            .as_ref()
+            .context("MCP service grants require a fresh login with --grant-stdin")
+    }
+
     pub async fn authorization_header(&self) -> Result<Option<String>> {
+        if self.inner.manager.is_none() {
+            return grants::stored_header(self).await;
+        }
         self.refresh_if_needed().await?;
         // Never send a credential the provider already rejected; the request
         // goes out unauthenticated and the server's 401 drives the reactive
@@ -1061,7 +1128,7 @@ impl McpOAuthRuntime {
             return Ok(None);
         }
         let credentials = {
-            let guard = self.inner.manager.lock().await;
+            let guard = self.browser_manager()?.lock().await;
             let (_client_id, credentials) = guard
                 .get_credentials()
                 .await
@@ -1075,16 +1142,22 @@ impl McpOAuthRuntime {
         if token.is_empty() {
             Ok(None)
         } else {
-            Ok(Some(format!("Bearer {token}")))
+            let key = self.inner.http_client.proof.get().map(|p| &p.key);
+            proof::check_binding(&credentials, key)?;
+            let scheme = if key.is_some() { "DPoP" } else { "Bearer" };
+            Ok(Some(format!("{scheme} {token}")))
         }
     }
 
     async fn refresh_if_needed(&self) -> Result<()> {
-        let expires_at = {
-            let guard = self.inner.last_tokens.lock().await;
-            guard.as_ref().and_then(|tokens| tokens.expires_at)
-        };
-        if !token_needs_refresh(expires_at) {
+        if !self
+            .inner
+            .last_tokens
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(token_needs_refresh)
+        {
             return Ok(());
         }
         self.refresh_and_persist().await
@@ -1095,6 +1168,7 @@ impl McpOAuthRuntime {
     /// server-side revocation, or rotation — so the expiry-based gate must
     /// not decide alone.
     pub async fn force_refresh(&self) -> Result<()> {
+        self.browser_manager()?;
         self.refresh_and_persist().await
     }
 
@@ -1137,7 +1211,7 @@ impl McpOAuthRuntime {
             }
             let adopted_needs_refresh = {
                 let last = self.inner.last_tokens.lock().await;
-                token_needs_refresh(last.as_ref().and_then(|tokens| tokens.expires_at))
+                last.as_ref().is_some_and(token_needs_refresh)
             };
             if !adopted_needs_refresh {
                 return Ok(());
@@ -1163,7 +1237,7 @@ impl McpOAuthRuntime {
         if error_is_invalid_grant(&err) && self.adopt_rotated_on_disk_tokens().await? {
             let adopted_needs_refresh = {
                 let last = self.inner.last_tokens.lock().await;
-                token_needs_refresh(last.as_ref().and_then(|tokens| tokens.expires_at))
+                last.as_ref().is_some_and(token_needs_refresh)
             };
             if !adopted_needs_refresh {
                 return Ok(());
@@ -1190,7 +1264,7 @@ impl McpOAuthRuntime {
 
     async fn try_refresh_and_persist(&self) -> Result<()> {
         let refresh_result = {
-            let guard = self.inner.manager.lock().await;
+            let guard = self.browser_manager()?.lock().await;
             guard.refresh_token().await
         };
         refresh_result.map_err(|err| anyhow!(err))?;
@@ -1235,7 +1309,7 @@ impl McpOAuthRuntime {
         }
         let manager =
             manager_from_stored_tokens(&self.inner.url, &stored, &self.inner.http_client).await?;
-        *self.inner.manager.lock().await = manager;
+        *self.browser_manager()?.lock().await = manager;
         *self.inner.last_tokens.lock().await = Some(stored);
         *self.inner.rejection.lock().await = None;
         Ok(())
@@ -1277,7 +1351,7 @@ impl McpOAuthRuntime {
 
     async fn persist_if_needed(&self) -> Result<()> {
         let (client_id, credentials) = {
-            let guard = self.inner.manager.lock().await;
+            let guard = self.browser_manager()?.lock().await;
             guard
                 .get_credentials()
                 .await
@@ -1292,6 +1366,8 @@ impl McpOAuthRuntime {
             return Ok(());
         };
 
+        let proof_key = self.inner.http_client.proof.get().map(|p| p.key.clone());
+        proof::check_binding(&credentials, proof_key.as_ref())?;
         let new_response = WrappedOAuthTokenResponse(credentials.clone());
         let mut last = self.inner.last_tokens.lock().await;
         let same_token = last
@@ -1305,6 +1381,8 @@ impl McpOAuthRuntime {
         };
         let account = last.as_ref().and_then(|previous| previous.account.clone());
         let stored = StoredMcpOAuthTokens {
+            proof_key,
+            service_grant: false,
             sign_in: self.inner.sign_in,
             server_name: self.inner.server_name.clone(),
             url: self.inner.url.clone(),
@@ -1353,7 +1431,7 @@ pub async fn auth_status_for_server_with_auth_context(
     network_policy: Option<&NetworkPolicyDecider>,
     auth_context: Arc<dyn AuthContext>,
 ) -> McpAuthStatus {
-    if server.reviewed_plugin.is_some() || !server.is_enabled() || server.url.is_none() {
+    if !plugin::accepts(name, server) || !server.is_enabled() || server.url.is_none() {
         return McpAuthStatus::Unsupported;
     }
     if server_has_manual_authorization(server) {
@@ -1362,8 +1440,13 @@ pub async fn auth_status_for_server_with_auth_context(
     let Some(url) = server.url.as_deref() else {
         return McpAuthStatus::Unsupported;
     };
-    match load_oauth_tokens(name, url) {
-        Ok(Some(tokens)) if oauth_tokens_are_usable(&tokens) => return McpAuthStatus::OAuth,
+    match load_oauth_tokens_for_server(name, server) {
+        Ok(Some(tokens))
+            if oauth_tokens_are_usable(&tokens)
+                && (!tokens.service_grant || grants::validate_pins(&tokens, server).is_ok()) =>
+        {
+            return McpAuthStatus::OAuth;
+        }
         Ok(Some(_)) => return McpAuthStatus::NotLoggedIn,
         Ok(None) => {}
         Err(err) => {
@@ -1404,6 +1487,14 @@ pub async fn oauth_login_support_with_auth_context(
     if server.reviewed_plugin.is_some() {
         return Ok(None);
     }
+    discover_login_support(server, network_policy, auth_context).await
+}
+
+async fn discover_login_support(
+    server: &McpServerConfig,
+    network_policy: Option<&NetworkPolicyDecider>,
+    auth_context: Arc<dyn AuthContext>,
+) -> Result<Option<McpOAuthDiscovery>> {
     let Some(url) = server.url.as_deref() else {
         return Ok(None);
     };
@@ -1429,7 +1520,7 @@ fn oauth_http_client(
         Duration::from_secs(server.effective_connect_timeout(&timeouts)),
         Duration::from_secs(server.effective_read_timeout(&timeouts)),
     )
-    .and_then(McpHttpClient::with_credential_transport)
+    .and_then(|client| client.for_oauth(server))
 }
 
 fn oauth_login_client(
@@ -1458,14 +1549,31 @@ async fn discover_streamable_http_oauth_with_client(
     client: McpHttpClient,
 ) -> Result<Option<McpOAuthDiscovery>> {
     let client = Arc::new(RecordingOAuthHttpClient::new(client));
-    let manager = AuthorizationManager::new_with_oauth_http_client(url, client).await?;
-    match tokio::time::timeout(Duration::from_secs(5), manager.resolve_metadata()).await? {
-        Ok(resolution) if resolution.source.is_discovered() => {
+    let mut manager = AuthorizationManager::new_with_oauth_http_client(url, client.clone()).await?;
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        authorization::resolve_metadata(&manager, url, &client.client),
+    )
+    .await?
+    {
+        Ok((resolution, _)) if resolution.source.is_discovered() => {
             ensure_oauth_metadata_endpoints_allowed(&resolution.metadata)?;
-            Ok(Some(McpOAuthDiscovery::from_metadata(&resolution.metadata)))
+            let mut discovery = McpOAuthDiscovery::from_metadata(&resolution.metadata);
+            manager.set_metadata(resolution.metadata);
+            discovery.scopes_supported =
+                normalize_scopes(Some(manager.select_initial_scopes(&[]).await));
+            Ok(Some(discovery))
         }
-        Ok(_) | Err(AuthError::NoAuthorizationSupport) => Ok(None),
-        Err(err) => Err(err.into()),
+        Ok(_) => Ok(None),
+        Err(err)
+            if matches!(
+                err.downcast_ref::<AuthError>(),
+                Some(AuthError::NoAuthorizationSupport)
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -1529,11 +1637,6 @@ pub async fn perform_oauth_login_for_server_with_auth_context(
     network_policy: Option<&NetworkPolicyDecider>,
     auth_context: Arc<dyn AuthContext>,
 ) -> Result<()> {
-    if server.reviewed_plugin.is_some() {
-        bail!(
-            "OAuth is disabled for plugin-contributed MCP servers; use a reviewed environment-backed header or bearer token"
-        );
-    }
     perform_oauth_login_for_server_inner(
         name,
         server,
@@ -1560,11 +1663,6 @@ pub async fn perform_oauth_login_for_server_with_cancel(
     cancellation_token: CancellationToken,
     network_policy: Option<&NetworkPolicyDecider>,
 ) -> Result<()> {
-    if server.reviewed_plugin.is_some() {
-        bail!(
-            "OAuth is disabled for plugin-contributed MCP servers; use a reviewed environment-backed header or bearer token"
-        );
-    }
     run_cancellable_oauth(
         &cancellation_token,
         perform_oauth_login_for_server_with_auth_context(
@@ -1601,6 +1699,7 @@ async fn resolve_oauth_login(
     network_policy: Option<&NetworkPolicyDecider>,
     auth_context: Arc<dyn AuthContext>,
 ) -> Result<(String, ResolvedMcpOAuthScopes)> {
+    plugin::check_login(name, server)?;
     let Some(url) = server.url.as_deref() else {
         bail!("OAuth login is only supported for URL-based MCP servers");
     };
@@ -1609,8 +1708,7 @@ async fn resolve_oauth_login(
     }
 
     let discovery = if explicit_scopes.is_none() && server.scopes.is_empty() {
-        oauth_login_support_with_auth_context(server, network_policy, Arc::clone(&auth_context))
-            .await?
+        discover_login_support(server, network_policy, Arc::clone(&auth_context)).await?
     } else {
         None
     };
@@ -1728,6 +1826,7 @@ async fn perform_oauth_login_with_intent(
             callback_url,
             intent,
             prompt,
+            None,
         )
         .await?;
         let chosen = flow.prompt;
@@ -1817,6 +1916,7 @@ impl McpOAuthToolLogin {
             self.callback_url.as_deref(),
             self.intent,
             self.forced_prompt,
+            None,
         )
         .await?;
         self.prompt = flow.prompt;
@@ -1830,6 +1930,13 @@ impl McpOAuthToolLogin {
     /// scopes.
     pub async fn finish(self) -> Result<()> {
         self.finish_with_authorization_notice(|_, _| {}).await
+    }
+
+    pub async fn finish_without_browser(mut self, mut present: impl FnMut(&str)) -> Result<()> {
+        self.open_browser = false;
+        present(self.authorization_url());
+        self.finish_with_authorization_notice(|url, _| present(url))
+            .await
     }
 
     pub async fn finish_with_authorization_notice<F>(
@@ -1939,11 +2046,6 @@ pub(super) async fn begin_oauth_login_for_server_tool_with_intent(
     auth_context: Arc<dyn AuthContext>,
     intent: McpOAuthIntent,
 ) -> Result<McpOAuthToolLogin> {
-    if server.reviewed_plugin.is_some() {
-        bail!(
-            "OAuth is disabled for plugin-contributed MCP servers; use a reviewed environment-backed header or bearer token"
-        );
-    }
     let (url, resolved_scopes) = resolve_oauth_login(
         name,
         server,
@@ -1962,6 +2064,7 @@ pub(super) async fn begin_oauth_login_for_server_tool_with_intent(
         callback_port,
         callback_url,
         intent,
+        None,
         None,
     )
     .await?;
@@ -1985,16 +2088,12 @@ pub(super) async fn begin_oauth_login_for_server_tool_with_intent(
     })
 }
 
-/// Whether the self-serve OAuth login flow can run for this server at all:
-/// URL-based, not plugin-contributed (plugin servers authenticate through
-/// reviewed environment-backed headers, and OAuth storage is disabled for
-/// them), and without a manual Authorization configuration that an OAuth
-/// login would conflict with.
 pub fn server_supports_oauth_login(server: &McpServerConfig) -> bool {
-    server.reviewed_plugin.is_none()
-        && server.url.is_some()
-        && server.url.as_deref()
-            != Some(codewhale_account_cli::device_connector::ACCOUNT_CONNECTOR_URL)
+    plugin::eligible(server)
+        && server
+            .url
+            .as_deref()
+            .is_some_and(|url| !super::account_connector::is_built_in_url(url))
         && !server_has_manual_authorization(server)
 }
 
@@ -2008,7 +2107,8 @@ pub async fn has_usable_stored_tokens_with_auth_context(
         return Ok(false);
     };
     if !server_supports_oauth_login(server)
-        || !load_oauth_tokens(name, url)?.is_some_and(|tokens| oauth_tokens_are_usable(&tokens))
+        || !load_oauth_tokens_for_server(name, server)?
+            .is_some_and(|tokens| oauth_tokens_are_usable(&tokens))
     {
         return Ok(false);
     }
@@ -2053,14 +2153,32 @@ relay it truthfully and suggest `/mcp login {server_name}` in the TUI or \
     )
 }
 
-pub fn delete_oauth_tokens_for_server(name: &str, server: &McpServerConfig) -> Result<bool> {
-    if server.reviewed_plugin.is_some() {
-        bail!("OAuth storage is disabled for plugin-contributed MCP servers");
+pub(super) fn load_oauth_tokens_for_server(
+    name: &str,
+    server: &McpServerConfig,
+) -> Result<Option<StoredMcpOAuthTokens>> {
+    let Some(url) = server.url.as_deref() else {
+        return Ok(None);
+    };
+    if !plugin::accepts(name, server) {
+        return Ok(None);
     }
+    let storage_name = plugin::storage_name(name, server)?;
+    let tokens = load_oauth_tokens(&storage_name, url)?;
+    if let Some(tokens) = tokens.as_ref() {
+        anyhow::ensure!(
+            tokens.server_name == storage_name.as_ref() && tokens.url == url,
+            "MCP credential identity changed"
+        );
+    }
+    Ok(tokens)
+}
+
+pub fn delete_oauth_tokens_for_server(name: &str, server: &McpServerConfig) -> Result<bool> {
     let Some(url) = server.url.as_deref() else {
         bail!("OAuth logout is only supported for URL-based MCP servers");
     };
-    delete_oauth_tokens(name, url)
+    delete_oauth_tokens(&plugin::storage_name(name, server)?, url)
 }
 
 pub fn server_has_manual_authorization(server: &McpServerConfig) -> bool {
@@ -2265,6 +2383,17 @@ fn dynamic_registration_guidance() -> &'static str {
     "Configure `oauth.client_metadata_url` for a hosted client document, or `oauth.client_id` with its exact `oauth.issuer`, then log in again. Alternatively set `bearer_token_env_var` to an environment variable holding a least-privilege personal access token and run `/mcp reload`"
 }
 
+#[derive(Debug)]
+pub struct McpSignInServiceUnchecked(String);
+
+impl std::fmt::Display for McpSignInServiceUnchecked {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for McpSignInServiceUnchecked {}
+
 pub fn dynamic_registration_unavailable_hint(server_name: &str) -> String {
     format!(
         "MCP server '{server_name}' cannot complete an OAuth login: its authorization server offers no usable client registration. {}",
@@ -2311,73 +2440,6 @@ fn store_key(server_name: &str, url: &str) -> String {
     format!("mcp_oauth_{}", URL_SAFE_NO_PAD.encode(digest))
 }
 
-fn oauth_tokens_are_usable(tokens: &StoredMcpOAuthTokens) -> bool {
-    if tokens.client_id.trim().is_empty()
-        || tokens
-            .binding
-            .as_ref()
-            .is_none_or(|binding| binding.issuer.is_empty() || binding.resource.is_empty())
-    {
-        return false;
-    }
-    let response = &tokens.token_response.0;
-    if token_needs_refresh(tokens.expires_at) {
-        return response
-            .refresh_token()
-            .is_some_and(|token| !token.secret().trim().is_empty());
-    }
-    !response.access_token().secret().trim().is_empty()
-}
-
-fn refresh_expires_in_from_timestamp(tokens: &mut StoredMcpOAuthTokens) {
-    let Some(expires_at) = tokens.expires_at else {
-        return;
-    };
-    match expires_in_from_timestamp(expires_at) {
-        Some(seconds) => {
-            let duration = Duration::from_secs(seconds);
-            tokens.token_response.0.set_expires_in(Some(&duration));
-        }
-        None => {
-            tokens
-                .token_response
-                .0
-                .set_expires_in(Some(&Duration::ZERO));
-        }
-    }
-}
-
-fn compute_expires_at_millis(response: &OAuthTokenResponse) -> Option<u64> {
-    let expires = response.expires_in()?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_millis() as u64;
-    Some(now.saturating_add(expires.as_millis() as u64))
-}
-
-fn expires_in_from_timestamp(expires_at: u64) -> Option<u64> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_millis() as u64;
-    if expires_at <= now {
-        return None;
-    }
-    Some((expires_at - now) / 1000)
-}
-
-fn token_needs_refresh(expires_at: Option<u64>) -> bool {
-    let Some(expires_at) = expires_at else {
-        return false;
-    };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0);
-    now.saturating_add(REFRESH_SKEW_MILLIS) >= expires_at
-}
-
 struct CallbackServerGuard {
     accept_task: tokio::task::JoinHandle<()>,
 }
@@ -2391,6 +2453,7 @@ impl Drop for CallbackServerGuard {
 }
 
 struct OauthLoginFlow {
+    proof_key: Option<proof::ProofKey>,
     auth_url: String,
     oauth_state: OAuthState,
     rx: oneshot::Receiver<CallbackResult>,
@@ -2416,6 +2479,7 @@ impl OauthLoginFlow {
         callback_url: Option<&str>,
         intent: McpOAuthIntent,
         forced_prompt: Option<&'static str>,
+        client_secret: Option<&str>,
     ) -> Result<Self> {
         let account_client = client.clone();
         let bind_host = callback_bind_host(callback_url);
@@ -2427,19 +2491,22 @@ impl OauthLoginFlow {
         let listener = TcpListener::bind(&bind_addr)
             .await
             .map_err(|err| anyhow!(err))?;
-        let redirect_uri = resolve_redirect_uri(&listener, callback_url)?;
+        let shared = resolve_redirect_uri(&listener, callback_url)?;
         let callback_id = callback_id_from_server_url(server_url)?;
-        let redirect_uri = append_callback_id_to_redirect_uri(&redirect_uri, &callback_id)?;
-        let callback_path = callback_path_from_redirect_uri(&redirect_uri)?;
+        let callbacks = CallbackUris {
+            per_server: append_callback_id_to_redirect_uri(&shared, &callback_id)?,
+            shared,
+        };
 
         let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
-        let (oauth_state, binding, metadata, callback_states) = match start_authorization(
+        let started = match start_authorization(
             server_url,
             client,
             &scope_refs,
-            &redirect_uri,
+            &callbacks,
             oauth,
             oauth_resource,
+            client_secret,
         )
         .await
         {
@@ -2455,8 +2522,24 @@ impl OauthLoginFlow {
                     dynamic_registration_guidance()
                 ));
             }
+            Err(error) if error.is::<client_identity::UncheckedService>() => {
+                return Err(McpSignInServiceUnchecked(format!(
+                    "MCP server '{server_name}' cannot complete an OAuth login: {error}. {}",
+                    dynamic_registration_guidance()
+                ))
+                .into());
+            }
             Err(error) => return Err(error),
         };
+        let StartedAuthorization {
+            proof_key,
+            state: oauth_state,
+            binding,
+            discovery: metadata,
+            callback_states,
+            redirect_uri,
+        } = started;
+        let callback_path = callback_path_from_redirect_uri(&redirect_uri)?;
         let auth_url = oauth_state.get_authorization_url().await?;
         anyhow::ensure!(
             authorization_request_parameter(&auth_url, "resource")? == binding.resource,
@@ -2471,6 +2554,7 @@ impl OauthLoginFlow {
         let auth_url = clean_browser_url(&auth_url)?;
 
         Ok(Self {
+            proof_key,
             auth_url,
             oauth_state,
             rx,
@@ -2527,8 +2611,9 @@ impl OauthLoginFlow {
                         ),
                     };
                     format!(
-                        "timed out waiting for OAuth callback for MCP server '{}'. {retry_hint}",
-                        self.server_name
+                        "timed out waiting for OAuth callback for MCP server '{}'. {retry_hint}{}",
+                        self.server_name,
+                        client_identity::refused_client_hint(&self.auth_url, &self.metadata)
                     )
                 })?
                 .context("OAuth callback was cancelled")?;
@@ -2557,6 +2642,7 @@ impl OauthLoginFlow {
                 .context("reading MCP OAuth credentials")?;
             let credentials =
                 credentials.ok_or_else(|| anyhow!("OAuth provider did not return credentials"))?;
+            proof::check_binding(&credentials,self.proof_key.as_ref())?;
             let account = account_switch::resolve_account_identity(
                 &credentials,
                 &self.metadata,
@@ -2564,7 +2650,13 @@ impl OauthLoginFlow {
             )
             .await;
             let stored = StoredMcpOAuthTokens {
-                server_name: self.server_name.clone(),
+                service_grant:false,
+                proof_key:self.proof_key,
+                server_name: plugin::credential_name(
+                    &self.server_name,
+                    &self.server_url,
+                    self.client.oauth_plugin_source(),
+                )?.into_owned(),
                 url: self.server_url.clone(),
                 client_id,
                 binding: Some(self.binding.clone()),
@@ -2582,98 +2674,13 @@ impl OauthLoginFlow {
     }
 }
 
-async fn start_authorization(
-    server_url: &str,
-    client: McpHttpClient,
-    scopes: &[&str],
-    redirect_uri: &str,
-    oauth: Option<&super::McpServerOAuthConfig>,
-    oauth_resource: Option<&str>,
-) -> Result<(
-    OAuthState,
-    McpOAuthBinding,
-    McpOAuthDiscovery,
-    InMemoryStateStore,
-)> {
-    let http_client = Arc::new(RecordingOAuthHttpClient::new(client));
-    let (mut manager, binding, discovery) =
-        prepare_authorization_manager(server_url, &http_client).await?;
-    if let Some(resource) = oauth_resource {
-        anyhow::ensure!(
-            resource == binding.resource,
-            "Configured MCP OAuth resource differs from the discovered resource"
-        );
-    }
-    let callback_states = InMemoryStateStore::new();
-    manager.set_state_store(callback_states.clone());
-    if let Some(issuer) = oauth.and_then(|oauth| oauth.issuer.as_deref()) {
-        anyhow::ensure!(
-            issuer == binding.issuer,
-            "Configured MCP OAuth issuer does not match the discovered authorization server"
-        );
-    }
-    if let Some(client_id) = oauth.and_then(|oauth| oauth.client_id.as_deref()) {
-        anyhow::ensure!(
-            !client_id.trim().is_empty(),
-            "MCP OAuth client_id must not be empty"
-        );
-        anyhow::ensure!(
-            oauth.and_then(|oauth| oauth.issuer.as_deref()).is_some(),
-            "Pre-registered MCP OAuth clients require oauth.issuer matching the registration authority"
-        );
-    }
-    if let Some(metadata_url) = oauth.and_then(|oauth| oauth.client_metadata_url.as_deref()) {
-        let url = Url::parse(metadata_url).context("invalid MCP OAuth client metadata URL")?;
-        anyhow::ensure!(
-            url.scheme() == "https"
-                && url.host_str().is_some()
-                && url.path() != "/"
-                && !url.path().is_empty()
-                && url.fragment().is_none()
-                && url.username().is_empty()
-                && url.password().is_none(),
-            "MCP OAuth client metadata URL must be an HTTPS URL with a non-root path and no credentials or fragment"
-        );
-    }
-    let mut attempt_scopes: Vec<String> = scopes.iter().map(|scope| (*scope).to_string()).collect();
-    for retried in [false, true] {
-        let mut request = AuthorizationRequest::new(redirect_uri)
-            .with_scopes(attempt_scopes.iter().map(String::as_str))
-            .with_client_name("Codewhale")
-            .with_application_type("native");
-        if let Some(client_id) = oauth.and_then(|oauth| oauth.client_id.as_deref()) {
-            request = request.with_preregistered_client(client_id);
-        }
-        if let Some(metadata_url) = oauth.and_then(|oauth| oauth.client_metadata_url.as_deref()) {
-            request = request.with_client_metadata_url(metadata_url);
-        }
-        match AuthorizationSession::new(manager, request).await {
-            Ok(session) => {
-                return Ok((
-                    OAuthState::Session(session),
-                    binding,
-                    discovery,
-                    callback_states,
-                ));
-            }
-            Err((returned, error)) => {
-                manager = returned;
-                if retried || attempt_scopes.is_empty() {
-                    return Err(error.into());
-                }
-                let Some(narrowed) =
-                    scopes_after_registration_rejection(&attempt_scopes, &error.to_string())
-                else {
-                    return Err(error.into());
-                };
-                tracing::warn!(target: "mcp::oauth", server_url,
-                    dropped = attempt_scopes.len() - narrowed.len(),
-                    "OAuth client registration rejected part of the requested scope list; retrying with the accepted scopes");
-                attempt_scopes = narrowed;
-            }
-        }
-    }
-    unreachable!("registration retry loop returns on success or error")
+struct StartedAuthorization {
+    proof_key: Option<proof::ProofKey>,
+    state: OAuthState,
+    binding: McpOAuthBinding,
+    discovery: McpOAuthDiscovery,
+    callback_states: InMemoryStateStore,
+    redirect_uri: String,
 }
 
 /// Given a registration failure message, return the scopes to retry with, or
@@ -3565,6 +3572,7 @@ mod tests {
                         "authorization_endpoint": format!("http://{addr}/authorize"),
                         "token_endpoint": token_target.clone().unwrap_or_else(|| format!("http://{addr}/token")),
                         "registration_endpoint": format!("http://{addr}/register"),
+                        "scopes_supported": ["unrelated.admin"],
                         "response_types_supported": ["code"]
                     }).to_string())
                 } else if path == "/token" && redirect_token {
@@ -3863,6 +3871,7 @@ mod tests {
         // or the same account/workspace is silently re-granted.
         // The URL carries the PKCE challenge and state, so the assertion
         // message reports only the fact that is being checked, never the URL.
+        assert!(!login.authorization_url().contains("unrelated.admin"));
         let forces_consent = login.authorization_url().contains("prompt=consent");
         assert!(
             forces_consent,

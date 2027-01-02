@@ -15,8 +15,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::tui::app::App;
 use crate::tui::approval::{ElevationOption, ReviewDecision};
 use crate::tui::focus_texture::FocusTextureMode;
-use crate::tui::history::HistoryCell;
-use crate::tui::history::SubAgentCell;
+use crate::tui::history::{HistoryCell, SubAgentCell};
 use crate::tui::ocean::OceanColumn;
 use crate::tui::tideline::{SettingApplySemantics, SettingAuthority, SettingFact, UiSnapshot};
 use crate::tui::widgets::agent_card::AgentLifecycle;
@@ -35,9 +34,12 @@ use codewhale_runtime::config::{ApprovalPolicyControl, Config};
 use codewhale_runtime::settings::Settings;
 use codewhale_tui_kit::menu_style;
 
+pub mod account_card;
 pub mod agent_sign_in;
 mod agent_view_stack;
 pub mod automations;
+mod composer_rows;
+mod config_choice;
 mod experimental_rows;
 pub mod extensions;
 pub mod fleet_detail;
@@ -45,6 +47,7 @@ pub mod fleet_list;
 pub(crate) mod fleet_missions;
 pub mod fleet_roster;
 pub mod fleet_setup;
+pub(crate) mod goal_preference;
 pub mod mode_picker;
 mod provider_picker_access;
 pub(crate) mod rounded;
@@ -93,7 +96,7 @@ pub enum ModalKind {
     SkillsManager,
     /// Read-only extensions inventory; changes go to each command's controller.
     Extensions,
-    /// Native git worktree manager (list / create / switch / compare).
+    FolderPicker,
     WorktreeManager,
     /// Live workflow run dashboard (`/workflows`), with host-side cancel.
     WorkflowsManager,
@@ -101,6 +104,7 @@ pub enum ModalKind {
     Automations,
     /// "Resume this session?" over the launch card; resuming replaces the context.
     LaunchResumeConfirm,
+    FileScopeConfirm,
     /// Router setup (`/router`, `/model router`): presets for `[auto.router]`.
     RouterSetup,
     AgentBoard,
@@ -197,22 +201,17 @@ impl Drop for ModalThemeScope {
 
 pub(crate) fn modal_border_set() -> border::Set<'static> {
     if crate::tui::color_compat::ascii_safe_enabled() {
-        border::Set {
-            top_left: "+",
-            top_right: "+",
-            bottom_left: "+",
-            bottom_right: "+",
-            vertical_left: "|",
-            vertical_right: "|",
-            horizontal_top: "-",
-            horizontal_bottom: "-",
-        }
+        rounded::ASCII_BORDER_SET
     } else {
         border::ROUNDED
     }
 }
 
-fn active_modal_theme() -> Option<palette::UiTheme> {
+pub(crate) fn active_modal_caps() -> Option<codewhale_ratatui::Caps> {
+    ACTIVE_MODAL_THEME.with(Cell::get).caps
+}
+
+pub(crate) fn active_modal_theme() -> Option<palette::UiTheme> {
     ACTIVE_MODAL_THEME.with(Cell::get).theme
 }
 
@@ -946,6 +945,7 @@ impl EmptyState {
         self
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn secondary_action(
         mut self,
@@ -1084,6 +1084,7 @@ pub enum PreferenceOverride {
 pub enum ViewEvent {
     ComputerUseConfirmed(crate::tui::app::ComputerUseAction),
     AccountModelSelected {
+        pin_model: bool,
         access: codewhale_runtime::config::AccountModelAccess,
         api_base: String,
         account_id: String,
@@ -1105,6 +1106,7 @@ pub enum ViewEvent {
         content: String,
     },
     OpenPermissionSettings,
+    OpenGoalSettings,
     ApprovalDecision {
         tool_id: String,
         tool_name: String,
@@ -1121,6 +1123,7 @@ pub enum ViewEvent {
     AgentSignInChosen {
         id: String,
     },
+    SearchProvider(search_consent::picker::Action),
     SearchConsentEnabled {
         request: search_consent::SearchConsentRequest,
     },
@@ -1200,13 +1203,9 @@ pub enum ViewEvent {
         session_id: String,
         title: String,
     },
-    /// Emitted by the `/model` picker on Enter or Shift+D. Carries both the
+    /// Emitted by the `/model` picker on Enter. Carries both the
     /// chosen model id and reasoning effort tier so the UI handler can update
     /// App state and forward `Op::SetModel` to the running engine.
-    /// `save_as_startup_default` is true only for the explicit Shift+D action;
-    /// ordinary Enter remains a session-local route change. `previous_*`
-    /// fields let the handler skip work when nothing changed and craft a clear
-    /// status message.
     ModelPickerApplied {
         route_selection: Option<codewhale_engine::model_inventory::RouteSelection>,
         model: String,
@@ -1216,6 +1215,12 @@ pub enum ViewEvent {
         previous_effort: codewhale_engine::reasoning_preference::ReasoningEffort,
         context_window_override: Option<Option<u32>>,
         save_as_startup_default: bool,
+    },
+    ModelPreferenceSelected {
+        route_selection: Option<codewhale_engine::model_inventory::RouteSelection>,
+        identity: codewhale_runtime::config::ProviderIdentity,
+        choice: codewhale_engine::model_preference::ModelPreference,
+        resolved: String,
     },
     ExternalAgentSelected {
         agent_id: String,
@@ -1237,6 +1242,8 @@ pub enum ViewEvent {
     /// blocked and open the provider auth/setup path when possible.
     /// Download the model list again and rebuild the open model picker's rows.
     ModelPickerRefresh,
+    AskSeveral,
+    ConfirmComparison,
     ModelPickerTogglePin {
         provider: codewhale_config::ProviderKind,
         /// Exact named route for `Custom`; built-in providers leave this unset.
@@ -1342,9 +1349,9 @@ pub enum ViewEvent {
         url: String,
     },
     /// Emitted by the `/provider` guided setup confirm stage after the user
-    /// accepted provider + model. The handler persists the key (and model)
-    /// via the comment-preserving config path, then performs the switch.
+    /// accepted the route. Only a deliberate model change creates a pin.
     ProviderPickerSetupConfirmed {
+        pin_model: bool,
         identity: codewhale_runtime::config::ProviderIdentity,
         api_key: String,
         model: String,
@@ -1581,12 +1588,15 @@ pub enum ViewEvent {
     },
     /// Toggle owned-only vs compatible audit scan inside the skills manager.
     SkillsManagerToggleCompatible,
-    /// The launch card's resume confirmation was accepted. The host resumes
-    /// the named session through the same path the card's own Enter uses.
+    /// The launch card's resume confirmation was accepted for this session.
     LaunchResumeConfirmed {
         session_id: String,
     },
+    RemoteControlAccepted(Option<String>),
     AccountSyncAnswered(bool),
+    MachineFileScopeConfirmed {
+        save: bool,
+    },
     /// A slash command an Extensions row activated in place: the panel stays
     /// open, the host runs the command through the normal command path, then
     /// hands the panel a fresh snapshot so every row re-reads live state.
@@ -1813,17 +1823,6 @@ impl ViewStack {
         })
     }
 
-    pub(crate) fn remove_owned_evidence_pagers(&mut self) {
-        let top = self.top_identity();
-        self.views.retain_mut(|view| {
-            !view
-                .as_any_mut()
-                .downcast_mut::<crate::tui::pager::PagerView>()
-                .is_some_and(|pager| pager.has_owned_evidence())
-        });
-        self.note_top_change(top);
-    }
-
     /// Remove the approval card deciding exactly `gate` at any depth, not
     /// only the top: a decision made elsewhere (web, phone) must retire its
     /// card even when another view sits above it. Identity-aware: it never
@@ -1947,7 +1946,7 @@ impl ViewStack {
         if view.kind() == ModalKind::Approval
             && let Some(dock) = self.approval_dock_canvas
         {
-            return dock.intersection(area);
+            return dock;
         }
         if view.kind() == ModalKind::LaunchResumeConfirm
             && let Some(top) = self.composer_top
@@ -2011,12 +2010,6 @@ impl ViewStack {
         self.views.push(view);
         self.note_top_change(top);
         true
-    }
-
-    pub(crate) fn top_model_picker(
-        &mut self,
-    ) -> Option<&mut crate::tui::model_picker::ModelPickerView> {
-        self.views.last_mut()?.as_any_mut().downcast_mut()
     }
 
     #[cfg(test)]
@@ -2194,23 +2187,9 @@ impl ViewStack {
             panel.refresh_snapshot(snapshot);
         }
     }
-
-    pub(crate) fn top_pager_mut(&mut self) -> Option<&mut crate::tui::pager::PagerView> {
-        self.views.last_mut()?.as_any_mut().downcast_mut()
-    }
-
-    pub(crate) fn top_fleet_missions_mut(
-        &mut self,
-    ) -> Option<&mut crate::tui::views::fleet_missions::FleetMissionsView> {
-        self.views.last_mut()?.as_any_mut().downcast_mut()
-    }
-
-    pub(crate) fn top_session_picker(
-        &mut self,
-    ) -> Option<&mut crate::tui::session_picker::SessionPickerView> {
-        self.views.last_mut()?.as_any_mut().downcast_mut()
-    }
 }
+
+mod stack_views;
 
 impl fmt::Debug for ViewStack {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -2255,8 +2234,18 @@ struct ConfigRow {
 }
 
 impl ConfigRow {
+    fn saved(key: &str, value: impl ToString) -> Self {
+        Self {
+            key: key.to_owned(),
+            value: value.to_string(),
+            editable: true,
+            scope: ConfigScope::Saved,
+            facts: ConfigRowFacts::saved_setting(),
+        }
+    }
+
     fn edit_value(&self) -> &str {
-        if self.key.starts_with("notifications.") {
+        if self.key.starts_with("notifications.") || self.key == goal_preference::KEY {
             self.facts.effective.as_deref().unwrap_or(&self.value)
         } else {
             &self.value
@@ -3048,6 +3037,7 @@ impl ConfigView {
                 facts: ConfigRowFacts::session_setting(),
             },
             saved_permission_row,
+            goal_preference::row(app),
             ConfigRow {
                 key: "default_mode".to_string(),
                 value: settings.default_mode.clone(),
@@ -3279,13 +3269,6 @@ impl ConfigView {
                 facts: ConfigRowFacts::saved_setting(),
             },
             ConfigRow {
-                key: "composer_multiline_mode".to_string(),
-                value: settings.composer_multiline_mode.to_string(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
-            ConfigRow {
                 key: "composer_vim_mode".to_string(),
                 value: settings.composer_vim_mode.clone(),
                 editable: true,
@@ -3336,34 +3319,11 @@ impl ConfigView {
                 facts: ConfigRowFacts::saved_setting()
                     .apply(SettingApplySemantics::UiNowEngineRestart),
             },
-            ConfigRow {
-                key: "work_surface_placement".to_string(),
-                value: settings.work_surface_placement.clone(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
-            ConfigRow {
-                key: "work_surface_top_height".to_string(),
-                value: settings.work_surface_top_height.to_string(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
-            ConfigRow {
-                key: "work_surface_side_width".to_string(),
-                value: settings.work_surface_side_width.to_string(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
-            ConfigRow {
-                key: "rail_panel".to_string(),
-                value: settings.rail_panel.clone(),
-                editable: true,
-                scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::saved_setting(),
-            },
+            ConfigRow::saved("work_surface_placement", &settings.work_surface_placement),
+            ConfigRow::saved("work_surface_compact", settings.work_surface_compact),
+            ConfigRow::saved("work_surface_top_height", settings.work_surface_top_height),
+            ConfigRow::saved("work_surface_side_width", settings.work_surface_side_width),
+            ConfigRow::saved("rail_panel", &settings.rail_panel),
             ConfigRow {
                 key: "context_panel".to_string(),
                 value: settings.context_panel.to_string(),
@@ -3394,6 +3354,7 @@ impl ConfigView {
                 scope: ConfigScope::Saved,
                 facts: ConfigRowFacts::saved_setting().apply(SettingApplySemantics::NextSession),
             },
+            ConfigRow::saved("archive_idle", &settings.archive_idle),
             ConfigRow {
                 key: "auto_compact".to_string(),
                 value: settings.auto_compact.to_string(),
@@ -3540,6 +3501,7 @@ impl ConfigView {
             scope: ConfigScope::Session,
             facts: ConfigRowFacts::action("/status", MessageId::AutomationActionInspect),
         });
+        rows.extend(composer_rows::rows(&settings, &config));
         rows.extend(experimental_rows::experimental_config_rows(&config));
         rows.extend(
             codewhale_config::notifications::NotificationSetting::ALL
@@ -3718,20 +3680,6 @@ impl ConfigView {
             self.clear_hover();
             self.adjust_scroll(self.visible_rows_cached());
         }
-    }
-
-    pub(crate) fn open_permission_choices(app: &App) -> Self {
-        let mut view = Self::new_for_app(app);
-        if let Some(key) = ["approval_mode", "approval_policy"]
-            .into_iter()
-            .find(|key| view.rows.iter().any(|row| row.key == *key && row.editable))
-        {
-            view.focus_key(key);
-            view.start_edit();
-        } else {
-            view.focus_key("managed_approval_policy");
-        }
-        view
     }
 
     /// Snapshot the active search so live config updates can rebuild the
@@ -4284,6 +4232,9 @@ impl ConfigView {
 
     fn winning_source(&self, row: &ConfigRow) -> Cow<'static, str> {
         use codewhale_runtime::config::PreferenceConfigSource;
+        if row.key == goal_preference::KEY && row.facts.explicit_preference {
+            return Cow::Borrowed("preferences/goal-confirmation");
+        }
         if row.facts.authority_detail == Some("Fleet [operator].reasoning") {
             return Cow::Borrowed("Fleet [operator].reasoning");
         }
@@ -4336,23 +4287,6 @@ impl ConfigView {
         )
     }
 
-    fn toggle_selected_boolean(&self) -> Option<ViewAction> {
-        let row = self.rows.get(self.selected_row_index()?)?;
-        if SettingsRegistry::new(self).meta(row).kind != SettingKind::Boolean {
-            return None;
-        }
-        let value = if canonical_config_choice(&row.key, row.edit_value()) == "true" {
-            "false"
-        } else {
-            "true"
-        };
-        Some(ViewAction::Emit(ViewEvent::ConfigUpdated {
-            key: row.key.clone(),
-            value: value.to_string(),
-            persist: row.scope.persist(),
-        }))
-    }
-
     fn open_selected_catalog_picker(&self) -> Option<ViewAction> {
         let row = self.rows.get(self.selected_row_index()?)?;
         if !row.editable {
@@ -4370,47 +4304,6 @@ impl ConfigView {
                 command: command.to_string(),
             },
         }))
-    }
-
-    fn move_choice(&mut self, delta: isize) {
-        let Some(edit) = self.editing.as_mut() else {
-            return;
-        };
-        let Some(choices) = edit.choices.as_ref() else {
-            return;
-        };
-        let max = choices.len().saturating_sub(1);
-        edit.selected_choice = if delta.is_negative() {
-            edit.selected_choice.saturating_sub(delta.unsigned_abs())
-        } else {
-            (edit.selected_choice + delta as usize).min(max)
-        };
-        self.hovered_choice = None;
-    }
-
-    /// Live-preview the edited choice when the edited key is the theme:
-    /// highlighting a theme row applies it session-only (`persist:false`)
-    /// so the surface behind the editor repaints immediately, while only
-    /// Enter/Apply persists. Other keys preview nothing.
-    fn preview_edited_choice(&self) -> ViewAction {
-        let Some(edit) = self.editing.as_ref() else {
-            return ViewAction::None;
-        };
-        if edit.key != "theme" {
-            return ViewAction::None;
-        }
-        let Some(value) = edit
-            .choices
-            .as_ref()
-            .and_then(|choices| choices.get(edit.selected_choice).cloned())
-        else {
-            return ViewAction::None;
-        };
-        ViewAction::Emit(ViewEvent::ConfigUpdated {
-            key: edit.key.clone(),
-            value,
-            persist: false,
-        })
     }
 
     /// Leave the editor without applying (Esc or the Cancel control). When
@@ -4439,34 +4332,6 @@ impl ConfigView {
         revert.map_or(ViewAction::None, ViewAction::Emit)
     }
 
-    /// Hover-follow for the editor's choice rows (the global hover rule):
-    /// the pointer highlights the hovered row, painted with the shared
-    /// selected-row style. On the theme editor it also live-previews,
-    /// exactly like ↑/↓.
-    fn hover_edited_choice(&mut self, mouse: MouseEvent) -> ViewAction {
-        let position = Position::new(mouse.column, mouse.row);
-        let hovered = self
-            .last_choice_hitboxes
-            .borrow()
-            .iter()
-            .find_map(|(rect, choice)| rect.contains(position).then_some(*choice));
-        let Some(hovered) = hovered else {
-            return ViewAction::None;
-        };
-        let changed = match self.editing.as_mut() {
-            Some(edit) if edit.selected_choice != hovered => {
-                edit.selected_choice = hovered;
-                true
-            }
-            _ => false,
-        };
-        if changed {
-            self.preview_edited_choice()
-        } else {
-            ViewAction::None
-        }
-    }
-
     /// Apply the editor's value (Enter or the Apply control): the selected
     /// choice, or the trimmed text buffer.
     fn commit_edit(&mut self) -> ViewAction {
@@ -4488,59 +4353,6 @@ impl ConfigView {
             value,
             persist: edit.scope.persist(),
         })
-    }
-
-    fn handle_choice_key(&mut self, key: KeyEvent) -> ViewAction {
-        match key.code {
-            KeyCode::Esc => self.cancel_edit(),
-            KeyCode::Enter => self.commit_edit(),
-            KeyCode::Up | KeyCode::Left | KeyCode::Char('k') => {
-                self.move_choice(-1);
-                self.preview_edited_choice()
-            }
-            KeyCode::Down | KeyCode::Right | KeyCode::Char('j') => {
-                self.move_choice(1);
-                self.preview_edited_choice()
-            }
-            KeyCode::PageUp => {
-                self.move_choice(-5);
-                self.preview_edited_choice()
-            }
-            KeyCode::PageDown => {
-                self.move_choice(5);
-                self.preview_edited_choice()
-            }
-            KeyCode::Home => {
-                if let Some(edit) = self.editing.as_mut() {
-                    edit.selected_choice = 0;
-                }
-                self.preview_edited_choice()
-            }
-            KeyCode::End => {
-                if let Some(edit) = self.editing.as_mut()
-                    && let Some(choices) = edit.choices.as_ref()
-                {
-                    edit.selected_choice = choices.len().saturating_sub(1);
-                }
-                self.preview_edited_choice()
-            }
-            KeyCode::Char(digit @ '1'..='9') => {
-                if let Some(edit) = self.editing.as_mut()
-                    && let Some(choices) = edit.choices.as_ref()
-                {
-                    let index = digit as usize - '1' as usize;
-                    if index < choices.len() {
-                        edit.selected_choice = index;
-                    }
-                }
-                self.preview_edited_choice()
-            }
-            KeyCode::Char(' ') => {
-                self.move_choice(1);
-                self.preview_edited_choice()
-            }
-            _ => ViewAction::None,
-        }
     }
 
     fn handle_editing_key(&mut self, key: KeyEvent) -> ViewAction {
@@ -6122,7 +5934,7 @@ fn setting_operational_scope(row: &ConfigRow, apply: SettingApplySemantics) -> &
     }
     if matches!(
         key,
-        "auto_compact" | "auto_compact_threshold_percent" | "default_mode"
+        "archive_idle" | "auto_compact" | "auto_compact_threshold_percent" | "default_mode"
     ) {
         return "session & context behavior";
     }
@@ -7872,12 +7684,10 @@ impl ModalView for SubAgentsView {
             ActionHint::new("R", tr(self.locale, MessageId::SubagentsActionRefresh)),
             ActionHint::new("F", tr(self.locale, MessageId::SubagentsActionRosterSetup)),
         ];
-        if self
-            .selected_agent()
-            .is_some_and(|agent| sub_agents_save::save_target(agent).is_some())
-        {
-            footer_hints.push(ActionHint::new("S", "save in role"));
-        }
+        footer_hints.extend(sub_agents_save::save_hint(
+            self.selected_agent(),
+            self.locale,
+        ));
         let content = render_modal_footer(area, buf, &footer_hints);
         let (running_count, completed_count, attention_count) = self.live_status_counts();
         let shell = ratatui::layout::Layout::default()
@@ -10177,8 +9987,14 @@ max_spawn_depth = 2
 
         view.clear_filter();
         type_filter(&mut view, "goal");
-        assert_eq!(visible_section_labels(&view), vec!["Session"]);
-        assert_eq!(visible_row_keys(&view), vec!["goal_command"]);
+        assert_eq!(
+            visible_section_labels(&view),
+            vec!["Session", "Permissions"]
+        );
+        assert_eq!(
+            visible_row_keys(&view),
+            vec!["goal_command", "auto_start_goals"]
+        );
 
         // The `workflow` row keeps its key and its name; #4751 only moved it
         // out of Fleet into its own Workflow section.
@@ -10706,6 +10522,7 @@ base_url = "https://api.xiaomimimo.com/v1"
         // Non-action rows outside `settings.toml`: report a fact or persist
         // to config.toml through `set_config_value`.
         const NOT_SETTINGS_TOML: &[&str] = &[
+            super::goal_preference::KEY,
             "fleet.exec.max_spawn_depth",
             "goal_command",
             "workflow",
@@ -10722,6 +10539,7 @@ base_url = "https://api.xiaomimimo.com/v1"
             "allow_shell",
             "managed_allow_shell",
             "telemetry",
+            "prompt_suggestion",
             "context_window",
             "effective_context_window",
             "fast_model",
@@ -10750,6 +10568,9 @@ base_url = "https://api.xiaomimimo.com/v1"
                 let samples = match setting {
                     codewhale_config::notifications::NotificationSetting::SoundFile => {
                         vec!["call with spaces.wav".to_string()]
+                    }
+                    codewhale_config::notifications::NotificationSetting::QuietHours => {
+                        vec!["22:00-07:00".to_string(), "off".to_string()]
                     }
                     codewhale_config::notifications::NotificationSetting::EventSoundEvents => {
                         vec![r#"["input-needed", "model-notify"]"#.to_string()]
@@ -10903,6 +10724,7 @@ base_url = "https://api.xiaomimimo.com/v1"
             "feature_intro_shown",
             "yolo_deprecation_shown",
             "work_surface_bottom_migrated",
+            "work_surface_top_migrated",
             "footer_hint_uses",
         ] {
             assert!(
@@ -11217,6 +11039,7 @@ context_window = 131072
             vec![
                 "chrome_density",
                 "work_surface_placement",
+                "work_surface_compact",
                 "work_surface_top_height",
                 "work_surface_side_width",
                 "rail_panel",
@@ -11238,6 +11061,7 @@ context_window = 131072
             vec![
                 "chrome_density",
                 "work_surface_placement",
+                "work_surface_compact",
                 "work_surface_top_height",
                 "work_surface_side_width",
                 "rail_panel",
@@ -12894,10 +12718,6 @@ context_window = 131072
         assert_eq!(
             super::ConfigRowFacts::read_only_setting(SettingAuthority::ManagedPolicy).apply,
             SettingApplySemantics::ReadOnly
-        );
-        assert_eq!(
-            row("telemetry").facts.authority,
-            SettingAuthority::WorkspaceConfiguration
         );
         assert_eq!(
             super::setting_apply_label(Locale::En, SettingApplySemantics::ReloadRequired),

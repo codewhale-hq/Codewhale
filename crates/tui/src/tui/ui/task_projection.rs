@@ -1,6 +1,5 @@
 //! Task-panel and shell projection: task-panel refresh, shell live-output
-//! reconciliation, detached-job projection, and RLM task entries
-//! (docs/architecture/TUI_MODULARIZATION.md slice 5). Pure projection — no dispatch here.
+//! reconciliation, detached-job projection, and RLM task entries. Pure projection — no dispatch here.
 
 use super::*;
 use crate::tui::automation_panel::AutomationScan;
@@ -724,7 +723,7 @@ pub(super) fn shell_exec_live_update(
     let HistoryCell::Tool(ToolCell::Exec(exec)) = app.cell_at_virtual_index(index)? else {
         return None;
     };
-    if exec.output.is_some() {
+    if exec.output.is_some() || exec.output_summary.is_some() {
         return None;
     }
     let task_id = exec.shell_task_id.as_deref()?;
@@ -844,6 +843,10 @@ pub(super) fn active_rlm_task_entries(app: &App) -> Vec<TaskPanelEntry> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "work_line_tests.rs"]
+mod work_line_tests;
 
 #[cfg(test)]
 mod automation_scan_gate_tests {

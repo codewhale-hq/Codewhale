@@ -1,12 +1,4 @@
-//! The shell's metrics line — one row of session numbers, painted under the
-//! posture bar at the bottom of the screen.
-//!
-//! It used to be a top bar. The founder's call (SHELL-DESIGN-20260901 §2.0):
-//! *"Putting the info at the bottom is a better idea, because then you scroll
-//! up and it feels intentional. Move the top/side bar to the bottom."* Then
-//! (2026-09-02): *less always-on information* — the repository and branch
-//! moved to the launch header and the git bottom view, and the DeepSeek
-//! harness session metrics came back on screen in their place.
+//! Session metrics selected for display in the current layout.
 //!
 //! Session state leads the row. A divider groups the measurements when space allows.
 //!
@@ -21,10 +13,6 @@
 //! price widget print), time to first token, output rate and output tokens —
 //! measured latency/rate averages persist between receipts; the output count
 //! updates during streaming. Missing measurements remain absent.
-//!
-//! The context reading is painted here and only here — the posture bar above
-//! used to print the same percentage a second time from the same snapshot —
-//! and at every fullness from 1% up (#5950).
 //!
 //! Shed order as width drops: cache, output count and billing tier, the help
 //! hint, then rate and TTFT, then cost and balance, followed by goal and update
@@ -219,7 +207,7 @@ const STYLE_INKS: [ChromeInk; 12] = [
 ];
 
 impl InfoLine<'_> {
-    fn kit(&self) -> MetricsLine<'_> {
+    fn kit(&self, area: Rect) -> MetricsLine<'_> {
         let mut line = MetricsLine::new(
             self.segments
                 .iter()
@@ -231,6 +219,21 @@ impl InfoLine<'_> {
         )
         .help_hint(self.help_hint)
         .compact(self.compact);
+        let workspace = |id| matches!(id, InfoSegmentId::Workspace | InfoSegmentId::GitBranch);
+        let performance = |id| matches!(id, InfoSegmentId::Ttft | InfoSegmentId::Rate);
+        if self.compact
+            && line.segments.iter().any(|s| workspace(s.kind))
+            && line.segments.iter().any(|s| performance(s.kind))
+        {
+            let visible = line.hitboxes(area, &source_theme(self.ascii_safe));
+            if line
+                .segments
+                .iter()
+                .any(|s| performance(s.kind) && !visible.iter().any(|hit| hit.kind == s.kind))
+            {
+                line.segments.retain(|s| !workspace(s.kind));
+            }
+        }
         if let Some(hovered) = self.hovered {
             line = line.hovered(hovered);
         }
@@ -241,14 +244,14 @@ impl InfoLine<'_> {
 /// The kit computes the visible context reading's exact pointer target.
 #[must_use]
 pub fn context_meter_hitbox(info: &InfoLine<'_>, area: Rect) -> Option<Rect> {
-    info.kit()
+    info.kit(area)
         .context_hitbox(area, &source_theme(info.ascii_safe))
 }
 
 impl Widget for InfoLine<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let area = area.intersection(buf.area);
-        let kit = self.kit();
+        let kit = self.kit(area);
         paint_native_row(&kit, area, buf, self.theme, self.ascii_safe);
         let hits = kit.hitboxes(area, &source_theme(self.ascii_safe));
         for (i, hit) in hits.iter().enumerate() {
@@ -357,7 +360,7 @@ pub struct InfoLineHitbox {
 /// width calculation, shedding pass or punctuation projection.
 #[must_use]
 pub fn infoline_hitboxes(info: &InfoLine<'_>, area: Rect) -> Vec<InfoLineHitbox> {
-    info.kit()
+    info.kit(area)
         .hitboxes(area, &source_theme(info.ascii_safe))
         .into_iter()
         .map(|hit| InfoLineHitbox {

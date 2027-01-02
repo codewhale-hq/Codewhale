@@ -85,6 +85,9 @@ pub fn semantic_truncate(text: &str, max_width: usize) -> String {
     for (byte_idx, grapheme) in text.grapheme_indices(true) {
         let grapheme_width = grapheme_display_width(grapheme);
         if width + grapheme_width > limit {
+            if in_word && grapheme.chars().all(char::is_whitespace) {
+                last_word_end = Some(byte_idx);
+            }
             break;
         }
         width += grapheme_width;

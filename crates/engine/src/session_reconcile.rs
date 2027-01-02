@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::housekeeping::Housekeeping;
 use crate::runtime_threads::{RuntimeStoreBinding, ThreadRecord};
 use crate::session_manager::{
     SavedSession, SessionManager, is_offline_queue_file, is_runtime_store_dir_name,
@@ -106,6 +107,8 @@ pub struct ReconcileSummary {
     /// The per-run action limit stopped this run; the next one continues.
     #[serde(default)]
     pub limit_reached: bool,
+    #[serde(default)]
+    pub stopped: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_aside_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -170,7 +173,7 @@ impl ReconcileSummary {
             self.stores_in_use,
             self.stores_kept_with_work,
         );
-        if self.limit_reached {
+        if self.limit_reached || self.stopped {
             line.push_str("; more remains for the next run");
         }
         if let Some(path) = &self.set_aside_path {
@@ -201,6 +204,7 @@ pub struct ReconcileOptions {
     pub skip_session: Option<String>,
     /// How long a document-less artifact directory must sit untouched.
     pub artifact_idle: Duration,
+    pub housekeeping: Housekeeping,
 }
 
 impl Default for ReconcileOptions {
@@ -210,6 +214,7 @@ impl Default for ReconcileOptions {
             limit: DEFAULT_ACTION_LIMIT,
             skip_session: None,
             artifact_idle: ARTIFACT_DIR_IDLE,
+            housekeeping: Housekeeping::default(),
         }
     }
 }
@@ -231,13 +236,14 @@ pub fn take_pending_notice() -> Option<String> {
 /// Reconcile the default sessions store on a blocking worker. Called once a
 /// host holds its own Runtime store, so that store and any store the launch
 /// just opened read as in use rather than as candidates.
-pub fn spawn_background_reconcile(skip_session: Option<String>) {
+pub fn spawn_background_reconcile(skip_session: Option<String>, housekeeping: Housekeeping) {
     tokio::task::spawn_blocking(move || {
         let Ok(manager) = SessionManager::default_location() else {
             return;
         };
         let options = ReconcileOptions {
             skip_session,
+            housekeeping,
             ..ReconcileOptions::default()
         };
         match reconcile(&manager, &options) {
@@ -281,8 +287,9 @@ pub fn reconcile(
         summary,
     };
     run.execute();
+    run.summary.set_aside_path = run.set_aside.run_dir;
     let summary = run.summary;
-    if !options.dry_run {
+    if !options.dry_run && (!summary.stopped || summary.changed()) {
         let dir = sessions.sessions_dir().join(RECONCILE_DIR);
         fs::create_dir_all(&dir)?;
         let bytes = serde_json::to_vec_pretty(&summary).map_err(io::Error::other)?;
@@ -334,7 +341,11 @@ pub fn retire_unbound_store(
     if !store.is_dir() {
         return None;
     }
-    let references = collect_document_references(sessions.sessions_dir(), false);
+    let references =
+        collect_document_references(sessions.sessions_dir(), None, sessions.housekeeping());
+    if references.stopped {
+        return None;
+    }
     if !references.incomplete.is_empty() {
         tracing::warn!(store = %store.display(), error = %references.incomplete[0], "released store kept because reference inspection is incomplete");
         return None;
@@ -488,11 +499,10 @@ struct References {
     bound_stores: HashSet<PathBuf>,
     /// Ids named by a Runtime thread, or derived from one.
     thread_named: HashSet<String>,
-    /// Every uuid-shaped token found in any document's text.
-    document_tokens: HashSet<String>,
-    /// Document texts, kept only to answer non-uuid ids (rare).
-    document_texts: Vec<String>,
+    /// Candidate artifact directories mentioned by a document or checkpoint.
+    mentioned: HashSet<String>,
     incomplete: Vec<String>,
+    stopped: bool,
 }
 
 impl References {
@@ -505,30 +515,12 @@ impl References {
     }
 
     fn names(&self, id: &str) -> bool {
-        self.documents.contains(id)
-            || self.thread_named.contains(id)
-            || self.document_tokens.contains(id)
-            || (!looks_like_uuid(id) && self.document_texts.iter().any(|text| text.contains(id)))
+        self.documents.contains(id) || self.thread_named.contains(id) || self.mentioned.contains(id)
     }
 }
 
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
-fn looks_like_uuid(id: &str) -> bool {
-    id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
-}
-
-fn uuid_tokens(bytes: &[u8]) -> impl Iterator<Item = String> + '_ {
-    static UUID: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
-        regex::bytes::Regex::new(
-            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
-        )
-        .expect("uuid pattern")
-    });
-    UUID.find_iter(bytes)
-        .map(|found| String::from_utf8_lossy(found.as_bytes()).to_ascii_lowercase())
 }
 
 fn document_id(path: &Path) -> Option<String> {
@@ -544,11 +536,67 @@ fn document_id(path: &Path) -> Option<String> {
 }
 
 /// Store bindings and ids of every readable document and checkpoint. With
-/// `keep_text`, also collect what R6 needs to know which ids documents mention.
-fn collect_document_references(sessions_dir: &Path, keep_text: bool) -> References {
+/// artifact candidates, also check each bounded document for references to them.
+fn collect_document_references(
+    sessions_dir: &Path,
+    artifacts: Option<&[(String, PathBuf)]>,
+    housekeeping: &Housekeeping,
+) -> References {
     let mut references = References::default();
+    let candidates = artifacts.unwrap_or_default();
+    let mentions = if candidates.is_empty() {
+        None
+    } else {
+        let patterns = candidates.iter().map(|(id, _)| {
+            let literal = regex::escape(id);
+            if id.len() == 36 && uuid::Uuid::parse_str(id).is_ok() {
+                format!("(?i:{literal})")
+            } else {
+                format!("{literal}|{}", literal.to_ascii_lowercase())
+            }
+        });
+        match regex::bytes::RegexSetBuilder::new(patterns)
+            .unicode(false)
+            .build()
+        {
+            Ok(set) => Some(set),
+            Err(error) => {
+                tracing::warn!(%error, "skipping artifact cleanup because the reference matcher could not be built");
+                references
+                    .mentioned
+                    .extend(candidates.iter().map(|(id, _)| id.clone()));
+                None
+            }
+        }
+    };
     let checkpoints_dir = sessions_dir.join(CHECKPOINTS_DIR);
-    let scan = |dir: &Path, references: &mut References, keep_text: bool| {
+    let inspect = |path: &Path, read_body: bool, references: &mut References| {
+        let metadata = match SessionManager::load_session_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                references.failed(path, error);
+                return;
+            }
+        };
+        references.documents.insert(metadata.id);
+        if let Some(binding) = metadata.runtime_store {
+            references.bound_stores.insert(canonical(&binding.data_dir));
+            references.bound_stores.insert(binding.data_dir);
+        }
+        if read_body {
+            match read_session_reference_bytes(path) {
+                Ok(bytes) => {
+                    if let Some(set) = &mentions {
+                        for index in set.matches(&bytes).iter() {
+                            references.mentioned.insert(candidates[index].0.clone());
+                        }
+                    }
+                }
+                Err(error) => references.failed(path, error),
+            }
+        }
+    };
+    let scan = |dir: &Path, references: &mut References| {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return,
@@ -558,6 +606,10 @@ fn collect_document_references(sessions_dir: &Path, keep_text: bool) -> Referenc
             }
         };
         for entry in entries {
+            if housekeeping.stopped() {
+                references.stopped = true;
+                return;
+            }
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -570,7 +622,9 @@ fn collect_document_references(sessions_dir: &Path, keep_text: bool) -> Referenc
                 && path
                     .file_name()
                     .and_then(|name| name.to_str())
-                    .is_some_and(is_offline_queue_file)
+                    .is_some_and(|name| {
+                        is_offline_queue_file(name) || crate::session_manager::is_cold_guard(&path)
+                    })
             {
                 continue;
             }
@@ -578,37 +632,38 @@ fn collect_document_references(sessions_dir: &Path, keep_text: bool) -> Referenc
                 continue;
             };
             references.documents.insert(id);
-            let metadata = match SessionManager::load_session_metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    references.failed(&path, error);
-                    continue;
+            inspect(&path, artifacts.is_some(), references);
+        }
+    };
+    for dir in [sessions_dir, checkpoints_dir.as_path()] {
+        scan(dir, &mut references);
+        if references.stopped {
+            return references;
+        }
+    }
+    let stop = || housekeeping.stopped();
+    match crate::session_manager::stored_documents_until(sessions_dir, &stop) {
+        Ok(None) => references.stopped = true,
+        Ok(Some(documents)) => {
+            for document in documents {
+                if housekeeping.stopped() {
+                    references.stopped = true;
+                    break;
                 }
-            };
-            references.documents.insert(metadata.id);
-            if let Some(binding) = metadata.runtime_store {
-                references.bound_stores.insert(canonical(&binding.data_dir));
-                references.bound_stores.insert(binding.data_dir);
-            }
-            if keep_text {
-                match read_session_reference_bytes(&path) {
-                    Ok(bytes) => {
-                        references.document_tokens.extend(uuid_tokens(&bytes));
-                        references
-                            .document_texts
-                            .push(String::from_utf8_lossy(&bytes).into_owned());
-                    }
-                    Err(error) => references.failed(&path, error),
+                if references.documents.insert(document.id) {
+                    inspect(
+                        &document.path,
+                        artifacts.is_some() && (!document.cold || mentions.is_some()),
+                        &mut references,
+                    );
                 }
             }
         }
-    };
-    scan(sessions_dir, &mut references, keep_text);
-    scan(
-        &sessions_dir.join(CHECKPOINTS_DIR),
-        &mut references,
-        keep_text,
-    );
+        Err(error) => references.failed(
+            &sessions_dir.join(crate::session_manager::COLD_SESSIONS_DIR),
+            error,
+        ),
+    }
     references
 }
 
@@ -628,7 +683,15 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    fn stop_requested(&mut self) -> bool {
+        self.summary.stopped |= self.options.housekeeping.stopped();
+        self.summary.stopped
+    }
+
     fn budget_left(&mut self) -> bool {
+        if self.stop_requested() {
+            return false;
+        }
         if self.summary.actions() >= self.options.limit {
             self.summary.limit_reached = true;
             return false;
@@ -648,21 +711,32 @@ impl Run<'_> {
 
     fn execute(&mut self) {
         self.repair_documents();
-        let mut references = collect_document_references(&self.sessions_dir, true);
+        if self.stop_requested() {
+            return;
+        }
+        let artifacts = self.artifact_candidates();
+        let mut references = collect_document_references(
+            &self.sessions_dir,
+            Some(&artifacts),
+            &self.options.housekeeping,
+        );
         let stores = self.store_dirs(&mut references);
         self.collect_thread_references(&stores, &mut references);
+        if references.stopped || self.stop_requested() {
+            self.summary.stopped = true;
+            return;
+        }
         self.summary
             .errors
             .extend(references.incomplete.iter().cloned());
         for store in &stores {
             if !self.budget_left() {
-                return;
+                break;
             }
             self.repair_store(store, &references);
         }
-        self.repair_artifact_dirs(&references);
-        if let Some(dir) = &self.set_aside.run_dir {
-            self.summary.set_aside_path = Some(dir.clone());
+        if self.summary.sessions_recovered == 0 && !self.stop_requested() {
+            self.repair_artifact_dirs(&references, artifacts);
         }
     }
 
@@ -684,6 +758,9 @@ impl Run<'_> {
         }
         paths.sort();
         for path in paths {
+            if self.stop_requested() {
+                return;
+            }
             let Some(id) = document_id(&path) else {
                 continue;
             };
@@ -810,6 +887,10 @@ impl Run<'_> {
             Err(error) => references.failed(&tasks, error),
         }
         for root in roots {
+            if self.options.housekeeping.stopped() {
+                references.stopped = true;
+                return;
+            }
             let threads = root.join("threads");
             let entries = match fs::read_dir(&threads) {
                 Ok(entries) => entries,
@@ -1040,29 +1121,44 @@ impl Run<'_> {
         Ok(session)
     }
 
-    /// R6: directories with no document and no store that hold only
-    /// artifacts or approval receipts nothing names.
-    fn repair_artifact_dirs(&mut self, references: &References) {
-        if !references.incomplete.is_empty() {
-            return;
-        }
+    fn artifact_candidates(&self) -> Vec<(String, PathBuf)> {
         let Ok(entries) = fs::read_dir(&self.sessions_dir) else {
-            return;
+            return Vec::new();
         };
-        let mut dirs: Vec<(String, PathBuf)> = entries
+        let mut dirs: Vec<_> = entries
             .flatten()
             .filter_map(|entry| {
                 let name = entry.file_name().to_str()?.to_string();
-                (codewhale_runtime::artifacts::is_valid_session_id(&name) && entry.path().is_dir())
-                    .then(|| (name, entry.path()))
+                let path = entry.path();
+                (codewhale_runtime::artifacts::is_valid_session_id(&name)
+                    && path.is_dir()
+                    && matches!(
+                        self.sessions_dir.join(format!("{name}.json")).try_exists(),
+                        Ok(false)
+                    )
+                    && holds_only_artifacts(&path))
+                .then_some((name, path))
             })
             .collect();
         dirs.sort();
+        dirs
+    }
+
+    /// R6: only consider the directories we actually checked. Recheck
+    /// eligibility after repairing stores and before moving any artifacts.
+    fn repair_artifact_dirs(&mut self, references: &References, dirs: Vec<(String, PathBuf)>) {
+        if !references.incomplete.is_empty() {
+            return;
+        }
         let idle_before = SystemTime::now()
             .checked_sub(self.options.artifact_idle)
             .unwrap_or(SystemTime::UNIX_EPOCH);
         for (id, path) in dirs {
             if references.documents.contains(&id)
+                || !matches!(
+                    self.sessions_dir.join(format!("{id}.json")).try_exists(),
+                    Ok(false)
+                )
                 || self.options.skip_session.as_deref() == Some(id.as_str())
                 || !holds_only_artifacts(&path)
             {
@@ -1156,7 +1252,10 @@ fn holds_only_artifacts(dir: &Path) -> bool {
         return false;
     };
     let mut any = false;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
         any = true;
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
@@ -1176,10 +1275,8 @@ fn newest_mtime(path: &Path) -> Option<SystemTime> {
     let metadata = fs::symlink_metadata(path).ok()?;
     let mut newest = metadata.modified().ok()?;
     if metadata.is_dir() {
-        for entry in fs::read_dir(path).ok()?.flatten() {
-            if let Some(child) = newest_mtime(&entry.path()) {
-                newest = newest.max(child);
-            }
+        for entry in fs::read_dir(path).ok()? {
+            newest = newest.max(newest_mtime(&entry.ok()?.path())?);
         }
     }
     Some(newest)

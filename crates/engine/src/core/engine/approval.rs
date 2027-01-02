@@ -5,6 +5,8 @@
 //! or whenever a tool requests live user input (`await_user_input`). Channels
 //! and engine state stay private to the parent module.
 
+mod receipts;
+
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
@@ -219,129 +221,14 @@ pub(super) enum ApprovalResult {
 }
 
 impl Engine {
-    async fn commit_approval_receipt(&self, receipt: ApprovalReceipt) -> Result<(), ToolError> {
-        let store = self.approval_receipt_store.clone().map_err(|error| {
-            tracing::warn!(
-                target: "approval",
-                %error,
-                "approval receipt store is unavailable"
-            );
-            ToolError::execution_failed(
-                "Approval evidence could not be committed; tool execution was blocked.".to_string(),
-            )
-        })?;
-        let session_id = self.session.id.clone();
-        let log_path = store
-            .log_path(&session_id)
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|_| "<unresolvable approval log path>".to_string());
-        let write = tokio::task::spawn_blocking(move || store.append(&session_id, &receipt))
-            .await
-            .map_err(|error| {
-                tracing::warn!(
-                    target: "approval",
-                    %error,
-                    "approval receipt writer did not complete"
-                );
-                ToolError::execution_failed(
-                    "Approval evidence could not be committed; tool execution was blocked."
-                        .to_string(),
-                )
-            })?;
-        write.map_err(|error| {
-            // Name the file and the reason: an InvalidData here means the
-            // on-disk approval log no longer replays (a half-written line or
-            // a receipt for an unknown call), and the operator needs to know
-            // which file to inspect or move aside (#5931).
-            tracing::warn!(
-                target: "approval",
-                error_kind = ?error.kind(),
-                %error,
-                path = %log_path,
-                "approval receipt write failed"
-            );
-            ToolError::execution_failed(format!(
-                "Approval evidence could not be committed; tool execution was blocked. \
-                 Approval log {log_path} refused the receipt ({kind:?}: {error}). \
-                 If the log is corrupt, move it aside and retry; the session keeps running.",
-                kind = error.kind(),
-            ))
-        })
-    }
-
-    /// Record the decision half. `decided_by` is `None` only for a timeout,
-    /// whose outcome already names what ended the wait; a yes or a no always
-    /// says who answered.
-    async fn commit_approval_outcome(
-        &self,
-        tool_id: &str,
-        outcome: ApprovalOutcome,
-        decided_by: Option<ApprovalDecider>,
-    ) -> Result<(), ToolError> {
-        self.commit_approval_decision(tool_id, outcome, decided_by, None)
-            .await
-    }
-
-    async fn commit_approval_decision(
-        &self,
-        tool_id: &str,
-        outcome: ApprovalOutcome,
-        decided_by: Option<ApprovalDecider>,
-        grant: Option<&GrantRef>,
-    ) -> Result<(), ToolError> {
-        self.commit_published_approval_decision(tool_id, outcome, decided_by, grant, None)
-            .await
-    }
-
-    async fn commit_published_approval_decision(
-        &self,
-        tool_id: &str,
-        outcome: ApprovalOutcome,
-        decided_by: Option<ApprovalDecider>,
-        grant: Option<&GrantRef>,
-        publication: Option<&super::NativeApprovalPublication>,
-    ) -> Result<(), ToolError> {
-        let mut receipt = ApprovalReceipt::decided_with(tool_id, outcome, decided_by);
-        if let Some(grant) = grant {
-            receipt = receipt.with_grant(grant);
-        }
-        if let Err(error) = self.commit_approval_receipt(receipt.clone()).await {
-            if let Some(publication) = publication {
-                publication
-                    .fail_native(format!("Core decision receipt was not committed: {error}"));
-            }
-            return Err(error);
-        }
-        if let Some(publication) = publication {
-            publication.commit(receipt).await.map_err(|error| {
-                ToolError::execution_failed(format!("Core approval is durable but its Runtime publication is unconfirmed; tool execution blocked: {error}"))
-            })?;
-        }
-        Ok(())
-    }
-
-    pub(super) async fn request_tool_approval(
-        &mut self,
-        tool_id: &str,
-        tool_name: &str,
-        event: Event,
-    ) -> Result<ApprovalResult, ToolError> {
-        self.request_tool_approval_until(tool_id, tool_name, event, None)
-            .await
-    }
-
-    /// [`Self::request_tool_approval`] that stops waiting when `withdraw`
-    /// fires, for an approval whose asker went away (an extension's host
-    /// cancelled the call, its owner was revoked, the host exited, the
-    /// invocation ended). The wait ends with a `Cancelled` outcome in the
-    /// approval log and a cancelled error; the call is never decided for the
-    /// person, and an answer that arrives afterwards finds no waiter.
-    pub(super) async fn request_tool_approval_until(
+    pub(super) async fn request_bound_approval(
         &mut self,
         tool_id: &str,
         tool_name: &str,
         mut event: Event,
         withdraw: Option<&CancellationToken>,
+        binding: Option<&mut Option<super::NativeApprovalPublication>>,
+        allow_goal_preference: bool,
     ) -> Result<ApprovalResult, ToolError> {
         let _timing = codewhale_runtime::logging::PhaseTimer::start("approval_wait");
         let ask = match &event {
@@ -358,6 +245,15 @@ impl Engine {
         };
         self.commit_approval_receipt(ask).await?;
         let (publication, mut _producer) = super::NativeApprovalPublication::new(tool_id);
+        if allow_goal_preference
+            && tool_name == crate::tools::goal::CREATE_GOAL_NAME
+            && let Event::ApprovalRequired { input, .. } = &event
+        {
+            publication.offer_goal_preference(input);
+        }
+        if let Some(binding) = binding {
+            *binding = Some(publication.clone());
+        }
         publication.set_timeout(self.effective_approval_timeout());
         _producer
             .install(self.current_approval.clone())
@@ -526,7 +422,7 @@ impl Engine {
                             if self.cancel_token.is_cancelled() || withdraw.is_some_and(CancellationToken::is_cancelled) {
                                 return Err(ToolError::cancelled("Request cancelled after its approval was committed; tool execution blocked"));
                             }
-                            return Ok(ApprovalResult::Approved(by));
+                            return Ok(ApprovalResult::Approved(self.note_answer(by, grant)));
                         }
                         ApprovalDecision::Denied { id, by, grant } if id == tool_id => {
                             self.commit_published_approval_decision(tool_id, ApprovalOutcome::Denied, Some(by), grant.as_ref(), publication).await?;

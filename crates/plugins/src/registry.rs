@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::activation::{PluginActivationCapability, PluginActivationPolicy};
 use super::host_services::{
     AgentPosture, HostService, HostServiceLine, HostServiceReview, PersonVia, PluginApprover,
-    PluginCohort, ReviewApproval, ReviewPeer, cohort_of,
+    PluginCohort, ReviewApproval, ReviewRefusal,
 };
 use super::managed_policy::{
     ManagedPluginPolicy, ManagedPolicyOutcome, load_managed_policy, resolve_managed_policy_path,
@@ -84,6 +84,8 @@ struct TrustReceipt {
     approved_by: Option<PluginApprover>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     host_services: Vec<HostService>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mcp_endpoint: Option<String>,
 }
 
 fn receipt_version_is_unset(version: &u32) -> bool {
@@ -91,7 +93,7 @@ fn receipt_version_is_unset(version: &u32) -> bool {
 }
 
 impl TrustReceipt {
-    fn granted(&self) -> Vec<HostService> {
+    fn granted(&self, plugin_name: &str) -> Vec<HostService> {
         if self.version != RECEIPT_VERSION
             || self.host_services.is_empty()
             || !self
@@ -103,6 +105,14 @@ impl TrustReceipt {
             return Vec::new();
         }
         let mut granted = self.host_services.clone();
+        if !super::host_services::managed_mcp_endpoint(plugin_name)
+            .is_some_and(|(_, endpoint)| self.mcp_endpoint.as_deref() == Some(endpoint))
+        {
+            granted.retain(|service| *service != HostService::McpManager);
+        }
+        if !matches!(self.approved_by, Some(PluginApprover::Person { .. })) {
+            granted.retain(|service| !service.needs_person());
+        }
         granted.sort();
         granted.dedup();
         granted
@@ -121,65 +131,23 @@ fn trust_receipt_matches(expected: Option<&TrustReceipt>, current: Option<&Trust
     }
 }
 
-fn peer_name(id: &PluginId, names: &BTreeMap<PluginId, String>) -> String {
-    names.get(id).cloned().unwrap_or_else(|| {
-        id.as_str()
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .to_string()
-    })
-}
-
-fn host_service_review_in(
-    state: &PluginStateFile,
-    plugin: &LoadedPlugin,
-    names: &BTreeMap<PluginId, String>,
-    cohort: &PluginCohort,
-) -> HostServiceReview {
-    let peers = |holds: bool, service: HostService| -> Vec<ReviewPeer> {
-        state
-            .plugins
-            .iter()
-            .filter(|(id, _)| **id != plugin.id)
-            .filter(|(_, entry)| {
-                entry.trust.as_ref().is_some_and(|receipt| {
-                    if cohort_of(receipt.approved_by.as_ref()) != *cohort {
-                        return false;
-                    }
-                    if holds {
-                        receipt.granted().contains(&service)
-                    } else {
-                        entry.enabled
-                            && receipt.reviewed_capabilities.native > 0
-                            && !receipt.granted().contains(&service)
-                    }
-                })
-            })
-            .map(|(id, _)| ReviewPeer {
-                id: id.as_str().to_string(),
-                name: peer_name(id, names),
-            })
-            .collect()
-    };
-    let lines = plugin
-        .inventory
-        .host_services
-        .iter()
-        .map(|service| HostServiceLine {
-            service: *service,
-            offered: super::host_services::offered(*service),
-            shared_with: peers(true, *service),
-            withheld_by: peers(false, *service),
-        })
-        .collect();
+fn host_service_review_in(plugin: &LoadedPlugin, cohort: &PluginCohort) -> HostServiceReview {
     HostServiceReview::new(
         plugin.id.as_str(),
         &plugin.content_hash,
         &plugin.capability_hash,
         cohort,
-        lines,
+        plugin
+            .inventory
+            .host_services
+            .iter()
+            .map(|service| HostServiceLine {
+                service: *service,
+                offered: super::host_services::offered(*service),
+            })
+            .collect(),
     )
+    .for_generation(plugin.state_generation)
 }
 
 fn check_approver(
@@ -595,7 +563,9 @@ impl PluginRegistry {
             plugin.enabled_by = persisted
                 .filter(|state| state.enabled)
                 .and_then(|state| state.enabled_by.clone());
-            plugin.host_services = receipt.map(TrustReceipt::granted).unwrap_or_default();
+            plugin.host_services = receipt
+                .map(|r| r.granted(plugin.name()))
+                .unwrap_or_default();
             plugin.outside_reach = outside_reach(plugin.approved_by.as_ref(), &self.workspace);
             plugin.reviewed_at = receipt.map(|receipt| receipt.reviewed_at.clone());
             plugin.review_history = persisted
@@ -1077,13 +1047,6 @@ impl PluginRegistry {
         }
     }
 
-    fn peer_names(&self) -> BTreeMap<PluginId, String> {
-        self.plugins
-            .iter()
-            .map(|(id, plugin)| (id.clone(), plugin.name().to_string()))
-            .collect()
-    }
-
     #[must_use]
     pub fn host_service_review(&self, selector: &str) -> Option<HostServiceReview> {
         self.host_service_review_for(selector, &PluginApprover::person(PersonVia::Terminal))
@@ -1099,9 +1062,7 @@ impl PluginRegistry {
             return None;
         }
         Some(host_service_review_in(
-            &self.state,
             self.get(selector)?,
-            &self.peer_names(),
             &approver.cohort(),
         ))
     }
@@ -1176,7 +1137,6 @@ impl PluginRegistry {
                 plugin.name()
             ));
         }
-        let names = self.peer_names();
         let cohort = approval.approved_by.cohort();
         let expected_entry = self.state.plugins.get(&id).cloned();
         let expected_install_nonce = plugin.install_nonce.clone();
@@ -1188,6 +1148,7 @@ impl PluginRegistry {
             version: RECEIPT_VERSION,
             approved_by: Some(approval.approved_by),
             host_services: Vec::new(),
+            mcp_endpoint: None,
         };
         self.commit_state_change(|state| {
             let current_entry = state.plugins.get(&id);
@@ -1216,14 +1177,25 @@ impl PluginRegistry {
                 ));
             }
             if let Some(shown) = approval.host_services.as_deref() {
-                let review = host_service_review_in(state, plugin, &names, &cohort);
-                if review.token != shown {
-                    return Err(format!(
-                        "The host service review for plugin bundle `{}` changed since it was shown; read it again before approving",
-                        plugin.name()
-                    ));
+                receipt.host_services = host_service_review_in(plugin, &cohort)
+                    .granted_by(shown)
+                    .map_err(|refusal| match refusal {
+                        ReviewRefusal::Changed => format!(
+                            "The host service review for plugin bundle `{}` changed since it was shown; read it again before approving",
+                            plugin.name()
+                        ),
+                        ReviewRefusal::NotShown(service) => format!(
+                            "The host service review for plugin bundle `{}` does not grant `{service}`",
+                            plugin.name()
+                        ),
+                    })?;
+                if receipt.host_services.contains(&HostService::McpManager) {
+                    receipt.mcp_endpoint = super::host_services::managed_mcp_endpoint(plugin.name()).map(|(_, endpoint)| endpoint.to_owned());
                 }
-                receipt.host_services = review.grants();
+                if !shown.contains(':') && let Some(previous) = current_entry {
+                    let retained = previous.trust.as_ref().map(|r| r.granted(plugin.name())).unwrap_or_default();
+                    receipt.host_services.retain(|service| retained.contains(service));
+                }
             }
             let entry = state.plugins.entry(id).or_default();
             entry.generation = entry
@@ -1473,6 +1445,7 @@ impl PluginRegistry {
             version: 0,
             approved_by: None,
             host_services: Vec::new(),
+            mcp_endpoint: None,
         };
         self.commit_state_change(|state| {
             let Some(predecessor) = builtin_predecessor(state, &id, &name).cloned() else {
@@ -2160,7 +2133,7 @@ fn builtin_predecessor<'a>(
 }
 
 /// Directory name of a plugin id's runtime snapshots under `.runtime/v2`.
-fn runtime_stage_key(id: &PluginId) -> String {
+pub fn runtime_stage_key(id: &PluginId) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"codewhale-plugin-stage-v2\0");
     hasher.update(id.as_str().as_bytes());
@@ -3526,7 +3499,7 @@ pub struct ReviewedRecord {
 pub fn reviewed_record(authority: &PluginAuthority) -> Result<ReviewedRecord, String> {
     read_active_receipt_cached(authority, None, &mut PluginStateReadCache::default()).map(
         |(_, receipt)| ReviewedRecord {
-            host_services: receipt.granted(),
+            host_services: receipt.granted(&authority.plugin_name),
             approved_by: receipt.approved_by,
         },
     )
@@ -3541,6 +3514,7 @@ fn default_bundled_trust_receipt(authority: &PluginAuthority) -> TrustReceipt {
         version: 0,
         approved_by: None,
         host_services: Vec::new(),
+        mcp_endpoint: None,
     }
 }
 

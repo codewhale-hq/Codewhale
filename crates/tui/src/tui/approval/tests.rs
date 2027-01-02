@@ -1514,6 +1514,23 @@ fn benign_enter_allows_once_by_default() {
 }
 
 #[test]
+fn goal_settings_shortcut_waits_for_the_approval_card_to_arm() {
+    let request = ApprovalRequest::new(
+        "goal",
+        "create_goal",
+        "",
+        &json!({"objective":"Finish the draft"}),
+        "goal",
+    );
+    let mut view = ApprovalView::new_for_locale(request, Locale::En);
+    view.enter_guard = true;
+    assert!(matches!(
+        view.handle_key(create_key_event(KeyCode::Char('g'))),
+        ViewAction::None
+    ));
+}
+
+#[test]
 fn enter_denies_when_deny_is_the_configured_default() {
     let _serial = ENTER_GUARD_TESTS
         .lock()
@@ -2572,7 +2589,7 @@ fn render_benign_includes_review_badge_and_selection_hint() {
 }
 
 #[test]
-fn approval_footer_hints_use_muted_contrast_tier() {
+fn approval_controls_use_an_ink_that_reads_on_the_lit_strip() {
     use codewhale_palette as palette;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
@@ -2593,7 +2610,7 @@ fn approval_footer_hints_use_muted_contrast_tier() {
         }
     }
     let (x, y) = found.expect("scope menu hint must be rendered");
-    assert_eq!(buf[(x, y)].fg, palette::TEXT_MUTED);
+    assert_eq!(buf[(x, y)].fg, palette::TEXT_SOFT);
 }
 
 #[test]

@@ -1174,6 +1174,7 @@ async fn session_restore_clears_stale_last_request_tools_and_manual_compact_reco
 
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: crate::core::ops::SessionControlId::new(),
             session_id: Some("resumed-plan-session".to_string()),

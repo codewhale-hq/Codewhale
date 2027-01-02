@@ -59,7 +59,7 @@ fn stored_items(store: &Path) -> Result<usize> {
 
 #[tokio::test]
 async fn mounted_resume_saves_the_item_index_for_the_next_launch() -> Result<()> {
-    let _env = lock_test_env();
+    let _env = lock_offline_runtime_env();
     let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
     let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
     let temp = tempfile::tempdir()?;
@@ -103,7 +103,7 @@ async fn mounted_resume_saves_the_item_index_for_the_next_launch() -> Result<()>
 
 #[tokio::test]
 async fn mounted_resume_needs_no_item_records_to_admit_a_settled_thread() -> Result<()> {
-    let _env = lock_test_env();
+    let _env = lock_offline_runtime_env();
     let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
     let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
     let temp = tempfile::tempdir()?;
@@ -122,5 +122,52 @@ async fn mounted_resume_needs_no_item_records_to_admit_a_settled_thread() -> Res
     let indexed = index["by_item"].as_object().context("no item map")?;
     assert_eq!(indexed.len(), stored_items(&store)? - 1);
     assert!(!indexed.contains_key("item_damaged"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn mounted_resume_promotes_legacy_messages_without_archiving_other_conversations()
+-> Result<()> {
+    let _env = lock_offline_runtime_env();
+    let _runtime_override = EnvVarGuard::remove("CODEWHALE_RUNTIME_DIR");
+    let _legacy_runtime_override = EnvVarGuard::remove("DEEPSEEK_RUNTIME_DIR");
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.join("home"));
+    let workspace = root.join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let manager = SessionManager::default_location()?;
+    let (mut saved, path) = source(&manager, &workspace)?;
+    saved.journal = None;
+    saved.leaf_id = None;
+    saved.schema_version = 1;
+    saved.metadata.message_count = 0;
+    saved.metadata.publication_id = None;
+    std::fs::write(&path, serde_json::to_vec(&saved)?)?;
+    let mut unrelated = Vec::new();
+    for _ in 0..54 {
+        let mut other = saved.clone();
+        other.metadata.id = uuid::Uuid::new_v4().to_string();
+        other.metadata.message_count = other.messages.len();
+        let bytes = serde_json::to_vec(&other)?;
+        let other_path = path.with_file_name(format!("{}.json", other.metadata.id));
+        std::fs::write(&other_path, &bytes)?;
+        unrelated.push((other_path, bytes));
+    }
+    resume(&cli(&workspace), &workspace, &saved.metadata.id).await?;
+    let reopened = manager.load_session_snapshot(&saved.metadata.id)?;
+    assert_eq!(reopened.messages, saved.messages);
+    assert_eq!(reopened.metadata.message_count, saved.messages.len());
+    assert!(reopened.metadata.runtime_store.is_some());
+    for (other_path, bytes) in &unrelated {
+        assert_eq!(std::fs::read(other_path)?, *bytes);
+    }
+    manager.cleanup_old_sessions_keeping(Some(&saved.metadata.id))?;
+    assert!(
+        manager
+            .list_sessions()?
+            .iter()
+            .any(|session| session.archived)
+    );
     Ok(())
 }

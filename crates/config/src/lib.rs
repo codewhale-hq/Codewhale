@@ -7,6 +7,7 @@ mod config_document;
 pub mod credentials;
 pub mod descriptors;
 pub mod device_code;
+pub mod ephemeral_sessions;
 pub mod extension_host;
 pub mod external_credentials;
 pub mod hooks;
@@ -56,8 +57,9 @@ pub use external_credentials::{
 };
 pub use model_reference::{Modality, ModelReferenceCard, ModelReferenceDatabase};
 pub use opencode_go::{
-    opencode_go_dispatch_base_url, opencode_go_endpoint_key, opencode_go_listing_base_url,
-    opencode_go_model_id, opencode_go_models,
+    opencode_go_dispatch_base_url, opencode_go_endpoint_key, opencode_go_endpoint_key_for_npm,
+    opencode_go_listing_base_url, opencode_go_model_id, opencode_go_models,
+    publish_opencode_go_roster,
 };
 pub(crate) use provider_defaults::*;
 pub use provider_kind::ProviderKind;

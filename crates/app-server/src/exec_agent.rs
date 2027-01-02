@@ -4,6 +4,10 @@
 //!
 
 mod export;
+mod failure;
+mod tool_summary;
+pub use failure::{exec_failure_category, input_error, write_exec_failure_receipt};
+pub use tool_summary::{summarize_tool_args, summarize_tool_output};
 
 use anyhow::Context;
 use anyhow::Result;
@@ -19,13 +23,14 @@ use codewhale_engine::session_manager;
 use codewhale_engine::session_manager::SessionManager;
 use codewhale_engine::session_manager::truncate_id;
 use codewhale_engine::session_roles::SessionRole;
+#[cfg(test)]
 use codewhale_models::ContentBlock;
 use codewhale_models::Message;
+#[cfg(test)]
 use codewhale_models::Role;
 use codewhale_models::SystemPrompt;
 use codewhale_runtime::config::Config;
 use codewhale_runtime::config::MAX_SUBAGENTS;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::io;
 use std::io::Write;
@@ -746,7 +751,9 @@ pub async fn run_exec_agent(
             .is_some_and(|sandbox| sandbox.eq_ignore_ascii_case("danger-full-access"));
     let exec_shell_manager =
         codewhale_engine::tools::shell::new_shared_shell_manager(workspace.clone());
-    let exec_automations = exec_automation_services(fleet_authority_active || one_shot)?;
+    let ephemeral_root = codewhale_config::ephemeral_sessions::ephemeral_sessions_root();
+    let exec_automations =
+        exec_automation_services(fleet_authority_active || one_shot || ephemeral_root.is_some())?;
     let runtime_services = codewhale_engine::tools::spec::RuntimeToolServices {
         accounting_origin,
         shell_manager: Some(exec_shell_manager.clone()),
@@ -766,13 +773,16 @@ pub async fn run_exec_agent(
         session_checkpoint_backend: Some(
             codewhale_engine::core::events::SessionCheckpointProjection::Exact,
         ),
-        subagent_state_root: None,
+        subagent_state_root: ephemeral_root.clone(),
         child_posture: None,
         plugin_registry: Some(std::sync::Arc::clone(&engine_plugin_registry)),
         allow_shell: exec_allow_shell,
         trust_mode,
         mcp_config_path: execution_config.mcp_config_path(),
-        mcp_auth_context: Default::default(),
+        mcp_auth_context: codewhale_engine::mcp::McpAuthContext::for_workspace(
+            &execution_config,
+            &workspace,
+        ),
         // Non-interactive exec has no user-level MCP OAuth callback
         // overrides; the loopback default applies.
         mcp_oauth_callback_port: None,
@@ -828,6 +838,7 @@ pub async fn run_exec_agent(
         network_policy,
         snapshots_enabled: !fleet_authority_active
             && !one_shot
+            && ephemeral_root.is_none()
             && execution_config.snapshots_config().enabled,
         snapshots_max_workspace_bytes: execution_config
             .snapshots_config()
@@ -968,6 +979,7 @@ pub async fn run_exec_agent(
 
         engine_handle
             .send(Op::SyncSession {
+                fresh_route: None,
                 expected: None,
                 control: codewhale_engine::core::ops::SessionControlId::new(),
                 session_id: Some(saved_id.clone()),
@@ -991,6 +1003,7 @@ pub async fn run_exec_agent(
         let snapshot = engine_handle.get_session_snapshot().await?;
         engine_handle
             .send(Op::SyncSession {
+                fresh_route: None,
                 expected: None,
                 control: codewhale_engine::core::ops::SessionControlId::new(),
                 session_id: Some(snapshot.session_id),
@@ -1116,7 +1129,7 @@ pub async fn run_exec_agent(
     let mut active_turn_id = None;
     let mut provider_request_receipts = Vec::new();
     let mut latest_session_id = loaded_session_id;
-    let mut latest_messages: Arc<Vec<Message>> = Arc::new(Vec::new());
+    let mut latest_messages = codewhale_runtime::prompt_zones::AppendLog::new();
     let mut latest_source: Option<codewhale_engine::core::ops::SessionSnapshotSource> = None;
     let mut latest_system_prompt: Option<SystemPrompt> = None;
     let mut latest_model = effective_model.clone();
@@ -1492,6 +1505,12 @@ pub async fn run_exec_agent(
                 }
             }
             Event::ProviderRequestReceipt { receipt } => {
+                if last_error_category.is_some()
+                    && let Some(category) = stream_error_frame_category(&receipt)
+                {
+                    last_error_category = Some(category);
+                    summary.error_category = Some(category.to_string());
+                }
                 let image_projection = receipt
                     .get("wire_observations")
                     .and_then(serde_json::Value::as_array)
@@ -1580,7 +1599,7 @@ pub async fn run_exec_agent(
                                 && snapshot.session_id == exec_session_id
                                 && snapshot.workspace == exec_session_workspace
                                 && latest_source.as_ref() == terminal_source.as_ref()
-                                && snapshot.messages.as_slice() == latest_messages.as_slice()
+                                && latest_messages == snapshot.messages
                         });
                 let mut terminal_status = status;
                 let terminal_error = error;
@@ -1736,10 +1755,13 @@ pub async fn run_exec_agent(
                     match saved {
                         Ok(publication) => {
                             let id = publication.metadata.id.clone();
-                            if output_format == ExecOutputFormat::Text && !json_output {
+                            if ephemeral_root.is_none()
+                                && output_format == ExecOutputFormat::Text
+                                && !json_output
+                            {
                                 eprintln!("{}", exec_saved_session_line(&id));
                             }
-                            Some(id)
+                            ephemeral_root.is_none().then_some(id)
                         }
                         Err(err) => {
                             let error = format!(
@@ -2136,6 +2158,37 @@ mod tests {
     use codewhale_models::Usage;
     use codewhale_tools::names::REQUEST_USER_INPUT_NAME;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn stream_error_frame_category_only_refines_terminal_primary_frames() {
+        use codewhale_error_taxonomy::ErrorCategory;
+        use serde_json::json;
+        let mut receipt = json!({
+            "primary": true, "outcome": "incomplete",
+            "cause": { "phase": "stream", "code": "llm_auth_error", "category": "authentication" }
+        });
+        let category = super::stream_error_frame_category;
+        assert_eq!(category(&receipt), Some(ErrorCategory::Authentication));
+        receipt["cause"]["category"] = json!("rate_limit");
+        for code in [
+            "llm_quota_exhausted",
+            "llm_rate_limited",
+            "llm_billing_error",
+        ] {
+            receipt["cause"]["code"] = json!(code);
+            assert_eq!(category(&receipt), Some(ErrorCategory::RateLimit));
+        }
+        for (field, value) in [
+            ("/primary", json!(false)),
+            ("/outcome", json!("completed")),
+            ("/cause/phase", json!("open")),
+            ("/cause/code", json!("unrecognized")),
+        ] {
+            let mut unrelated = receipt.clone();
+            *unrelated.pointer_mut(field).unwrap() = value;
+            assert_eq!(category(&unrelated), None);
+        }
+    }
 
     #[tokio::test]
     async fn run_completion_exec_shutdown_waits_after_mailbox_delivery() {
@@ -3321,7 +3374,7 @@ pub struct ExecStreamMeta {
 }
 
 pub use crate::exec_stream_analysis::ExecStreamInputAnalysis;
-use crate::exec_stream_analysis::exec_stream_input_analysis;
+use crate::exec_stream_analysis::{exec_stream_final_answer_text, exec_stream_input_analysis};
 
 #[derive(serde::Serialize)]
 #[serde(tag = "type")]
@@ -3453,6 +3506,12 @@ pub enum ExecStreamEvent {
     Done,
     #[serde(rename = "error")]
     Error { error: String },
+    #[serde(rename = "error")]
+    StartError {
+        error: String,
+        error_category: String,
+        termination_reason: String,
+    },
 }
 
 pub fn exec_sandbox_elevation_authorized(
@@ -3472,36 +3531,6 @@ pub fn emit_exec_stream_event(event: &ExecStreamEvent) -> Result<()> {
 pub fn write_exec_json_receipt(summary: &ExecSummary, receipt_written: &AtomicBool) -> Result<()> {
     receipt_written.store(true, Ordering::SeqCst);
     write_exec_stdout(&format!("{}\n", serde_json::to_string_pretty(summary)?))
-}
-
-pub fn write_exec_failure_receipt(
-    receipt_written: &AtomicBool,
-    json_output: bool,
-    output_format: ExecOutputFormat,
-    mode: &str,
-    provider: &str,
-    error: &str,
-) -> Result<()> {
-    if receipt_written.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-    if json_output {
-        let mut summary =
-            ExecSummary::new(mode, provider.to_string(), String::new(), String::new());
-        summary.record_turn_outcome(
-            codewhale_engine::core::events::TurnOutcomeStatus::Failed,
-            Some(error.to_string()),
-        );
-        summary.settle(None, 0, false);
-        return write_exec_json_receipt(&summary, receipt_written);
-    }
-    if output_format == ExecOutputFormat::StreamJson {
-        receipt_written.store(true, Ordering::SeqCst);
-        return emit_exec_stream_event(&ExecStreamEvent::Error {
-            error: error.to_string(),
-        });
-    }
-    Ok(())
 }
 
 /// Headless `exec` ignores SIGPIPE while it runs, because it writes to pipes
@@ -3535,6 +3564,7 @@ fn write_exec_stdout(text: &str) -> Result<()> {
                 codewhale_telemetry::ExitClass::Signal,
                 codewhale_telemetry::SIGNAL_FLUSH_TIMEOUT,
             );
+            codewhale_config::ephemeral_sessions::discard_ephemeral_sessions_on_exit();
             // SAFETY: restores the default disposition and re-raises the
             // signal the write would have delivered without SIG_IGN.
             #[cfg(unix)]
@@ -3558,6 +3588,24 @@ fn exec_stream_value(event: &ExecStreamEvent) -> Result<serde_json::Value> {
         );
     }
     Ok(value)
+}
+
+fn stream_error_frame_category(
+    receipt: &serde_json::Value,
+) -> Option<codewhale_error_taxonomy::ErrorCategory> {
+    if !receipt.get("primary")?.as_bool()? || receipt.get("outcome")? != "incomplete" {
+        return None;
+    }
+    let cause = receipt.get("cause")?;
+    if cause.get("phase")? != "stream" {
+        return None;
+    }
+    match cause.get("code")?.as_str()? {
+        "llm_auth_error" | "llm_rate_limited" | "llm_quota_exhausted" | "llm_billing_error" => {
+            serde_json::from_value(cause.get("category")?.clone()).ok()
+        }
+        _ => None,
+    }
 }
 
 fn tool_error_receipt_category(error: &codewhale_engine::tools::spec::ToolError) -> &'static str {
@@ -3627,44 +3675,6 @@ fn exec_stream_resume_hint(session_id: &str) -> String {
     }
 }
 
-/// The final visible assistant reply for the terminal receipt: the text
-/// blocks of the last assistant-like message after the current user prompt.
-/// Tool results also use the user role, so they must not start a new turn.
-/// A resumed session can be synchronized before its new prompt is accepted;
-/// without current output its old answer must never become a new deliverable.
-fn exec_stream_final_answer_text(
-    messages: &[Message],
-    current_turn_has_output: bool,
-) -> Option<String> {
-    if !current_turn_has_output {
-        return None;
-    }
-    let turn_start = messages.iter().rposition(|message| {
-        message.role == Role::User
-            && !codewhale_models::turn_classify::is_runtime_owned_user_message(message)
-            && !message
-                .content
-                .iter()
-                .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
-    })?;
-    let text = messages
-        .iter()
-        .skip(turn_start + 1)
-        .rev()
-        .find(|message| message.role.is_assistant_like())?
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string();
-    (!text.is_empty()).then_some(text)
-}
-
 #[derive(Clone, Copy)]
 struct PersistedProviderRoute<'a> {
     kind: &'a str,
@@ -3673,7 +3683,7 @@ struct PersistedProviderRoute<'a> {
 }
 
 fn persist_exec_session(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     model: &str,
     provider_route: PersistedProviderRoute<'_>,
     workspace: &Path,
@@ -3711,9 +3721,10 @@ fn persist_exec_session(
                 session_manager::update_session(existing, messages, tokens, system_prompt.as_ref())
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                session_manager::create_saved_session_with_id_and_mode(
+                session_manager::create_saved_session_with_id_mode_and_stamps(
                     id.to_string(),
                     messages,
+                    &[],
                     model,
                     workspace,
                     if native_accounting { 0 } else { total_tokens },
@@ -3724,8 +3735,10 @@ fn persist_exec_session(
             Err(err) => return Err(err).context("could not load existing exec session"),
         }
     } else {
-        session_manager::create_saved_session_with_mode(
+        session_manager::create_saved_session_with_id_mode_and_stamps(
+            uuid::Uuid::new_v4().to_string(),
             messages,
+            &[],
             model,
             workspace,
             total_tokens,
@@ -4122,206 +4135,6 @@ pub fn custom_exec_config(active: &str) -> Config {
         __cw_config_init_1_value.providers = __cw_config_init_1_1;
         __cw_config_init_1_value
     }
-}
-
-const TOOL_TEXT_LIMIT: usize = 300;
-fn summarize_string_value(text: &str, max_len: usize, count_only: bool) -> String {
-    let trimmed = text.trim();
-    let len = trimmed.chars().count();
-    if count_only || len > max_len {
-        return format!("<{len} chars>");
-    }
-    codewhale_tui_kit::ui_text::truncate_line_to_width(trimmed, max_len)
-}
-fn summarize_inline_value(value: &Value, max_len: usize, count_only: bool) -> String {
-    match value {
-        Value::String(s) => summarize_string_value(s, max_len, count_only),
-        Value::Array(items) => format!("<{} items>", items.len()),
-        Value::Object(map) => format!("<{} keys>", map.len()),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(num) => num.to_string(),
-        Value::Null => "null".to_string(),
-    }
-}
-fn is_noisy_tool_arg_key(key: &str) -> bool {
-    matches!(
-        key,
-        "limit"
-            | "max_count"
-            | "max_output_tokens"
-            | "offset"
-            | "page"
-            | "page_size"
-            | "per_page"
-            | "response_length"
-            | "timeout_ms"
-            | "yield_time_ms"
-    )
-}
-
-#[must_use]
-pub fn summarize_tool_args(input: &Value) -> Option<String> {
-    let obj = input.as_object()?;
-    if obj.is_empty() {
-        return None;
-    }
-
-    let mut parts = Vec::new();
-
-    if let Some(value) = obj.get("path") {
-        parts.push(format!(
-            "path: {}",
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-    if let Some(value) = obj.get("command") {
-        parts.push(format!(
-            "command: {}",
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-    if let Some(value) = obj.get("query") {
-        parts.push(format!(
-            "query: {}",
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-    if let Some(value) = obj.get("prompt") {
-        parts.push(format!(
-            "prompt: {}",
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-    if let Some(value) = obj.get("text") {
-        parts.push(format!(
-            "text: {}",
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-    if let Some(value) = obj.get("pattern") {
-        parts.push(format!(
-            "pattern: {}",
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-    if let Some(value) = obj.get("model") {
-        parts.push(format!(
-            "model: {}",
-            summarize_inline_value(value, 40, false)
-        ));
-    }
-    if let Some(value) = obj.get("profile") {
-        parts.push(format!(
-            "profile: {}",
-            summarize_inline_value(value, 40, false)
-        ));
-    }
-    if let Some(value) = obj.get("level") {
-        parts.push(format!(
-            "level: {}",
-            summarize_inline_value(value, 40, false)
-        ));
-    }
-    if let Some(value) = obj.get("file_id") {
-        parts.push(format!(
-            "file_id: {}",
-            summarize_inline_value(value, 40, false)
-        ));
-    }
-    if let Some(value) = obj.get("task_id") {
-        parts.push(format!(
-            "task_id: {}",
-            summarize_inline_value(value, 40, false)
-        ));
-    }
-    if let Some(value) = obj.get("voice_id") {
-        parts.push(format!(
-            "voice_id: {}",
-            summarize_inline_value(value, 40, false)
-        ));
-    }
-    if let Some(value) = obj.get("content") {
-        parts.push(format!(
-            "content: {}",
-            summarize_inline_value(value, 0, true)
-        ));
-    }
-
-    if parts.is_empty()
-        && let Some((key, value)) = obj
-            .iter()
-            .find(|(key, _)| !is_noisy_tool_arg_key(key.as_str()))
-    {
-        return Some(format!(
-            "{}: {}",
-            key,
-            summarize_inline_value(value, 80, false)
-        ));
-    }
-
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(", "))
-    }
-}
-
-#[must_use]
-pub fn summarize_tool_output(output: &str) -> String {
-    if let Ok(json) = serde_json::from_str::<Value>(output) {
-        if let Some(obj) = json.as_object() {
-            if let Some(error) = obj.get("error").or(obj.get("status_msg")) {
-                return format!("Error: {}", summarize_inline_value(error, 120, false));
-            }
-
-            let mut parts = Vec::new();
-
-            if let Some(status) = obj.get("status").and_then(|v| v.as_str()) {
-                parts.push(format!("status: {status}"));
-            }
-            if let Some(message) = obj.get("message").and_then(|v| v.as_str()) {
-                parts.push(codewhale_tui_kit::ui_text::truncate_line_to_width(
-                    message,
-                    TOOL_TEXT_LIMIT,
-                ));
-            }
-            if let Some(task_id) = obj.get("task_id").and_then(|v| v.as_str()) {
-                parts.push(format!("task_id: {task_id}"));
-            }
-            if let Some(file_id) = obj.get("file_id").and_then(|v| v.as_str()) {
-                parts.push(format!("file_id: {file_id}"));
-            }
-            if let Some(url) = obj
-                .get("file_url")
-                .or_else(|| obj.get("url"))
-                .and_then(|v| v.as_str())
-            {
-                parts.push(format!(
-                    "url: {}",
-                    codewhale_tui_kit::ui_text::truncate_line_to_width(url, 120)
-                ));
-            }
-            if let Some(data) = obj.get("data") {
-                parts.push(format!("data: {}", summarize_inline_value(data, 80, true)));
-            }
-
-            if !parts.is_empty() {
-                return parts.join(" | ");
-            }
-
-            if let Some(content) = obj
-                .get("content")
-                .or(obj.get("result"))
-                .or(obj.get("output"))
-            {
-                return summarize_inline_value(content, TOOL_TEXT_LIMIT, false);
-            }
-        }
-
-        return summarize_inline_value(&json, TOOL_TEXT_LIMIT, true);
-    }
-
-    codewhale_tui_kit::ui_text::truncate_line_to_width(output, TOOL_TEXT_LIMIT)
 }
 
 #[cfg(test)]
@@ -5506,8 +5319,30 @@ wire = "{wire}"
     }
 
     #[test]
+    fn exec_stream_final_answer_text_joins_a_resumed_reply() {
+        let text = |role, text: &str| Message {
+            role,
+            content: vec![ContentBlock::Text {
+                text: text.into(),
+                cache_control: None,
+            }],
+        };
+        let messages = vec![
+            text(Role::User, "return JSON"),
+            text(Role::Assistant, "checking first"),
+            text(Role::InterruptedAssistant, "{\"items\": [1, "),
+            text(Role::InterruptedAssistant, "2, "),
+            text(Role::Assistant, "3]}"),
+        ];
+        assert_eq!(
+            exec_stream_final_answer_text(&messages, true).as_deref(),
+            Some("{\"items\": [1, 2, 3]}")
+        );
+    }
+
+    #[test]
     fn exec_stream_final_answer_text_requires_assistant_text() {
-        assert_eq!(exec_stream_final_answer_text(&[], true), None);
+        assert_eq!(exec_stream_final_answer_text(&[] as &[Message], true), None);
         let user_only = vec![Message {
             role: Role::User,
             content: vec![ContentBlock::Text {

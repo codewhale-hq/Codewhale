@@ -18,7 +18,7 @@
  */
 
 import { join } from 'node:path'
-import yaml from 'js-yaml'
+import { parseEntryYaml, stringifyEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 
 /** The optional display-metadata file beside a preset's composition. */
 export const METADATA_FILE = 'preset.yml'
@@ -63,7 +63,7 @@ export async function readPresetMetadata(directory: string, readFile: (path: str
   }
   let parsed: unknown
   try {
-    parsed = yaml.load(raw)
+    parsed = parseEntryYaml(raw)
   } catch {
     // Malformed display text is not worth failing discovery over; the picker
     // falls back to the id, and the composition still mounts.
@@ -96,7 +96,7 @@ export function renderPresetMetadata(metadata: PresetMetadata): string | undefin
   const description = text(metadata.description)
   const { order } = metadata
   if (name === undefined && description === undefined && order === undefined) return undefined
-  return yaml.dump({
+  return stringifyEntryYaml({
     ...name === undefined ? {} : { name },
     ...description === undefined ? {} : { description },
     ...order === undefined ? {} : { order },

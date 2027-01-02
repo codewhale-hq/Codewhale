@@ -875,13 +875,13 @@ fn add_handoff_entry(builder: &mut ReportBuilder, workspace: &Path) {
     ));
 }
 
-fn add_message_entries(builder: &mut ReportBuilder, messages: &[Message]) {
+fn add_message_entries(builder: &mut ReportBuilder, messages: &[impl AsRef<Message>]) {
     let active_skills_context = messages
         .iter()
         .rposition(|message| {
-            codewhale_engine::runtime_handoff::skills_context_display(message).is_some()
+            codewhale_engine::runtime_handoff::skills_context_display(message.as_ref()).is_some()
         })
-        .map(|index| (index, &messages[index]));
+        .map(|index| (index, messages[index].as_ref()));
     let Some((active_skills_context_index, active_skills_context)) = active_skills_context else {
         builder.push(SourceEntry::omitted(
             SourceKind::SkillsBlock,
@@ -898,7 +898,7 @@ fn add_message_entries(builder: &mut ReportBuilder, messages: &[Message]) {
             .expect("active skills history"),
     );
     let detail = if active_skills_context_index == messages.len().saturating_sub(1)
-        && messages[active_skills_context_index]
+        && active_skills_context
             .content
             .iter()
             .any(|block| {
@@ -923,7 +923,7 @@ fn add_message_entries(builder: &mut ReportBuilder, messages: &[Message]) {
 
 fn add_conversation_message_entries(
     builder: &mut ReportBuilder,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     active_skills_context_index: Option<usize>,
 ) {
     if messages.is_empty() {
@@ -937,13 +937,15 @@ fn add_conversation_message_entries(
         return;
     }
 
-    let latest_user = messages.iter().rposition(|message| message.role == "user");
+    let latest_user = messages
+        .iter()
+        .rposition(|message| message.as_ref().role == "user");
     let mut latest_user_tokens = 0usize;
     let mut conversation_tokens = 0usize;
     let mut tool_result_tokens = 0usize;
     let mut tool_result_count = 0usize;
 
-    for (index, message) in messages.iter().enumerate() {
+    for (index, message) in messages.iter().map(AsRef::as_ref).enumerate() {
         if Some(index) == active_skills_context_index {
             continue;
         }
@@ -1221,7 +1223,7 @@ mod tests {
     #[test]
     fn app_context_report_omits_skills_history_when_no_event_is_present() {
         let mut builder = ReportBuilder::new();
-        add_message_entries(&mut builder, &[]);
+        add_message_entries(&mut builder, &[] as &[Message]);
 
         let history = builder
             .entries

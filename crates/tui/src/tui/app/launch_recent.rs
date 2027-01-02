@@ -2,6 +2,7 @@
 
 use super::{LAUNCH_RECENT_INLINE_LIMIT, LaunchRecentSession};
 
+#[derive(Debug, Clone)]
 pub(super) struct LaunchRecent {
     /// Capped for the card.
     pub sessions: Vec<LaunchRecentSession>,
@@ -39,15 +40,18 @@ pub(super) fn load(workspace: &std::path::Path) -> LaunchRecent {
             !codewhale_engine::session_manager::is_empty_auto_created_session(session)
         })
         .count();
+    let mut seen = std::collections::HashSet::new();
     let mut scoped: Vec<LaunchRecentSession> = sessions
         .into_iter()
         .filter(|session| {
             !session.archived
+                && session.spawn_depth == 0
                 && !codewhale_engine::session_manager::is_empty_auto_created_session(session)
                 && codewhale_engine::session_manager::workspace_scope_matches(
                     &session.workspace,
                     workspace,
                 )
+                && seen.insert(session.id.clone())
         })
         .map(|session| LaunchRecentSession {
             interrupted: false,

@@ -11,7 +11,21 @@ thread_local! {
 
 pub struct ConfinedDirEntry {
     pub name: String,
+    pub undecodable_name: Option<Vec<u8>>,
     pub is_dir: bool,
+}
+
+impl ConfinedDirEntry {
+    pub fn new(name: &std::ffi::OsStr, is_dir: bool) -> Self {
+        Self {
+            name: name.to_string_lossy().into_owned(),
+            undecodable_name: name
+                .to_str()
+                .is_none()
+                .then(|| name.as_encoded_bytes().to_vec()),
+            is_dir,
+        }
+    }
 }
 
 pub struct ConfinedDirListing {
@@ -283,12 +297,108 @@ impl Drop for DirStream {
     }
 }
 
+fn collect_listing(
+    max_entries: usize,
+    walk: impl FnOnce(&mut dyn FnMut(ConfinedDirEntry) -> io::Result<()>) -> io::Result<()>,
+) -> io::Result<ConfinedDirListing> {
+    let mut entries = Vec::new();
+    let mut total_entries = 0;
+    walk(&mut |entry| {
+        total_entries += 1;
+        if entries.len() < max_entries {
+            entries.push(entry);
+        }
+        Ok(())
+    })?;
+    Ok(ConfinedDirListing {
+        entries,
+        total_entries,
+    })
+}
+
+pub fn ensure_private_subdirectory(workspace: &Path, relative: &Path) -> io::Result<()> {
+    if !path_is_confined(relative) {
+        return Err(invalid_path());
+    }
+    #[cfg(unix)]
+    {
+        open_confined_dir_fd(workspace, Some(relative), true, false, true, None).map(drop)
+    }
+    #[cfg(windows)]
+    {
+        WindowsDirectory::open_inner(&workspace.join(relative), true, false).map(drop)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+pub fn read_confined_dir(
+    workspace: &Path,
+    relative: Option<&Path>,
+    max_entries: usize,
+) -> io::Result<ConfinedDirListing> {
+    collect_listing(max_entries, |visit| {
+        visit_confined_dir(workspace, relative, visit)
+    })
+}
+
+pub fn read_confined_dir_bounded(
+    workspace: &Path,
+    relative: Option<&Path>,
+    max_entries: usize,
+    mut cancelled: impl FnMut() -> bool,
+) -> io::Result<(Vec<ConfinedDirEntry>, bool)> {
+    if cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    let walked = walk_confined_dir(
+        workspace,
+        relative,
+        |entry| {
+            if entries.len() == max_entries {
+                truncated = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            entries.push(entry);
+            Ok(())
+        },
+        cancelled,
+    );
+    if !truncated {
+        walked?;
+    }
+    Ok((entries, truncated))
+}
+
+pub fn visit_confined_dir(
+    workspace: &Path,
+    relative: Option<&Path>,
+    visit: impl FnMut(ConfinedDirEntry) -> io::Result<()>,
+) -> io::Result<()> {
+    walk_confined_dir(workspace, relative, visit, || false)
+}
+
 #[cfg(unix)]
 pub fn read_dir_from_fd(
     dir_file: &File,
     max_entries: usize,
-    mut cancelled: impl FnMut() -> bool,
+    cancelled: impl FnMut() -> bool,
 ) -> io::Result<ConfinedDirListing> {
+    collect_listing(max_entries, |visit| {
+        visit_dir_from_fd(dir_file, visit, cancelled)
+    })
+}
+
+#[cfg(unix)]
+pub fn visit_dir_from_fd(
+    dir_file: &File,
+    mut visit: impl FnMut(ConfinedDirEntry) -> io::Result<()>,
+    mut cancelled: impl FnMut() -> bool,
+) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let iter_fd = unsafe { libc::dup(dir_file.as_raw_fd()) };
     if iter_fd < 0 {
@@ -301,8 +411,7 @@ pub fn read_dir_from_fd(
         return Err(error);
     }
     let stream = DirStream(raw_dir);
-    let mut entries = Vec::new();
-    let mut total_entries = 0usize;
+
     loop {
         if cancelled() {
             return Err(io::Error::new(
@@ -317,10 +426,6 @@ pub fn read_dir_from_fd(
         let name_cstr = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
         let name_bytes = name_cstr.to_bytes();
         if name_bytes == b"." || name_bytes == b".." {
-            continue;
-        }
-        total_entries += 1;
-        if entries.len() >= max_entries {
             continue;
         }
         let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
@@ -338,26 +443,24 @@ pub fn read_dir_from_fd(
         } else {
             false
         };
-        entries.push(ConfinedDirEntry {
-            name: String::from_utf8_lossy(name_bytes).into_owned(),
+        visit(ConfinedDirEntry::new(
+            std::os::unix::ffi::OsStrExt::from_bytes(name_bytes),
             is_dir,
-        });
+        ))?;
     }
-    Ok(ConfinedDirListing {
-        entries,
-        total_entries,
-    })
+    Ok(())
 }
 
 #[cfg(unix)]
-pub fn read_confined_dir(
+fn walk_confined_dir(
     workspace: &Path,
     relative: Option<&Path>,
-    max_entries: usize,
-) -> io::Result<ConfinedDirListing> {
+    visit: impl FnMut(ConfinedDirEntry) -> io::Result<()>,
+    cancelled: impl FnMut() -> bool,
+) -> io::Result<()> {
     let normalized = relative.filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."));
     let dir_file = open_confined_dir_fd(workspace, normalized, false, true, true, None)?;
-    read_dir_from_fd(&dir_file, max_entries, || false)
+    visit_dir_from_fd(&dir_file, visit, cancelled)
 }
 
 #[cfg(unix)]
@@ -550,15 +653,89 @@ impl WorkspaceFile {
     }
 
     pub fn replace_siblings(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
-        for (name, bytes) in files {
-            self.sibling(name)?.atomic_write_retained(
-                &mut io::Cursor::new(bytes),
-                true,
-                None,
-                false,
-            )?;
+        for group in files.chunks(crate::utils::ATOMIC_BATCH_GROUP) {
+            self.replace_sibling_group(group)?;
         }
         self.sync_parent()
+    }
+
+    fn replace_sibling_group(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
+        let mut staged = Vec::with_capacity(files.len());
+        let mut published = 0;
+        let mut result = (|| {
+            for (name, bytes) in files {
+                let target = self.sibling(name)?;
+                let (temporary, file) = target.create_temporary()?;
+                staged.push((target, temporary, file));
+                let (target, _, file) = staged.last_mut().expect("entry was just staged");
+                if target.shared {
+                    target.copy_permissions_to(file)?;
+                }
+                io::Write::write_all(file, bytes)?;
+            }
+            for (index, (_, _, file)) in staged.iter().enumerate() {
+                #[cfg(all(unix, feature = "test-support"))]
+                TEST_SYNC_COUNT.set(TEST_SYNC_COUNT.get() + 1);
+                crate::utils::sync_staged_file(file, index + 1 == staged.len())?;
+            }
+            for (target, temporary, _) in &staged {
+                target.rename_temporary(temporary)?;
+                published += 1;
+            }
+            Ok(())
+        })();
+        for (target, temporary, _) in &staged[published..] {
+            result = result.and(target.remove_temporary(temporary));
+        }
+        result
+    }
+
+    fn create_temporary(&self) -> io::Result<(std::ffi::CString, File)> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let temporary =
+            std::ffi::CString::new(format!(".fleet-write-{}.tmp", uuid::Uuid::new_v4()))
+                .expect("generated basename");
+        // SAFETY: parent is pinned; exclusive creation cannot follow a link.
+        let fd = unsafe {
+            libc::openat(
+                self.directory.as_raw_fd(),
+                temporary.as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                self.create_mode(),
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fd is freshly owned.
+        Ok((temporary, unsafe { File::from_raw_fd(fd) }))
+    }
+
+    fn rename_temporary(&self, temporary: &std::ffi::CStr) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: both basenames are anchored to the same open parent.
+        // Replacement changes the directory entry, never a symlink target.
+        if unsafe {
+            libc::renameat(
+                self.directory.as_raw_fd(),
+                temporary.as_ptr(),
+                self.directory.as_raw_fd(),
+                self.filename.as_ptr(),
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn remove_temporary(&self, temporary: &std::ffi::CStr) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: unlink this call's exclusive temporary basename.
+        if unsafe { libc::unlinkat(self.directory.as_raw_fd(), temporary.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     fn atomic_write(&self, bytes: &[u8], replace: bool) -> io::Result<()> {
@@ -586,24 +763,8 @@ impl WorkspaceFile {
         mode: Option<u32>,
         sync_parent: bool,
     ) -> io::Result<File> {
-        use std::os::fd::{AsRawFd, FromRawFd};
-        let temporary =
-            std::ffi::CString::new(format!(".fleet-write-{}.tmp", uuid::Uuid::new_v4()))
-                .expect("generated basename");
-        // SAFETY: parent is pinned; exclusive creation cannot follow a link.
-        let fd = unsafe {
-            libc::openat(
-                self.directory.as_raw_fd(),
-                temporary.as_ptr(),
-                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                self.create_mode(),
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: fd is freshly owned.
-        let mut file = unsafe { File::from_raw_fd(fd) };
+        use std::os::fd::AsRawFd;
+        let (temporary, mut file) = self.create_temporary()?;
         let result = (|| {
             if self.shared && replace {
                 self.copy_permissions_to(&file)?;
@@ -641,38 +802,29 @@ impl WorkspaceFile {
             {
                 return Ok(true);
             }
+            if replace {
+                self.rename_temporary(&temporary)?;
+                return Ok(true);
+            }
             // SAFETY: both basenames are anchored to the same open parent.
-            // Replacement changes the directory entry, never a symlink target.
-            let published = unsafe {
-                if replace {
-                    libc::renameat(
-                        self.directory.as_raw_fd(),
-                        temporary.as_ptr(),
-                        self.directory.as_raw_fd(),
-                        self.filename.as_ptr(),
-                    )
-                } else {
-                    libc::linkat(
-                        self.directory.as_raw_fd(),
-                        temporary.as_ptr(),
-                        self.directory.as_raw_fd(),
-                        self.filename.as_ptr(),
-                        0,
-                    )
-                }
-            };
-            if published != 0 {
+            if unsafe {
+                libc::linkat(
+                    self.directory.as_raw_fd(),
+                    temporary.as_ptr(),
+                    self.directory.as_raw_fd(),
+                    self.filename.as_ptr(),
+                    0,
+                )
+            } != 0
+            {
                 return Err(io::Error::last_os_error());
             }
-            Ok(replace)
+            Ok(false)
         })();
         // Successful rename already consumed this temporary entry. Never
         // unlink the vacant old name, which another writer could now reuse.
         if !matches!(result, Ok(true)) {
-            // SAFETY: unlink this call's exclusive temporary basename.
-            if unsafe { libc::unlinkat(self.directory.as_raw_fd(), temporary.as_ptr(), 0) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
+            self.remove_temporary(&temporary)?;
         }
         result?;
         if sync_parent {
@@ -911,11 +1063,12 @@ fn exclusive_rename_outcome(renamed: bool) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
-pub fn read_confined_dir(
+fn walk_confined_dir(
     workspace: &Path,
     relative: Option<&Path>,
-    max_entries: usize,
-) -> io::Result<ConfinedDirListing> {
+    mut visit: impl FnMut(ConfinedDirEntry) -> io::Result<()>,
+    mut cancelled: impl FnMut() -> bool,
+) -> io::Result<()> {
     let normalized = relative.filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."));
     if let Some(rel) = normalized
         && !path_is_confined(rel)
@@ -928,29 +1081,24 @@ pub fn read_confined_dir(
         Some(rel) => WindowsDirectory::open_inner(&resolved.join(rel), false, false)?,
         None => WindowsDirectory::open(&resolved)?,
     };
-    let mut entries = Vec::new();
-    let mut total_entries = 0usize;
+
     for entry in std::fs::read_dir(&pinned.directory)? {
-        let entry = entry?;
-        total_entries += 1;
-        if entries.len() >= max_entries {
-            continue;
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
         }
+        let entry = entry?;
         let file_type = entry.file_type()?;
         let is_reparse = file_type.is_symlink()
             || std::fs::symlink_metadata(entry.path())
                 .ok()
                 .is_some_and(|meta| crate::path_identity::metadata_is_link_or_reparse(&meta));
-        entries.push(ConfinedDirEntry {
-            name: entry.file_name().to_string_lossy().to_string(),
-            is_dir: file_type.is_dir() && !is_reparse,
-        });
+        visit(ConfinedDirEntry::new(
+            &entry.file_name(),
+            file_type.is_dir() && !is_reparse,
+        ))?;
     }
     let _keep_root_pinned = root;
-    Ok(ConfinedDirListing {
-        entries,
-        total_entries,
-    })
+    Ok(())
 }
 
 /// Windows path fence shared by Fleet publication and Native sandbox ACL
@@ -1554,6 +1702,41 @@ mod unix_publication_tests {
         assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 50);
     }
 
+    #[test]
+    fn sibling_batch_replaces_every_file_or_leaves_its_group_unchanged() {
+        let workspace = tempfile::tempdir().unwrap();
+        let anchor = WorkspaceFile::open(workspace.path(), Path::new("turn_0.json"), true).unwrap();
+        let files: Vec<_> = (0..crate::utils::ATOMIC_BATCH_GROUP + 3)
+            .map(|index| {
+                (
+                    format!("turn_{index}.json"),
+                    format!("{index}").into_bytes(),
+                )
+            })
+            .collect();
+        anchor.replace_siblings(&files).unwrap();
+        for (name, bytes) in &files {
+            let path = workspace.path().join(name);
+            assert_eq!(std::fs::read(&path).unwrap(), *bytes);
+            assert_eq!(mode(&path), 0o600);
+        }
+
+        anchor
+            .replace_siblings(&[
+                ("turn_0.json".into(), b"changed".to_vec()),
+                ("../escape.json".into(), b"changed".to_vec()),
+            ])
+            .unwrap_err();
+        assert_eq!(
+            std::fs::read(workspace.path().join("turn_0.json")).unwrap(),
+            b"0"
+        );
+        assert_eq!(
+            std::fs::read_dir(workspace.path()).unwrap().count(),
+            files.len()
+        );
+    }
+
     fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::symlink_metadata(path)
@@ -1838,7 +2021,12 @@ mod windows_root_link_tests {
 }
 
 #[cfg(all(not(unix), not(windows)))]
-pub fn read_confined_dir(_: &Path, _: Option<&Path>, _: usize) -> io::Result<ConfinedDirListing> {
+fn walk_confined_dir(
+    _: &Path,
+    _: Option<&Path>,
+    _: impl FnMut(ConfinedDirEntry) -> io::Result<()>,
+    _: impl FnMut() -> bool,
+) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "Confined Fleet artifact I/O is unavailable on this platform",
@@ -1982,4 +2170,31 @@ mod workspace_root_tests {
             b"inside"
         );
     }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+fn read_confined_dir_bounded_stops_early_and_honors_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    for n in 0..32 {
+        std::fs::write(dir.path().join(n.to_string()), b"").unwrap();
+    }
+    let mut checks = 0;
+    let (entries, partial) = read_confined_dir_bounded(dir.path(), None, 2, || {
+        checks += 1;
+        false
+    })
+    .unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(partial);
+    assert!(checks < 32);
+    let full = read_confined_dir(dir.path(), None, 2).unwrap();
+    assert_eq!(full.entries.len(), 2);
+    assert_eq!(full.total_entries, 32);
+    let mut checks = 0;
+    let cancelled = read_confined_dir_bounded(dir.path(), None, 32, || {
+        checks += 1;
+        checks >= 5
+    });
+    assert!(matches!(cancelled, Err(error) if error.kind() == io::ErrorKind::Interrupted));
 }

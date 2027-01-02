@@ -83,12 +83,22 @@ async fn post(
 }
 
 fn search_body(query: &str, count: usize) -> Result<Value, ToolError> {
-    if query.trim().is_empty() || query.chars().count() > 128 || !(1..=50).contains(&count) {
+    if query.trim().is_empty() || query.chars().count() > 10_000 || !(1..=50).contains(&count) {
         return Err(ToolError::invalid_input(
-            "DeepSeek standalone search requires a nonblank query of at most 128 characters and 1–50 results",
+            "DeepSeek standalone search requires a nonblank query of at most 10,000 characters and 1–50 results",
         ));
     }
     Ok(json!({"query": query, "count": count}))
+}
+
+pub(in crate::tools) async fn acquire_slot() {
+    static LAST: tokio::sync::Mutex<Option<tokio::time::Instant>> =
+        tokio::sync::Mutex::const_new(None);
+    let mut last = LAST.lock().await;
+    if let Some(time) = *last {
+        tokio::time::sleep_until(time + Duration::from_millis(10)).await;
+    }
+    *last = Some(tokio::time::Instant::now());
 }
 
 pub async fn search(
@@ -99,6 +109,7 @@ pub async fn search(
 ) -> AdapterResult<Value> {
     let body = search_body(query, count)?;
     authorize(context, "web_search")?;
+    acquire_slot().await;
     let result = post(SEARCH_ENDPOINT, body, timeout, MAX_SEARCH_RESPONSE, context).await?;
     if !result["results"].is_array() {
         return Err(
@@ -193,7 +204,12 @@ mod tests {
     fn standalone_query_boundaries_do_not_silently_rewrite_the_query() {
         let q = "海".repeat(128);
         assert_eq!(search_body(&q, 50).unwrap(), json!({"query":q,"count":50}));
-        assert!(search_body(&"海".repeat(129), 5).is_err());
+        for length in [129, 10_000] {
+            for count in [10, 11, 25, 50] {
+                assert!(search_body(&"海".repeat(length), count).is_ok());
+            }
+        }
+        assert!(search_body(&"海".repeat(10_001), 5).is_err());
         assert!(search_body("  ", 5).is_err());
         assert!(search_body("query", 0).is_err());
         assert!(search_body("query", 51).is_err());

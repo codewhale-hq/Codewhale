@@ -232,7 +232,7 @@ async fn run_headless_turn_with_flaky_network(
     let client: crate::core::model_client::SharedModelClient = model.clone();
     let config = Config::default();
     let engine_config = EngineConfig {
-        max_steps: 1,
+        max_steps: 4,
         snapshots_enabled: false,
         subagents_enabled: false,
         terminal_chrome_enabled: false,
@@ -306,14 +306,14 @@ async fn headless_turn_retries_mid_stream_network_drop_and_recovers() {
             _ => None,
         })
         .expect("terminal diagnostics through existing event authority");
-    assert_eq!(terminal.model_requests_started, 1);
-    assert_eq!(terminal.stream_resumes, 0);
+    assert_eq!(terminal.model_requests_started, 2);
+    assert_eq!(terminal.stream_resumes, 1);
     assert_eq!(terminal.transparent_stream_retries, 0);
 
     assert_eq!(
         model.calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "an admitted dropped stream must not be replayed"
+        2,
+        "the dropped stream continues in a fresh request; it is not replayed"
     );
     let (status, error) = events
         .iter()
@@ -324,30 +324,37 @@ async fn headless_turn_retries_mid_stream_network_drop_and_recovers() {
         .expect("terminal TurnComplete");
     assert_eq!(
         *status,
-        TurnOutcomeStatus::Failed,
-        "an unknown dropped request must fail the turn: {error:?}"
+        TurnOutcomeStatus::Completed,
+        "an unattended session must continue past the drop: {error:?}"
     );
-    assert!(error.is_some(), "unknown outcome must remain visible");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::Status { message } if message.contains("stream-partial-output 1/")
+        )),
+        "the resume must name itself: {events:?}"
+    );
     assert!(
         !events.iter().any(|event| matches!(
             event,
             Event::Status { message } if message.starts_with("Retry attempt: stream-resume 1/")
         )),
-        "an uncertain opened stream must not resume automatically: {events:?}"
+        "the request body must not be re-sent verbatim: {events:?}"
     );
     assert!(
-        events
+        !events
             .iter()
             .any(|event| matches!(event, Event::Error { .. })),
-        "an unknown dropped response must surface its error: {events:?}"
+        "a recovered drop must not emit a terminal error: {events:?}"
     );
-    // The actual dropped fragment survives without a second provider request.
     let transcript_text = events
         .iter()
         .filter_map(|event| match event {
             Event::SessionUpdated {
                 source: _,
-                messages, .. } => Some(messages),
+                messages,
+                ..
+            } => Some(messages),
             _ => None,
         })
         .flat_map(|messages| messages.iter())
@@ -358,9 +365,10 @@ async fn headless_turn_retries_mid_stream_network_drop_and_recovers() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(
-        !transcript_text.contains("recovered after retry"),
-        "no retried content may be committed: {transcript_text}"
+    assert_eq!(
+        transcript_text.matches("recovered after retry").count(),
+        1,
+        "the resumed turn supplies the answer the drop cut off: {transcript_text}"
     );
     assert!(
         transcript_text.contains("partial answer that must be discarded"),
@@ -434,6 +442,31 @@ async fn run_turn_with_stream_open_failures(
     crate::tool_inspection::TurnStopDiagnostics,
     Vec<Event>,
 ) {
+    run_turn_with_stream_open_config(
+        failures,
+        max_resumes,
+        open_retries,
+        server_error_retries,
+        open_failure,
+        &Config::default(),
+    )
+    .await
+}
+
+async fn run_turn_with_stream_open_config(
+    failures: usize,
+    max_resumes: Option<u32>,
+    open_retries: Option<u32>,
+    server_error_retries: Option<u32>,
+    open_failure: StreamOpenFailure,
+    api: &Config,
+) -> (
+    std::sync::Arc<FlakyNetworkDropModelClient>,
+    TurnOutcomeStatus,
+    Option<String>,
+    crate::tool_inspection::TurnStopDiagnostics,
+    Vec<Event>,
+) {
     let workspace = tempdir().expect("tempdir");
     let model = std::sync::Arc::new(FlakyNetworkDropModelClient {
         calls: std::sync::atomic::AtomicUsize::new(0),
@@ -452,11 +485,11 @@ async fn run_turn_with_stream_open_failures(
             open_retries,
             None,
             server_error_retries,
+            None,
         ),
         ..deterministic_engine_config(workspace.path())
     };
-    let (mut engine, handle) =
-        Engine::new_with_model_client(engine_config, &Config::default(), client);
+    let (mut engine, handle) = Engine::new_with_model_client(engine_config, api, client);
     let registry = crate::tools::ToolRegistry::new(crate::tools::ToolContext::new(
         workspace.path().to_path_buf(),
     ));
@@ -737,6 +770,33 @@ async fn stream_open_server_error_waits_as_long_as_the_provider_asks() {
 }
 
 #[tokio::test]
+async fn stream_open_server_error_refuses_more_than_one_hour_even_with_a_longer_budget() {
+    let mut api = Config::default();
+    api.retry = Some(
+        serde_json::from_value(serde_json::json!({
+            "rate_limit": { "recovery_budget_secs": 7200 }
+        }))
+        .unwrap(),
+    );
+    let (model, status, _, terminal, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        run_turn_with_stream_open_config(
+            1,
+            None,
+            None,
+            Some(1),
+            StreamOpenFailure::ServerErrorAskingToWait(3700),
+            &api,
+        ),
+    )
+    .await
+    .expect("an over-cap provider minimum must fail immediately");
+    assert_eq!(status, TurnOutcomeStatus::Failed);
+    assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(terminal.stream_resumes, 0);
+}
+
+#[tokio::test]
 async fn stream_open_server_error_is_not_resent_when_the_provider_rules_it_out() {
     for failure in [
         StreamOpenFailure::ServerErrorAskingToWait(86_400),
@@ -920,6 +980,115 @@ async fn error_frame_turn_events(turns: Vec<Vec<StreamEvent>>) -> (Vec<Event>, u
     handle.send(Op::Shutdown).await.expect("shutdown engine");
     run_task.await.expect("engine task");
     (events, model.call_count())
+}
+
+#[tokio::test]
+async fn stream_error_frame_receipts_keep_typed_causes_without_replay_or_credential_actions() {
+    use crate::llm_client::mock::canned;
+    use serde_json::json;
+
+    let guidance = "You exceeded your current quota. Check plan and billing";
+    for (error, code, category) in [
+        (
+            json!({"code": "invalid_api_key", "message": "synthetic SSE error"}),
+            "llm_auth_error",
+            "authentication",
+        ),
+        (
+            json!({"type": "authentication_error", "message": "synthetic SSE error"}),
+            "llm_auth_error",
+            "authentication",
+        ),
+        (
+            json!({"code": "billing_hard_limit_reached", "message": "Fixture upstream error"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"type": "credit_balance_exhausted", "message": "Fixture upstream error"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"error_code": "usage_not_included", "message": "Fixture upstream error"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "quota_exhausted", "message": "Fixture upstream error"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({
+                "code": "quota_exhausted",
+                "type": "authentication_error",
+                "message": "Fixture upstream error"
+            }),
+            "llm_auth_error",
+            "authentication",
+        ),
+        (
+            json!({"code": "insufficient_quota", "message": "Credit balance exhausted"}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "insufficient_quota", "message": "TPM exceeded"}),
+            "llm_rate_limited",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "insufficient_quota", "message": guidance, "retry_after": 30}),
+            "llm_rate_limited",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "insufficient_quota", "message": guidance}),
+            "llm_quota_exhausted",
+            "rate_limit",
+        ),
+        (
+            json!({"code": "unknown_relay_error", "message": "synthetic SSE error"}),
+            "internal",
+            "internal",
+        ),
+    ] {
+        let message = error["message"].as_str().unwrap().to_string();
+        let original = codewhale_error_taxonomy::ErrorEnvelope::classify(&message, false);
+        let (events, requests) = error_frame_turn_events(vec![
+            vec![StreamEvent::Error { error }],
+            canned::simple_text_turn("must never be requested"),
+        ])
+        .await;
+        assert_eq!(requests, 1, "{code}");
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Error { envelope, .. }
+                if envelope.message == message && envelope.category == original.category
+                    && envelope.code == original.code && !envelope.recoverable
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::TurnComplete {
+                status: TurnOutcomeStatus::Failed,
+                ..
+            }
+        )));
+        let receipt = events
+            .iter()
+            .find_map(|event| match event {
+                Event::ProviderRequestReceipt { receipt } => Some(receipt),
+                _ => None,
+            })
+            .expect("incomplete request receipt");
+        assert_eq!(receipt["outcome"], "incomplete");
+        let cause = &receipt["cause"];
+        assert_eq!(cause["code"], code);
+        assert_eq!(cause["category"], category);
+        assert_eq!(cause["phase"], "stream");
+        assert!(cause["http_status"].is_null());
+        assert!(cause["transmission"].is_null());
+    }
 }
 
 /// #6795: a transient upstream failure delivered as an error frame inside a
@@ -1338,7 +1507,7 @@ async fn run_interactive_turn_with_flaky_network(
     let client: crate::core::model_client::SharedModelClient = model.clone();
     let config = Config::default();
     let engine_config = EngineConfig {
-        max_steps: 1,
+        max_steps: 4,
         snapshots_enabled: false,
         subagents_enabled: false,
         terminal_chrome_enabled: true,
@@ -1409,8 +1578,8 @@ async fn interactive_turn_preserves_partial_reply_and_recovers_after_network_dro
 
     assert_eq!(
         model.calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "an admitted dropped stream must not be replayed"
+        2,
+        "the dropped stream continues in a fresh request; it is not replayed"
     );
     let (status, error) = events
         .iter()
@@ -1421,10 +1590,16 @@ async fn interactive_turn_preserves_partial_reply_and_recovers_after_network_dro
         .expect("terminal TurnComplete");
     assert_eq!(
         *status,
-        TurnOutcomeStatus::Failed,
-        "an unknown dropped request must fail the turn: {error:?}"
+        TurnOutcomeStatus::Completed,
+        "an unattended session must continue past the drop: {error:?}"
     );
-    assert!(error.is_some(), "unknown outcome must remain visible");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::Status { message } if message.contains("stream-partial-output 1/")
+        )),
+        "the resume must name itself: {events:?}"
+    );
     assert!(
         !events.iter().any(|event| matches!(
             event,
@@ -1433,21 +1608,21 @@ async fn interactive_turn_preserves_partial_reply_and_recovers_after_network_dro
         "an uncertain opened stream must not resume automatically: {events:?}"
     );
     assert!(
-        events
+        !events
             .iter()
             .any(|event| matches!(event, Event::Error { .. })),
-        "an unknown dropped response must surface its error: {events:?}"
+        "a recovered drop must not emit a terminal error: {events:?}"
     );
 
-    // The visible fragment survives as interrupted assistant content without
-    // another provider request or a synthetic `[runtime]` user turn.
     let transcript = events
         .iter()
         .rev()
         .find_map(|event| match event {
             Event::SessionUpdated {
                 source: _,
-                messages, .. } => Some(messages.clone()),
+                messages,
+                ..
+            } => Some(messages.clone()),
             _ => None,
         })
         .expect("final SessionUpdated");
@@ -1495,8 +1670,8 @@ async fn interactive_turn_preserves_partial_reply_and_recovers_after_network_dro
     );
     assert_eq!(
         transcript_text.matches("recovered after retry").count(),
-        0,
-        "no automatic replacement answer: {transcript_text}"
+        1,
+        "the resumed turn supplies the answer the drop cut off: {transcript_text}"
     );
 }
 
@@ -1790,6 +1965,7 @@ enum UnknownOutcomeTestCase {
     WrappedBillingNetworkErrorOpen,
     QuotaExhaustedStream,
     BillingStream,
+    BillingAfterPartial,
     AnthropicStreamErrorFrame,
     ResponsesApiStreamErrorFrame,
 }
@@ -1915,6 +2091,16 @@ impl crate::core::model_client::ModelClient for UnknownOutcomeScriptedClient {
                         Err(anyhow::Error::new(quota)),
                     ])));
                 }
+                UnknownOutcomeTestCase::BillingAfterPartial => {
+                    return Ok(Box::pin(futures_util::stream::iter(vec![
+                        Ok(canned::message_start("partial_billing_stream")),
+                        Ok(canned::text_block_start(0)),
+                        Ok(canned::text_delta(0, "partial streamed answer")),
+                        Err(anyhow::anyhow!(
+                            "Stream read error: HTTP 402 Payment Required: billing credit exhausted"
+                        )),
+                    ])));
+                }
                 UnknownOutcomeTestCase::BillingStream => {
                     return Ok(Box::pin(futures_util::stream::iter(vec![
                         Ok(canned::message_start("billing_stream")),
@@ -1978,6 +2164,7 @@ async fn run_turn_with_unknown_outcome_case(
             None,
             None,
             unknown_outcome_retries,
+            None,
             None,
         ),
         ..deterministic_engine_config(workspace.path())
@@ -2076,17 +2263,23 @@ async fn unknown_outcome_retry_exhaustion_stops_at_configured_limit() {
 }
 
 #[tokio::test]
-async fn unknown_outcome_retry_never_replays_after_partial_output() {
+async fn partial_output_drop_continues_instead_of_replaying() {
     let (model, status, error, terminal, events) = run_turn_with_unknown_outcome_case(
         1,
         Some(2),
         UnknownOutcomeTestCase::StreamClosedAfterPartialOutput,
     )
     .await;
-    assert_eq!(status, TurnOutcomeStatus::Failed);
-    assert!(error.is_some());
-    assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(terminal.stream_resumes, 0);
+    // The request is not replayed from the start: the partial text is kept as
+    // context and the response continues from it. The unknown-outcome budget,
+    // which re-sends the same POST, stays untouched.
+    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+    assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(terminal.stream_resumes, 1);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Status { message } if message.contains("stream-partial-output 1/")
+    )));
     assert!(!events.iter().any(|event| matches!(
         event,
         Event::Status { message } if message.contains("stream-unknown-outcome")
@@ -2108,6 +2301,7 @@ async fn unknown_outcome_retry_never_retries_quota_billing_or_auth_4xx() {
         UnknownOutcomeTestCase::WrappedBillingNetworkErrorOpen,
         UnknownOutcomeTestCase::QuotaExhaustedStream,
         UnknownOutcomeTestCase::BillingStream,
+        UnknownOutcomeTestCase::BillingAfterPartial,
         UnknownOutcomeTestCase::AnthropicStreamErrorFrame,
         UnknownOutcomeTestCase::ResponsesApiStreamErrorFrame,
     ] {
@@ -2141,7 +2335,10 @@ async fn unknown_outcome_retries_zero_disables_retry() {
             let (model, status, error, terminal, events) =
                 run_turn_with_unknown_outcome_case(1, configured, case).await;
             assert_eq!(status, TurnOutcomeStatus::Failed, "{configured:?} {case:?}");
-            assert!(error.is_some(), "{configured:?} {case:?}");
+            assert!(
+                error.as_deref().is_some_and(|message| message.contains("unknown_outcome_retries")),
+                "{configured:?} {case:?}: {error:?}"
+            );
             assert_eq!(
                 model.calls.load(std::sync::atomic::Ordering::SeqCst),
                 1,

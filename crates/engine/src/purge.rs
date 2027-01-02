@@ -216,7 +216,12 @@ pub fn tokens_after_first_change(before: &[Message], after: &[Message]) -> usize
         .sum()
 }
 
-pub fn format_prune_context_index(messages: &[Message], protected_from: usize) -> String {
+pub fn format_prune_context_index(
+    messages: &[impl AsRef<Message>],
+    protected_from: usize,
+) -> String {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut buf = String::with_capacity(messages.len().saturating_mul(160));
     let _ = writeln!(
         buf,
@@ -277,10 +282,12 @@ pub fn format_prune_context_index(messages: &[Message], protected_from: usize) -
 
 fn append_offload_advice(
     buf: &mut String,
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     token_estimates: &[usize],
     protected_from: usize,
 ) {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     const MIN_RESULT_BYTES: usize = 4_096;
     const MAX_SUGGESTIONS: usize = 4;
 
@@ -312,7 +319,7 @@ fn append_offload_advice(
             if idx >= protected_from {
                 return None;
             }
-            offload_advice_result_bytes(&messages[idx], pairs.paired_blocks[idx])
+            offload_advice_result_bytes(messages[idx], pairs.paired_blocks[idx])
                 .map(|bytes| total.saturating_add(bytes))
         });
         if result_bytes.is_none_or(|bytes| bytes < MIN_RESULT_BYTES) {
@@ -378,10 +385,12 @@ fn offload_advice_result_bytes(message: &Message, paired_blocks: usize) -> Optio
 }
 
 pub fn prune_ops_touch_protected_range(
-    messages: &[Message],
+    messages: &[impl AsRef<Message>],
     ops: &[PurgeOp],
     protected_from: usize,
 ) -> bool {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut touched: FastHashSet<usize> = FastHashSet::default();
     for op in ops {
         let msg_id = match op {
@@ -750,7 +759,12 @@ fn offloaded_context_pointer(count: usize, handle: &str) -> String {
 }
 
 /// Close removal under unambiguous call/result pairing.
-fn cascade_tool_pair_removals(messages: &[Message], remove_set: &mut FastHashSet<usize>) {
+fn cascade_tool_pair_removals(
+    messages: &[impl AsRef<Message>],
+    remove_set: &mut FastHashSet<usize>,
+) {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     if !remove_set.is_empty() {
         ToolPairs::new(messages).close(remove_set);
     }
@@ -763,7 +777,9 @@ struct PurgeExpansion {
     implicit_removals: Vec<(usize, usize)>,
 }
 
-fn expand_purge_targets(messages: &[Message], ops: &[PurgeOp]) -> PurgeExpansion {
+fn expand_purge_targets(messages: &[impl AsRef<Message>], ops: &[PurgeOp]) -> PurgeExpansion {
+    let messages = codewhale_models::message_refs(messages);
+    let messages = messages.as_slice();
     let mut direct_offloads: FastHashSet<usize> = FastHashSet::default();
     let mut direct_removals: FastHashSet<usize> = FastHashSet::default();
     for op in ops {
@@ -825,7 +841,9 @@ struct ToolPairs {
 }
 
 impl ToolPairs {
-    fn new(messages: &[Message]) -> Self {
+    fn new(messages: &[impl AsRef<Message>]) -> Self {
+        let messages = codewhale_models::message_refs(messages);
+        let messages = messages.as_slice();
         let mut call_id_to_idx = FastHashMap::default();
         let mut result_id_to_idx = FastHashMap::default();
         for (idx, msg) in messages.iter().enumerate() {
@@ -980,7 +998,7 @@ pub async fn plan_purge(
     let prompt = build_purge_prompt(messages);
 
     // 2. Clone messages and inject the prompt as a user message.
-    let mut request_messages = messages.to_vec();
+    let mut request_messages = crate::pressure_history::for_request(messages.to_vec());
     request_messages.push(Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -1767,6 +1785,44 @@ mod tests {
             assert_eq!(result.removed_count, 1);
             assert_eq!(result.messages.len(), 2);
         }
+    }
+
+    #[tokio::test]
+    async fn planning_omits_the_legacy_count_without_renumbering_edits() {
+        let _cost_guard = crate::cost_status::test_scope();
+        let mock = MockLlmClient::new(vec![]);
+        mock.push_message_response(msg_response_with_tool_call(json!([
+            {"op": "remove", "msg": 3}
+        ])));
+        let old = crate::runtime_handoff::harness_notice_runtime_message(
+            "Context is 51% full (67647 / 131072 tokens). Automatic compaction may summarize earlier messages. Preserve key decisions and unfinished work.",
+        );
+        let messages = vec![
+            msg_text("user", "keep this"),
+            old,
+            msg_text("assistant", "remove this"),
+        ];
+        let plan = plan_purge(
+            &mock,
+            ProviderKind::Deepseek,
+            &messages,
+            "mock",
+            None,
+            4096,
+            None,
+        )
+        .await
+        .unwrap();
+        let request = mock.last_request().unwrap();
+        assert_eq!(
+            request.messages[..2],
+            [messages[0].clone(), messages[2].clone()]
+        );
+        let wire = serde_json::to_string(&request.messages).unwrap();
+        assert!(!wire.contains("51% full"));
+        assert!(wire.contains("[3] assistant"));
+        let result = apply_purge(&messages, &plan, "purge-legacy").unwrap();
+        assert_eq!(result.messages, messages[..2]);
     }
 
     #[tokio::test]

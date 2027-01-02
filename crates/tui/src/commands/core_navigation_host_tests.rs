@@ -572,13 +572,20 @@ fn worktree_and_workspace_worktrees_open_the_same_manager() {
 }
 
 #[test]
-fn workspace_without_arg_shows_current_workspace() {
+fn workspace_without_arg_opens_the_folder_picker() {
     let mut app = create_test_app();
-    let result = workspace_switch(&mut app, None);
-    let msg = result.message.expect("workspace should be shown");
-    assert!(msg.contains("Current workspace:"));
-    assert!(msg.contains("/tmp/test-workspace"));
-    assert!(result.action.is_none());
+    for command in ["/cd", "/folder", "/cwd", "/workspace"] {
+        let result = crate::commands::execute(command, &mut app);
+        assert_eq!(
+            result.action,
+            Some(AppAction::OpenFolderPicker),
+            "{command}"
+        );
+        assert_eq!(
+            result.message,
+            Some(format!("Current workspace: {}", app.workspace.display()))
+        );
+    }
     let home = codewhale_paths::user_home().expect("hermetic home");
     let result = workspace_switch(&mut app, Some("~"));
     assert!(

@@ -21,9 +21,11 @@ pub enum TuiPalette {
     Matrix,
     SolarizedLight,
     Uwu,
+    Deep,
+    Shallows,
 }
 impl TuiPalette {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::Underwater,
         Self::UnderwaterRetro,
         Self::Shoreline,
@@ -40,6 +42,8 @@ impl TuiPalette {
         Self::Matrix,
         Self::SolarizedLight,
         Self::Uwu,
+        Self::Deep,
+        Self::Shallows,
     ];
     pub const fn name(self) -> &'static str {
         match self {
@@ -59,12 +63,14 @@ impl TuiPalette {
             Self::Matrix => "matrix",
             Self::SolarizedLight => "solarized-light",
             Self::Uwu => "uwu",
+            Self::Deep => "deep",
+            Self::Shallows => "shallows",
         }
     }
     pub const fn light(self) -> bool {
         matches!(
             self,
-            Self::ShorelineLight | Self::WhaleLight | Self::SolarizedLight
+            Self::ShorelineLight | Self::WhaleLight | Self::SolarizedLight | Self::Shallows
         )
     }
     pub const fn color(self, role: Role) -> Color {
@@ -437,6 +443,52 @@ impl TuiPalette {
                 Color::Rgb(26, 42, 36),
                 Color::Rgb(58, 24, 40),
             ],
+            Self::Deep => [
+                Color::Rgb(12, 21, 49),
+                Color::Rgb(7, 12, 29),
+                Color::Rgb(16, 28, 64),
+                Color::Rgb(26, 44, 99),
+                Color::Rgb(36, 58, 122),
+                Color::Rgb(237, 241, 247),
+                Color::Rgb(200, 211, 232),
+                Color::Rgb(182, 192, 212),
+                Color::Rgb(42, 63, 114),
+                Color::Rgb(127, 142, 180),
+                Color::Rgb(36, 88, 196),
+                Color::Rgb(255, 255, 255),
+                Color::Rgb(148, 190, 255),
+                Color::Rgb(127, 223, 200),
+                Color::Rgb(200, 244, 232),
+                Color::Rgb(240, 190, 130),
+                Color::Rgb(244, 168, 160),
+                Color::Rgb(154, 167, 192),
+                Color::Rgb(122, 136, 164),
+                Color::Rgb(20, 50, 64),
+                Color::Rgb(56, 36, 62),
+            ],
+            Self::Shallows => [
+                Color::Rgb(250, 252, 255),
+                Color::Rgb(243, 247, 253),
+                Color::Rgb(251, 253, 255),
+                Color::Rgb(255, 255, 255),
+                Color::Rgb(210, 227, 248),
+                Color::Rgb(18, 35, 63),
+                Color::Rgb(47, 82, 124),
+                Color::Rgb(67, 84, 109),
+                Color::Rgb(191, 208, 230),
+                Color::Rgb(94, 111, 138),
+                Color::Rgb(23, 111, 208),
+                Color::Rgb(255, 255, 255),
+                Color::Rgb(27, 86, 198),
+                Color::Rgb(9, 100, 92),
+                Color::Rgb(18, 67, 78),
+                Color::Rgb(123, 75, 6),
+                Color::Rgb(171, 47, 64),
+                Color::Rgb(77, 92, 114),
+                Color::Rgb(104, 118, 140),
+                Color::Rgb(204, 221, 224),
+                Color::Rgb(237, 222, 227),
+            ],
         };
         colors[role.index()]
     }
@@ -649,6 +701,32 @@ impl TuiPalette {
                 Color::Rgb(138, 212, 255),
                 Color::Rgb(232, 220, 238),
                 Color::Rgb(184, 200, 255),
+            ],
+            Self::Deep => [
+                Color::Rgb(127, 223, 200),
+                Color::Rgb(127, 223, 200),
+                Color::Rgb(240, 190, 130),
+                Color::Rgb(182, 192, 212),
+                Color::Rgb(182, 192, 212),
+                Color::Rgb(244, 168, 160),
+                Color::Rgb(148, 190, 255),
+                Color::Rgb(187, 169, 255),
+                Color::Rgb(240, 155, 217),
+                Color::Rgb(200, 211, 232),
+                Color::Rgb(148, 190, 255),
+            ],
+            Self::Shallows => [
+                Color::Rgb(9, 100, 92),
+                Color::Rgb(9, 100, 92),
+                Color::Rgb(123, 75, 6),
+                Color::Rgb(67, 84, 109),
+                Color::Rgb(67, 84, 109),
+                Color::Rgb(171, 47, 64),
+                Color::Rgb(27, 86, 198),
+                Color::Rgb(91, 67, 184),
+                Color::Rgb(158, 43, 130),
+                Color::Rgb(47, 82, 124),
+                Color::Rgb(27, 86, 198),
             ],
         };
         colors[ink as usize]
@@ -887,6 +965,28 @@ impl TuiPalette {
                 Color::Rgb(18, 14, 24),
                 Color::Rgb(26, 42, 36),
                 Color::Rgb(58, 24, 40),
+            ],
+            Self::Deep => [
+                Color::Rgb(7, 12, 29),
+                Color::Rgb(16, 28, 64),
+                Color::Rgb(26, 44, 99),
+                Color::Rgb(20, 35, 82),
+                Color::Rgb(36, 58, 122),
+                Color::Rgb(12, 21, 49),
+                Color::Rgb(12, 21, 49),
+                Color::Rgb(20, 50, 64),
+                Color::Rgb(56, 36, 62),
+            ],
+            Self::Shallows => [
+                Color::Rgb(243, 247, 253),
+                Color::Rgb(251, 253, 255),
+                Color::Rgb(255, 255, 255),
+                Color::Rgb(255, 255, 255),
+                Color::Rgb(210, 227, 248),
+                Color::Rgb(250, 252, 255),
+                Color::Rgb(250, 252, 255),
+                Color::Rgb(204, 221, 224),
+                Color::Rgb(237, 222, 227),
             ],
         };
         colors[ground as usize]

@@ -488,7 +488,7 @@ fn rendered(loaded: Loaded) -> Result<Option<String>, String> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn account_api_base_is_loopback() -> bool {
+pub(crate) fn account_api_base_is_loopback() -> bool {
     std::env::var(codewhale_secrets::account::ACCOUNT_API_BASE_ENV)
         .ok()
         .and_then(|value| normalize_runtime_account_api_base(&value))

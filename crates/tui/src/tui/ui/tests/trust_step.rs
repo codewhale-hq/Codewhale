@@ -93,10 +93,13 @@ impl TrustRun {
         );
     }
 
-    fn assert_trusted(&self) {
+    fn assert_workspace_trusted(&self) {
         assert_ne!(self.app.onboarding, OnboardingState::TrustDirectory);
-        assert!(self.app.trust_mode);
-        assert!(!codewhale_runtime::config::needs_trust(&self.app.workspace));
+        assert!(codewhale_runtime::config::is_workspace_trusted(
+            &self.app.workspace
+        ));
+        assert!(!self.app.trust_mode);
+        assert!(!self.app.agent_trust_baseline());
     }
 }
 
@@ -138,7 +141,7 @@ fn a_view_over_the_trust_question_takes_every_key() {
             assert!(!run.press(KeyCode::Enter, at));
             run.assert_unanswered(&context);
             assert!(!run.press(KeyCode::Char('1'), at + PAUSE));
-            run.assert_trusted();
+            run.assert_workspace_trusted();
         }
     }
 }
@@ -211,7 +214,7 @@ fn keys_typed_before_the_question_was_drawn_do_not_answer_it() {
             "{context}"
         );
         assert!(!run.press(KeyCode::Enter, at + PAUSE));
-        run.assert_trusted();
+        run.assert_workspace_trusted();
     }
 }
 
@@ -244,7 +247,7 @@ fn a_key_held_since_the_previous_step_does_not_answer_the_trust_question() {
             at += Duration::from_millis(gap);
         }
         assert!(!run.press(KeyCode::Char('1'), at + PAUSE));
-        run.assert_trusted();
+        run.assert_workspace_trusted();
     }
 }
 
@@ -287,7 +290,7 @@ fn a_paste_that_arrives_as_keys_does_not_answer_the_trust_question() {
         }
         assert!(run.app.input.is_empty(), "{pasted:?}");
         assert!(!run.press(KeyCode::Char('1'), at + PAUSE));
-        run.assert_trusted();
+        run.assert_workspace_trusted();
     }
 }
 
@@ -351,4 +354,90 @@ fn a_problem_from_the_provider_step_stays_on_the_trust_question() {
         assert_eq!(notice.text, "Example problem.");
         assert_eq!(notice.level, level);
     }
+}
+
+#[test]
+fn trust_directory_completion_advances_to_ready() {
+    let _guard = ConfigPathEnvGuard::new();
+    let tmpdir = TempDir::new().expect("workspace tempdir");
+    let mut app = create_test_app();
+    app.workspace = tmpdir.path().to_path_buf();
+    app.onboarding = OnboardingState::TrustDirectory;
+    app.onboarding_workspace_trust_gate = false;
+    app.onboarding_missing_key_recovery = false;
+    app.onboarding_had_trust_step = true;
+    app.trust_mode = false;
+    let enter_hint = app.tr(MessageId::OnboardTrustEnterHint).into_owned();
+    app.show_onboarding_notice(enter_hint.clone(), StatusToastLevel::Info);
+    assert!(
+        app.status_toasts
+            .iter()
+            .any(|toast| toast.text == enter_hint),
+        "the invalid Enter hint should reproduce in the activity-toast queue"
+    );
+
+    complete_trust_directory_onboarding(&mut app, &Config::default())
+        .expect("trust completion should succeed");
+
+    assert!(!app.trust_mode);
+    assert!(!app.agent_trust_baseline());
+    assert!(codewhale_runtime::config::is_workspace_trusted(
+        &app.workspace
+    ));
+    assert_eq!(app.onboarding, OnboardingState::Ready);
+    assert!(app.runtime_services.hook_executor.is_some());
+    assert!(app.setup_notice().is_none());
+    assert!(
+        app.status_toasts
+            .iter()
+            .all(|toast| toast.text != enter_hint),
+        "successful trust must retire the invalid Enter hint before the composer"
+    );
+}
+
+#[test]
+fn trust_directory_continue_untrusted_advances_without_recording_trust() {
+    let _guard = ConfigPathEnvGuard::new();
+    let tmpdir = TempDir::new().expect("workspace tempdir");
+    let mut app = create_test_app();
+    app.workspace = tmpdir.path().to_path_buf();
+    app.onboarding = OnboardingState::TrustDirectory;
+    app.onboarding_workspace_trust_gate = false;
+    app.onboarding_missing_key_recovery = false;
+    app.onboarding_had_trust_step = true;
+    app.trust_mode = false;
+
+    continue_without_trusting_directory(&mut app);
+
+    assert!(!app.trust_mode);
+    assert_eq!(app.onboarding, OnboardingState::Ready);
+    assert!(
+        codewhale_runtime::config::needs_trust(&app.workspace),
+        "declining trust must not write a trusted marker"
+    );
+    let notice = app
+        .setup_notice()
+        .map(|notice| notice.text.as_str())
+        .expect("restricted-mode notice");
+    assert!(
+        notice.contains("without workspace trust") || notice.contains("restricted"),
+        "unexpected notice: {notice}"
+    );
+}
+
+#[test]
+fn trust_completion_during_missing_key_recovery_advances_to_ready() {
+    let _guard = ConfigPathEnvGuard::new();
+    let tmpdir = TempDir::new().expect("workspace tempdir");
+    let mut app = create_test_app();
+    app.workspace = tmpdir.path().to_path_buf();
+    app.onboarding = OnboardingState::TrustDirectory;
+    app.onboarding_workspace_trust_gate = false;
+    app.onboarding_missing_key_recovery = true;
+    app.trust_mode = false;
+
+    complete_trust_directory_onboarding(&mut app, &Config::default())
+        .expect("trust completion should succeed");
+
+    assert_eq!(app.onboarding, OnboardingState::Ready);
 }

@@ -1,6 +1,6 @@
 /** Detached trusted offline reviewer. No HostRoot, plugin import or expression evaluation. */
-import { reviewComposition, type ReviewedComposition } from './composition.ts'
-import {reviewAgentPresets, type PresetReviewInput} from './agent-presets.ts'
+import { reviewComposition, type ReviewedComposition } from './composition-review.ts'
+import {reviewAgentPresets, type PresetReviewInput} from './preset-review.ts'
 import satisfies from 'semver/functions/satisfies.js'
 import validRange from 'semver/ranges/valid.js'
 

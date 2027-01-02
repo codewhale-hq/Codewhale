@@ -78,6 +78,64 @@ Keep stdin open until responses arrive; closing it cancels outstanding work.
 Malformed JSON and oversized input frames are discarded by the bounded SDK
 transport, while well-formed invalid JSON-RPC receives an error.
 
+## Connectors on your Codewhale account
+
+The built-in `codewhale-account` server uses an
+[enrolled device](CONFIGURATION.md#account-provider-keys) and a trusted project.
+Enable device enrollment with `CODEWHALE_DEVICE_ENROLLMENT=1` and complete
+`/login`. Place the following entry in the project's `.codewhale/mcp.json`,
+keeping any other servers you already use.
+
+```json
+{"servers":{"codewhale-account":{"url":"https://api.codewhale.net/api/plugins/mcp"}}}
+```
+
+Review the whole file with `/mcp review`. Run `/mcp approve` with that digest
+and then `/mcp reload`. The receipt binds this project and configuration to
+the selected profile and enrollment. Changes to either require a fresh
+approval. Credentials and custom headers are refused in this entry. A
+separate Runtime host can supply an explicit, expiring connector grant
+held only in memory.
+
+**Turn them off or on.** `codewhale mcp disable codewhale-account` saves
+a local off switch. `enable` restores access only if the enrollment and
+project receipt are still valid. A project cannot override the off switch.
+
+**Permission.** A card shows the connection, action and exact input. Each
+action requires a separate answer, including reads and requests made in Full
+Access. Remote review may still be required afterwards. An unattended turn or
+an approvals-off session cannot submit these actions. A saved rule cannot
+approve them. Changing the input, connection, project or profile invalidates
+an outstanding decision. If a request was sent and the response was lost,
+Codewhale reports the uncertainty and does not resend it automatically.
+
+A linked device can allow an action once, and only when it
+was shown everything that would be sent. A request that is too long, or
+whose text was masked because it looks like a secret, can only be denied from there.
+The card writes out characters that hide or reorder text. A message, a plugin or
+a project file cannot answer for you or change what the card shows.
+
+**When a connection stops working.** The terminal shows one line, such as
+`Linear: sign in again` with the address to open. A pending action can continue
+after a check or an automatic renewal for the same account. Reconnecting or
+replacing a key cancels the pending action. Request it again to use the new
+connection.
+
+An account can have many actions. They follow the same rule as the tools of any
+other connector: the agent searches for the ones it needs instead of carrying
+them all.
+
+**Your sign-in stays on this computer.** Codewhale's own process adds it to
+requests for one exact address on the account service and nowhere else. It is
+never written to `mcp.json`, the environment or logs, and neither the model, a
+plugin nor the MCP host process can read it. If you change account or profile,
+sign out, or the service refuses the sign-in after one renewal, the connection
+closes at once. This entry always uses the built-in Rust client, whatever
+`mcp_backend` says, so it needs no Node.
+
+Editors that run
+Codewhale through ACP do not have the account's connectors yet.
+
 ## Setup wizard vs manual MCP setup (#3407)
 
 The `/setup` hub includes an optional **Tools and MCP**
@@ -110,11 +168,28 @@ tool approval, resource, prompt, timeout, and network-policy paths documented
 here, and appear under collision-resistant
 `plugin-<plugin-name-byte-length>-<plugin>-<server>` identities.
 
-Authentication differs from direct user-authored MCP configuration. Plugin
-remotes may use `env_headers` or `bearer_token_env_var`, but plugin-contributed
-MCP OAuth is disabled. Declaring OAuth,
-scopes or an OAuth resource in a plugin MCP manifest fails validation. To use
-OAuth, configure the remote server directly in your own `mcp.json` instead.
+For browser sign-in a plugin author declares a fixed remote URL and its host
+in `capabilities.network_hosts`. After reviewing and enabling the plugin,
+find its server name with `codewhale mcp list`. For a plugin named `books`
+that contributes a server named `library`, run
+`codewhale mcp login plugin-5-books-library` or
+`/mcp login plugin-5-books-library`. Check the service and requested access
+in the browser before approving. Installing or enabling a plugin grants no
+account access.
+
+The Engine handles discovery, client selection, browser callbacks and
+credential storage. A service can publish a separate public authorization
+server under the Engine's network policy. MCP requests stay on the reviewed
+origin. A sign-in belongs to one workspace, plugin review, server name and
+URL. Changing the bundle or disabling and re-enabling it requires another
+sign-in. To remove the local grant, use `codewhale mcp logout` with the
+server name before disabling the plugin. Revoke access at the provider to
+end the provider grant.
+
+A plugin cannot choose an OAuth client, scopes or resource. A server using
+`env_headers` or `bearer_token_env_var` keeps that authentication method.
+Host sign-in is for declarations with no credential fields. A server
+registered by running plugin code cannot request a stored grant.
 
 Desktop can request temporary workspace access for an enabled, reviewed
 user plugin. The server must declare a fixed endpoint and a single bearer
@@ -163,11 +238,15 @@ Common management commands:
 
 ```bash
 codewhale mcp list
+codewhale mcp catalog [query]
+codewhale mcp add --from-catalog <id>
 codewhale mcp tools [server]
+codewhale mcp resources <server> [URI] [--json]
+codewhale mcp prompts <server> [NAME] [--arguments JSON] [--json]
 codewhale mcp add <name> --command "<cmd>" --arg "<arg>"
 codewhale mcp add <name> --url "http://localhost:3000/mcp"
 codewhale mcp add <name> --url "https://example.com/mcp" --bearer-token-env-var MCP_TOKEN
-codewhale mcp login <name>
+codewhale mcp login <name> [--no-browser [--client-secret-stdin | --grant-stdin]]
 codewhale mcp logout <name>
 codewhale mcp enable <name>
 codewhale mcp disable <name>
@@ -175,9 +254,11 @@ codewhale mcp remove <name>
 codewhale mcp validate
 ```
 
-`mcp add` and `/mcp add` refuse a name that the global config file already
-holds, so an existing entry is never replaced. To change a server, edit its
-entry in the file.
+`codewhale mcp add <name>` and `/mcp add` refuse a name that already exists in
+the global MCP config file. Replacing an existing entry would discard its
+hand-written environment values, headers, tool filters and enabled state, so
+edit that entry in the config file instead. A workspace server with the same
+name is not seen by this check.
 
 Shell commands inspect their own process's MCP pool. In particular,
 `codewhale mcp validate` starts and connects enabled, allowed servers and reports
@@ -193,6 +274,44 @@ login forces the consent screen, so the authorized account/workspace can
 change; to sever the grant remotely, revoke the app from the provider's
 account settings.
 
+## Connector catalog
+
+`codewhale mcp catalog` lists the featured remote services, with what each one
+needs to sign in, its category and what the last check found. The catalog holds
+many more. `codewhale mcp catalog <words>` searches all of it by name, category
+and summary, `--all` lists every service, and `--json` prints the same document
+as `GET /v1/apps/mcp/catalog`. In a session, `/mcp recommendations` shows the
+featured services, `/mcp recommendations <words>` searches, and
+`/mcp recommendations <id>` shows one service in detail.
+
+- **checked**, with a date: on that date a released Codewhale connected live,
+  listed the tools, read data, reconnected, and signed out where there is a
+  sign-in.
+- **not checked yet**: no such check is on record. The marketplace accepted the
+  address as the vendor's own, but Codewhale does not say that the service works.
+
+A service whose last check failed is withheld and does not appear. Being listed
+is not a partnership with Codewhale or an endorsement by the service.
+
+`codewhale mcp add --from-catalog <id>` (in a session, `/mcp add recommended
+<id>`) adds a service by its reviewed address and prints the next step: the
+sign-in command, or how to supply an access token. To add a second account, give
+it a name: `codewhale mcp add work --from-catalog linear`. Some services start
+with a short list of tools, written to `enabled_tools`, where you can change it.
+A server you already have is never replaced.
+
+The list ships with Codewhale. When you open it and the copy is over an hour
+old, Codewhale asks `https://api.codewhale.net/api/connectors/catalog` for a
+newer one. The two shell commands wait up to eight seconds for the answer; a
+session and the Runtime API show the copy they hold and update it in the
+background. The request needs no account and carries none: it names the Codewhale
+version and the revision already held. The copy is kept in
+`catalog/connectors.json` in the Codewhale home. If the service does not answer,
+or the answer is unusable, the copy you have stays. The refresh follows the
+`[network]` policy, where `prompt` counts as no. It is off in CI, with
+`DO_NOT_TRACK=1` and with `[catalog] auto_refresh = false`.
+`CODEWHALE_CLOUD_API_BASE` changes the address.
+
 ## In-TUI Manager
 
 Inside the interactive TUI, `/mcp` opens a compact manager for the resolved
@@ -206,7 +325,7 @@ Supported in-TUI actions:
 /mcp init
 /mcp init --force
 /mcp import
-/mcp recommendations [id]
+/mcp recommendations [id or words]
 /mcp add recommended <id>
 /mcp add stdio <name> <command> [args...]
 /mcp add http <name> <url>
@@ -223,16 +342,19 @@ Supported in-TUI actions:
 
 ### Suggested plugins and companion integrations
 
-`/mcp recommendations` is Codewhale's native, curated suggestions surface.
-The entries are described as product plugins, with their component type and
-provenance, but `/mcp add recommended <id>` still writes only the named MCP
-server component. Viewing recommendations never fetches, installs, trusts, or
-enables anything. Adding one writes configuration; the server is first started
-only after an explicit `/mcp restart`.
+`/mcp recommendations` lists the featured services in the
+[connector catalog](#connector-catalog), then three local servers: Chrome
+DevTools, Playwright and Container Use. `/mcp add recommended <id>` writes only
+the named MCP server. Viewing the list installs, trusts and enables nothing; it
+may read a newer copy of the catalog. Adding an entry saves it to your MCP
+configuration and reconnects this session's servers, or asks you to run
+`/mcp reload` when a turn is running.
 
-`/mcp recommendations playwright` and `/mcp recommendations chrome-devtools`
-show what that connector does, the exact program it starts and what it can
-access, then ask before adding it. The Plugins screen opens the same page.
+`/mcp recommendations <id>` shows what a connector does, the address it connects
+to or the exact program it starts, and what it can access, then asks before
+adding it. If the listed address changes before you confirm, the page opens again
+instead. The Plugins screen opens the same page for Playwright and Chrome
+DevTools.
 
 The built-in product suggestions use these reviewed, pinned definitions. The
 Plugins view is the product/install surface; MCP, Skills, and sandbox adapters
@@ -241,8 +363,8 @@ diagnostic surfaces:
 
 | Plugin | Component | Pinned definition | Provenance and maturity | Installation boundary |
 | --- | --- | --- | --- | --- |
-| Chrome DevTools | MCP server (stdio) | `npx -y chrome-devtools-mcp@1.7.0` (`npx.cmd` on Windows) | [Official ChromeDevTools project](https://github.com/ChromeDevTools/chrome-devtools-mcp) | npm may download the pinned package when the user restarts MCP. |
-| Playwright | MCP server (stdio) | `npx -y @playwright/mcp@0.0.79 --isolated` (`npx.cmd` on Windows) | [Official Microsoft project](https://github.com/microsoft/playwright-mcp) | `--isolated` starts a fresh browser profile; npm may download the pinned package only after an explicit restart. |
+| Chrome DevTools | MCP server (stdio) | `npx -y chrome-devtools-mcp@1.7.0` (`npx.cmd` on Windows) | [Official ChromeDevTools project](https://github.com/ChromeDevTools/chrome-devtools-mcp) | npm may download the pinned package when the server first starts. |
+| Playwright | MCP server (stdio) | `npx -y @playwright/mcp@0.0.79 --isolated` (`npx.cmd` on Windows) | [Official Microsoft project](https://github.com/microsoft/playwright-mcp) | `--isolated` starts a fresh browser profile; npm may download the pinned package when the server first starts. |
 | Computer Use | First-party plugin (MCP + skill) | Install `computer-use` from the first-party catalog; updates independently | Codewhale; install, review and enable through Connectors or `/plugin` | This is the only computer-use integration Codewhale recommends. Third-party desktop-control MCPs are not listed here. |
 | Browser Use | Skill plus separately installed Python runtime | Skill/runtime release `0.13.8` | [Official browser-use project](https://github.com/browser-use/browser-use) | Optional companion: not an MCP server. Codewhale does not auto-run the upstream Skill installer or install its browser/runtime dependencies. |
 | Anthropic Sandbox Runtime | Sandbox adapter companion | `@anthropic-ai/sandbox-runtime@0.0.73` | [Official anthropic-experimental project](https://github.com/anthropic-experimental/sandbox-runtime); beta | Documentation-only adapter candidate: not an MCP server and not an active Codewhale plugin adapter. It does not replace Codewhale's sandbox policy. |
@@ -360,7 +482,19 @@ codewhale mcp add remote --url "https://example.com/mcp"
 codewhale mcp login remote
 ```
 
-Codewhale discovers the server OAuth metadata, opens the authorization URL in
+Use `codewhale mcp login remote --no-browser` to print the authorization
+URL without launching a browser. Open the link on the same machine. The
+command waits for the normal callback. If the service rejects the discovered
+scopes, use the new link printed on retry. Keep these links private.
+
+When you omit `--scope` and have no configured scopes, Codewhale first uses the
+service's authentication challenge, then the scopes listed for the protected
+resource. An authorization server may advertise many other scopes. Codewhale
+does not request all of them. If the service asks for more access, review the
+additional scopes and sign in again with the original and approved new scopes.
+A refused operation is never replayed to request more privileges.
+
+By default, Codewhale discovers the server OAuth metadata, opens the authorization URL in
 your browser, listens on a local callback, exchanges the code, and stores the
 token response through the Codewhale secrets backend. Stored OAuth tokens are
 looked up by server name plus URL and refreshed when possible before requests.
@@ -400,15 +534,103 @@ accepts `--oauth-client-id` together with `--oauth-issuer`. The optional
 `oauth_resource` is an exact pin for the SDK-discovered resource; it does not
 append or override a second audience value.
 
-Alternatively, configure `oauth.client_metadata_url` (CLI:
-`--oauth-client-metadata-url`) with the HTTPS URL of an operator-hosted client
-metadata document. Codewhale uses it when the authorization server advertises
-CIMD support, otherwise tries advertised dynamic registration. Pre-registration
-takes priority. Codewhale identifies this desktop/CLI client as `native`; a
-hosted document must describe that client and its actual callback URLs. No
-Codewhale-hosted metadata document is supplied by this setting. Servers must
-publish discoverable authorization metadata; guessed legacy OAuth endpoints
-are not used for login or credential reload.
+For a pre-registered client that also requires a secret, pipe it from your
+secret manager to `codewhale mcp login remote --no-browser --client-secret-stdin`.
+The token endpoint must be on the registered issuer's origin. The secret is
+used for this login only. You may need to sign in again if the provider
+requires it at refresh time. Keep the secret out of shell arguments, plugin
+files and `mcp.json`.
+
+For a browser login, an authorization server that advertises ES256 for
+[DPoP](https://www.rfc-editor.org/rfc/rfc9449.html) gets a new key per
+sign-in. The secrets backend keeps the private key with the grant. Each
+request uses a fresh proof for that method and URL. The token endpoint and
+the resource server have separate nonces. Codewhale retries a nonce
+challenge once and refuses a bearer token in place of a proof-bound token.
+
+#### Service and workload sign-in
+
+A trusted credential provider can pipe one JSON object to
+`codewhale mcp login remote --no-browser --grant-stdin`. Use this only for
+a URL server you configured directly. Set its `oauth.client_id` and
+`oauth.issuer` first. Keep the object in the pipe, out of project files,
+shell arguments and model prompts. This example shows the shape with
+placeholders.
+
+```json
+{
+  "issuer": "https://auth.example.com",
+  "resource": "https://example.com/mcp",
+  "client_id": "service-client-id",
+  "credentials": {
+    "grant": "client_secret_basic",
+    "client_secret": "<supplied by the credential provider>"
+  }
+}
+```
+
+The client ID, issuer and resource must match the configured registration
+and server URL. The discovered resource must also match. The token endpoint
+must share the issuer’s origin. The grant and authentication method must
+be supported. A service that issues machine tokens needs no browser
+authorization endpoint. Codewhale rechecks the issuer and resource before
+using a stored grant. A short-lived access token without a refresh token
+remains usable until its actual expiry. Use `--scope` to request specific access or set `scopes` on
+the server. The CLI uses only those requested or configured scopes.
+
+| Value of `credentials.grant` | Other fields inside `credentials` |
+| --- | --- |
+| `client_secret_basic` | `client_secret` for [client credentials](https://www.rfc-editor.org/rfc/rfc6749.html#section-4.4) |
+| `private_key_jwt` | `private_key_pem` containing a P-256 PKCS#8 key, optionally `key_id`. Codewhale signs a [client assertion](https://www.rfc-editor.org/rfc/rfc7523.html) valid for one minute. |
+| `workload` | `assertion` containing a workload JWT issued for the authorization server |
+| `enterprise` | `idp_issuer`, `idp_token_endpoint`, `idp_client_id`, `id_token` and the authorization server’s `client_secret`. The identity provider accepts the ID token at its own origin through [token exchange](https://www.rfc-editor.org/rfc/rfc8693.html). The authorization server receives the resulting ID-JAG. |
+
+The input is limited to 64 KiB. A refused exchange ends the attempt without
+trying a different grant. Only the resulting access token and its metadata
+are kept. Run the command again with fresh input when it expires. Check a
+new connection with `codewhale mcp tools remote`. Run
+`codewhale mcp logout remote` to remove the saved credentials.
+
+#### Local development and registration
+
+A local development server sometimes runs its sign-in service on a separate
+port. In the server's own user configuration, enable `allow_private_network`
+and set `oauth.loopback_issuer_origins` to the exact origins you run, such as
+`["http://localhost:8081"]`. Both services must be on loopback. The list
+applies only to OAuth requests. A plugin or runtime-added server cannot use
+this option. No extra ports are allowed by default.
+
+With neither setting, Codewhale introduces itself with its own client ID
+metadata document, `https://codewhale.net/oauth/mcp-client.json`, so no client
+is registered at the service. It does this when the authorization server
+advertises both `client_id_metadata_document_supported` and
+`authorization_response_iss_parameter_supported`. The sign-in then returns to
+`/callback` on a loopback port, an address every server shares, and Codewhale
+accepts it only when the response names the issuer it started with. Without that
+issuer check, or when the document cannot be read, Codewhale falls back to
+dynamic registration with a callback path of its own for each server. If a
+service refuses the document, set `oauth.client_metadata_url` to an empty string
+for that server and sign in again to register a client there instead.
+
+Some services accept the document, offer no registration endpoint and do
+not promise to identify the issuer in the response. To prevent one service from
+taking another's sign-in, Codewhale uses the shared callback for these services
+only when the exact MCP URL and issuer match a review shipped with the Engine.
+The marketplace records the evidence in
+[shared-client-review.json](https://github.com/codewhale-hq/codewhale-plugin-marketplace/blob/main/connections/shared-client-review.json).
+A catalog refresh can withdraw that permission by removing the service or
+changing its address or authentication method. Only an Engine update can add a
+review. For other services, use a client of your own with a separate callback or
+an access token where supported.
+
+To use a document you host, configure `oauth.client_metadata_url` (CLI:
+`--oauth-client-metadata-url`) with its HTTPS URL. It must name itself in
+`client_id`, describe a `native` client and list the callback Codewhale uses:
+`http://127.0.0.1/callback` (any port) where the authorization server
+advertises the issuer check, or the per-server path the sign-in shows.
+Pre-registration takes priority over both documents. Servers must publish
+discoverable authorization metadata; guessed legacy OAuth endpoints are not
+used for login or credential reload.
 
 Discovered OAuth endpoints (authorization, token, registration, issuer and
 JWKS, plus revocation and userinfo before use) must be HTTPS, or HTTP only on
@@ -617,19 +839,46 @@ TUI restart is needed.
 
 ## Tool Naming
 
-Discovered MCP tools are exposed to the model as:
+The runtime identifies discovered MCP tools by the server and operation.
 
 - `mcp_<server>_<tool>`
 
 Example: a server named `git` with a tool named `status` becomes `mcp_git_status`.
 
-The command palette includes MCP entries grouped by server. It shows disabled
-and failed servers instead of hiding them, and uses the same runtime tool names
-shown to the model.
+The command palette groups tools by server and shows disabled and failed servers.
+The runtime keeps the full name for discovery, permission checks and dispatch.
+On provider requests the account plugin uses a shorter prefix so that the
+server name alone does not use up a 64-character allowance. For example,
+`mail__whoami` on `codewhale-account-plugins/codewhale-plugins` becomes
+`acct-mcp-mail__whoami`. A hyphen in the operation still doubles. An
+operation that exceeds the provider limit after encoding remains unavailable
+as a direct call. The short name does not grant permission to run the tool.
+
+You can search for an exact account alias with `tool_search` or with
+`tools.search` inside a program. If the tool is already active, use its
+current schema. In programs, call the full runtime name returned by discovery.
 
 ## Resource and Prompt Helpers
 
-The CLI also exposes helper tools when MCP is enabled:
+List a server's resources and prompts, then read one of the returned URIs
+or retrieve a prompt by its exact name. For example, a server called
+`books` might advertise these entries.
+
+```sh
+codewhale mcp resources books --json
+codewhale mcp resources books books://one --json
+codewhale mcp prompts books --json
+codewhale mcp prompts books quote --arguments '{"title":"One"}' --json
+```
+
+Each JSON result names the server. Listings include `resources` or `prompts`.
+A resource read includes `uri` and `contents`. A prompt includes `name` and
+`messages`. Supply string values in the arguments object. Without `--json`,
+binary blocks appear as media labels. Reading a prompt never submits its
+messages to a model. Both commands use the workspace's configured MCP pool
+and enforce the server and advertised target checks.
+
+The Engine also exposes these helper tools when MCP is enabled.
 
 - `list_mcp_resources` (optional `server` filter)
 - `list_mcp_resource_templates` (optional `server` filter)
@@ -787,6 +1036,16 @@ configured SSE servers keep theirs. A server that rejects sign-in reports its
 real 401 with the `/mcp login` hint, and one whose command cannot start says
 why. Rust keeps process, network, credential, catalog, approval and
 cancellation authority.
+
+On modern HTTP connections, a tool can declare `x-mcp-header` on a string,
+boolean or integer argument. The host mirrors the approved value into an
+`Mcp-Param-*` header. It hides tools with invalid or duplicate declarations
+and ignores configured overrides of the protocol headers.
+
+For an embedded form on a noninteractive call the host sends a decline. It
+returns the server's opaque `requestState` only to that operation. Each call
+allows at most ten rounds of input requests. Declining a form never grants
+permission to run another tool.
 
 A slow connection or tool list refresh leaves other servers available. Calls to
 the same server wait their turn. Read-only tools on different servers can run
@@ -997,14 +1256,17 @@ Per-server settings:
 - `scopes` (array, optional): default OAuth scopes for `mcp login`.
 - `oauth.client_id` (string, optional): pre-registered OAuth client ID; requires `oauth.issuer`.
 - `oauth.issuer` (string, optional): exact authorization issuer pin; required for a pre-registered client.
-- `oauth.client_metadata_url` (string, optional): HTTPS URL with a non-root path for an operator-hosted client metadata document.
+- `oauth.client_metadata_url` (string, optional): HTTPS URL with a non-root path for a client metadata document you host. Unset, Codewhale uses its own; an empty string registers a client instead.
 - `oauth_resource` (string, optional): exact resource pin checked against SDK discovery.
 
 ## Safety Notes
 
-MCP tools go through approval (skipped in Full Access, except Computer Use consent, registration and script cards), exact-name rules in
-`permissions.toml` (with no `path`), and `enabled_tools` / `disabled_tools` on
-the server. Read-only MCP helpers (resource/prompt listing and reads) can run
+MCP tools follow approval settings, exact-name rules in `permissions.toml`
+(with no `path`) and `enabled_tools` or `disabled_tools` on the server. Full
+Access still asks about account connector calls, Computer Use consent,
+registration and script cards. The built-in account connector offers only
+reviewed tool calls. For other servers, read-only helpers such as resource
+and prompt listing and reads can run
 without prompts in Ask and Auto-Review when policy permits, while side-effectful
 MCP tools require approval. Auto-Review sends calls from unverified
 MCP servers to the reviewer even when the server marks its tool as read-only.
@@ -1026,7 +1288,8 @@ must pass the same rule; unsafe entries are skipped. Reserved `_meta` and
 model sees them.
 
 A local stdio MCP server is started as an ordinary child process with a
-scrubbed environment and no OS sandbox wrapper. Codewhale does not check MCP
+scrubbed environment and no OS sandbox wrapper, except a server from a
+[foreign plugin](CLAUDE_PLUGIN_COMPAT.md#connectors). Codewhale does not check MCP
 tool arguments against the workspace boundary, the read deny-list
 (`sandbox_denied_read_paths`), or repository law.
 

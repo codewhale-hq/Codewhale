@@ -123,6 +123,7 @@ impl Engine {
             authority_changed: false,
             prune_anchor: progress.prune_anchor.as_mut(),
             prune_applied: false,
+            account_call: None,
         };
         let (outcomes, authority_changed_during_tools) = self
             .execute_planned_tools(
@@ -150,7 +151,27 @@ impl Engine {
         );
         let mut successes = 0;
         let mut wrote_list = false;
+        let mutating_batch = outcomes.iter().flatten().any(|outcome| {
+            outcome.terminal.may_have_run()
+                && tool_uses.get(outcome.index).is_some_and(|call| {
+                    call.execution_id == outcome.id
+                        && progress
+                            .completed_actions
+                            .is_mutating(call, &tool_policy.registry)
+                })
+        });
+        if mutating_batch {
+            progress.completed_actions.clear_writes();
+        }
         for outcome in outcomes.iter().flatten() {
+            if outcome.terminal.may_have_run()
+                && let Some(call) = tool_uses.get(outcome.index)
+                && call.execution_id == outcome.id
+            {
+                progress
+                    .completed_actions
+                    .record(call, &tool_policy.registry);
+            }
             if outcome.terminal.status == crate::tools::spec::ToolTerminalStatus::Succeeded {
                 successes += 1;
                 wrote_list |= matches!(outcome.name.as_str(), "todo_write" | "work_update");

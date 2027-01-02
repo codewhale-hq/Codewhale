@@ -50,15 +50,17 @@ members = [
     "crates/workflow",
     "crates/workflow-py",
     "vendor/codewhale-ratatui",
+    "vendor/tinyasr",
     "tests/portable-session",
     "tests/portable-config",
     "tests/portable-core-navigation",
+    "tests/terminal-acceptance",
 ]
 default-members = ["crates/cli"]
 resolver = "2"
 
 [workspace.package]
-version = "0.10.6"
+version = "0.10.7"
 edition = "2024"
 # The floor is what CI's MSRV job builds (1.98), required by monty 1.7.0.
 rust-version = "1.98"
@@ -108,7 +110,7 @@ toml_edit = "0.25.12"
 sha2 = "0.11"
 tower-http = { version = "0.7", features = ["cors"] }
 tracing = "0.1"
-gix = { version = "=0.91.0", default-features = false, features = ["sha1", "sha256"] }
+gix = { version = "=0.91.0", default-features = false, features = ["sha1", "sha256", "status"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1.11", features = ["v4"] }
 mimalloc = { version = "0.1", default-features = false }
@@ -133,6 +135,9 @@ rusty_alloc-api = "1.1.6"
 debug = "line-tables-only"
 
 [profile.dev.package.rquickjs-sys]
+opt-level = 3
+
+[profile.dev.package.codewhale-tinyasr]
 opt-level = 3
 
 [profile.release]

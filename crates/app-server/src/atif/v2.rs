@@ -13,13 +13,12 @@ use anyhow::Result;
 use codewhale_engine::core::events::{
     Event, REQUEST_NUDGE_RECEIPT_PREFIX, TurnErrorSource, TurnOutcomeStatus,
 };
-use codewhale_models::{Message, Usage};
+use codewhale_models::Usage;
 use document::{EXT, envelope, event_action, event_step, meta, push_id, push_part, timestamp};
 use projection::{Redactor, ResponseContent};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 pub(super) struct Recorder {
     path: PathBuf,
@@ -35,7 +34,7 @@ pub(super) struct Recorder {
     compaction_metrics: HashMap<String, Value>,
     redactor: Redactor,
     response: ResponseContent,
-    history: Arc<Vec<Message>>,
+    history: codewhale_runtime::prompt_zones::AppendLog,
     turn_started: bool,
     initial_prompt: Option<String>,
     inference_settled: bool,
@@ -138,7 +137,7 @@ impl Recorder {
             compaction_metrics: HashMap::new(),
             redactor: Redactor::default(),
             response: ResponseContent::default(),
-            history: Arc::default(),
+            history: Default::default(),
             turn_started: false,
             initial_prompt: Some(prompt.to_owned()),
             inference_settled: false,

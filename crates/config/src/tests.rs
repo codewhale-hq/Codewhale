@@ -5453,9 +5453,9 @@ model = "opencode-go/glm-5.2"
     assert_eq!(resolved.model, OPENCODE_GO_MIMO_V2_5_PRO_MODEL);
 
     for model in [OPENCODE_GO_GROK_4_5_MODEL, OPENCODE_GO_KIMI_K3_MODEL] {
-        assert_eq!(opencode_go_model_id(model), Some(model));
+        assert_eq!(opencode_go_model_id(model).as_deref(), Some(model));
         assert_eq!(
-            opencode_go_model_id(&format!("opencode-go/{model}")),
+            opencode_go_model_id(&format!("opencode-go/{model}")).as_deref(),
             Some(model)
         );
     }
@@ -5465,8 +5465,14 @@ model = "opencode-go/glm-5.2"
         std::env::set_var("OPENCODE_GO_BASE_URL", "https://go-gateway.example/v1");
         std::env::set_var("OPENCODE_GO_MODEL", "minimax-m3");
     }
-    assert_eq!(opencode_go_model_id("minimax-m3"), Some("minimax-m3"));
-    assert_eq!(opencode_go_model_id("qwen3.7-max"), Some("qwen3.7-max"));
+    assert_eq!(
+        opencode_go_model_id("minimax-m3").as_deref(),
+        Some("minimax-m3")
+    );
+    assert_eq!(
+        opencode_go_model_id("qwen3.7-max").as_deref(),
+        Some("qwen3.7-max")
+    );
     let resolved = config.resolve_runtime_options(&CliRuntimeOverrides::default());
     assert_eq!(resolved.base_url, "https://go-gateway.example/v1");
     assert_eq!(resolved.model, "minimax-m3");

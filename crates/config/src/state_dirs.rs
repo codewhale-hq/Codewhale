@@ -73,6 +73,9 @@ pub(crate) fn ensure_safe_state_subdir(subdir: &str) -> Result<()> {
 /// paths never fall back to the legacy tree.
 pub fn resolve_state_dir(subdir: &str) -> Result<PathBuf> {
     ensure_safe_state_subdir(subdir)?;
+    if let Some(dir) = crate::ephemeral_sessions::redirected(subdir)? {
+        return Ok(dir);
+    }
     Ok(codewhale_home()?.join(subdir))
 }
 
@@ -136,6 +139,9 @@ impl StateMigration {
 /// tests and future UI surfaces that want to render the notice themselves.
 pub fn ensure_state_dir_with_migration(subdir: &str) -> Result<(PathBuf, Option<StateMigration>)> {
     ensure_safe_state_subdir(subdir)?;
+    if let Some(dir) = crate::ephemeral_sessions::redirected(subdir)? {
+        return Ok((dir, None));
+    }
     let explicit_codewhale_home = codewhale_home_is_explicit();
     let dir = codewhale_home()?.join(subdir);
     let migration = if explicit_codewhale_home {

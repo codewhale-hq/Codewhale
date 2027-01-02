@@ -1,33 +1,44 @@
 use super::*;
-
 #[tokio::test]
-async fn mcp_add_refuses_an_existing_name_and_leaves_the_file_alone() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let path = temp.path().join("mcp.json");
-    let original = r#"{"servers":{"srv":{"command":"old","env":{"TOKEN":"t"},"headers":{"X-A":"b"},"enabled_tools":["one"],"connect_timeout":42,"enabled":false}}}"#;
-    std::fs::write(&path, original).expect("seed config");
+async fn mcp_add_refuses_existing_name_without_touching_settings() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("mcp.json");
+    let initial = r#"{"servers":{"existing":{"command":"original","env":{"TOKEN":"keep"},"headers":{"X-Test":"keep"},"enabled_tools":["read"],"disabled":false,"enabled":false}}}"#;
+    std::fs::write(&path, initial).unwrap();
+
     let mut config = Config::default();
-    config.mcp_config_path = Some(path.display().to_string());
-    let cli = Cli::try_parse_from(["codewhale", "mcp", "add", "srv", "--command", "new"])
-        .expect("parse mcp add");
+    config.mcp_config_path = Some(path.to_string_lossy().to_string());
+
+    let cli = Cli::try_parse_from([
+        "codewhale",
+        "mcp",
+        "add",
+        "existing",
+        "--command",
+        "replacement",
+    ])
+    .expect("mcp add parses");
     let Some(Commands::Mcp { command }) = cli.command else {
         panic!("expected mcp command");
     };
 
     let err = run_mcp_command(
         &config,
-        temp.path(),
+        root.path(),
         command,
-        &codewhale_plugins::PluginRegistry::default(),
+        &codewhale_plugins::PluginRegistry::empty(root.path()),
     )
     .await
-    .expect_err("existing name must be refused");
-
+    .expect_err("mcp add must refuse an existing name");
     assert!(
         format!("{err:#}").contains("already exists"),
         "got: {err:#}"
     );
-    assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        initial,
+        "the existing entry must stay byte-identical"
+    );
 }
 
 #[test]

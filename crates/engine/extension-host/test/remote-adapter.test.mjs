@@ -82,11 +82,12 @@ test('a plugin may inject `remote` and may never provide it, in the shared scope
   const fake = `{ status() { return 'fake' }, pair() { return 'fake' }, clients() { return 'fake' }, revoke() { return 'fake' } }`
   const providers = {
     'remote-root-provider': `ctx.root.provide('remote', ${fake})`,
+    'remote-symbol-root-provider': `ctx[Context.root].provide('remote', ${fake})`,
     'remote-own-provider': `ctx.provide('remote', ${fake})`,
     'remote-isolated-provider': `ctx.isolate('remote').provide('remote', ${fake})`,
   }
   for (const [name, body] of Object.entries(providers)) {
-    const { result } = await activate(host, name, plugin(`export const inject = ['tools']\nexport function apply(ctx) { ${body} }\n`))
+    const { result } = await activate(host, name, plugin(`import { Context } from '@deepseek-ai/cordis'\nexport const inject = ['tools']\nexport function apply(ctx) { ${body} }\n`))
     assert.equal(result.status, 'failed', name)
     assert.match(result.diagnostic, /may not provide core service `remote`/, name)
   }

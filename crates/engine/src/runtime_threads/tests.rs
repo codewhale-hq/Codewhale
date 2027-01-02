@@ -2289,6 +2289,7 @@ mod recovery {
                     SteerTurnRequest {
                         prompt: "NEW CORRECTION".into(),
                         images: Vec::new(),
+                        account_connectors: None,
                     },
                 )
                 .await?;
@@ -3011,30 +3012,6 @@ fn test_manager(data_dir: PathBuf) -> Result<RuntimeThreadManager> {
         PathBuf::from("."),
         test_manager_config(data_dir),
     )
-}
-
-struct EventAppendFaultGuard {
-    restore: Option<EventAppendTestFaultRestore>,
-}
-
-impl EventAppendFaultGuard {
-    fn arm(thread_id: &str, fault: EventAppendTestFault) -> Self {
-        Self::arm_repeated(thread_id, fault, 1)
-    }
-
-    fn arm_repeated(thread_id: &str, fault: EventAppendTestFault, count: usize) -> Self {
-        Self {
-            restore: Some(set_test_event_append_fault(thread_id, fault, count)),
-        }
-    }
-}
-
-impl Drop for EventAppendFaultGuard {
-    fn drop(&mut self) {
-        if let Some(restore) = self.restore.take() {
-            restore_test_event_append_fault(restore);
-        }
-    }
 }
 
 fn sample_thread(thread_id: &str) -> ThreadRecord {
@@ -8927,6 +8904,7 @@ fn enforce_lru_capacity_does_not_loop_when_all_threads_are_active() {
             route_model: DEFAULT_TEXT_MODEL.to_string(),
             hook_executor: None,
             client_preflight_required: false,
+            search_config_stale: false,
             features: SessionFeatures::of(&Config::default()),
         },
     );
@@ -8951,6 +8929,7 @@ fn enforce_lru_capacity_does_not_loop_when_all_threads_are_active() {
             route_model: DEFAULT_TEXT_MODEL.to_string(),
             hook_executor: None,
             client_preflight_required: false,
+            search_config_stale: false,
             features: SessionFeatures::of(&Config::default()),
         },
     );
@@ -19909,6 +19888,7 @@ async fn steer_turn_on_active_turn_records_item_and_event() -> Result<()> {
             SteerTurnRequest {
                 prompt: steer_text.clone(),
                 images: Vec::new(),
+                account_connectors: None,
             },
         )
         .await?;
@@ -19996,6 +19976,7 @@ async fn steer_receipts_outlive_caller_cancellation_after_engine_acceptance() ->
                 SteerTurnRequest {
                     prompt: "keep the accepted steer".to_string(),
                     images: Vec::new(),
+                    account_connectors: None,
                 },
             )
             .await
@@ -20123,6 +20104,7 @@ async fn steer_dropped_by_the_engine_is_reported_as_undelivered() -> Result<()> 
             SteerTurnRequest {
                 prompt: "never reaches the model".to_string(),
                 images: Vec::new(),
+                account_connectors: None,
             },
         )
         .await
@@ -20242,6 +20224,7 @@ async fn steer_rejects_a_terminal_durable_turn_without_dispatch_or_item() -> Res
             SteerTurnRequest {
                 prompt: "must be rejected".to_string(),
                 images: Vec::new(),
+                account_connectors: None,
             },
         )
         .await
@@ -20630,7 +20613,9 @@ async fn compaction_lifecycle_emits_item_events_with_compaction_counts() -> Resu
                                 source: request.snapshot.source.clone(),
                                 checkpoint: Some(request),
                                 session_id: checkpoint_thread.clone(),
-                                messages: Arc::new(messages),
+                                messages: codewhale_runtime::prompt_zones::AppendLog::from_messages(
+                                    messages,
+                                ),
                                 system_prompt: None,
                                 instruction_assembly: None,
                                 model: String::new(),
@@ -21290,7 +21275,7 @@ async fn fork_at_user_message_depth_one_drops_two_turns() -> Result<()> {
 }
 
 #[tokio::test]
-async fn named_turn_undo_reads_turn_store_once_and_drops_anchor() -> Result<()> {
+async fn named_turn_undo_reads_only_source_turns_once_and_drops_anchor() -> Result<()> {
     let manager = test_manager(test_runtime_dir())?;
     let thread = manager
         .create_thread(CreateThreadRequest::default())
@@ -21325,7 +21310,6 @@ async fn named_turn_undo_reads_turn_store_once_and_drops_anchor() -> Result<()> 
     ))?;
     let source_before = manager.get_thread(&thread.id).await?;
     let turns_before = manager.store.list_turns_for_thread(&thread.id)?;
-
     manager.reset_whole_store_scan_file_reads();
     let prepared = manager
         .prepare_fork_dropping_user_turn_in_sessions_dir(
@@ -21334,7 +21318,8 @@ async fn named_turn_undo_reads_turn_store_once_and_drops_anchor() -> Result<()> 
             manager.sessions_dir(),
         )
         .await?;
-    assert_eq!(manager.whole_store_scan_file_reads().0, 5);
+    assert_eq!(manager.whole_store_scan_file_reads().0, 0);
+    assert_eq!(manager.turn_record_files_read(), turns_before.len() as u64);
     assert_eq!(
         prepared.dropped_turn_id.as_deref(),
         Some(turn_ids[1].as_str())
@@ -22763,248 +22748,25 @@ async fn report_store_failure_names_the_item_file_without_terminalizing() -> Res
 }
 
 #[cfg(unix)]
-mod acp_hooks {
-    use super::*;
-    use crate::llm_client::mock::{MockLlmClient, canned};
-    use codewhale_config::hooks::{Hook, HookEvent, HooksConfig};
-
-    #[test]
-    fn acp_gate_scope_survives_rebinding_without_enabling_observers() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = HooksConfig {
-            enabled: true,
-            hooks: vec![
-                Hook::new(HookEvent::ToolCallBefore, "gate"),
-                Hook::new(HookEvent::ToolCallBefore, "observer").background(),
-                Hook::new(HookEvent::ShellEnv, "shell"),
-                Hook::new(HookEvent::ToolCallAfter, "after"),
-            ],
-            ..HooksConfig::default()
-        };
-        let original = crate::hooks::HookExecutor::new(config.clone(), dir.path().into());
-        let gates = original.tool_gates_only().rebind(config, dir.path().into());
-        assert!(gates.has_hooks_for_event(HookEvent::ToolCallBefore));
-        assert!(!gates.has_background_hooks_for_event(HookEvent::ToolCallBefore));
-        assert!(!gates.has_hooks_for_event(HookEvent::ShellEnv));
-        assert!(!gates.has_hooks_for_event(HookEvent::ToolCallAfter));
-        assert!(original.has_background_hooks_for_event(HookEvent::ToolCallBefore));
-        assert!(original.has_hooks_for_event(HookEvent::ShellEnv));
-    }
-
-    #[tokio::test]
-    async fn acp_turn_propagates_thread_hooks_and_denies_tool_before_effects() -> Result<()> {
-        let _env = crate::test_support::lock_test_env();
-        let dir = tempfile::tempdir()?;
-        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
-        let workspace = dir.path().join("workspace");
-        fs::create_dir(&workspace)?;
-        let hook_log = workspace.join("hook.log");
-        let after_log = workspace.join("after.log");
-        let error_log = workspace.join("error.log");
-        let target = workspace.join("denied.txt");
-        let command = format!(
-            "printf '%s %s\\n' \"$DEEPSEEK_TOOL_NAME\" \"$CODEWHALE_TOOL_CALL_ID\" >> {}; printf '%s' '{{\"decision\":\"deny\",\"reason\":\"ACP gate denied\"}}'",
-            hook_log.display()
-        );
-        let mut config =
-            Config::default().with_legacy_root(Some("acp-hook-fixture-key".into()), None);
-        config.hooks = Some(HooksConfig {
-            enabled: true,
-            hooks: vec![
-                Hook::new(
-                    HookEvent::ToolCallBefore,
-                    &format!("touch {}", workspace.join("observer").display()),
-                )
-                .background(),
-                Hook::new(HookEvent::ToolCallBefore, &command),
-                Hook::new(
-                    HookEvent::ToolCallAfter,
-                    &format!(
-                        "printf '%s %s\\n' \"$DEEPSEEK_TOOL_NAME\" \"$CODEWHALE_TOOL_CALL_ID\" >> {}",
-                        after_log.display()
-                    ),
-                ),
-                Hook::new(
-                    HookEvent::OnError,
-                    &format!(
-                        "printf '%s %s %s\\n' \"$DEEPSEEK_TOOL_NAME\" \"$CODEWHALE_TOOL_CALL_ID\" \"$DEEPSEEK_TOOL_SUCCESS\" >> {}",
-                        error_log.display()
-                    ),
-                ),
-            ],
-            ..HooksConfig::default()
-        });
-        config.set_feature("mcp", false)?;
-        config.set_feature("subagents", false)?;
-        let manager = RuntimeThreadManager::open(
-            config.clone(),
-            workspace.clone(),
-            test_manager_config(dir.path().join("runtime")),
-        )?;
-        let model = Arc::new(MockLlmClient::new(vec![
-            canned::tool_call_turn(
-                "call_acp_denied",
-                "write_file",
-                &json!({"path": "denied.txt", "content": "must not be written"}).to_string(),
-            ),
-            canned::simple_text_turn("the hook denied the write"),
-        ]));
-        manager.set_test_model_client(model);
-        let thread = manager
-            .create_thread(CreateThreadRequest::default())
-            .await?;
-        let turn = manager
-            .start_acp_turn(
-                &thread.id,
-                StartTurnRequest {
-                    prompt: "write denied.txt".into(),
-                    ..Default::default()
-                },
-            )
-            .await?;
-        let terminal = wait_for_terminal_turn(&manager, &turn.id).await?;
-        assert_eq!(
-            terminal.status,
-            RuntimeTurnStatus::Completed,
-            "{terminal:?}"
-        );
-        let hook_entries = fs::read_to_string(&hook_log)?;
-        let mut hook_fields = hook_entries.split_whitespace();
-        assert_eq!(hook_fields.next(), Some("write_file"));
-        let hook_call_id = hook_fields.next().context("hook call id")?;
-        assert!(!hook_call_id.is_empty());
-        assert!(hook_fields.next().is_none());
-        assert!(!target.exists(), "denied tool call produced a file");
-        let items = manager.store.list_items_for_turn(&turn.id)?;
-        let denied = items
-            .iter()
-            .find(|item| {
-                item.status == TurnItemLifecycleStatus::Failed
-                    && item.detail.as_deref().is_some_and(|detail| {
-                        detail.contains("ToolCallBefore hook denied tool 'write_file'")
-                    })
-            })
-            .expect("denied tool call receipt");
-        assert!(
-            denied
-                .detail
-                .as_deref()
-                .unwrap_or_default()
-                .contains("ACP gate denied")
-        );
-        manager.shutdown_and_wait().await?;
-        let after = fs::read_to_string(&after_log).unwrap_or_default();
-        let error = fs::read_to_string(&error_log).unwrap_or_default();
-        assert!(!workspace.join("observer").exists());
-        assert!(after.is_empty(), "ACP fired completion hook: {after}");
-        assert!(error.is_empty(), "ACP fired error hook: {error}");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn structured_review_suppresses_pre_tool_and_completion_hooks() -> Result<()> {
-        let _env = crate::test_support::lock_test_env();
-        let dir = tempfile::tempdir()?;
-        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
-        let workspace = dir.path().join("workspace");
-        fs::create_dir(&workspace)?;
-        let hook_log = workspace.join("hook.log");
-        let before_command = format!(
-            "printf '%s %s\\n' \"$DEEPSEEK_EVENT\" \"$DEEPSEEK_TOOL_NAME\" >> {}; printf '%s' '{{\"decision\":\"deny\",\"reason\":\"review hook must not run\"}}'",
-            hook_log.display()
-        );
-        let completion_command = |event: &str| {
-            format!(
-                "printf '%s %s\\n' {event} \"$DEEPSEEK_TOOL_NAME\" >> {}",
-                hook_log.display()
-            )
-        };
-        let mut config =
-            Config::default().with_legacy_root(Some("review-hook-fixture-key".into()), None);
-        config.hooks = Some(HooksConfig {
-            enabled: true,
-            hooks: vec![
-                Hook::new(HookEvent::ToolCallBefore, &before_command),
-                Hook::new(HookEvent::ToolCallAfter, &completion_command("after")),
-                Hook::new(HookEvent::OnError, &completion_command("error")),
-            ],
-            ..HooksConfig::default()
-        });
-        config.set_feature("mcp", false)?;
-        config.set_feature("subagents", false)?;
-        let manager = RuntimeThreadManager::open(
-            config,
-            workspace.clone(),
-            test_manager_config(dir.path().join("runtime")),
-        )?;
-        let model = Arc::new(MockLlmClient::new(vec![canned::simple_text_turn(
-            r#"{"summary":"No findings.","issues":[],"suggestions":[],"overall_assessment":"No issues in this pass."}"#,
-        )]));
-        manager.set_test_model_client(model);
-        let thread = manager
-            .create_thread(CreateThreadRequest::default())
-            .await?;
-        let diff = "diff --git a/reviewed.txt b/reviewed.txt\n--- a/reviewed.txt\n+++ b/reviewed.txt\n@@ -1 +1 @@\n-old\n+new\n";
-        let (turn, _) = manager
-            .start_review_turn(
-                &thread.id,
-                StartReviewRequest {
-                    operation_key: "review-hooks-suppressed".into(),
-                    model: thread.model.clone(),
-                    max_output_tokens: std::num::NonZeroU32::new(1024).expect("nonzero"),
-                    account_model_owner: None,
-                    model_provider: None,
-                    model_provider_id: None,
-                    reasoning_effort: None,
-                    review: serde_json::from_value(json!({
-                        "version": 1,
-                        "repository": "owner/repo",
-                        "pr_number": 1,
-                        "head_sha": "b".repeat(40),
-                        "base_sha": "a".repeat(40),
-                        "diff": diff,
-                        "intent": {
-                            "title": "Review hooks",
-                            "description": "",
-                            "commits": "",
-                            "linked_issue": ""
-                        },
-                        "guidance": "",
-                        "max_claims": 3,
-                        "max_nits": 0,
-                        "max_chars": 60_000
-                    }))?,
-                },
-            )
-            .await?;
-        let terminal = wait_for_terminal_turn(&manager, &turn.id).await?;
-        assert_eq!(
-            terminal.status,
-            RuntimeTurnStatus::Completed,
-            "{terminal:?}"
-        );
-        manager.shutdown_and_wait().await?;
-        let hook_log = fs::read_to_string(&hook_log).unwrap_or_default();
-        assert!(
-            hook_log.is_empty(),
-            "structured review fired hooks: {hook_log}"
-        );
-        Ok(())
-    }
-}
+mod acp_hooks;
 
 mod agent_mail;
 use agent_mail::agent_mail_request;
+mod account_connectors;
 mod ask_ceiling;
 mod child_outcomes;
 mod conversation_modes;
+mod event_append_fault;
+use event_append_fault::EventAppendFaultGuard;
 mod external_agent;
+mod file_scope;
 mod goal_adoption;
 mod hook_session_id;
 mod item_index;
 mod linked_device_approvals;
 mod literal_auto;
 mod managed_policy;
+mod notices;
 mod session_role;
 mod setup_offers;
 mod steer_images;
@@ -23277,6 +23039,7 @@ mod runtime_image_inputs {
         let run = tokio::spawn(engine.run());
         handle
             .send(Op::SyncSession {
+                fresh_route: None,
                 expected: None,
                 control: crate::core::ops::SessionControlId::new(),
                 session_id: stored_thread.session_id.clone(),
@@ -23647,235 +23410,6 @@ fn output_cap_wire_requires_positive_integer_and_preserves_legacy_absence() -> R
     let valid: StartTurnRequest =
         serde_json::from_value(json!({"prompt":"review","maxOutputTokens":1500}))?;
     assert_eq!(valid.max_output_tokens.unwrap().get(), 1500);
-    Ok(())
-}
-
-/// Notice projection (#6180): engine events raise watchable notices with
-/// thread/turn identity; elevation clears when its tool call completes and
-/// the rest clear on ack.
-#[tokio::test]
-async fn notices_raise_from_engine_events_and_clear_on_settle_or_ack() -> Result<()> {
-    use crate::tools::subagent::{AgentWorkerSpec, AgentWorkerToolProfile, SubAgentManager};
-    use codewhale_agent_contract::role::FleetRole;
-    use codewhale_agent_contract::worker_profile::WorkerRuntimeProfile;
-
-    let manager = test_manager(test_runtime_dir())?;
-    let thread = manager
-        .create_thread(CreateThreadRequest {
-            model: None,
-            workspace: None,
-            mode: None,
-            allow_shell: None,
-            trust_mode: Some(true),
-            auto_approve: Some(true),
-            archived: false,
-            system_prompt: None,
-            task_id: None,
-            ..Default::default()
-        })
-        .await?;
-    let mut harness = mock_engine_handle();
-    harness
-        .handle
-        .set_subagent_manager(Arc::new(tokio::sync::RwLock::new(SubAgentManager::new(
-            thread.workspace.clone(),
-            1,
-        ))));
-    manager
-        .install_test_engine(&thread.id, harness.handle.clone())
-        .await?;
-    let turn = manager
-        .start_turn(
-            &thread.id,
-            StartTurnRequest {
-                prompt: "raise notices".to_string(),
-                ..Default::default()
-            },
-        )
-        .await?;
-    assert!(matches!(
-        harness.rx_op.recv().await,
-        Some(Op::SendMessage(TurnSpec { .. }))
-    ));
-    harness
-        .handle
-        .subagent_manager()
-        .write()
-        .await
-        .register_worker_for_session_with_origin(
-            AgentWorkerSpec {
-                worker_id: "agent_done".into(),
-                run_id: "agent_done".into(),
-                parent_run_id: None,
-                workflow_run_id: None,
-                session_name: None,
-                objective: "fixture".into(),
-                role: None,
-                agent_type: FleetRole::Verifier,
-                model: "fixture".into(),
-                workspace: thread.workspace.clone(),
-                git_branch: None,
-                context_mode: "fresh".into(),
-                fork_context: false,
-                tool_profile: AgentWorkerToolProfile::Inherited,
-                runtime_profile: WorkerRuntimeProfile::default(),
-                max_steps: 2,
-                spawn_depth: 1,
-                max_spawn_depth: 3,
-                child_route: None,
-                launch_manifest: None,
-            },
-            &thread.id,
-            None,
-            Some(turn.id.clone()),
-        );
-    harness
-        .tx_event
-        .send(EngineEvent::TurnStarted {
-            previous_source: None,
-            turn_id: turn.id.clone(),
-            created_at: Utc::now(),
-            route: None,
-            submission_id: None,
-        })
-        .await?;
-
-    // Event projection runs on the engine task; wait (bounded) for each
-    // notice rather than sleeping a fixed span.
-    async fn wait_for_notices(
-        manager: &RuntimeThreadManager,
-        thread_id: &str,
-        count: usize,
-    ) -> Vec<ActiveNotice> {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let notices = manager.list_notices(thread_id);
-            if notices.len() == count || tokio::time::Instant::now() >= deadline {
-                return notices;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    }
-
-    harness
-        .tx_event
-        .send(EngineEvent::AgentComplete {
-            limit_kind: None,
-            display_name: None,
-            owner_session_id: thread.id.clone(),
-            id: "agent_done".to_string(),
-            result: "did the thing".to_string(),
-            outcome: Some(crate::tools::subagent::SubAgentStatus::Completed),
-            parent_run_id: None,
-            spawn_depth: None,
-            continuable: None,
-            usage: Some(crate::tools::subagent::AgentRunUsage {
-                status: "completed".to_string(),
-                input_tokens: Some(800),
-                output_tokens: Some(200),
-                total_tokens: Some(1000),
-                cost_microusd: Some(50),
-                note: String::new(),
-            }),
-        })
-        .await?;
-    let notices = wait_for_notices(&manager, &thread.id, 1).await;
-    assert_eq!(notices.len(), 1, "agent completion raises: {notices:?}");
-    // #6315: the completion receipt's usage persists on the event payload
-    // so metrics can answer where the child tokens went.
-    let events = manager.events_since(&thread.id, None)?;
-    let completed = events
-        .iter()
-        .find(|event| event.event == "agent.completed")
-        .expect("agent.completed persisted");
-    assert_eq!(completed.payload["usage"]["total_tokens"], 1000);
-    assert_eq!(completed.payload["usage"]["cost_microusd"], 50);
-
-    harness
-        .tx_event
-        .send(EngineEvent::ToolCallComplete {
-            model_call: None,
-            id: "tool_notify_1".to_string(),
-            name: "notify".to_string(),
-            result: Ok(crate::tools::spec::ToolResult::success("pinged")),
-        })
-        .await?;
-    let notices = wait_for_notices(&manager, &thread.id, 2).await;
-    assert_eq!(notices.len(), 2, "model notify raises: {notices:?}");
-
-    harness
-        .tx_event
-        .send(EngineEvent::ElevationRequired {
-            tool_id: "tool_needs_elev".to_string(),
-            tool_name: "exec_command".to_string(),
-            command: None,
-            denial_reason: "sandbox denied".to_string(),
-            blocked_network: false,
-            blocked_write: false,
-        })
-        .await?;
-    assert!(matches!(
-        harness.recv_approval_event().await,
-        Some(crate::core::engine::MockApprovalEvent::RetryWithPolicy { .. })
-    ));
-    let notices = wait_for_notices(&manager, &thread.id, 3).await;
-    let kinds: Vec<&str> = notices.iter().map(|n| n.kind.as_str()).collect();
-    assert_eq!(notices.len(), 3, "all three kinds raise: {kinds:?}");
-    assert!(kinds.contains(&"elevation-needed"));
-    assert!(kinds.contains(&"subagent-terminal"));
-    assert!(kinds.contains(&"model-notify"));
-    assert!(notices.iter().all(|n| n.turn_id == turn.id));
-    let notify_id = notices
-        .iter()
-        .find(|n| n.kind == "model-notify")
-        .map(|n| n.id.clone())
-        .context("missing model-notify")?;
-
-    // The elevation question ends when its tool call completes.
-    harness
-        .tx_event
-        .send(EngineEvent::ToolCallComplete {
-            model_call: None,
-            id: "tool_needs_elev".to_string(),
-            name: "exec_command".to_string(),
-            result: Ok(crate::tools::spec::ToolResult::success("elevated ok")),
-        })
-        .await?;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let notices = manager.list_notices(&thread.id);
-        if notices.len() == 2 || tokio::time::Instant::now() >= deadline {
-            assert_eq!(notices.len(), 2, "elevation clears on settle");
-            assert!(notices.iter().all(|n| n.kind != "elevation-needed"));
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-
-    // Terminal/notify kinds clear on ack; unknown acks report false.
-    assert!(manager.ack_notice(&thread.id, &notify_id));
-    assert!(!manager.ack_notice(&thread.id, &notify_id));
-    assert!(!manager.ack_notice(&thread.id, "notice_nope"));
-    assert_eq!(manager.list_notices(&thread.id).len(), 1);
-
-    harness
-        .tx_event
-        .send(EngineEvent::TurnComplete {
-            error_source: None,
-            source_accounting: false,
-
-            turn_id: None,
-            submission_id: None,
-            compaction_id: None,
-            usage: Usage::default(),
-            parent_route_usage: Usage::default(),
-            routed_usage_dropped_records: 0,
-            status: TurnOutcomeStatus::Completed,
-            error: None,
-            tool_catalog: None,
-            base_url: None,
-        })
-        .await?;
     Ok(())
 }
 
@@ -25822,7 +25356,7 @@ async fn runtime_thread_title_comes_from_the_first_prompt_only() -> Result<()> {
     let title = manager.store.load_thread(&thread.id)?.title;
     assert_eq!(
         title.as_deref(),
-        Some("The case-insensitivity test in tests/test_core.py fails. ...")
+        Some("The case-insensitivity test in test_core.py")
     );
     Ok(())
 }

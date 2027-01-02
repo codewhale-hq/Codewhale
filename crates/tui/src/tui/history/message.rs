@@ -8,7 +8,9 @@ use codewhale_palette as palette;
 use codewhale_tui_kit::markdown_render;
 use codewhale_tui_kit::ui_text::CopyLineSeparator;
 
-use super::{ASSISTANT_GLYPH, USER_GLYPH};
+use super::USER_GLYPH;
+
+pub(super) const ANSWER_MARK: &str = " ";
 
 pub(crate) struct RenderedTranscriptLine {
     pub line: Line<'static>,
@@ -77,11 +79,9 @@ pub(super) fn render_message_with_copy_metadata_for_palette_and_links(
 ) -> Vec<RenderedTranscriptLine> {
     // An assistant cell whose content is entirely whitespace (e.g. a stray
     // newline streamed between reasoning and a tool call) would otherwise
-    // render as a bare, orphaned role glyph floating on its own line — the
-    // "blue dots with nothing after them" artifact. Render nothing so the
-    // transcript doesn't accumulate empty markers. Real prose, including
+    // take an empty row of its own. Render nothing. Real prose, including
     // messages that merely start with blank lines, still renders normally.
-    if prefix == ASSISTANT_GLYPH && content.trim().is_empty() {
+    if prefix == ANSWER_MARK && content.trim().is_empty() {
         return Vec::new();
     }
     let prefix_width = UnicodeWidthStr::width(prefix);
@@ -131,7 +131,7 @@ pub(crate) fn update_streaming_message_render(
     copy_separators: &mut Vec<CopyLineSeparator>,
     copy_prefix_widths: &mut Vec<usize>,
 ) -> usize {
-    let prefix = ASSISTANT_GLYPH;
+    let prefix = ANSWER_MARK;
     let prefix_width = UnicodeWidthStr::width(prefix);
     let prefix_width_u16 = u16::try_from(prefix_width.saturating_add(2)).unwrap_or(u16::MAX);
     let content_width = width.saturating_sub(prefix_width_u16).max(1);
@@ -175,6 +175,13 @@ fn decorate_markdown_line(
     } else {
         prefix_width + 1
     };
+    let marked = index == 0 && prefix_width == 1 && !prefix.trim().is_empty();
+    let lead = if prefix.is_empty() || marked {
+        0
+    } else {
+        let rails = crate::tui::transcript::compute_rail_prefix_width(&rendered_line.line);
+        display_prefix_width + if rendered_line.is_code { 0 } else { rails }
+    };
     let links = rendered_line
         .links
         .iter()
@@ -192,40 +199,15 @@ fn decorate_markdown_line(
         spans.extend(rendered_line.line.spans);
         Line::from(spans)
     } else {
-        let indent = if prefix.is_empty() {
-            String::new()
-        } else if rendered_line.is_code {
-            " ".repeat(prefix_width + 1)
-        } else {
-            let mut s = String::with_capacity(prefix_width + 1);
-            s.push('\u{258F}');
-            s.extend(std::iter::repeat_n(' ', prefix_width));
-            s
-        };
-        let rail_style = Style::default().fg(palette::TEXT_DIM);
-        let mut spans = vec![Span::styled(indent, rail_style)];
+        let mut spans = vec![Span::raw(" ".repeat(display_prefix_width))];
         spans.extend(rendered_line.line.spans);
         Line::from(spans)
     };
     RenderedTranscriptLine {
         line,
         links,
-        copy_prefix_width: rendered_line.copy_prefix_width
-            + history_copy_prefix_width(prefix, prefix_width, rendered_line.is_code, index),
+        copy_prefix_width: rendered_line.copy_prefix_width + lead,
         copy_separator_after: rendered_line.copy_separator_after,
-    }
-}
-
-fn history_copy_prefix_width(
-    prefix: &str,
-    prefix_width: usize,
-    is_code: bool,
-    line_index: usize,
-) -> usize {
-    if line_index > 0 && is_code && !prefix.is_empty() {
-        prefix_width + 1
-    } else {
-        0
     }
 }
 
@@ -244,19 +226,43 @@ pub(super) fn hard_break_copy_lines(lines: Vec<Line<'static>>) -> Vec<RenderedTr
 /// Render a plain-text user message: split on newlines, word-wrap each line,
 /// preserve leading whitespace. No markdown interpretation (headings, lists,
 /// code blocks, etc. are rendered as literal text).
-pub(super) fn render_plain_message(
+fn render_plain_message(
     prefix: &str,
     label_style: Style,
     body_style: Style,
     content: &str,
     width: u16,
+    separators: Option<&mut Vec<CopyLineSeparator>>,
 ) -> Vec<Line<'static>> {
     let prefix_width = UnicodeWidthStr::width(prefix);
     let prefix_width_u16 = u16::try_from(prefix_width.saturating_add(2)).unwrap_or(u16::MAX);
     let content_width = width.saturating_sub(prefix_width_u16).max(1);
     // Pre-process $...$ and $$...$$ LaTeX math expressions into Unicode
     let content_rendered = codewhale_tui_support::latex_render::render_latex_in_text(content);
-    let rendered = markdown_render::render_plain_text(&content_rendered, content_width, body_style);
+    let rendered = if let Some(breaks) = separators {
+        let mut rows = Vec::new();
+        for physical in content_rendered.split('\n') {
+            let part = markdown_render::render_plain_text(physical, content_width, body_style);
+            let count = part.len();
+            for (index, line) in part.into_iter().enumerate() {
+                breaks.push(if index + 1 == count {
+                    CopyLineSeparator::Newline
+                } else if line
+                    .spans
+                    .last()
+                    .is_some_and(|s| s.content.ends_with(char::is_whitespace))
+                {
+                    CopyLineSeparator::Space
+                } else {
+                    CopyLineSeparator::None
+                });
+                rows.push(line);
+            }
+        }
+        rows
+    } else {
+        markdown_render::render_plain_text(&content_rendered, content_width, body_style)
+    };
     let mut lines = Vec::with_capacity(rendered.len());
 
     for (idx, line) in rendered.into_iter().enumerate() {
@@ -272,16 +278,13 @@ pub(super) fn render_plain_message(
             spans.extend(line.spans);
             lines.push(Line::from(spans));
         } else {
-            let indent = if prefix.is_empty() {
-                String::new()
-            } else {
-                let mut s = String::with_capacity(prefix_width + 1);
-                s.push('\u{258F}');
-                s.extend(std::iter::repeat_n(' ', prefix_width));
-                s
-            };
-            let rail_style = Style::default().fg(palette::TEXT_DIM);
-            let mut spans = vec![Span::styled(indent, rail_style)];
+            let mut spans = Vec::new();
+            if !prefix.is_empty() {
+                spans.push(Span::styled(
+                    format!("{prefix} "),
+                    label_style.add_modifier(Modifier::BOLD),
+                ));
+            }
             spans.extend(line.spans);
             lines.push(Line::from(spans));
         }
@@ -293,15 +296,42 @@ pub(super) fn render_plain_message(
     lines
 }
 
-/// A user turn is marked by its `▎` rail and the adaptive `USER_BODY` ink.
-/// Only the newest one also carries the elevated-surface background, so the
-/// eye lands on the turn in play; every older prompt renders on the bare
-/// ground. (A fill behind *every* user row read as striping on every theme,
-/// which is why the block is newest-only rather than per-role.)
+/// A user turn is marked by its `▎` rail and, in the transcript, by a band
+/// behind every row, so a person can find what they wrote on any theme.
+/// `shore::yours` lifts the band from the ground the row really has.
 pub(super) fn render_user_message(
     content: &str,
     width: u16,
     highlight: bool,
+) -> Vec<Line<'static>> {
+    render_prompt_rows(content, width, highlight, None)
+}
+
+pub(super) fn prompt_for_live_transcript(
+    content: &str,
+    width: u16,
+    highlight: bool,
+) -> Vec<RenderedTranscriptLine> {
+    let mut separators = Vec::new();
+    let lines = render_prompt_rows(content, width, highlight, Some(&mut separators));
+    debug_assert_eq!(lines.len(), separators.len());
+    lines
+        .into_iter()
+        .zip(separators)
+        .map(|(line, copy_separator_after)| RenderedTranscriptLine {
+            line,
+            links: Vec::new(),
+            copy_prefix_width: USER_GLYPH.width() + 1,
+            copy_separator_after,
+        })
+        .collect()
+}
+
+fn render_prompt_rows(
+    content: &str,
+    width: u16,
+    highlight: bool,
+    separators: Option<&mut Vec<CopyLineSeparator>>,
 ) -> Vec<Line<'static>> {
     let lines = render_plain_message(
         USER_GLYPH,
@@ -309,6 +339,7 @@ pub(super) fn render_user_message(
         user_body_style(),
         content,
         width,
+        separators,
     );
     if !highlight {
         return lines;
@@ -331,30 +362,12 @@ pub(super) fn render_user_message(
         .collect()
 }
 
-pub(super) fn user_label_style() -> Style {
-    Style::default().fg(palette::USER_BODY)
+fn user_label_style() -> Style {
+    Style::default().fg(palette::WHALE_ACTION)
 }
 
-pub(super) fn user_body_style() -> Style {
-    Style::default().fg(palette::USER_BODY)
-}
-
-/// Style for the assistant glyph (`●`). When the cell is streaming and
-/// motion is allowed, the foreground pulses on a 2s cycle between 30% and
-/// 100% brightness — the only deliberately animated element in a calm
-/// transcript. When idle (or low_motion is on) it sits at the full DeepSeek
-/// sky color so finished turns read as solid rather than dim.
-pub(super) fn assistant_label_style_for(streaming: bool, low_motion: bool) -> Style {
-    let color = if streaming && !low_motion {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        palette::pulse_brightness(palette::WHALE_ACTION, now_ms)
-    } else {
-        palette::WHALE_ACTION
-    };
-    Style::default().fg(color)
+fn user_body_style() -> Style {
+    message_body_style()
 }
 
 pub(super) fn system_label_style() -> Style {

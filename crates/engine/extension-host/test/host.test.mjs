@@ -227,11 +227,11 @@ test('a nested ctx.inject wait names only the services that are missing, and why
 
 test('an unsupported DSH peer fails the import loudly', async (t) => {
   const host = await startHost()
-  const plugin = tempPlugin("import '@deepseek-ai/dsh-subprocess'\nexport function apply() {}\n")
+  const plugin = tempPlugin("import '@deepseek-ai/dsh-subprocess-local'\nexport function apply() {}\n")
   t.after(async () => { await host.stop(); plugin.cleanup() })
   const { result } = await activate(host, 'needs-subprocess', plugin.entry)
   assert.equal(result.status, 'failed')
-  assert.match(result.diagnostic, /requires `@deepseek-ai\/dsh-subprocess`/)
+  assert.match(result.diagnostic, /requires `@deepseek-ai\/dsh-subprocess-local`/)
   for (const specifier of ['@deepseek-ai/dsh-llm/typert', '@deepseek-ai/dsh-llm/message', '@deepseek-ai/dsh-session/types', '@deepseek-ai/dsh-system-prompt/src/index.js', '@deepseek-ai/dsh-user-questions/typert', '@deepseek-ai/dsh-user-questions/remote']) {
     const subpath = tempPlugin(`import '${specifier}'\nexport function apply() {}\n`)
     t.after(subpath.cleanup)
@@ -249,11 +249,11 @@ test('an unsupported DSH peer fails the import loudly', async (t) => {
 test('a DSH peer or a second Cordis shipped in node_modules is refused, not loaded', async (t) => {
   const host = await startHost()
   const plugin = tempPlugin(
-    "import { x } from '@deepseek-ai/dsh-subprocess'\nexport function apply() { throw new Error('loaded: ' + x) }\n",
+    "import { x } from '@deepseek-ai/dsh-subprocess-local'\nexport function apply() { throw new Error('loaded: ' + x) }\n",
   )
   const subpath = tempPlugin("import { x } from '@deepseek-ai/cordis/lib/x.js'\nexport function apply() { throw new Error('loaded: ' + x) }\n")
   for (const dir of [plugin.dir, subpath.dir]) {
-    for (const [name, main] of [['dsh-subprocess', 'index.js'], ['cordis', 'lib/x.js']]) {
+    for (const [name, main] of [['dsh-subprocess-local', 'index.js'], ['cordis', 'lib/x.js']]) {
       const root = join(dir, 'node_modules', '@deepseek-ai', name)
       mkdirSync(join(root, 'lib'), { recursive: true })
       writeFileSync(join(root, 'package.json'), JSON.stringify({ name: `@deepseek-ai/${name}`, type: 'module', main, exports: { '.': `./${main}`, './lib/*': './lib/*' } }))
@@ -263,7 +263,7 @@ test('a DSH peer or a second Cordis shipped in node_modules is refused, not load
   t.after(async () => { await host.stop(); plugin.cleanup(); subpath.cleanup() })
   const subproc = (await activate(host, 'ships-subprocess', plugin.entry)).result
   assert.equal(subproc.status, 'failed')
-  assert.match(subproc.diagnostic, /requires `@deepseek-ai\/dsh-subprocess`/)
+  assert.match(subproc.diagnostic, /requires `@deepseek-ai\/dsh-subprocess-local`/)
   const cordis = (await activate(host, 'ships-cordis', subpath.entry)).result
   assert.equal(cordis.status, 'failed')
   assert.match(cordis.diagnostic, /requires `@deepseek-ai\/cordis/)
@@ -813,7 +813,7 @@ export const name = 'dsh-style'
 export const inject = ['commands']
 export function apply(ctx) {
   for (const key of ['HarnessError', 'createUserMessage', 'ReasoningEffortId']) assert.ok(key in llm, 'llm missing ' + key)
-  assert.deepEqual(Object.keys(questions), ['UserQuestionError'])
+  assert.ok('UserQuestionError' in questions)
   const cause = new Error('original cause')
   const failure = new questions.UserQuestionError('human cancelled', 'ASK_CANCELLED', { cause })
   assert.ok(failure instanceof questions.UserQuestionError)
@@ -827,7 +827,7 @@ export function apply(ctx) {
   assert.equal(baseFailure.name, 'HarnessError')
   assert.equal(baseFailure.cause, cause)
   for (const key of ['SessionId', 'KNOWN_SESSION_EVENT_TYPES', 'deriveEventMessage']) assert.ok(key in session, 'session missing ' + key)
-  assert.deepEqual(Object.keys(prompt), ['PERSONA_PREFIX_SECTION'])
+  assert.ok('PERSONA_PREFIX_SECTION' in prompt)
   assert.equal(prompt.PERSONA_PREFIX_SECTION, 'deployment:persona-prefix')
   for (const value of ['', 'session', 7, null, { arbitrary: true }]) assert.equal(session.SessionId(value), value)
   const input = { id: 'forged', role: 'assistant', content: [{ type: 'text', text: 'original' }], source: { kind: 'fixture-review' }, extra: { values: [1] } }
@@ -884,12 +884,10 @@ export function apply(ctx) {
   assert.deepEqual(await runCommand(host, 'dsh-echo', 'hi there'), { kind: 'success', text: 'hi there' })
   assert.deepEqual(await host.call('command/run', { handle: commandNamed(host, 'dsh-echo').handle, command_id: 'pure-review', raw_input: 'review', deadline_ms: 5000, session_id: 'pure-session' }), { kind: 'submit', prompt: 'review request', text: 'submitted' })
 
-  // Only the brand helpers are provided; the rest of the package still fails loudly.
-  const whole = tempPlugin("import '@deepseek-ai/dsh-commands'\nexport function apply() {}\n")
+  const whole = tempPlugin("import * as commands from '@deepseek-ai/dsh-commands'\nexport function apply() { if (!commands) throw new Error('missing') }\n")
   t.after(whole.cleanup)
-  const refused = await activate(host, 'dsh-whole', whole.entry)
-  assert.equal(refused.result.status, 'failed')
-  assert.match(refused.result.diagnostic, /requires `@deepseek-ai\/dsh-commands`/)
+  const allowed = await activate(host, 'dsh-whole', whole.entry)
+  assert.equal(allowed.result.status, 'ok', allowed.result.diagnostic)
 })
 
 /** Activate several entries of one plugin under one owner, as the core does: one `ext/activate` per entry, in order. */

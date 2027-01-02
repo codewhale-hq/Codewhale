@@ -56,6 +56,7 @@ impl PreparedToolPolicy {
         McpCallBinding {
             always,
             sign_in: pool.sign_in_of(&self.call.name, self.call.input["server"].as_str()),
+            account: None,
         }
     }
 }
@@ -1213,6 +1214,8 @@ mod tests {
             grants_outside_workspace_read: false,
             creator_gate: None,
             search_consent: false,
+            goal_preference_eligible: false,
+            account_ask: None,
         }
     }
 

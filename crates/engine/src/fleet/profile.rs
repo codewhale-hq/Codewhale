@@ -521,7 +521,10 @@ fn load_agent_profiles_from_dir_tolerant_in(
     include_saved_whales: bool,
 ) -> Result<(Vec<AgentProfile>, Vec<AgentProfileLoadIssue>)> {
     let dir = dir.as_ref();
-    let paths = agent_profile_paths(root, dir)?;
+    let mut paths = agent_profile_paths(root, dir)?;
+    if origin == ProfileOrigin::Plugin {
+        paths.sort_by_key(|path| is_markdown_agent(path));
+    }
     let mut profiles = Vec::new();
     let mut issues = Vec::new();
     let mut seen = BTreeSet::new();
@@ -531,13 +534,20 @@ fn load_agent_profiles_from_dir_tolerant_in(
     // Resolve identities first so duplicate ids fail closed as a group rather
     // than allowing whichever filename happens to sort first to win.
     for path in paths {
-        if origin == ProfileOrigin::Plugin && path.extension().is_some_and(|ext| ext == "md") {
-            continue;
-        }
-        match load_agent_profile_identity_file(root, &path) {
+        match load_agent_profile_identity_file(root, &path, origin) {
             Ok(None) => continue,
             Ok(Some(identity)) => {
                 let canonical_id = identity.id.to_ascii_lowercase();
+                if origin == ProfileOrigin::Plugin
+                    && is_markdown_agent(&path)
+                    && identified.iter().any(
+                        |(path, _, id): &(PathBuf, AgentProfileIdentity, String)| {
+                            *id == canonical_id && !is_markdown_agent(path)
+                        },
+                    )
+                {
+                    continue;
+                }
                 if !seen.insert(canonical_id.clone()) {
                     duplicates.insert(canonical_id.clone());
                 }
@@ -568,7 +578,7 @@ fn load_agent_profiles_from_dir_tolerant_in(
         }
         match read_profile_text(root, &path)
             .with_context(|| format!("reading agent profile {}", path.display()))
-            .and_then(|raw| parse_agent_profile_document(&path, &raw))
+            .and_then(|raw| parse_profile_from(origin, &path, &raw))
         {
             Ok((_, true)) if !include_saved_whales => {}
             Ok((mut profile, _)) => {
@@ -594,15 +604,19 @@ pub fn load_plugin_agent_profiles_from_component(
     let (mut profiles, issues) = if component.is_dir() {
         load_agent_profiles_from_dir_tolerant(component, ProfileOrigin::Plugin)?
     } else if component.is_file() {
-        match load_agent_profile_file(None, component) {
-            Ok(mut profile) => {
+        let profile = read_profile_text(None, component)
+            .with_context(|| format!("reading agent profile {}", component.display()))
+            .and_then(|raw| parse_profile_from(ProfileOrigin::Plugin, component, &raw));
+        match profile {
+            Ok((mut profile, _)) => {
                 profile.origin = ProfileOrigin::Plugin;
                 (vec![profile], Vec::new())
             }
             Err(error) => {
-                let identity = load_agent_profile_identity_file(None, component)
-                    .ok()
-                    .flatten();
+                let identity =
+                    load_agent_profile_identity_file(None, component, ProfileOrigin::Plugin)
+                        .ok()
+                        .flatten();
                 (
                     Vec::new(),
                     vec![AgentProfileLoadIssue::new(
@@ -659,7 +673,7 @@ const CLAUDE_WRITE_TOOLS: &[&str] = &["write", "edit", "multiedit", "notebookedi
 /// The mapping is deliberately small: `name` → id, `description` →
 /// description, the Markdown body → role instructions, `tools` → the closest
 /// role posture, `model` → model hint (Claude's `inherit`/`sonnet`/`opus`/
-/// `haiku` aliases inherit the session route). `color` is cosmetic and
+/// `haiku`/`fable` aliases inherit the session route). `color` is cosmetic and
 /// ignored. Any other key would change behavior Codewhale cannot reproduce, so
 /// that file becomes a load issue instead of silently loading as something
 /// else. Permissions stay at the floor: a Markdown agent can never grant shell
@@ -847,12 +861,21 @@ fn load_claude_agent_file(root: Option<&Path>, path: &Path) -> Result<AgentProfi
     parse_markdown_agent(path, &raw, ProfileOrigin::ClaudeCode)
 }
 
-fn markdown_agent_id(path: &Path, name: Option<&str>) -> Result<String> {
+fn is_markdown_agent(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "md")
+}
+
+fn markdown_agent_id(path: &Path, name: Option<&str>, origin: ProfileOrigin) -> Result<String> {
     let fallback_id = path
         .file_stem()
         .and_then(|value| value.to_str())
         .unwrap_or("agent");
-    let id = non_empty_trimmed(name).unwrap_or(fallback_id).to_string();
+    let id = non_empty_trimmed(name)
+        .filter(|name| {
+            origin != ProfileOrigin::Plugin || name.chars().all(is_agent_profile_token_char)
+        })
+        .unwrap_or(fallback_id)
+        .to_string();
     validate_agent_profile_token(path, "name", &id)?;
 
     Ok(id)
@@ -950,7 +973,7 @@ fn parse_markdown_agent(path: &Path, raw: &str, origin: ProfileOrigin) -> Result
                     && matches!(*key, "provider" | "reasoning_effort")))
         })
         .collect();
-    if !unmapped.is_empty() {
+    if origin != ProfileOrigin::Plugin && !unmapped.is_empty() {
         unmapped.sort_unstable();
         bail!(
             "Claude agent {} uses frontmatter Codewhale cannot honor ({}); remove it, or define this agent as a .codewhale/agents/*.toml profile",
@@ -959,15 +982,22 @@ fn parse_markdown_agent(path: &Path, raw: &str, origin: ProfileOrigin) -> Result
         );
     }
 
-    let id = markdown_agent_id(path, metadata.get("name").map(String::as_str))?;
-    let role_name = claude_tools_role(metadata.get("tools").map(String::as_str)).to_string();
+    let id = markdown_agent_id(path, metadata.get("name").map(String::as_str), origin)?;
+    let tools = metadata.get("tools").map(String::as_str);
+    let role_name = match metadata.get("disallowedtools") {
+        Some(disallowed) if origin == ProfileOrigin::Plugin => {
+            narrowed_claude_tools_role(tools, disallowed)
+        }
+        _ => claude_tools_role(tools),
+    }
+    .to_string();
     let model = non_empty_trimmed(metadata.get("model").map(String::as_str))
         .filter(|model| {
             !model.eq_ignore_ascii_case("inherit")
                 && (metadata.contains_key("provider")
                     || !matches!(
                         model.to_ascii_lowercase().as_str(),
-                        "sonnet" | "opus" | "haiku"
+                        "sonnet" | "opus" | "haiku" | "fable"
                     ))
         })
         .map(str::to_string);
@@ -980,7 +1010,13 @@ fn parse_markdown_agent(path: &Path, raw: &str, origin: ProfileOrigin) -> Result
     let reasoning_effort = normalize_agent_profile_reasoning_effort(
         path,
         metadata.get("reasoning_effort").map(String::as_str),
-    )?;
+    )?
+    .or_else(|| {
+        let effort = metadata
+            .get("effort")
+            .filter(|_| origin == ProfileOrigin::Plugin)?;
+        normalize_agent_profile_reasoning_effort(path, Some(effort)).ok()?
+    });
     let description =
         non_empty_trimmed(metadata.get("description").map(String::as_str)).map(str::to_string);
     let instructions = trimmed_non_empty(body).map(str::to_string);
@@ -1018,15 +1054,7 @@ fn claude_tools_role(tools: Option<&str>) -> &'static str {
     let Some(tools) = tools.and_then(trimmed_non_empty) else {
         return "general";
     };
-    let names: Vec<String> = tools
-        .split([',', ' ', '\t'])
-        .map(|tool| {
-            tool.trim()
-                .trim_matches(['[', ']', '"', '\''])
-                .to_ascii_lowercase()
-        })
-        .filter(|tool| !tool.is_empty())
-        .collect();
+    let names = claude_tool_names(tools);
     if names
         .iter()
         .any(|tool| CLAUDE_WRITE_TOOLS.contains(&tool.as_str()))
@@ -1040,6 +1068,39 @@ fn claude_tools_role(tools: Option<&str>) -> &'static str {
     } else {
         // Bash or MCP tools without file writes: the shell-capable posture.
         "test"
+    }
+}
+
+fn claude_tool_names(tools: &str) -> Vec<String> {
+    tools
+        .split([',', ' ', '\t'])
+        .map(|tool| {
+            tool.trim()
+                .trim_matches(['[', ']', '"', '\''])
+                .to_ascii_lowercase()
+        })
+        .filter(|tool| !tool.is_empty())
+        .collect()
+}
+
+fn narrowed_claude_tools_role(tools: Option<&str>, disallowed: &str) -> &'static str {
+    let disallowed = claude_tool_names(disallowed);
+    let refuses = |tool: &str| disallowed.iter().any(|refused| refused == tool);
+    match tools.and_then(trimmed_non_empty) {
+        Some(tools) => {
+            let kept = claude_tool_names(tools)
+                .into_iter()
+                .filter(|tool| !refuses(tool))
+                .collect::<Vec<_>>();
+            if kept.is_empty() {
+                "explore"
+            } else {
+                claude_tools_role(Some(&kept.join(",")))
+            }
+        }
+        None if !refuses("write") || !refuses("edit") => "general",
+        None if refuses("bash") => "explore",
+        None => "test",
     }
 }
 
@@ -1067,7 +1128,9 @@ fn load_agent_profile_identities_from_dir_in(
     let dir = dir.as_ref();
     agent_profile_paths(root, dir)?
         .into_iter()
-        .filter_map(|path| load_agent_profile_identity_file(root, &path).transpose())
+        .filter_map(|path| {
+            load_agent_profile_identity_file(root, &path, ProfileOrigin::Workspace).transpose()
+        })
         .collect()
 }
 
@@ -1185,6 +1248,7 @@ fn is_plain_markdown(path: &Path, raw: &str) -> bool {
 fn load_agent_profile_identity_file(
     root: Option<&Path>,
     path: &Path,
+    origin: ProfileOrigin,
 ) -> Result<Option<AgentProfileIdentity>> {
     let raw = read_profile_text(root, path)
         .with_context(|| format!("reading agent profile identity {}", path.display()))?;
@@ -1196,7 +1260,7 @@ fn load_agent_profile_identity_file(
         let (metadata, _) = codewhale_skill_install::frontmatter::parse_frontmatter(&raw)
             .map_err(|error| anyhow!("parsing agent profile {}: {error}", path.display()))?
             .with_context(|| format!("missing frontmatter in {}", path.display()))?;
-        let id = markdown_agent_id(path, metadata.get("name").map(String::as_str))?;
+        let id = markdown_agent_id(path, metadata.get("name").map(String::as_str), origin)?;
         return Ok(Some(AgentProfileIdentity {
             id,
             source: path.to_owned(),
@@ -1218,20 +1282,25 @@ fn load_agent_profile_identity_file(
     }))
 }
 
-fn load_agent_profile_file(root: Option<&Path>, path: &Path) -> Result<AgentProfile> {
-    let raw = read_profile_text(root, path)
-        .with_context(|| format!("reading agent profile {}", path.display()))?;
-    parse_agent_profile_text(path, &raw)
-}
-
 pub fn parse_agent_profile_text(path: &Path, raw: &str) -> Result<AgentProfile> {
     parse_agent_profile_document(path, raw).map(|(profile, _)| profile)
 }
 
 pub fn parse_agent_profile_document(path: &Path, raw: &str) -> Result<(AgentProfile, bool)> {
-    if path.extension().is_some_and(|ext| ext == "md") {
-        return parse_markdown_agent(path, raw, ProfileOrigin::Workspace)
-            .map(|profile| (profile, false));
+    parse_profile_from(ProfileOrigin::Workspace, path, raw)
+}
+
+fn parse_profile_from(
+    origin: ProfileOrigin,
+    path: &Path,
+    raw: &str,
+) -> Result<(AgentProfile, bool)> {
+    if is_markdown_agent(path) {
+        let markdown_origin = match origin {
+            ProfileOrigin::Plugin => ProfileOrigin::Plugin,
+            _ => ProfileOrigin::Workspace,
+        };
+        return parse_markdown_agent(path, raw, markdown_origin).map(|profile| (profile, false));
     }
     let parsed: AgentProfileToml = toml::from_str(raw)
         .map_err(|err| anyhow!("parsing agent profile {}: {err}", path.display()))?;
@@ -1644,21 +1713,36 @@ impl FleetProfileDraft {
                 "model must be a visible model id without whitespace or secrets".to_string(),
             );
         }
-        let display_name = parsed
-            .display_name
-            .as_deref()
-            .map(|text| sanitize_profile_prose(text, MAX_PROFILE_DISPLAY_NAME_LEN))
-            .and_then(|text| trimmed_non_empty(&text).map(str::to_string));
-        let description = parsed
-            .description
-            .as_deref()
-            .map(|text| sanitize_profile_prose(text, MAX_PROFILE_DESCRIPTION_LEN))
-            .and_then(|text| trimmed_non_empty(&text).map(str::to_string));
-        let instructions = parsed
-            .instructions
-            .as_deref()
-            .map(|text| sanitize_profile_prose(text, MAX_PROFILE_INSTRUCTIONS_LEN))
-            .and_then(|text| trimmed_non_empty(&text).map(str::to_string));
+        let prose = [
+            (
+                "display_name",
+                parsed.display_name,
+                MAX_PROFILE_DISPLAY_NAME_LEN,
+            ),
+            (
+                "description",
+                parsed.description,
+                MAX_PROFILE_DESCRIPTION_LEN,
+            ),
+            (
+                "instructions",
+                parsed.instructions,
+                MAX_PROFILE_INSTRUCTIONS_LEN,
+            ),
+        ];
+        let mut fields = [None, None, None];
+        for ((name, value, limit), field) in prose.into_iter().zip(&mut fields) {
+            if let Some(value) = value {
+                let text = sanitize_profile_prose(value.trim(), limit + 1);
+                if text.chars().count() > limit {
+                    return UntrustedProfileParse::Invalid(format!(
+                        "shorten {name} to at most {limit} characters and try again"
+                    ));
+                }
+                *field = trimmed_non_empty(&text).map(str::to_owned);
+            }
+        }
+        let [display_name, description, instructions] = fields;
 
         let draft = FleetProfileDraft {
             id,
@@ -1816,9 +1900,7 @@ mod tests {
 
     #[test]
     fn draft_gate_bounds_and_sanitizes() {
-        let huge = "x".repeat(MAX_PROFILE_INSTRUCTIONS_LEN + 500);
-        // \u0007 (BEL) inside the description must be stripped by the
-        // prose sanitizer; the oversized instructions must be bounded.
+        let huge = "答".repeat(MAX_PROFILE_INSTRUCTIONS_LEN);
         let raw = format!(
             "{{\"id\":\"  Weird ID!!  \",\"role_hint\":\"Code Reviewer\",\"description\":\"has\\u0007control\",\"instructions\":\"{huge}\"}}"
         );
@@ -1833,6 +1915,39 @@ mod tests {
             draft.instructions.as_deref().unwrap().chars().count(),
             MAX_PROFILE_INSTRUCTIONS_LEN
         );
+    }
+
+    #[test]
+    fn draft_gate_requires_revision_instead_of_losing_the_last_instruction() {
+        for (field, limit) in [
+            ("display_name", MAX_PROFILE_DISPLAY_NAME_LEN),
+            ("description", MAX_PROFILE_DESCRIPTION_LEN),
+            ("instructions", MAX_PROFILE_INSTRUCTIONS_LEN),
+        ] {
+            let mut value =
+                serde_json::json!({"id":"writer", "role_hint":"writer","description":"Write"});
+            value[field] = serde_json::json!(format!("{}終", "海".repeat(limit)));
+            let UntrustedProfileParse::Invalid(message) =
+                FleetProfileDraft::from_untrusted_json(&value.to_string())
+            else {
+                panic!("accepted oversized {field}");
+            };
+            assert!(message.contains(field) && message.contains(&limit.to_string()));
+            let revised = format!("{}終", "海".repeat(limit - 1));
+            value[field] = serde_json::json!(format!("\n{revised}\n"));
+            let UntrustedProfileParse::Drafted(draft) =
+                FleetProfileDraft::from_untrusted_json(&value.to_string())
+            else {
+                panic!("rejected revised {field}");
+            };
+            let rendered: toml::Value = toml::from_str(&draft.render_toml()).unwrap();
+            let text = if field == "instructions" {
+                &rendered[field]["text"]
+            } else {
+                &rendered[field]
+            };
+            assert_eq!(text.as_str(), Some(revised.as_str()));
+        }
     }
 
     #[test]
@@ -1991,7 +2106,8 @@ text = "Scout deeply."
                 format!("id = \"{alias}\"\nrole_hint = \"{alias}\"\n"),
             )
             .unwrap();
-            let loaded = load_agent_profile_file(None, &path).expect("load compatibility profile");
+            let raw = std::fs::read_to_string(&path).expect("read compatibility profile");
+            let loaded = parse_agent_profile_text(&path, &raw).expect("load compatibility profile");
             assert_eq!(loaded.id, alias, "saved identity remains addressable");
             assert_eq!(loaded.profile.role.name, "advisor");
             assert_eq!(loaded.profile.slot.as_str(), "advisor");

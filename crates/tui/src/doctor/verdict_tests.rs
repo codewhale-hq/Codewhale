@@ -1,17 +1,9 @@
-use super::report::{DoctorVerdictFacts, doctor_env_key_label, doctor_verdict};
-use super::{
-    DOCTOR_PROBE_TIMEOUT, DoctorAccountListingError, doctor_live_probe_failure,
-    doctor_probe_timed_out,
-};
-use crate::resolve_credential_diagnostic;
-use codewhale_runtime::config::Config;
-
 #[test]
 fn a_fresh_home_is_not_ready_and_names_the_provider_step() {
-    let verdict = doctor_verdict(
+    let verdict = crate::doctor_verdict(
         &codewhale_config::SetupState::default(),
         "deepseek",
-        &DoctorVerdictFacts::default(),
+        &crate::DoctorVerdictFacts::default(),
     );
     assert!(verdict.starts_with("Not ready"), "{verdict}");
     assert!(verdict.contains("/connect"), "{verdict}");
@@ -28,7 +20,7 @@ fn a_route_without_a_verified_key_is_not_called_missing() {
         SetupStep::ProviderModel,
         StepEntry::new(StepStatus::NeedsAction, true, "inherited"),
     );
-    let verdict = doctor_verdict(&state, "deepseek", &DoctorVerdictFacts::default());
+    let verdict = crate::doctor_verdict(&state, "deepseek", &crate::DoctorVerdictFacts::default());
     assert!(verdict.starts_with("Not ready"), "{verdict}");
     assert!(!verdict.contains("no model provider"), "{verdict}");
     assert!(
@@ -55,7 +47,7 @@ fn finished_setup_with_an_unconfirmed_key_is_not_ready() {
     state.runtime_posture_source = RuntimePostureSource::Confirmed;
     state.constitution_choice = ConstitutionChoice::Bundled;
     assert!(state.first_run_ready(), "fixture must be wizard-ready");
-    let verdict = doctor_verdict(&state, "deepseek", &DoctorVerdictFacts::default());
+    let verdict = crate::doctor_verdict(&state, "deepseek", &crate::DoctorVerdictFacts::default());
     assert!(verdict.starts_with("Not ready"), "{verdict}");
     assert!(verdict.contains("/connect"), "{verdict}");
 
@@ -64,7 +56,7 @@ fn finished_setup_with_an_unconfirmed_key_is_not_ready() {
         StepEntry::new(StepStatus::Verified, true, "0.10.1"),
     );
     assert_eq!(
-        doctor_verdict(&state, "deepseek", &DoctorVerdictFacts::default()),
+        crate::doctor_verdict(&state, "deepseek", &crate::DoctorVerdictFacts::default()),
         "Ready: setup is complete."
     );
 }
@@ -73,8 +65,8 @@ fn facts(
     onboarded: bool,
     env_key_source: Option<&str>,
     live_probe: Option<bool>,
-) -> DoctorVerdictFacts {
-    DoctorVerdictFacts {
+) -> crate::DoctorVerdictFacts {
+    crate::DoctorVerdictFacts {
         onboarded,
         env_key_source: env_key_source.map(str::to_string),
         live_probe,
@@ -96,13 +88,13 @@ fn completed_tui_onboarding_is_not_unfinished_setup() {
         StepEntry::new(StepStatus::Configured, true, "0.10.1"),
     );
     assert!(!state.first_run_ready(), "fixture is not wizard-ready");
-    let verdict = doctor_verdict(&state, "openai", &facts(true, None, None));
+    let verdict = crate::doctor_verdict(&state, "openai", &facts(true, None, None));
     assert!(verdict.starts_with("Ready: setup is complete"), "{verdict}");
     assert!(verdict.contains("--probe-api"), "{verdict}");
     assert!(!verdict.contains("unfinished"), "{verdict}");
 
     // Without the receipt (or a key) the wizard's verdict stands.
-    let verdict = doctor_verdict(&state, "openai", &facts(false, None, None));
+    let verdict = crate::doctor_verdict(&state, "openai", &facts(false, None, None));
     assert!(
         verdict.contains("first-run setup is unfinished"),
         "{verdict}"
@@ -116,7 +108,7 @@ fn onboarded_home_without_a_record_is_ready_but_a_recorded_failure_is_not() {
         has_provider_route: true,
         ..Default::default()
     });
-    let verdict = doctor_verdict(&derived, "openai", &facts(true, None, None));
+    let verdict = crate::doctor_verdict(&derived, "openai", &facts(true, None, None));
     assert!(
         verdict.starts_with("Ready: onboarding is complete"),
         "{verdict}"
@@ -124,7 +116,7 @@ fn onboarded_home_without_a_record_is_ready_but_a_recorded_failure_is_not() {
 
     let mut recorded = derived.clone();
     recorded.inherited = false;
-    let verdict = doctor_verdict(&recorded, "openai", &facts(true, None, None));
+    let verdict = crate::doctor_verdict(&recorded, "openai", &facts(true, None, None));
     assert!(verdict.starts_with("Not ready"), "{verdict}");
 }
 
@@ -136,7 +128,7 @@ fn a_set_env_key_is_ready_and_named_for_any_provider() {
         has_provider_route: true,
         ..Default::default()
     });
-    let verdict = doctor_verdict(
+    let verdict = crate::doctor_verdict(
         &derived,
         "anthropic",
         &facts(false, Some("ANTHROPIC_API_KEY"), None),
@@ -155,13 +147,13 @@ fn the_live_probe_result_decides_the_verdict() {
         SetupStep::ProviderModel,
         StepEntry::new(StepStatus::NeedsAction, true, "0.10.1"),
     );
-    let verdict = doctor_verdict(&state, "openai", &facts(false, None, Some(true)));
+    let verdict = crate::doctor_verdict(&state, "openai", &facts(false, None, Some(true)));
     assert!(
         verdict.starts_with("Ready: the live openai API check passed"),
         "{verdict}"
     );
 
-    let verdict = doctor_verdict(
+    let verdict = crate::doctor_verdict(
         &state,
         "openai",
         &facts(true, Some("OPENAI_API_KEY"), Some(false)),
@@ -176,11 +168,11 @@ fn the_live_probe_result_decides_the_verdict() {
 #[test]
 fn an_unreadable_go_listing_is_reported_without_blaming_the_key() {
     let state = codewhale_config::SetupState::default();
-    let listing = |reason| DoctorVerdictFacts {
-        live_probe_listing: Some(DoctorAccountListingError(reason)),
+    let listing = |reason| crate::DoctorVerdictFacts {
+        live_probe_listing: Some(crate::DoctorAccountListingError(reason)),
         ..facts(true, Some("OPENCODE_GO_API_KEY"), Some(false))
     };
-    let network = doctor_verdict(
+    let network = crate::doctor_verdict(
         &state,
         "opencode-go",
         &listing(Some(
@@ -192,7 +184,7 @@ fn an_unreadable_go_listing_is_reported_without_blaming_the_key() {
         "{network}"
     );
     assert!(!network.contains("auth set"), "{network}");
-    let refused = doctor_verdict(
+    let refused = crate::doctor_verdict(
         &state,
         "opencode-go",
         &listing(Some(
@@ -205,13 +197,13 @@ fn an_unreadable_go_listing_is_reported_without_blaming_the_key() {
         "{refused}"
     );
 
-    let config: Config = toml::from_str(
+    let config: crate::Config = toml::from_str(
         "provider = \"opencode-go\"\n[providers.opencode_go]\napi_key = \"test-go-key\"\n",
     )
     .expect("Go configuration");
-    let (headline, reasons) = doctor_live_probe_failure(
+    let (headline, reasons) = crate::doctor_live_probe_failure(
         &config,
-        &anyhow::Error::new(DoctorAccountListingError(None)),
+        &anyhow::Error::new(crate::DoctorAccountListingError(None)),
     );
     assert_eq!(headline, "Account model listing unavailable");
     assert!(reasons[0].contains("(refresh failed)"), "{reasons:?}");
@@ -221,10 +213,10 @@ fn an_unreadable_go_listing_is_reported_without_blaming_the_key() {
 #[test]
 fn a_live_probe_that_timed_out_is_not_reported_as_a_rejected_key() {
     let state = codewhale_config::SetupState::default();
-    let verdict = doctor_verdict(
+    let verdict = crate::doctor_verdict(
         &state,
         "openai",
-        &DoctorVerdictFacts {
+        &crate::DoctorVerdictFacts {
             live_probe_timed_out: true,
             ..facts(true, Some("OPENAI_API_KEY"), Some(false))
         },
@@ -235,16 +227,18 @@ fn a_live_probe_that_timed_out_is_not_reported_as_a_rejected_key() {
     assert!(!verdict.contains("auth set"), "{verdict}");
 
     let timed_out = anyhow::Error::new(codewhale_engine::llm_client::LlmError::Timeout(
-        DOCTOR_PROBE_TIMEOUT,
+        crate::DOCTOR_PROBE_TIMEOUT,
     ))
     .context("live check");
-    assert!(doctor_probe_timed_out(&timed_out));
+    assert!(crate::doctor_probe_timed_out(&timed_out));
     let refused = anyhow::Error::new(codewhale_engine::llm_client::LlmError::from_http_response(
         502,
         "resources busy",
     ));
-    assert!(!doctor_probe_timed_out(&refused));
-    assert!(!doctor_probe_timed_out(&anyhow::anyhow!("connect timeout")));
+    assert!(!crate::doctor_probe_timed_out(&refused));
+    assert!(!crate::doctor_probe_timed_out(&anyhow::anyhow!(
+        "connect timeout"
+    )));
 }
 
 #[test]
@@ -261,7 +255,7 @@ fn env_key_source_names_the_providers_own_variable_without_its_value() {
     let source = codewhale_runtime::config::active_provider_env_api_key_source(&config)
         .expect("ambient key present");
     assert_eq!(source, "OPENAI_API_KEY");
-    let label = doctor_env_key_label(&source);
+    let label = crate::doctor_env_key_label(&source);
     assert_eq!(
         label,
         "set via OPENAI_API_KEY (value not shown; not checked offline)"
@@ -269,7 +263,7 @@ fn env_key_source_names_the_providers_own_variable_without_its_value() {
     assert!(!label.contains("MUST-NOT-BE-SHOWN"));
     // The structural contract is untouched: env presence is not readiness.
     assert!(
-        !resolve_credential_diagnostic(&config)
+        !crate::resolve_credential_diagnostic(&config)
             .availability
             .certifies_ready()
     );

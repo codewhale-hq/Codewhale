@@ -1,7 +1,32 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use codewhale_engine::tools::subagent::board::{MAX_BOARD_POSTS, normalize_member_key};
-use codewhale_engine::tools::subagent::{FleetBoardMemberCursor, FleetBoardPost, FleetPlan};
+use codewhale_engine::tools::subagent::{
+    FleetBoardMemberCursor, FleetBoardPost, FleetBoardPostKind, FleetPlan,
+};
+
+impl super::App {
+    pub(crate) fn receive_fleet_post(&mut self, post: &FleetBoardPost) {
+        if let Some(session) = self.current_session_id.as_deref() {
+            super::fleet_journal::save(session, post);
+        }
+        if let Some(notice) = self.fleet_board.apply_live_post(post) {
+            self.push_status_toast(notice, super::StatusToastLevel::Info, Some(6_000));
+        }
+    }
+}
+
+fn is_shared(mention: &str) -> bool {
+    matches!(mention, "coordinator" | "all")
+}
+
+pub(crate) fn calls_the_person(post: &FleetBoardPost) -> bool {
+    post.kind != FleetBoardPostKind::System
+        && normalize_member_key(&post.author) != "coordinator"
+        && post.mentions.iter().any(|mention| is_shared(mention))
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct LiveFleetBoardState {
@@ -14,6 +39,7 @@ pub struct LiveFleetBoardState {
     pending_starts_fleet: bool,
     cleared_through: u64,
     hidden: Option<Box<LiveFleetBoardState>>,
+    read_through: Arc<AtomicU64>,
     pub plan: Option<FleetPlan>,
     pub posts: VecDeque<FleetBoardPost>,
     pub members: BTreeMap<String, FleetBoardMemberCursor>,
@@ -23,6 +49,22 @@ impl LiveFleetBoardState {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.plan.is_none() && self.posts.is_empty() && self.members.is_empty()
+    }
+
+    pub(crate) fn mark_read(&self) {
+        if let Some(post) = self.posts.back() {
+            self.read_through.fetch_max(post.seq, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn unread_mentions(&self) -> usize {
+        let read = self.read_through.load(Ordering::Relaxed);
+        self.posts
+            .iter()
+            .rev()
+            .take_while(|post| post.seq > read)
+            .filter(|post| calls_the_person(post))
+            .count()
     }
 
     pub fn clear(&mut self) {
@@ -136,20 +178,37 @@ impl LiveFleetBoardState {
         *self = board;
     }
 
+    fn apply_live_post(&mut self, post: &FleetBoardPost) -> Option<String> {
+        if !self.insert_post(post.clone()) || !calls_the_person(post) {
+            return None;
+        }
+        let target = post.mentions.iter().find(|mention| is_shared(mention))?;
+        Some(format!("/fleet board · #{} · @{target}", post.seq))
+    }
+
     pub fn apply_post(&mut self, post: FleetBoardPost) {
+        self.insert_post(post);
+    }
+
+    fn insert_post(&mut self, post: FleetBoardPost) -> bool {
         if let Some(hidden) = self.hidden.as_deref_mut() {
-            return hidden.apply_post(post);
+            hidden.apply_post(post);
+            return false;
         }
         if post.seq <= self.started_after_post {
-            return;
+            return false;
         }
         let Err(index) = self.posts.binary_search_by_key(&post.seq, |p| p.seq) else {
-            return;
+            return false;
         };
+        if index == 0 && self.posts.len() == MAX_BOARD_POSTS {
+            return false;
+        }
         self.posts.insert(index, post);
         if self.posts.len() > MAX_BOARD_POSTS {
             self.posts.pop_front();
         }
+        true
     }
 
     pub(crate) fn apply_plan_at(&mut self, seq: u64, plan: FleetPlan) {
@@ -311,6 +370,79 @@ mod tests {
             kind: codewhale_engine::tools::subagent::FleetBoardPostKind::Message,
             created_at_ms: 1,
         }
+    }
+
+    fn mention(seq: u64, target: &str) -> FleetBoardPost {
+        FleetBoardPost {
+            author: "Private worker".into(),
+            mentions: vec![target.into()],
+            body: "Private message".into(),
+            ..post(seq)
+        }
+    }
+
+    #[test]
+    fn fleet_live_mentions_only_announce_new_visible_posts_and_never_echo_content() {
+        let mut view = LiveFleetBoardState::default();
+        let mut both = mention(3, "coordinator");
+        both.mentions.push("all".into());
+        assert_eq!(
+            view.apply_live_post(&both).as_deref(),
+            Some("/fleet board · #3 · @coordinator")
+        );
+        assert_eq!(
+            view.apply_live_post(&mention(1, "all")).as_deref(),
+            Some("/fleet board · #1 · @all")
+        );
+        assert!(view.apply_live_post(&both).is_none());
+        assert!(view.apply_live_post(&mention(2, "peer")).is_none());
+        let mut own = mention(4, "all");
+        own.author = " @Coordinator ".into();
+        assert!(view.apply_live_post(&own).is_none());
+        let mut system = mention(5, "coordinator");
+        system.kind = FleetBoardPostKind::System;
+        assert!(view.apply_live_post(&system).is_none());
+        view.apply_post(mention(6, "coordinator"));
+        assert!(view.apply_live_post(&mention(6, "coordinator")).is_none());
+        assert!(view.posts.iter().map(|p| p.seq).eq(1..=6));
+    }
+
+    #[test]
+    fn fleet_mention_toast_is_transient_and_a_retry_does_not_renew_it() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut app = super::super::App::new(
+            crate::tui::test_support::test_tui_options(workspace.path()),
+            &codewhale_runtime::config::Config::default(),
+        );
+        let post = mention(7, "all");
+        app.receive_fleet_post(&post);
+        let toast = app.status_toasts.back().unwrap();
+        assert_eq!(toast.level, super::super::StatusToastLevel::Info);
+        assert_eq!(toast.ttl_ms, Some(6_000));
+        assert_eq!(toast.text, "/fleet board · #7 · @all");
+        app.status_toasts.clear();
+        app.receive_fleet_post(&post);
+        assert!(app.status_toasts.is_empty());
+        assert_eq!(app.fleet_board.posts.len(), 1);
+    }
+
+    #[test]
+    fn fleet_live_mentions_ignore_hidden_stale_and_evicted_posts() {
+        let mut view = LiveFleetBoardState::default();
+        view.start_mission(1, 1, 4);
+        assert!(view.apply_live_post(&mention(4, "all")).is_none());
+        view.await_mission(2, true);
+        assert!(view.apply_live_post(&mention(5, "all")).is_none());
+        view.withdraw_mission();
+        assert!(view.apply_live_post(&mention(5, "all")).is_none());
+        for seq in 6..6 + MAX_BOARD_POSTS as u64 {
+            view.apply_post(post(seq));
+        }
+        assert!(view.apply_live_post(&mention(5, "all")).is_none());
+        assert_eq!(view.posts.len(), MAX_BOARD_POSTS);
+        assert_eq!(view.posts.front().unwrap().seq, 6);
+        view.engine_replaced();
+        assert!(view.apply_live_post(&mention(1, "all")).is_some());
     }
 
     fn member(name: &str) -> FleetBoardMemberCursor {

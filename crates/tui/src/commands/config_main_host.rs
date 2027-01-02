@@ -7,9 +7,6 @@ use codewhale_command_contract::config::{CommandWorkflowSummary, ConfigMessage, 
 use codewhale_config::AppMode;
 use codewhale_config::ProviderKind;
 use codewhale_config::descriptors::defaults::DEFAULT_XIAOMI_MIMO_BASE_URL;
-use codewhale_config::notifications::{
-    NotificationConfigUpdate, NotificationSetting, NotificationsConfig,
-};
 use codewhale_engine::reasoning_preference::ReasoningEffort;
 use codewhale_execpolicy::ApprovalMode;
 use codewhale_localization::{MessageId, resolve_locale, tr};
@@ -266,6 +263,7 @@ pub(crate) fn observed_preference(app: &App, key: &str) -> Option<String> {
         "work_surface_placement" | "work_surface" | "work_rail" => {
             Some(app.work_surface.placement.as_setting().to_string())
         }
+        "work_surface_compact" => Some(app.work_surface.compact.to_string()),
         "rail_panel" | "rail" => Some(app.work_surface.panel.as_setting().to_string()),
         "work_surface_top_height" | "work_top_height" => {
             Some(app.work_surface.top_height.to_string())
@@ -287,6 +285,7 @@ pub(crate) fn observed_preference(app: &App, key: &str) -> Option<String> {
         "composer_border" | "border" => {
             Some(if app.composer_border { "true" } else { "false" }.to_string())
         }
+        "history_suggestions" => Some(app.prediction.history_enabled().to_string()),
         "composer_multiline_mode" | "multiline_mode" | "multiline" => Some(
             if app.composer_multiline_mode {
                 "true"
@@ -451,6 +450,10 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
                 .and_then(|settings| settings.value(&key))
                 .unwrap_or_else(|| "false".to_string()),
         ),
+        "archive_idle" => match Settings::load_persisted_read_only() {
+            Ok(settings) => Some(settings.archive_idle),
+            Err(error) => return config_lookup_failed(app.ui_locale, &key, error),
+        },
         "default_model" => match saved_deepseek_default_model(app) {
             Ok(model) => Some(model),
             Err(error) => return ConfigReply::error(error),
@@ -468,7 +471,7 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
             Err(err) => return config_lookup_failed(app.ui_locale, &key, err),
         },
         "search" | "search.provider" | "search_provider" => match load_command_config(app) {
-            Ok(config) => Some(search_provider_display(&config, app.ui_locale)),
+            Ok(config) => Some(search_provider_display(&config, app)),
             Err(err) => return config_lookup_failed(app.ui_locale, &key, err),
         },
         "search.third_party" | "search_third_party" => match load_command_config(app) {
@@ -842,7 +845,7 @@ pub(crate) fn config_editability_audit(
         ),
         (
             "search.provider",
-            search_provider_display(&config, app.ui_locale),
+            search_provider_display(&config, app),
             "runtime+persisted",
             "/config search.provider <name> --save",
             codewhale_command_contract::config::ConfigMessage::keyed(
@@ -983,162 +986,17 @@ fn file_only_status(configured: Option<bool>) -> String {
     }
 }
 
-fn search_provider_display(config: &Config, locale: codewhale_localization::Locale) -> String {
-    let resolved = config.search_provider_resolution();
-    let source = match resolved.source {
-        SearchProviderSource::Default => tr(locale, MessageId::ConfigDefaultValue)
-            .trim_matches(&['(', ')'][..])
-            .to_string(),
-        SearchProviderSource::Config => "config.toml".to_string(),
-        SearchProviderSource::EnvOverride => "CODEWHALE_SEARCH_PROVIDER".to_string(),
-        // Same token doctor prints: the signal is a Tavily key, not a disk
-        // pin, so never name `TAVILY_API_KEY` (the winner may have been a
-        // generic `tvly-` `[search] api_key`).
-        SearchProviderSource::TavilyKey => "tavily key".to_string(),
-    };
-    tr(locale, MessageId::ConfigCommandSource)
-        .replace("{value}", resolved.provider.as_str())
-        .replace("{source}", &source)
-}
-
-fn search_third_party_display(app: &App, config: &Config) -> String {
-    let resolved = config.live_search_third_party_resolution(app.config_path.as_deref());
-    let source = match resolved.source {
-        SearchThirdPartySource::Default => tr(app.ui_locale, MessageId::ConfigDefaultValue)
-            .trim_matches(&['(', ')'][..])
-            .to_string(),
-        SearchThirdPartySource::Config => "config.toml".to_string(),
-        SearchThirdPartySource::Implied => "implied".to_string(),
-    };
-    tr(app.ui_locale, MessageId::ConfigCommandSource)
-        .replace("{value}", resolved.value.as_str())
-        .replace("{source}", &source)
-}
-
-pub(crate) fn set_search_third_party(app: &mut App, value: &str) -> ConfigReply {
-    let Some(choice) = SearchThirdParty::parse(value) else {
-        return ConfigReply::error(ConfigMessage::keyed_with(
-            "config_command_invalid_value",
-            vec![
-                (
-                    "key".to_string(),
-                    ConfigMessage::literal("search.third_party"),
-                ),
-                ("value".to_string(), ConfigMessage::literal(value)),
-                (
-                    "choices".to_string(),
-                    ConfigMessage::literal("ask, on, off"),
-                ),
-            ],
-        ));
-    };
-    let written = if choice == SearchThirdParty::Ask {
-        codewhale_runtime::config_persistence::persist_unset_table_key(
-            app.config_path.as_deref(),
-            "search",
-            "third_party",
-        )
-    } else {
-        persist_table_string_key(
-            app.config_path.as_deref(),
-            "search",
-            "third_party",
-            choice.as_str(),
-        )
-    };
-    match written {
-        Ok(path) => ConfigReply::message(format!(
-            "search.third_party = {} (saved to {}). Profile and managed restrictions still apply.",
-            choice.as_str(),
-            path.display()
-        )),
-        Err(err) => ConfigReply::error(ConfigMessage::keyed_with(
-            "startup_default_not_saved",
-            vec![
-                (
-                    "setting".to_string(),
-                    ConfigMessage::literal("search.third_party"),
-                ),
-                ("error".to_string(), ConfigMessage::literal(err.to_string())),
-            ],
-        )),
-    }
-}
+mod notifications;
+mod search;
+use notifications::{notifications_summary, notifications_summary_value};
+pub(crate) use notifications::{
+    set_notifications_value, show_notifications_setting, show_notifications_status,
+};
+pub(crate) use search::set_search_provider;
+use search::{search_provider_display, search_third_party_display, set_search_third_party};
 
 fn prompt_suggestion_display(config: &Config) -> String {
     config.prompt_suggestion_enabled().to_string()
-}
-
-fn notifications_summary(config: &Config) -> String {
-    notifications_summary_value(&config.notifications_config())
-}
-
-fn notifications_summary_value(notifications: &NotificationsConfig) -> String {
-    format!(
-        "method={} threshold={}s sound={} quiet={}",
-        notifications.method.as_str(),
-        notifications.threshold_secs,
-        notifications.display(NotificationSetting::Sound),
-        notifications.quiet
-    )
-}
-
-pub(crate) fn set_search_provider(app: &mut App, value: &str, persist: bool) -> ConfigReply {
-    let Some(provider) = SearchProvider::parse(value) else {
-        return ConfigReply::error(ConfigMessage::keyed_with(
-            "config_command_invalid_value",
-            vec![
-                ("key".to_string(), ConfigMessage::literal("search.provider")),
-                ("value".to_string(), ConfigMessage::literal(value)),
-                (
-                    "choices".to_string(),
-                    ConfigMessage::literal(SearchProvider::names_hint()),
-                ),
-            ],
-        ));
-    };
-
-    let scope = if persist {
-        match persist_table_string_key(
-            app.config_path.as_deref(),
-            "search",
-            "provider",
-            provider.as_str(),
-        ) {
-            Ok(path) => ConfigMessage::concat(vec![
-                ConfigMessage::keyed("config_scope_saved"),
-                ConfigMessage::literal(format!(" {}", path.display())),
-            ]),
-            Err(err) => {
-                return ConfigReply::error(ConfigMessage::keyed_with(
-                    "startup_default_not_saved",
-                    vec![
-                        (
-                            "setting".to_string(),
-                            ConfigMessage::literal("search.provider"),
-                        ),
-                        ("error".to_string(), ConfigMessage::literal(err.to_string())),
-                    ],
-                ));
-            }
-        }
-    } else {
-        ConfigMessage::keyed("config_scope_session")
-    };
-
-    config_action_reply(
-        ConfigMessage::keyed_with(
-            "config_search_updated",
-            vec![
-                (
-                    "value".to_string(),
-                    ConfigMessage::literal(provider.as_str()),
-                ),
-                ("scope".to_string(), scope),
-            ],
-        ),
-        AppAction::UpdateSearchProvider { provider },
-    )
 }
 
 fn set_prompt_suggestion(app: &mut App, value: &str, persist: bool) -> ConfigReply {
@@ -1245,46 +1103,6 @@ fn set_auto_review_reviewer_model(app: &mut App, value: &str, persist: bool) -> 
     )
 }
 
-pub(crate) fn show_notifications_status(app: &App) -> ConfigReply {
-    let mut lines = vec!["[notifications]".to_string()];
-    lines.extend(NotificationSetting::ALL.into_iter().map(|setting| {
-        format!(
-            "{} = {}",
-            setting.key(),
-            app.notification_settings.display(setting)
-        )
-    }));
-    ConfigReply::message(ConfigMessage::concat(vec![
-        ConfigMessage::literal(format!("{}\n", lines.join("\n"))),
-        ConfigMessage::keyed("config_notifications_set_hint"),
-    ]))
-}
-
-pub(crate) fn show_notifications_setting(app: &App, key: &str) -> ConfigReply {
-    let Some(setting) = NotificationSetting::parse(key) else {
-        return invalid_notification_value(app, key, key, "/config notifications status");
-    };
-    ConfigReply::message(format!(
-        "notifications.{} = {}",
-        setting.key(),
-        app.notification_settings.display(setting)
-    ))
-}
-
-fn invalid_notification_value(_app: &App, key: &str, value: &str, choices: &str) -> ConfigReply {
-    ConfigReply::error(ConfigMessage::keyed_with(
-        "config_command_invalid_value",
-        vec![
-            (
-                "key".to_string(),
-                ConfigMessage::literal(format!("notifications.{key}")),
-            ),
-            ("value".to_string(), ConfigMessage::literal(value)),
-            ("choices".to_string(), ConfigMessage::literal(choices)),
-        ],
-    ))
-}
-
 fn check_config_preference_owner(app: &App, key: &str) -> Result<(), String> {
     use codewhale_runtime::config::PreferenceConfigSource;
     let config = load_command_config(app)?;
@@ -1300,76 +1118,6 @@ fn check_config_preference_owner(app: &App, key: &str) -> Result<(), String> {
         "{} · {origin}",
         tr(app.ui_locale, MessageId::ConfigActionReadOnly)
     ))
-}
-
-pub(crate) fn set_notifications_value(
-    app: &mut App,
-    key: &str,
-    value: &str,
-    persist: bool,
-) -> ConfigReply {
-    let Some(setting) = NotificationSetting::parse(key) else {
-        return invalid_notification_value(app, key, value, "/config notifications status");
-    };
-    if let Err(reason) = check_config_preference_owner(app, "notifications") {
-        return ConfigReply::error(reason);
-    }
-    let update = match NotificationConfigUpdate::parse(setting, value) {
-        Ok(update) => update,
-        Err(_) => return invalid_notification_value(app, setting.key(), value, setting.choices()),
-    };
-    let scope = if persist {
-        let result =
-            codewhale_runtime::config_persistence::config_toml_path(app.config_path.as_deref())
-                .and_then(|path| {
-                    update.persist_for_profile(&path, app.config_profile.as_deref())?;
-                    Ok(path)
-                });
-        match result {
-            Ok(path) => ConfigMessage::concat(vec![
-                ConfigMessage::keyed("config_scope_saved"),
-                ConfigMessage::literal(format!(" {}", path.display())),
-            ]),
-            Err(error) => {
-                return ConfigReply::error(ConfigMessage::keyed_with(
-                    "startup_default_not_saved",
-                    vec![
-                        (
-                            "setting".to_string(),
-                            ConfigMessage::literal(format!("notifications.{}", setting.key())),
-                        ),
-                        (
-                            "error".to_string(),
-                            ConfigMessage::literal(error.to_string()),
-                        ),
-                    ],
-                ));
-            }
-        }
-    } else {
-        ConfigMessage::keyed("config_scope_session")
-    };
-    let full_key = format!("notifications.{}", setting.key());
-    if persist {
-        app.session_setting_overrides.remove(&full_key);
-    } else {
-        app.session_setting_overrides
-            .insert(full_key, update.display());
-    }
-    config_action_reply(
-        ConfigMessage::keyed_with(
-            "config_notification_updated",
-            vec![
-                ("key".to_string(), ConfigMessage::literal(setting.key())),
-                (
-                    "value".to_string(),
-                    ConfigMessage::literal(update.display()),
-                ),
-                ("scope".to_string(), scope),
-            ],
-        ),
-        AppAction::UpdateNotification { update },
-    )
 }
 
 fn stream_chunk_timeout_value_label(raw: u64, resolved: u64) -> String {
@@ -1882,6 +1630,9 @@ pub(crate) fn set_explicit_setting(
     value: &str,
     persist: bool,
 ) -> ConfigReply {
+    if !persist && key.eq_ignore_ascii_case("archive_idle") {
+        return ConfigReply::error(tr(app.ui_locale, MessageId::ConfigArchiveIdleSave));
+    }
     let result = set_config_value(app, key, value, persist);
     if !result.is_error
         && let Some(canonical) = Settings::canonical_key(&key.to_ascii_lowercase())
@@ -2720,6 +2471,10 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             app.work_surface.last_area = None;
             app.needs_redraw = true;
         }
+        "work_surface_compact" => {
+            app.work_surface.compact = settings.work_surface_compact;
+            app.needs_redraw = true;
+        }
         "rail_panel" | "rail" => {
             app.work_surface.panel =
                 crate::tui::work_surface::RailPanel::parse(&settings.rail_panel);
@@ -2870,6 +2625,11 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             app.composer_border = settings.composer_border;
             app.needs_redraw = true;
         }
+        "history_suggestions" => {
+            app.prediction
+                .set_history_enabled(settings.history_suggestions);
+            app.needs_redraw = true;
+        }
         "composer_multiline_mode" | "multiline_mode" | "multiline" => {
             app.composer_multiline_mode = settings.composer_multiline_mode;
             app.needs_redraw = true;
@@ -3007,6 +2767,7 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             },
         ),
         "composer_vim_mode" | "vim_mode" | "vim" => settings.composer_vim_mode.clone(),
+        "history_suggestions" => settings.history_suggestions.to_string(),
         "composer_multiline_mode" | "multiline_mode" | "multiline" => {
             settings.composer_multiline_mode.to_string()
         }
@@ -3078,13 +2839,15 @@ fn switch_mode_with_status(app: &mut App, mode: AppMode) -> (String, bool) {
 }
 
 pub(crate) async fn set_workspace_trust(app: &mut App, trusted: bool, save: bool) -> Result<()> {
+    use codewhale_engine::file_scope::FileScope;
+
     if !save {
-        app.trust_mode = trusted;
+        app.set_file_scope(FileScope::from_trust_mode(trusted));
         return Ok(());
     }
     // Revocation restricts live file access even if the saved decision cannot be updated.
     if !trusted {
-        app.trust_mode = false;
+        app.set_file_scope(FileScope::Project);
     }
     let workspace = app.workspace.clone();
     #[cfg(test)]
@@ -3095,7 +2858,7 @@ pub(crate) async fn set_workspace_trust(app: &mut App, trusted: bool, save: bool
         codewhale_runtime::config::set_workspace_trust(&workspace, trusted)
     })
     .await??;
-    app.trust_mode = trusted;
+    app.set_file_scope(FileScope::from_trust_mode(trusted));
     Ok(())
 }
 
@@ -3114,12 +2877,16 @@ pub(crate) fn expand_tilde(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::notifications::quiet_hours_state;
     use super::*;
     use crate::commands::CommandResult;
     use crate::test_support::{EnvVarGuard, TestEnvLock, lock_test_env};
     use crate::tui::app::OnboardingState;
     use crate::tui::app::{App, TuiOptions};
     use codewhale_config::notifications::NotificationMethod;
+    use codewhale_config::notifications::{
+        NotificationConfigUpdate, NotificationsConfig, QuietHours,
+    };
     use codewhale_runtime::config::Config;
     use std::env;
 
@@ -3695,7 +3462,7 @@ mod tests {
     }
 
     #[test]
-    fn rail_command_on_restores_default_bottom_placement() {
+    fn rail_command_on_restores_default_top_placement() {
         let mut app = create_test_app();
         app.work_surface.placement = crate::tui::work_surface::WorkSurfacePlacement::Off;
 
@@ -3704,10 +3471,10 @@ mod tests {
         assert!(!result.is_error);
         assert_eq!(
             app.work_surface.placement,
-            crate::tui::work_surface::WorkSurfacePlacement::Bottom
+            crate::tui::work_surface::WorkSurfacePlacement::Top
         );
         let message = result.message.unwrap_or_default();
-        assert!(message.contains("bottom placement"), "got: {message}");
+        assert!(message.contains("top placement"), "got: {message}");
     }
 
     #[test]
@@ -4501,6 +4268,7 @@ mod tests {
                     app.pending_route_save = Some(PendingRouteSave {
                         provider_identity: "ollama-cloud".to_string(),
                         model: model.to_string(),
+                        automatic: false,
                         fleet: None,
                     });
                     let receipt = app.apply_route_save_choice(RouteSaveChoice::SaveAsDefault);
@@ -5011,7 +4779,7 @@ completion_sound = "off"
         );
         assert!(
             msg.contains(
-                "notifications | method=osc9 threshold=45s sound=legacy quiet=true | runtime+persisted"
+                "notifications | method=osc9 threshold=45s sound=legacy quiet=true quiet_hours=off | runtime+persisted"
             ),
             "{msg}"
         );
@@ -5173,7 +4941,10 @@ api_key = "tvly-autodetected"
         let search = config_command(&mut app, Some("search.provider duckduckgo --save"));
         assert!(!search.is_error, "{:?}", search.message);
         match search.action {
-            Some(AppAction::UpdateSearchProvider { provider }) => {
+            Some(AppAction::UpdateSearchProvider {
+                provider: Some(provider),
+                session_only: false,
+            }) => {
                 assert_eq!(provider, SearchProvider::DuckDuckGo);
             }
             other => panic!("expected UpdateSearchProvider, got {other:?}"),
@@ -5211,6 +4982,32 @@ api_key = "tvly-autodetected"
     }
 
     #[test]
+    fn search_provider_status_distinguishes_a_session_override_and_a_later_save() {
+        let root = tempfile::tempdir().unwrap();
+        let _guard = EnvGuard::new(root.path());
+        let path = root.path().join("config.toml");
+        fs::write(&path, "[search]\nprovider = 'bing'\n").unwrap();
+        let mut app = create_test_app();
+        app.config_path = Some(path);
+        let mut config = load_command_config(&app).unwrap();
+        app.select_search_provider(&mut config, Some(SearchProvider::Exa), true);
+        let status = config_command(&mut app, Some("search.provider"))
+            .message
+            .unwrap();
+        assert!(
+            status.contains("exa") && status.contains("SESSION") && status.contains("bing"),
+            "{status}"
+        );
+        app.select_search_provider(&mut config, Some(SearchProvider::DuckDuckGo), false);
+        assert!(app.search_override(&config).is_none());
+        app.set_current_session_id(Some("next".into()));
+        assert_eq!(
+            app.search_config(&config).search_provider(),
+            SearchProvider::DuckDuckGo
+        );
+    }
+
+    #[test]
     fn config_command_reads_and_writes_search_third_party() {
         let temp_root = tempfile::tempdir().expect("isolated config dir");
         let _guard = EnvGuard::new(temp_root.path());
@@ -5225,6 +5022,8 @@ api_key = "tvly-autodetected"
         let message = shown.message.expect("search.third_party display");
         assert!(message.starts_with("search.third_party = ask"), "{message}");
 
+        let pin = config_command(&mut app, Some("search.provider firecrawl --save"));
+        assert!(!pin.is_error, "{:?}", pin.message);
         let off = config_command(&mut app, Some("search.third_party off"));
         assert!(!off.is_error, "{:?}", off.message);
         let message = off.message.expect("search.third_party reply");
@@ -5249,11 +5048,83 @@ api_key = "tvly-autodetected"
 
         let ask = config_command(&mut app, Some("search.third_party ask"));
         assert!(!ask.is_error, "{:?}", ask.message);
+        let saved = fs::read_to_string(&config_path).unwrap();
+        assert!(saved.contains(r#"third_party = "ask""#), "{saved}");
+        let loaded = load_command_config(&app).unwrap();
+        assert_eq!(
+            loaded
+                .live_search_third_party_resolution(Some(&config_path))
+                .value,
+            SearchThirdParty::Ask
+        );
+        let any = config_command(&mut app, Some("search.provider any"));
+        assert!(matches!(
+            any.action,
+            Some(AppAction::UpdateSearchProvider {
+                provider: None,
+                session_only: true
+            })
+        ));
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), saved);
+        let any = config_command(&mut app, Some("search.provider any --save"));
+        assert!(matches!(
+            any.action,
+            Some(AppAction::UpdateSearchProvider {
+                provider: None,
+                session_only: false
+            })
+        ));
+        assert!(
+            !fs::read_to_string(&config_path)
+                .unwrap()
+                .contains("provider =")
+        );
+        let reset = config_command(&mut app, Some("search.third_party reset"));
+        assert!(!reset.is_error, "{:?}", reset.message);
         assert!(
             !fs::read_to_string(&config_path)
                 .unwrap()
                 .contains("third_party")
         );
+    }
+
+    #[test]
+    fn quiet_hours_status_names_the_window_and_whether_it_is_active() {
+        let hours = QuietHours::parse("22:00-07:00").unwrap().unwrap();
+        let params = || {
+            vec![
+                ("start".to_string(), ConfigMessage::literal("22:00")),
+                ("end".to_string(), ConfigMessage::literal("07:00")),
+            ]
+        };
+        for (hour, key) in [
+            (23, "config_notification_quiet_hours_active"),
+            (6, "config_notification_quiet_hours_active"),
+            (7, "config_notification_quiet_hours_scheduled"),
+        ] {
+            assert_eq!(
+                quiet_hours_state(hours, chrono::NaiveTime::from_hms_opt(hour, 0, 0).unwrap()),
+                ConfigMessage::keyed_with(key, params())
+            );
+        }
+
+        let mut app = create_test_app();
+        app.ui_locale = codewhale_localization::Locale::En;
+        app.notification_settings.quiet_hours = Some(hours);
+        let status = config_command(&mut app, Some("notifications status"))
+            .message
+            .unwrap();
+        assert!(status.contains("quiet_hours = 22:00-07:00"), "{status}");
+        assert!(
+            status.contains("Quiet hours (22:00-07:00, local time)"),
+            "{status}"
+        );
+        app.notification_settings.quiet_hours = None;
+        let status = config_command(&mut app, Some("notifications status"))
+            .message
+            .unwrap();
+        assert!(status.contains("quiet_hours = off"), "{status}");
+        assert!(!status.contains("Quiet hours ("), "{status}");
     }
 
     #[test]
@@ -5274,7 +5145,11 @@ api_key = "tvly-autodetected"
             ..NotificationsConfig::default()
         };
 
-        for command in ["notifications method osc9", "notifications quiet true"] {
+        for command in [
+            "notifications method osc9",
+            "notifications quiet true",
+            "notifications quiet_hours 22:00-07:00",
+        ] {
             let result = config_command(&mut app, Some(command));
             assert!(!result.is_error, "{:?}", result.message);
             let Some(AppAction::UpdateNotification { update }) = result.action else {
@@ -5285,6 +5160,7 @@ api_key = "tvly-autodetected"
 
         assert_eq!(live.method, NotificationMethod::Osc9);
         assert!(live.quiet);
+        assert_eq!(live.quiet_hours, QuietHours::parse("22:00-07:00").unwrap());
         assert_eq!(live.threshold_secs, 12);
     }
 
@@ -6399,139 +6275,7 @@ context_window = 262144
         assert!(app.needs_redraw);
     }
 
-    #[tokio::test]
-    async fn trust_only_persists_with_save() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _guard = EnvGuard::new(tmp.path());
-        let config_path = tmp.path().join("config.toml");
-        let _config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", &config_path);
-        let workspace = tmp.path().join("workspace");
-        let commands = workspace.join(".claude/commands");
-        let skills = workspace.join(".claude/skills/review-example");
-        fs::create_dir_all(&commands).unwrap();
-        fs::create_dir_all(&skills).unwrap();
-        fs::write(commands.join("review-example.md"), "Review the example").unwrap();
-        fs::write(
-            skills.join("SKILL.md"),
-            "---\nname: review-example\ndescription: Review the example\n---\nRead the example.",
-        )
-        .unwrap();
-        let mut app = create_test_app();
-        app.workspace = workspace.clone();
-        app.trust_mode = false;
-        for trusted in [false, true, false] {
-            if trusted || app.trust_mode {
-                let result = trust_command(
-                    &mut app,
-                    Some(if trusted { "on --save" } else { "off --save" }),
-                );
-                assert_eq!(
-                    result.action,
-                    Some(AppAction::SetWorkspaceTrust {
-                        trusted,
-                        save: true
-                    })
-                );
-                set_workspace_trust(&mut app, trusted, true).await.unwrap();
-            }
-            let saved = fs::read(&config_path).ok();
-            for session_trusted in [true, false] {
-                let result =
-                    trust_command(&mut app, Some(if session_trusted { "on" } else { "off" }));
-                assert_eq!(
-                    result.action,
-                    Some(AppAction::SetWorkspaceTrust {
-                        trusted: session_trusted,
-                        save: false
-                    })
-                );
-                set_workspace_trust(&mut app, session_trusted, false)
-                    .await
-                    .unwrap();
-                assert_eq!(app.trust_mode, session_trusted);
-                let status = trust_command(&mut app, None).message.unwrap();
-                let expected = crate::commands::trust_note::trust_status_lines(
-                    if trusted {
-                        crate::commands::trust_note::FolderTrust::On
-                    } else {
-                        crate::commands::trust_note::FolderTrust::Off
-                    },
-                    session_trusted,
-                    app.ui_locale,
-                );
-                assert!(status.starts_with(&expected.join("\n")), "{status}");
-                assert_eq!(
-                    fs::read(&config_path).ok(),
-                    saved,
-                    "session toggle must not write config"
-                );
-                assert_eq!(
-                    codewhale_runtime::config::is_workspace_trusted(&workspace),
-                    trusted
-                );
-            }
-            app.trust_mode = trusted;
-            assert!(trust_command(&mut app, Some("on --typo")).is_error);
-            assert_eq!(
-                codewhale_runtime::config::is_workspace_trusted(&workspace),
-                trusted
-            );
-            crate::commands::user_registry::with_registry_for_workspace(
-                Some(&workspace),
-                |registry| {
-                    assert_eq!(registry.get("review-example").is_some(), trusted);
-                },
-            );
-            assert_eq!(
-                codewhale_skills::discover_in_workspace(&workspace)
-                    .get("review-example")
-                    .is_some(),
-                trusted
-            );
-        }
-        // A failed write must not grant trust in memory.
-        fs::create_dir_all(tmp.path().join("bad-config")).unwrap();
-        let _bad_config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", tmp.path().join("bad-config"));
-        assert!(set_workspace_trust(&mut app, true, true).await.is_err());
-        assert!(!app.trust_mode);
-        app.trust_mode = true;
-        assert!(set_workspace_trust(&mut app, false, true).await.is_err());
-        assert!(!app.trust_mode);
-    }
-
-    #[test]
-    fn test_trust_status_default_lists_state() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _guard = EnvGuard::new(tmp.path());
-        let mut app = create_test_app();
-        app.workspace = tmp.path().join("workspace");
-        fs::create_dir_all(&app.workspace).unwrap();
-        for (folder, folder_line) in [
-            (false, MessageId::TrustFolderOff),
-            (true, MessageId::TrustFolderOn),
-        ] {
-            codewhale_runtime::config::set_workspace_trust(&app.workspace, folder).unwrap();
-            for (session, files_line) in [
-                (false, MessageId::TrustFilesOff),
-                (true, MessageId::TrustFilesOn),
-            ] {
-                app.trust_mode = session;
-                let result = trust_command(&mut app, None);
-                let msg = result.message.expect("status message");
-                let mut lines = msg.lines();
-                assert_eq!(lines.next(), Some(app.tr(folder_line).as_ref()), "{msg}");
-                assert_eq!(lines.next(), Some(app.tr(files_line).as_ref()), "{msg}");
-            }
-        }
-    }
-
-    #[test]
-    fn test_trust_add_requires_path() {
-        let mut app = create_test_app();
-        let result = trust_command(&mut app, Some("add"));
-        let msg = result.message.expect("error message");
-        assert!(msg.starts_with("Error:"), "got {msg:?}");
-    }
+    mod trust;
 
     #[test]
     fn test_logout_starts_account_logout_without_clearing_api_key_state() {

@@ -1,5 +1,7 @@
 use std::rc::Rc;
 
+use codewhale_ratatui::Paint;
+
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -42,6 +44,7 @@ pub(crate) struct SetupChoices {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TableRow {
+    pub(crate) provider_id: Option<String>,
     pub(crate) heading: Option<String>,
     pub(crate) name: String,
     pub(crate) name_tone: Tone,
@@ -57,6 +60,7 @@ pub(crate) struct TableRow {
 impl TableRow {
     pub(crate) fn new(name: impl Into<String>) -> Self {
         Self {
+            provider_id: None,
             heading: None,
             name: name.into(),
             name_tone: Tone::Normal,
@@ -118,7 +122,8 @@ impl Table {
             ..Self::default()
         };
         for row in &rows {
-            table.name = table.name.max(row.name.width());
+            let logo = if row.provider_id.is_some() { 3 } else { 0 };
+            table.name = table.name.max(row.name.width() + logo);
             table.note = table.note.max(row.note.width());
             if table.cells.len() < row.cells.len() {
                 table.cells.resize(row.cells.len(), 0);
@@ -138,23 +143,6 @@ impl Table {
             0
         };
         self.rows.len() + self.headings + gaps
-    }
-
-    pub(crate) fn cuts_first_cell(
-        &self,
-        index: usize,
-        headers: &[(String, usize)],
-        width: usize,
-    ) -> bool {
-        let columns = self.columns(headers, width);
-        self.rows.get(index).is_some_and(|row| {
-            let room = columns.cells.first().copied().unwrap_or(0).min(
-                columns
-                    .free(row, width)
-                    .saturating_sub(columns.name + columns.gap),
-            );
-            row.cells.first().is_some_and(|cell| cell.width() > room)
-        })
     }
 
     fn columns(&self, headers: &[(String, usize)], width: usize) -> Columns {
@@ -303,7 +291,7 @@ impl SetupTable {
                 y += 1;
             }
             let band = Rect::new(rect.x, y, content_width + 2, 1);
-            self.paint_row(index, row, band, width, &columns, buf, look, hits);
+            self.paint_row(index, row, band, width, &columns, buf, look);
             hits.rows.push((band, index));
             y += 1;
         }
@@ -352,7 +340,6 @@ impl SetupTable {
         columns: &Columns,
         buf: &mut Buffer,
         look: &Look,
-        hits: &mut SetupHits,
     ) {
         let selected = index == self.selected;
         let hovered = self.hovered == Some(index);
@@ -406,10 +393,22 @@ impl SetupTable {
         } else {
             columns.name.min(free)
         };
+        let mut lead = 0;
+        if let Some(id) = row.provider_id.as_deref()
+            && width >= 32
+            && name_room >= 12
+        {
+            crate::tui::graphics::provider_logo(id, &row.name, 2, 1).paint(
+                Rect::new(x, band.y, 2, 1),
+                buf,
+                &crate::tui::ocean::modal_theme(),
+            );
+            lead = 3;
+        }
         buf.set_string(
-            x,
+            x + rows(lead),
             band.y,
-            fit_identifier(&row.name, name_room),
+            fit_identifier(&row.name, name_room - lead),
             look.on(toned(row.name_tone), ground).add_modifier(bold),
         );
         if !row.wide.is_empty() {
@@ -444,17 +443,16 @@ impl SetupTable {
                 } else {
                     quiet
                 };
-                let text = if cell == 0 && row.cell_is_name {
-                    fit_identifier(text, room)
-                } else {
-                    semantic_truncate(text, room)
-                };
-                let width = text.width().min(room);
-                if width > 0 {
-                    hits.cells
-                        .push((Rect::new(x + rows(at), band.y, rows(width), 1), index, cell));
-                }
-                buf.set_string(x + rows(at), band.y, text, look.on(tone, ground));
+                buf.set_string(
+                    x + rows(at),
+                    band.y,
+                    if cell == 0 && row.cell_is_name {
+                        fit_identifier(text, room)
+                    } else {
+                        semantic_truncate(text, room)
+                    },
+                    look.on(tone, ground),
+                );
             }
             at += cell_width + columns.gap;
         }
@@ -665,6 +663,11 @@ impl SetupChoices {
 }
 
 impl SetupWindow {
+    pub(crate) fn with_max_width(mut self, width: u16) -> Self {
+        self.widest = width;
+        self
+    }
+
     pub(crate) fn browse(title: impl Into<String>) -> Self {
         Self {
             widest: BROWSE_WIDTH,

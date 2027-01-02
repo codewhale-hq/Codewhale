@@ -19,7 +19,7 @@ use codewhale_execpolicy::ApprovalMode;
 use crate::tui::active_cell::ActiveCell;
 use crate::tui::clipboard::ClipboardHandler;
 use crate::tui::history::{
-    HistoryCell, TranscriptActionOwner, TranscriptFold, TranscriptRenderOptions,
+    HistoryCell, ToolCell, TranscriptActionOwner, TranscriptFold, TranscriptRenderOptions,
 };
 use crate::tui::hotbar::HotbarActionRegistry;
 use crate::tui::motion::MotionPolicy;
@@ -52,18 +52,25 @@ use codewhale_localization::{Locale, MessageId, resolve_locale, tr};
 use codewhale_models::{ContentBlock, Message, SystemPrompt, Tool, Usage};
 use codewhale_palette::{self as palette, UiTheme};
 use codewhale_runtime::artifacts::ArtifactRecord;
-use codewhale_runtime::config::{ApprovalPolicyControl, Config};
+use codewhale_runtime::config::{ApprovalPolicyControl, Config, SearchProvider};
 use codewhale_runtime::settings::{InlineDiffMode, Settings};
 use codewhale_tui_kit::paste_burst::{FlushResult, PasteBurst};
 use codewhale_tui_kit::scrolling::{MouseScrollState, TranscriptLineMeta, TranscriptScroll};
 use codewhale_tui_kit::streaming::StreamingState;
 
 mod composer;
-mod fleet_board;
+pub(crate) mod fleet_board;
+pub(crate) mod fleet_journal;
 mod init;
+mod input_prefix;
+mod launch_card;
 mod launch_recent;
 mod native_transcript;
+mod output_retention;
+#[cfg(test)]
+mod recent_load_tests;
 mod route_label;
+mod session_scope;
 mod status;
 mod types;
 pub(crate) use crate::tui::ui::mcp_account::PendingMcpLogin;
@@ -74,6 +81,7 @@ pub(crate) use composer::{
     MAX_SUBMITTED_INPUT_CHARS, next_grapheme_boundary, prev_grapheme_boundary,
 };
 pub use fleet_board::LiveFleetBoardState;
+pub(crate) use input_prefix::{looks_like_slash_command_input, shell_command_from_bang_input};
 pub(crate) use native_transcript::NativeTranscript;
 pub(crate) use status::StatusToastKind;
 pub use status::{StatusToast, StatusToastLevel, WorkProjectionPublish};
@@ -85,10 +93,10 @@ pub(crate) enum RedactionGateNotice {
 }
 pub use types::{
     AppAction, AppModeUi, AutomationAction, ComposerDensity, ComposerSubmitAction,
-    ComposerSubmitChord, ComputerUseAction, ComputerUseRequest, DialStep, InflightSteer,
-    InitialInput, McpUiAction, QueuedMessage, SettingSelection, ShellJobAction, SubmitDisposition,
-    TaskPanelEntry, TaskPanelEntryKind, ToolCollapseMode, ToolDetailRecord, TranscriptSpacing,
-    TuiOptions, VimMode,
+    ComposerSubmitChord, ComputerUseAction, ComputerUseRequest, DialStep, HostGoalState,
+    InflightSteer, InitialInput, McpUiAction, QueuedMessage, SettingSelection, ShellJobAction,
+    SubmitDisposition, TaskPanelEntry, TaskPanelEntryKind, ToolCollapseMode, ToolDetailRecord,
+    TranscriptSpacing, TuiOptions, VimMode,
 };
 pub(crate) use types::{
     CacheReplayTarget, GoalControlIntent, PendingGoalControl, UnansweredSubmission,
@@ -262,38 +270,6 @@ pub(crate) fn resolve_skills_dir(
     }
 
     global_skills_dir.to_path_buf()
-}
-
-pub(crate) fn looks_like_slash_command_input(input: &str) -> bool {
-    let trimmed = input.trim_start();
-    // `$skillname` at the start of input is treated like a slash command so the
-    // skill-completion menu appears.
-    let Some(rest) = trimmed
-        .strip_prefix('/')
-        .or_else(|| trimmed.strip_prefix('$'))
-    else {
-        return false;
-    };
-    if rest.chars().next().is_some_and(|ch| ch.is_whitespace()) {
-        return false;
-    }
-    let Some(command) = rest.split_whitespace().next() else {
-        return rest.is_empty();
-    };
-
-    !command.contains('/')
-}
-
-pub(crate) fn shell_command_from_bang_input(input: &str) -> Result<Option<&str>, &'static str> {
-    let Some(rest) = input.trim_start().strip_prefix('!') else {
-        return Ok(None);
-    };
-    let command = rest.trim();
-    if command.is_empty() {
-        return Err("Usage: ! <shell command>");
-    }
-
-    Ok(Some(command))
 }
 
 pub(crate) fn is_stop_word(input: &str, stop_words: &[String]) -> Option<String> {
@@ -677,6 +653,7 @@ pub enum LaunchRowId {
     ShowRecent,
     /// Open the MCP manager from the status summary, including healthy servers.
     McpManager,
+    ChangeFolder,
     /// What Codewhale can do: opens Help.
     Capabilities,
     Example(crate::tui::discovery::Example),
@@ -691,7 +668,7 @@ pub(crate) const LAUNCH_RECENT_INLINE_LIMIT: usize = 5;
 /// This is deliberately separate from onboarding and from the post-launch
 /// empty session. It selects a fresh session or recent work before the
 /// transcript and composer become active.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct LaunchState {
     pub visible: bool,
     /// Home temporarily covers the current conversation; it does not own a session.
@@ -717,6 +694,9 @@ pub struct LaunchState {
     pub saved_sessions: usize,
     /// Whether Accept Edits writes in this folder without asking.
     pub edits_in_place: bool,
+    /// A recent-work read is still running in the background; the card keeps
+    /// its loading row until the result installs or is superseded.
+    pub recent_loading: bool,
     pub recent_expanded: bool,
     /// Whether launch keys type into the pre-session composer. The composer
     /// is the launch screen's one focus owner, so this is `true` from first
@@ -748,6 +728,17 @@ pub struct LaunchState {
     /// construction); drives the launch card's migration notice line.
     pub claude_code_detected: bool,
     pub whats_new: Option<crate::whats_new::WhatsNewNotice>,
+    recent_generation: u64,
+    recent_receiver: Option<std::sync::mpsc::Receiver<RecentLoadMessage>>,
+    deferred_recent_load: Option<RecentLoadMessage>,
+}
+
+/// A finished background recent-work read, tagged with the request that
+/// started it so a late answer can never replace a newer one (#7907).
+#[derive(Debug, Clone)]
+struct RecentLoadMessage {
+    generation: u64,
+    load: launch_recent::LaunchRecent,
 }
 
 /// The launch card's dissolve motion budget. One bounded motion; reduced
@@ -755,140 +746,120 @@ pub struct LaunchState {
 pub(crate) const LAUNCH_CARD_DISSOLVE_MS: u128 = 240;
 
 impl LaunchState {
-    #[must_use]
-    pub fn new(visible: bool, workspace: &std::path::Path) -> Self {
-        let recent = launch_recent::load(workspace);
-        // The migration notice answers a question you have exactly once:
-        // "I have Claude Code, what comes over?". It used to key on
-        // `~/.claude/projects` alone, so anyone who keeps Claude Code
-        // installed saw it on every single launch forever. It now retires as
-        // soon as `/import-claude` has been run — that command always writes
-        // its report, so the report is the durable receipt that the question
-        // has been answered. Two stats at construction, never on the render
-        // path.
-        let has_claude_code = std::env::var_os("HOME")
-            .as_ref()
-            .map(|home| {
-                std::path::Path::new(home)
-                    .join(".claude")
-                    .join("projects")
-                    .is_dir()
-            })
-            .unwrap_or(false);
-        let import_already_reviewed = codewhale_config::codewhale_home()
-            .map(|home| {
-                home.join("imports")
-                    .join("claude-import-report.md")
-                    .exists()
-            })
-            .unwrap_or(false);
-        let claude_code_detected = has_claude_code && !import_already_reviewed;
-        Self {
-            visible,
-            return_to_session: false,
-            status: None,
-            workspace: workspace.to_path_buf(),
-            recent: recent.sessions,
-            total_workspace_sessions: recent.total,
-            has_scoped_sessions: recent.any_scoped,
-            saved_sessions: recent.saved,
-            edits_in_place: recent.edits_in_place,
-            recent_expanded: false,
-            composer_focus: true,
-            row_hitboxes: Vec::new(),
-            hovered_row: None,
-            menu_selected: None,
-            dissolve_started_ms: None,
-            mark_reveal_started_at: None,
-            claude_code_detected,
-            whats_new: None,
-        }
-    }
-
-    /// Leave home without resetting the conversation, draft, or reveal clock.
-    pub fn dismiss(&mut self) {
-        self.dissolve_started_ms = None;
-        self.visible = false;
-        self.return_to_session = false;
-        self.row_hitboxes.clear();
-        self.menu_selected = None;
-        self.hovered_row = None;
-    }
-
-    pub(crate) fn leave_for_new_session(&mut self, now_ms: u128, motion_allowed: bool) {
-        let handoff = self.visible && self.dissolve_started_ms.is_none() && motion_allowed;
-        self.dismiss();
-        if handoff {
-            self.dissolve_card(now_ms);
-        }
-    }
-
-    /// Re-read the recent-work list from disk (same filter as
-    /// construction). Called when the card is restored after a picker
+    /// Re-read the recent-work list from disk in the background (same filter
+    /// as construction). Called when the card is restored after a picker
     /// closes so a session created or renamed behind the picker shows up.
+    /// Unit tests keep the synchronous read unless they drive
+    /// [`Self::begin_recent_load_with`] directly.
     pub fn refresh_recent(&mut self) {
-        let recent = launch_recent::load(&self.workspace);
-        self.recent = recent.sessions;
-        self.total_workspace_sessions = recent.total;
-        self.has_scoped_sessions = recent.any_scoped;
-        self.saved_sessions = recent.saved;
-        self.edits_in_place = recent.edits_in_place;
+        if cfg!(test) {
+            let recent = launch_recent::load(&self.workspace);
+            self.install_recent_load(recent);
+            return;
+        }
+        let workspace = self.workspace.clone();
+        self.begin_recent_load_with(move || launch_recent::load(&workspace));
+    }
+
+    fn begin_recent_load_with<F>(&mut self, loader: F)
+    where
+        F: FnOnce() -> launch_recent::LaunchRecent + Send + 'static,
+    {
+        self.recent_generation = self.recent_generation.wrapping_add(1);
+        let generation = self.recent_generation;
+        self.recent_loading = true;
+        self.deferred_recent_load = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.recent_receiver = Some(rx);
+        let spawned = std::thread::Builder::new()
+            .name("cw-launch-recent".to_string())
+            .spawn(move || {
+                let load = loader();
+                let _ = tx.send(RecentLoadMessage { generation, load });
+            });
+        if spawned.is_err() {
+            self.recent_receiver = None;
+            self.recent_loading = false;
+        }
+    }
+
+    /// Whether installing a late list would leave the highlighted row on a
+    /// row whose identity does not depend on the recent list.
+    fn recent_load_keeps_selection(&self, load: &launch_recent::LaunchRecent) -> bool {
+        match self.menu_selected {
+            None => true,
+            Some(index) => self.row_hitboxes.get(index).is_some_and(|(id, _)| {
+                matches!(
+                    id,
+                    LaunchRowId::ConnectModel
+                        | LaunchRowId::AnswerQuestion
+                        | LaunchRowId::ReturnToSession
+                ) || (matches!(id, LaunchRowId::NewSession) && load.saved > 0)
+            }),
+        }
+    }
+
+    /// Apply a background recent-work read if it has landed. Returns whether
+    /// visible state changed so the host knows to repaint.
+    fn poll_recent_load(&mut self) -> bool {
+        let received = match self.recent_receiver.as_ref() {
+            Some(receiver) => match receiver.try_recv() {
+                Ok(message) => Some(Ok(message)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(())),
+            },
+            None => None,
+        };
+        let mut changed = false;
+        match received {
+            Some(Ok(message)) => {
+                if message.generation == self.recent_generation {
+                    if self.recent_load_keeps_selection(&message.load) {
+                        self.recent_receiver = None;
+                        self.install_recent_load(message.load);
+                        changed = true;
+                    } else {
+                        self.deferred_recent_load = Some(message);
+                    }
+                } else {
+                    self.recent_receiver = None;
+                }
+            }
+            Some(Err(())) => {
+                self.recent_receiver = None;
+                if self.recent_loading && self.deferred_recent_load.is_none() {
+                    self.recent_loading = false;
+                    changed = true;
+                }
+            }
+            None => {}
+        }
+        if self.deferred_recent_load.as_ref().is_some_and(|deferred| {
+            deferred.generation == self.recent_generation
+                && self.recent_load_keeps_selection(&deferred.load)
+        }) && let Some(deferred) = self.deferred_recent_load.take()
+        {
+            self.recent_receiver = None;
+            self.install_recent_load(deferred.load);
+            changed = true;
+        }
+        changed
+    }
+
+    fn install_recent_load(&mut self, load: launch_recent::LaunchRecent) {
+        self.recent = load.sessions;
+        self.total_workspace_sessions = load.total;
+        self.has_scoped_sessions = load.any_scoped;
+        self.saved_sessions = load.saved;
+        self.edits_in_place = load.edits_in_place;
+        self.recent_loading = false;
+        self.deferred_recent_load = None;
     }
 
     pub fn expand_recent(&mut self) {
         self.recent_expanded = true;
         self.menu_selected = None;
         self.hovered_row = None;
-    }
-
-    /// Begin the card dissolve once (idempotent). The first keystroke or a
-    /// launched command dissolves the launch card.
-    pub fn dissolve_card(&mut self, now_ms: u128) {
-        if self.dissolve_started_ms.is_none() {
-            self.dissolve_started_ms = Some(now_ms);
-        }
-    }
-
-    /// Bring the card back after a launch flow (the sessions picker) is
-    /// left with Esc: every launch path has a way back to the card, so a
-    /// dismissed picker never strands the user on an empty stage. The list
-    /// comes back with nothing highlighted, and the recent-work list is
-    /// re-read so sessions created behind the picker show up.
-    pub fn restore_card(&mut self) {
-        self.dissolve_started_ms = None;
-        self.menu_selected = None;
-        self.hovered_row = None;
-        self.status = None;
-        self.recent_expanded = false;
-        self.refresh_recent();
-    }
-
-    /// True while the card is still painting — visible and not fully
-    /// dissolved. Hitboxes and clicks follow the paint, so a dissolved card
-    /// owns no rows.
-    #[must_use]
-    pub fn card_paintable(&self, now_ms: u128, motion_allowed: bool) -> bool {
-        self.visible && self.card_dissolve_progress(now_ms, motion_allowed) < 1.0
-    }
-
-    pub(crate) fn session_handoff_active(&self, now_ms: u128, motion_allowed: bool) -> bool {
-        !self.visible
-            && self.dissolve_started_ms.is_some()
-            && self.card_dissolve_progress(now_ms, motion_allowed) < 1.0
-    }
-
-    /// How far the card has dissolved, `[0.0 intact ..= 1.0 gone]`. Reduced
-    /// motion dissolves instantly: the same drawing at its endpoint.
-    #[must_use]
-    pub fn card_dissolve_progress(&self, now_ms: u128, motion_allowed: bool) -> f32 {
-        match self.dissolve_started_ms {
-            None => 0.0,
-            Some(_) if !motion_allowed => 1.0,
-            Some(started) => {
-                let elapsed = now_ms.saturating_sub(started);
-                (elapsed as f32 / LAUNCH_CARD_DISSOLVE_MS as f32).clamp(0.0, 1.0)
-            }
-        }
     }
 }
 
@@ -937,8 +908,10 @@ pub struct ComposerState {
     pub input_history: Vec<String>,
     pub draft_history: VecDeque<String>,
     pub clear_undo_buffer: Option<String>,
+    pub(crate) edit_undo: composer::EditUndo,
     pub history_index: Option<usize>,
     pub(crate) history_navigation_draft: Option<InputHistoryDraft>,
+    pub(crate) preferred_column: Option<crate::tui::composer_ui::PreferredColumn>,
     pub composer_history_search: Option<ComposerHistorySearch>,
     pub selected_attachment_index: Option<usize>,
     pub slash_menu_selected: usize,
@@ -994,8 +967,10 @@ impl Default for ComposerState {
             input_history: Vec::new(),
             draft_history: VecDeque::new(),
             clear_undo_buffer: None,
+            edit_undo: Default::default(),
             history_index: None,
             history_navigation_draft: None,
+            preferred_column: None,
             composer_history_search: None,
             selected_attachment_index: None,
             slash_menu_selected: 0,
@@ -1138,30 +1113,6 @@ impl Default for ViewportState {
     }
 }
 
-/// Host-side tracking state for the active thread goal. Mirrors the
-/// engine's authoritative `SharedGoalState` snapshot (`GoalUpdated`) so the
-/// sidebar, top bar, and system prompt all read one truth.
-#[derive(Debug, Clone, Default)]
-pub struct HostGoalState {
-    pub objective: Option<String>,
-    pub token_budget: Option<u32>,
-    pub tokens_used: u64,
-    pub time_used_seconds: u64,
-    pub continuation_count: u32,
-    /// Why an unfinished goal is paused. Kept separate from the four-state
-    /// status so usage, budget, and run-limit stops stay distinguishable.
-    pub pause_reason: Option<codewhale_engine::tools::goal::GoalPauseReason>,
-    pub started_at: Option<Instant>,
-    /// When the goal reached a terminal status (Complete/Blocked).
-    /// While `None`, elapsed time keeps growing; once set, the sidebar freezes
-    /// the timer at `finished_at - started_at` so completed goals stop ticking.
-    pub finished_at: Option<Instant>,
-    /// Latest progress the model reported for the active goal. Runtime-only
-    /// display state; never persisted and never treated as verified.
-    pub progress: Option<codewhale_engine::tools::goal::GoalProgressReport>,
-    pub status: codewhale_engine::tools::goal::GoalStatus,
-}
-
 /// Session cost and token telemetry state.
 #[derive(Debug, Clone)]
 pub struct SessionState {
@@ -1188,6 +1139,7 @@ pub struct SessionState {
     /// Membership never adds a child amount; parent usage keeps its own pricing.
     pub subagent_usage_sources: codewhale_engine::cost_status::OrderedFingerprintSet,
     pub pinned_late_usage_sources: HashSet<String>,
+    pub latest_prepared_request: Option<codewhale_engine::tool_inspection::PreparedInputEstimate>,
     pub accounted_usage_sources:
         std::collections::BTreeMap<String, codewhale_engine::cost_status::UsageSourceContribution>,
     pub displayed_cost_high_water: f64,
@@ -1370,6 +1322,7 @@ impl Default for SessionState {
             subagent_cost_cny: 0.0,
             subagent_usage_sources: codewhale_engine::cost_status::OrderedFingerprintSet::new(),
             pinned_late_usage_sources: HashSet::new(),
+            latest_prepared_request: None,
             accounted_usage_sources: Default::default(),
             displayed_cost_high_water: 0.0,
             displayed_cost_high_water_cny: 0.0,
@@ -1548,39 +1501,25 @@ pub struct PendingRouteSave {
     pub provider_identity: String,
     /// Exact model id the session is now on.
     pub model: String,
+    pub automatic: bool,
     /// The selected Fleet at change time, when one exists.
     pub fleet: Option<(String, codewhale_engine::fleet::store::FleetScope)>,
 }
 
-/// Write `provider_identity`/`model` to the user-global config as the route the next
-/// launch should open with, and return the line to show the operator.
 fn persist_route_as_startup_default(
+    selected: Option<&std::path::Path>,
     locale: Locale,
     identity: &codewhale_runtime::config::ProviderIdentity,
     model: &str,
+    automatic: bool,
 ) -> String {
-    let route = format!("{}/{model}", identity.key);
-    let saved = crate::tui::account_sync::remember_pick(try_persist_route_as_startup_default(
-        identity, model,
+    let saved = crate::tui::account_sync::remember_pick(crate::tui::startup_defaults::save_route(
+        selected, locale, identity, model, automatic,
     ));
     match saved {
-        Ok(()) => tr(locale, MessageId::RouteSaveRememberedDefault).replace("{route}", &route),
+        Ok(words) => words,
         Err(err) => tr(locale, MessageId::RouteSaveFailed).replace("{error}", &err.to_string()),
     }
-}
-
-fn try_persist_route_as_startup_default(
-    identity: &codewhale_runtime::config::ProviderIdentity,
-    model: &str,
-) -> anyhow::Result<()> {
-    let path = codewhale_runtime::config::home_config_path()
-        .ok_or_else(|| anyhow::anyhow!("Cannot resolve the user-global model configuration."))?;
-    codewhale_engine::route_preferences::persist_provider_selection(
-        Some(&path),
-        identity,
-        Some(model),
-    )
-    .map(|_| ())
 }
 
 /// Caller scope captured by a background catalog scan; results never install
@@ -1607,6 +1546,7 @@ pub struct App {
     /// Ocean work-surface state. Kept separate from transcript/sidebar state
     /// so the replacement shell can be removed or promoted as one unit.
     pub work_surface: crate::tui::work_surface::WorkSurfaceState,
+    pub(crate) shore: crate::tui::shore::ShoreView,
     pub pet_watch: crate::tui::pet_watch::PetWatch,
     /// Cell-rendered previews of the images attached to this draft. Decoded
     /// off-thread; painting only ever reads a ready thumbnail. Boxed so the
@@ -1647,7 +1587,7 @@ pub struct App {
     /// (#6214 T2). Reads dereference to the `Vec`; mutations go through
     /// [`App::api_messages_mut`] and copy-on-write only while an engine
     /// snapshot is outstanding.
-    pub api_messages: Arc<Vec<Message>>,
+    pub api_messages: codewhale_runtime::prompt_zones::AppendLog,
     /// When each `api_messages` entry landed, index-aligned. The persisted
     /// journal's `created_at` reads from these stamps, so a save rewrites
     /// neither an entry's content nor its time — appends during a turn stay
@@ -1698,15 +1638,9 @@ pub struct App {
     /// Whether the once-per-turn provider-wait incident (#3095) has already
     /// been logged for the current turn.
     pub provider_wait_incident_logged: bool,
-    /// Ghost-text follow-up suggestion shown in the composer when empty.
-    /// Generated asynchronously after each completed turn; cleared on new input.
-    pub prompt_suggestion: Option<String>,
+    pub prediction: crate::tui::prompt_prediction::Prediction,
     /// Read-only view of the current Config, refreshed by its notification delta owner.
     pub notification_settings: codewhale_config::notifications::NotificationsConfig,
-    /// Monotonic turn counter for stale-suggestion protection. Incremented on
-    /// each TurnStarted; background suggestion tasks capture the token and
-    /// discard their result if the token no longer matches.
-    pub prompt_suggestion_gen: std::sync::atomic::AtomicU64,
     /// Queue new submissions while browsing offline or recovering provider setup.
     pub offline_mode: bool,
     /// Whether an `EngineEvent::Error` has already been posted for the
@@ -2271,6 +2205,7 @@ pub struct App {
     /// dangerous command after being told no, but the user shouldn't
     /// have to keep dismissing the same dialog.
     pub approval_session_denied: HashSet<String>,
+    pub(crate) automatic_goal_directory: Option<PathBuf>,
     pub approval_mode: ApprovalMode,
     // Modal view stack (approval/help/etc.)
     pub view_stack: ViewStack,
@@ -2295,6 +2230,7 @@ pub struct App {
     pub undo_selection: bool,
     /// Current session ID for auto-save updates
     pub current_session_id: Option<String>,
+    pub(crate) session_search_provider: Option<Option<SearchProvider>>,
     pub(crate) conversation_mode: Option<String>,
     pub(crate) conversation_mode_unavailable: Option<String>,
     pub(crate) session_role: Option<codewhale_engine::session_roles::SessionRole>,
@@ -2347,8 +2283,8 @@ pub struct App {
     pub status_items: Vec<codewhale_runtime::config::StatusItem>,
     /// How much of the posture bar to paint (`tui.posture_bar`, #5950):
     /// full, compact, or hidden. Sourced from `config.toml` at startup and
-    /// mutated live by `/config posture_bar`. `hidden` gives the row to the
-    /// transcript; `compact` starts the bar's shed ladder past the clocks,
+    /// mutated live by `/config posture_bar`. `hidden` leaves the permission
+    /// and the keys; `compact` starts the bar's shed ladder past the clocks,
     /// counts and hints. `status_items` composes the row; this sizes it.
     pub posture_bar: codewhale_runtime::config::ChromeRowPreset,
     /// The same setting for the metrics line (`tui.metrics_line`, #5950).
@@ -2591,8 +2527,6 @@ pub struct App {
     /// Server whose OAuth login just stored credentials; the event loop
     /// retries that one server instead of asking for a full reload.
     pub(crate) mcp_login_reconnect: Option<String>,
-    /// Shared cell for async prompt suggestion delivery from background task.
-    pub prompt_suggestion_cell: std::sync::Arc<std::sync::Mutex<Option<(u64, String)>>>,
     /// Tracks whether the initial balance fetch has been attempted for this session.
     pub balance_initiated: bool,
     /// Timestamp of the last balance fetch, used to debounce rapid requests.
@@ -2682,6 +2616,7 @@ pub struct App {
     /// A manual compaction op accepted by the UI but waiting for the engine to
     /// finish the active turn and emit CompactionStarted.
     pub(crate) manual_compaction_queued: bool,
+    pub(crate) settled_compaction: Option<String>,
     /// Stable identity allocated before the manual request enters the engine
     /// mailbox, retained so Ctrl+C/Esc can cancel that exact queued pass.
     pub(crate) manual_compaction_id: Option<String>,
@@ -2813,6 +2748,8 @@ pub(crate) struct ToolRunCache {
     pub(crate) open_turn_user_index: Option<usize>,
     pub(crate) echoed_queued_users: usize,
     pub(crate) turn_durations_revision: u64,
+    pub(crate) thinking_folds: bool,
+    pub(crate) cell_folds: HashMap<usize, TranscriptFold>,
     pub(crate) summaries: HashMap<usize, (HistoryCell, u64)>,
     pub(crate) hidden_indices: HashSet<usize>,
     pub(crate) superseded_todos: HashSet<usize>,
@@ -2886,6 +2823,8 @@ impl Default for ToolRunCache {
             open_turn_user_index: None,
             echoed_queued_users: 0,
             turn_durations_revision: u64::MAX,
+            thinking_folds: false,
+            cell_folds: HashMap::new(),
             summaries: HashMap::new(),
             hidden_indices: HashSet::new(),
             superseded_todos: HashSet::new(),
@@ -2919,6 +2858,15 @@ fn default_composer_arrows_scroll_for_platform(use_mouse_capture: bool, _is_wind
 }
 
 impl App {
+    /// Poll non-blocking background UI work owned by the app shell: a late
+    /// launch recent-work list and a decoded attachment preview. Called once
+    /// per event-loop turn before the draw decision (#7907).
+    pub(crate) fn poll_background_ui(&mut self) -> bool {
+        let recent = self.launch.poll_recent_load();
+        let preview = self.attachment_preview.poll();
+        recent || preview
+    }
+
     /// The durable task manager this host currently owns.
     ///
     /// This is the one slot every consumer reads. A session switch can adopt
@@ -3142,7 +3090,13 @@ impl App {
                             .replace("{error}", &error.to_string());
                     }
                 };
-                persist_route_as_startup_default(locale, identity, &pending.model)
+                persist_route_as_startup_default(
+                    self.config_path.as_deref(),
+                    locale,
+                    identity,
+                    &pending.model,
+                    pending.automatic,
+                )
             }
         }
     }
@@ -3150,23 +3104,30 @@ impl App {
     /// Persist the live route with a typed failure for onboarding, whose next
     /// transition depends on knowing that the restart route actually landed.
     pub(crate) fn try_save_live_route_as_startup_default(&mut self) -> anyhow::Result<String> {
-        let provider_identity = self.provider_identity_for_persistence().to_string();
         let model = if self.auto_model {
             "auto".to_string()
         } else {
             self.model.clone()
         };
-        try_persist_route_as_startup_default(
+        let automatic = self.pending_route_save.as_ref().is_some_and(|pending| {
+            pending.automatic
+                && pending.model == model
+                && (pending.provider_identity == self.provider_identity_for_persistence()
+                    || Some(pending.provider_identity.as_str())
+                        == self.provider_id_for_persistence())
+        });
+        let words = crate::tui::startup_defaults::save_route(
+            self.config_path.as_deref(),
+            self.ui_locale,
             self.admitted_provider_identity()
                 .map_err(anyhow::Error::msg)?,
             &model,
+            automatic,
         )?;
         // Resolve the prompt only after the write lands. If persistence fails,
         // keep the retry available instead of discarding the operator's route.
         self.pending_route_save = None;
-        Ok(self
-            .tr(MessageId::RouteSaveRememberedDefault)
-            .replace("{route}", &format!("{provider_identity}/{model}")))
+        Ok(words)
     }
 
     /// Record that the live session route changed to `provider_identity` /
@@ -3178,6 +3139,7 @@ impl App {
         self.pending_route_save = Some(PendingRouteSave {
             provider_identity: provider_identity.to_string(),
             model: model.to_string(),
+            automatic: false,
             fleet,
         });
     }
@@ -4254,11 +4216,6 @@ impl App {
         }
     }
 
-    #[must_use]
-    pub(crate) fn agent_trust_baseline(&self) -> bool {
-        self.mode_prefs.agent_trust_mode
-    }
-
     /// Update the durable Act shell choice without disturbing trust or
     /// approval. The live mirror changes only while Act owns the runtime.
     pub fn set_agent_shell_access(&mut self, allow_shell: bool) {
@@ -4370,19 +4327,13 @@ impl App {
         self.mode_prefs.agent_approval_mode
     }
 
-    /// Update the durable Act approval choice. Entering Full Access enables trust mode; leaving it
-    /// removes that implicit elevation while preserving an independently enabled trust baseline in
-    /// other posture transitions. Plan remains read-only.
     pub fn set_agent_approval_posture(&mut self, next: ApprovalMode) {
         let permission_before = self.permission_receipt_label();
-        let trust_mode = if next == ApprovalMode::Bypass {
-            true
-        } else if self.mode_prefs.agent_approval_mode == ApprovalMode::Bypass {
-            false
-        } else {
-            self.mode_prefs.agent_trust_mode
-        };
-        self.set_agent_runtime_baseline(self.mode_prefs.agent_allow_shell, trust_mode, next);
+        self.set_agent_runtime_baseline(
+            self.mode_prefs.agent_allow_shell,
+            self.agent_baseline().1 && !matches!(next, ApprovalMode::Suggest | ApprovalMode::Never),
+            next,
+        );
         self.record_permission_change(&permission_before);
     }
 
@@ -4392,8 +4343,11 @@ impl App {
         if self.mode_prefs.agent_approval_mode != ApprovalMode::Auto {
             return;
         }
-        let trust_mode = next == ApprovalMode::Bypass || self.mode_prefs.agent_trust_mode;
-        self.set_agent_runtime_baseline(self.mode_prefs.agent_allow_shell, trust_mode, next);
+        self.set_agent_runtime_baseline(
+            self.mode_prefs.agent_allow_shell,
+            self.agent_baseline().1 && !matches!(next, ApprovalMode::Suggest | ApprovalMode::Never),
+            next,
+        );
         if !self.approval_policy_locked()
             && let Err(err) = Self::persist_permission_posture(next)
         {
@@ -4737,34 +4691,13 @@ impl App {
             .with_model(&self.model)
             .with_session_id(self.hooks.session_id())
             .with_tokens(self.session.total_tokens)
+            .at_conversation_start(self.api_messages.is_empty())
     }
 
-    /// Soft cap on [`Self::history`] length. When history exceeds this count,
-    /// the oldest cells are folded into a single placeholder to bound memory
-    /// and render cost (#399 S2). The cap is generous — 5000 cells is more
-    /// than enough to keep the visible transcript intact across sessions.
-    pub const HISTORY_SOFT_CAP: usize = 5_000;
-
-    /// Number of oldest cells to fold when the soft cap fires. Folding in
-    /// batches amortizes the cost instead of triggering on every push.
-    pub(crate) const HISTORY_FOLD_BATCH: usize = 1_000;
+    pub(super) const COMMAND_OUTPUT_WINDOW: usize = 5_000;
 
     pub fn add_message(&mut self, msg: HistoryCell) {
-        // An in-flight tool is bound to a *virtual* index, `history.len() +
-        // entry_index`, resolved against `history.len()` at completion time.
-        // Growing history here without re-basing those bindings makes each of
-        // them silently mean a different cell, so the completion lands on the
-        // wrong one and the real row spins forever (#5478 — reproduced by
-        // `/rename` mid-turn, but every command that reports a message hits it).
-        self.rebase_active_cell_bindings(1);
-        let rev = self.fresh_history_revision();
-        self.history.push(msg);
-        self.history_revisions.push(rev);
-        self.history_version = self.history_version.wrapping_add(1);
-
-        // Bound history length: when the soft cap fires, fold the oldest
-        // batch into a single ArchivedContext placeholder.
-        self.maybe_fold_history();
+        self.push_history_cell(msg);
         let selection_has_range = self
             .viewport
             .transcript_selection
@@ -5007,6 +4940,7 @@ impl App {
     /// leave the previous session's priced/unpriced turns attached to a total
     /// that no longer contains them (#4318).
     pub fn reset_cost_coverage(&mut self) {
+        self.session.latest_prepared_request = None;
         self.session.accounted_usage_sources.clear();
         self.session.pinned_late_usage_sources.clear();
         self.session.cost_priced_turns = 0;
@@ -5113,6 +5047,7 @@ impl App {
         // re-writing it as "recorded" would launder the missing evidence into an
         // apparently complete zero.
         cost.coverage_recorded = !self.session.cost_coverage_unknown_legacy;
+        cost.latest_prepared_request = self.session.latest_prepared_request;
         cost.accounted_usage_sources = self.session.accounted_usage_sources.clone();
     }
 
@@ -5136,6 +5071,7 @@ impl App {
         self.session.subagent_cost_cny = auxiliary.cny;
         self.session.subagent_usage_sources = cost.usage_source_fingerprints.clone();
         self.session.pinned_late_usage_sources = cost.pinned_late_usage_fingerprints.clone();
+        self.session.latest_prepared_request = cost.latest_prepared_request;
         self.session.accounted_usage_sources = cost.accounted_usage_sources.clone();
         self.session.cost_priced_turns = cost.priced_turns;
         self.session.cost_unpriced_turns = cost.unpriced_turns;
@@ -5420,136 +5356,6 @@ impl App {
         }
     }
 
-    /// Fold the oldest [`Self::HISTORY_FOLD_BATCH`] cells into a single
-    /// `ArchivedContext` placeholder when history exceeds the soft cap.
-    /// Called from [`Self::add_message`]; the caller is responsible for
-    /// also removing the folded range from any auxiliary per-cell maps.
-    fn maybe_fold_history(&mut self) {
-        if self.history.len() <= Self::HISTORY_SOFT_CAP {
-            return;
-        }
-
-        let fold_count = Self::HISTORY_FOLD_BATCH.min(self.history.len());
-        // Don't fold into the very last cell(s) — keep a buffer of
-        // non-folded cells so the visible transcript tail stays intact.
-        let keep_tail = Self::HISTORY_SOFT_CAP.saturating_sub(Self::HISTORY_FOLD_BATCH);
-        if self.history.len().saturating_sub(fold_count) < keep_tail {
-            return;
-        }
-
-        // Gather the range of cell indices we are folding.
-        let folded: Vec<HistoryCell> = self.history.drain(..fold_count).collect();
-        let folded_revs: Vec<u64> = self.history_revisions.drain(..fold_count).collect();
-        let _ = folded_revs; // revisions are discarded with the cells
-
-        // Shift all per-cell index maps down by `fold_count`.
-        self.shift_history_maps_down(fold_count);
-
-        // Build a single placeholder cell summarizing the folded range.
-        let total_folded = folded.len();
-        let summary = format!(
-            "{total_folded} older transcript cells folded to bound memory. \
-             Use /sessions to load a prior session snapshot if needed."
-        );
-        let placeholder = HistoryCell::ArchivedContext {
-            level: 0,
-            range: format!("cells 0-{}", total_folded.saturating_sub(1)),
-            tokens: String::new(),
-            density: String::new(),
-            model: String::new(),
-            timestamp: String::new(),
-            summary,
-        };
-
-        // Insert the placeholder at the front.
-        let rev = self.fresh_history_revision();
-        self.history.insert(0, placeholder);
-        self.history_revisions.insert(0, rev);
-        self.transcript_identity_epoch = self.transcript_identity_epoch.wrapping_add(1);
-        self.history_version = self.history_version.wrapping_add(1);
-        self.needs_redraw = true;
-    }
-
-    /// Remap every per-cell history index after `maybe_fold_history` removes
-    /// the first `n` cells and inserts one placeholder at index 0: an index
-    /// `>= n` becomes `index - n + 1`; an index inside the folded range is
-    /// dropped.
-    fn shift_history_maps_down(&mut self, n: usize) {
-        let remap = |idx: usize| idx.checked_sub(n).map(|kept| kept + 1);
-        self.completed_assistant_outputs
-            .retain_mut(|receipt| match remap(receipt.history_index) {
-                Some(idx) => {
-                    receipt.history_index = idx;
-                    true
-                }
-                None => false,
-            });
-        self.tool_cells.retain(|_, idx| match remap(*idx) {
-            Some(new) => {
-                *idx = new;
-                true
-            }
-            None => false,
-        });
-        self.pending_thinking_translation_cells
-            .retain(|_, idx| match remap(*idx) {
-                Some(new) => {
-                    *idx = new;
-                    true
-                }
-                None => false,
-            });
-        self.tool_details_by_cell = std::mem::take(&mut self.tool_details_by_cell)
-            .into_iter()
-            .filter_map(|(idx, detail)| remap(idx).map(|idx| (idx, detail)))
-            .collect();
-        self.context_references_by_cell = std::mem::take(&mut self.context_references_by_cell)
-            .into_iter()
-            .filter_map(|(idx, refs)| remap(idx).map(|idx| (idx, refs)))
-            .collect();
-        self.submit_rewrites_by_cell = std::mem::take(&mut self.submit_rewrites_by_cell)
-            .into_iter()
-            .filter_map(|(idx, recorded)| remap(idx).map(|idx| (idx, recorded)))
-            .collect();
-        self.rebuild_session_context_references();
-        self.subagent_card_index.retain(|_, idx| match remap(*idx) {
-            Some(new) => {
-                *idx = new;
-                true
-            }
-            None => false,
-        });
-        self.last_fanout_card_index = self.last_fanout_card_index.and_then(remap);
-        self.collapsed_cells = std::mem::take(&mut self.collapsed_cells)
-            .into_iter()
-            .filter_map(remap)
-            .collect();
-        self.cell_folds.clear();
-        self.expanded_tool_runs = std::mem::take(&mut self.expanded_tool_runs)
-            .into_iter()
-            .filter_map(remap)
-            .collect();
-        self.turn_work_durations = std::mem::take(&mut self.turn_work_durations)
-            .into_iter()
-            .filter_map(|(idx, duration)| remap(idx).map(|idx| (idx, duration)))
-            .collect();
-        self.turn_durations_revision = self.turn_durations_revision.wrapping_add(1);
-        self.active_turn_user_index = self.active_turn_user_index.and_then(remap);
-        self.collapsed_cell_map.clear();
-        self.streaming_message_index = self.streaming_message_index.and_then(remap);
-        // The pinned header names a cell by history index, so folding must
-        // carry it along with every other per-cell map: an unremapped index
-        // would make a click jump to whatever now sits on the stale position.
-        // A prompt inside the folded range has no line left to return to, so
-        // the pin drops rather than pointing at the placeholder.
-        self.viewport.pinned_prompt_message = self.viewport.pinned_prompt_message.and_then(remap);
-        self.streaming_source_receipt = None;
-        self.ocean_turn_history_start = self.ocean_turn_history_start.saturating_sub(n) + 1;
-        self.ocean_receipt_settle_start = self
-            .ocean_receipt_settle_start
-            .map(|idx| idx.saturating_sub(n) + 1);
-    }
-
     /// The name a sub-agent was dispatched under, when it has one (#5287).
     ///
     /// `SubAgentResult::name` carries the session name, which the manager
@@ -5804,12 +5610,19 @@ impl App {
     /// sites currently doing `app.history.push(...)` followed by
     /// `app.mark_history_updated()` can collapse to one helper.
     pub fn push_history_cell(&mut self, cell: HistoryCell) {
+        // An in-flight tool is bound to a *virtual* index, `history.len() +
+        // entry_index`, resolved against `history.len()` at completion time.
+        // Growing history here without re-basing those bindings makes each of
+        // them silently mean a different cell, so the completion lands on the
+        // wrong one and the real row spins forever (#5478 — reproduced by
+        // `/rename` mid-turn, but every command that reports a message hits it).
+        let previous_len = self.history.len();
         self.rebase_active_cell_bindings(1);
         let rev = self.fresh_history_revision();
         self.history.push(cell);
         self.history_revisions.push(rev);
         self.history_version = self.history_version.wrapping_add(1);
-        self.maybe_fold_history();
+        self.release_old_command_outputs(previous_len);
         self.needs_redraw = true;
     }
 
@@ -5818,13 +5631,14 @@ impl App {
     where
         I: IntoIterator<Item = HistoryCell>,
     {
+        let previous_len = self.history.len();
         for cell in cells {
             self.rebase_active_cell_bindings(1);
             let rev = self.fresh_history_revision();
             self.history.push(cell);
             self.history_revisions.push(rev);
         }
-        self.maybe_fold_history();
+        self.release_old_command_outputs(previous_len);
         self.history_version = self.history_version.wrapping_add(1);
         self.needs_redraw = true;
     }
@@ -5867,8 +5681,46 @@ impl App {
             || crate::tui::ui::session_confirmation_pending(self)
     }
 
+    pub(crate) fn select_search_provider(
+        &mut self,
+        config: &mut Config,
+        provider: Option<SearchProvider>,
+        session_only: bool,
+    ) -> SearchProvider {
+        self.session_search_provider = session_only.then_some(provider);
+        if session_only {
+            config.clone().select_search_provider(provider)
+        } else {
+            config.select_search_provider(provider)
+        }
+    }
+
+    pub(crate) fn search_override(&self, config: &Config) -> Option<Option<SearchProvider>> {
+        self.session_search_provider
+            .filter(|_| !config.saved_search_provider_is_outranked())
+    }
+
+    pub(crate) fn search_config<'a>(&self, config: &'a Config) -> std::borrow::Cow<'a, Config> {
+        if let Some(provider) = self.search_override(config) {
+            let mut current = config.clone();
+            current.select_search_provider(provider);
+            std::borrow::Cow::Owned(current)
+        } else {
+            std::borrow::Cow::Borrowed(config)
+        }
+    }
+
     pub(crate) fn set_current_session_id(&mut self, session_id: Option<String>) {
         if self.current_session_id != session_id {
+            self.forget_draft_undo();
+            if self.current_session_id.is_some() && self.launch.workspace == self.workspace {
+                self.launch.refresh_recent();
+            }
+            if self.current_session_id.is_some() {
+                self.reset_session_file_scope();
+            }
+            self.session_search_provider = None;
+            self.settled_compaction = None;
             self.view_stack.remove_owned_evidence_pagers();
             self.mcp_announced_problems.clear();
             self.session_write_receipt = None;
@@ -5897,6 +5749,8 @@ impl App {
             self.fleet_board.clear();
             self.work_surface.reset_session_state(session_id.as_deref());
         }
+        self.remote_control
+            .follow_conversation(session_id.as_deref());
         self.current_session_id = session_id;
     }
 
@@ -6124,9 +5978,9 @@ impl App {
     /// Mutable access to the shared transcript mirror. Copy-on-write: an
     /// exclusive `Arc` mutates in place, a shared one detaches first, so an
     /// outstanding engine snapshot can never observe the mutation.
-    pub fn api_messages_mut(&mut self) -> &mut Vec<Message> {
+    pub fn api_messages_mut(&mut self) -> &mut codewhale_runtime::prompt_zones::AppendLog {
         self.context_token_cache.get_mut().clear();
-        Arc::make_mut(&mut self.api_messages)
+        &mut self.api_messages
     }
 
     /// Append a message and stamp when it landed — the persisted journal's
@@ -6139,7 +5993,7 @@ impl App {
         }
         self.api_message_stamps
             .resize_with(self.api_messages.len(), Utc::now);
-        Arc::make_mut(&mut self.api_messages).push(message);
+        self.api_messages.push(message);
         self.api_message_stamps.push(Utc::now());
     }
 
@@ -6149,13 +6003,11 @@ impl App {
     /// that are new or were rewritten (compaction) are stamped now, which
     /// lands within a turn-event of the real append. The shared snapshot is
     /// installed without copying.
-    pub fn set_api_messages(&mut self, messages: Arc<Vec<Message>>) -> usize {
-        let exact = self
-            .api_messages
-            .iter()
-            .zip(messages.iter())
-            .take_while(|(old, new)| old == new)
-            .count();
+    pub fn set_api_messages(
+        &mut self,
+        messages: codewhale_runtime::prompt_zones::AppendLog,
+    ) -> usize {
+        let exact = self.api_messages.shared_prefix_len(&messages);
         let unchanged = exact
             + self.api_messages[exact..]
                 .iter()
@@ -6263,7 +6115,7 @@ impl App {
         self.window_reroot_cause = Some("session_restore");
         self.last_billed_input_tokens = None;
         self.context_token_cache.get_mut().clear();
-        self.api_messages = Arc::new(messages);
+        self.api_messages = codewhale_runtime::prompt_zones::AppendLog::from_messages(messages);
     }
 
     pub fn clear_api_messages(&mut self) {
@@ -6305,15 +6157,34 @@ impl App {
             .map_or(&[][..], crate::tui::active_cell::ActiveCell::entries);
         let superseded_todos =
             crate::tui::history::superseded_todo_write_indices(&self.history, active_entries);
-        crate::tui::history::detect_turn_folds(
-            &self.history,
+        self.turn_folds(active_entries, &superseded_todos)
+    }
+
+    pub(crate) fn turn_folds(
+        &self,
+        active_entries: &[HistoryCell],
+        superseded_todos: &HashSet<usize>,
+    ) -> crate::tui::history::TurnFoldProjection {
+        if !self.tool_collapse_active() {
+            return crate::tui::history::TurnFoldProjection::default();
+        }
+        crate::tui::history::detect_turn_folds(crate::tui::history::TurnFoldInput {
+            history: &self.history,
             active_entries,
-            self.turn_fold_open_tail(),
-            self.active_turn_user_index,
-            self.echoed_queued_user_count(),
-            &superseded_todos,
-            &self.turn_work_durations,
-        )
+            open_tail: self.turn_fold_open_tail(),
+            open_turn_user_index: self.active_turn_user_index,
+            echoed_queued_users: self.echoed_queued_user_count(),
+            superseded_todos,
+            durations: &self.turn_work_durations,
+            thinking_folds: self.thinking_folds(),
+            details: &self.tool_details_by_cell,
+            cell_folds: &self.cell_folds,
+        })
+    }
+
+    #[must_use]
+    pub(crate) fn thinking_folds(&self) -> bool {
+        self.show_thinking && !self.thinking_default_expanded && !self.verbose_transcript
     }
 
     #[must_use]
@@ -6322,7 +6193,14 @@ impl App {
             .turns
             .into_iter()
             .find(|turn| turn.host() == Some(index))
-            .filter(|turn| !self.expanded_tool_runs.contains(&turn.key))
+    }
+
+    #[must_use]
+    pub(crate) fn turn_work_at(&self, index: usize) -> Option<&crate::tui::history::TurnWorkCell> {
+        match self.tool_run_cache.summaries.get(&index)? {
+            (HistoryCell::Tool(ToolCell::TurnWork(cell)), _) => Some(cell),
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -6338,12 +6216,11 @@ impl App {
             return None;
         }
         let folds = self.turn_fold_projection();
-        if folds.agents.contains(&index) {
+        if folds.agents.contains(&index) || folds.steps.contains(&index) {
             return Some(index);
         }
-        let turn = folds.turn_containing(index).map(|turn| turn.key);
-        if let Some(key) = turn.filter(|key| !self.expanded_tool_runs.contains(key)) {
-            return Some(key);
+        if let Some(turn) = folds.turn_containing(index) {
+            return Some(turn.key);
         }
         crate::tui::history::detect_tool_runs_from_slices(
             &self.history,
@@ -6353,7 +6230,6 @@ impl App {
         .into_iter()
         .find(|run| index >= run.start && index < run.start.saturating_add(run.count))
         .map(|run| run.start)
-        .or(turn)
     }
 
     #[must_use]
@@ -6373,14 +6249,32 @@ impl App {
         let Some(start) = self.tool_run_start_for_history_index(index) else {
             return false;
         };
-        if self.expanded_tool_runs.remove(&start) {
-            self.show_command_result("Tool group collapsed".to_string(), StatusToastLevel::Info);
-        } else {
+        if !self.expanded_tool_runs.remove(&start) {
+            self.keep_opened_turn_in_view(index);
             self.expanded_tool_runs.insert(start);
-            self.show_command_result("Tool group expanded".to_string(), StatusToastLevel::Info);
         }
         self.mark_history_updated();
         true
+    }
+
+    fn keep_opened_turn_in_view(&mut self, index: usize) {
+        let folds = self.turn_fold_projection();
+        let Some(turn) = folds.turn_containing(index) else {
+            return;
+        };
+        let view = &self.viewport;
+        let added = crate::tui::history::TurnWorkCell::rows_added(turn);
+        let tail_top =
+            (view.last_transcript_total + added).saturating_sub(view.last_transcript_visible);
+        let host = turn.host();
+        let line = view.transcript_cache.line_meta().iter().position(|meta| {
+            meta.cell_line().is_some_and(|(rendered, _)| {
+                Some(self.original_cell_index_for_rendered(rendered)) == host
+            })
+        });
+        if view.transcript_scroll.is_at_tail() && line.is_some_and(|line| line < tail_top) {
+            self.scroll_to_transcript_line(view.last_transcript_top);
+        }
     }
 
     /// Bump the active-cell revision counter and request a redraw.
@@ -6456,6 +6350,7 @@ impl App {
         self.tool_detail_record_for_cell(index).is_some()
             || self.cell_at_virtual_index(index).is_some_and(|cell| {
                 cell.reports_failure()
+                    || matches!(cell, HistoryCell::Notice(notice) if notice.kind == crate::tui::history::NoticeKind::MadeRoom)
                     || matches!(cell, HistoryCell::Tool(_) | HistoryCell::SubAgent(_))
             })
     }
@@ -6771,7 +6666,6 @@ impl App {
                 .or_insert(detail);
         }
 
-        crate::tui::tool_routing::release_oldest_tool_detail_outputs(self);
         self.exploring_entries.clear();
 
         for cell in drained {
@@ -6779,6 +6673,8 @@ impl App {
             self.history.push(cell);
             self.history_revisions.push(rev);
         }
+        self.release_old_command_outputs(base_index);
+        crate::tui::tool_routing::release_oldest_tool_detail_outputs(self);
         self.history_version = self.history_version.wrapping_add(1);
         self.needs_redraw = true;
         let selection_has_range = self
@@ -7253,6 +7149,7 @@ impl App {
                     .as_millis()
                     .min(Self::AMBIENT_MAX_STEP_MS)
             })
+            .filter(|_| !self.shore.away || self.launch.dissolve_started_ms.is_some())
             .unwrap_or(0);
         self.ambient_clock_sampled_at = Some(now);
         self.ambient_clock_ms = self.ambient_clock_ms.saturating_add(step);
@@ -7318,11 +7215,12 @@ impl App {
     pub fn transcript_render_options(&self) -> TranscriptRenderOptions {
         TranscriptRenderOptions {
             superseded_work_receipt: false,
-            newest_user_turn: false,
             locale: self.ui_locale,
             show_thinking: self.show_thinking,
             thinking_checkpoints: self.thinking_read_window.projection(),
             thinking_highlight: self.thinking_highlight,
+            live_thinking_elsewhere: self.shore.says_work(),
+            question_elsewhere: self.shore.asks,
             thinking_default_expanded: self.thinking_default_expanded,
             thinking_preview_lines: self.thinking_preview_lines,
             verbose: self.verbose_transcript,
@@ -7962,6 +7860,7 @@ impl App {
     }
 
     pub fn set_model_selection(&mut self, model: String) {
+        self.model_list.startup_recommendation = None;
         let auto_model = !self.uses_literal_auto() && model.trim().eq_ignore_ascii_case("auto");
         let model_changed = self.model != model || self.auto_model != auto_model;
         self.model = if auto_model {

@@ -3,7 +3,7 @@ import { ErrorCode } from '../protocol.ts'
 import { IMAGE_LIMITS } from '../protocol.generated.ts'
 import { RpcError } from '../rpc.ts'
 import type { AdapterHost, DshAdapter } from './adapters.ts'
-import { HarnessError } from './dsh-message-compat.js'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 
 const ATTACHMENT_ID = /^sha256:[0-9a-f]{64}$/
 const IMAGE_INPUT_KEYS = new Set(['data', 'mediaType', 'name'])

@@ -12,17 +12,9 @@
     "types": [
       "node"
     ],
-    "paths": {
-      "@deepseek-ai/cordis-plugin-loader": [
-        "./src/dsh/upstream/loader/src/index.ts"
-      ]
-    },
     "resolveJsonModule": true
   },
   "include": [
     "src/**/*.ts"
-  ],
-  "exclude": [
-    "src/dsh/upstream/**/tsdown.config.ts"
   ]
 }

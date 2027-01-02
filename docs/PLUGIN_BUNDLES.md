@@ -20,16 +20,19 @@ For a runnable native example and explicit OpenCode/DSH data conversion, see
 
 Codewhale scans only its own roots, looking in each `<name>/` directory for a
 manifest named `plugin.json` (the native Agent Plugins v1.0.0 format),
-`kimi.plugin.json` (the compatible Kimi Skills/MCP subset), `plugin.toml`
-(the legacy Codewhale format, still fully readable), or
-`.claude-plugin/plugin.json` (the compatible Claude subset):
+`kimi.plugin.json` (Kimi Code's format), `plugin.toml`
+(the legacy Codewhale format, still fully readable),
+`.claude-plugin/plugin.json` (Claude's format), or `.codex-plugin/plugin.json`
+(Codex's format):
 
 - User: `~/.codewhale/plugins/<name>/`
 - Workspace: `<workspace>/.codewhale/plugins/<name>/`
 
 A bundle that publishes multiple formats is read through `plugin.json` first,
 then `kimi.plugin.json`, then the legacy `plugin.toml`, then
-`.claude-plugin/plugin.json`.
+`.claude-plugin/plugin.json`, then `.codex-plugin/plugin.json`. When a `plugin.json` without
+`extensions["net.codewhale"]`, or a `kimi.plugin.json`, sits beside a Claude
+or Codex manifest, the parts of that manifest are added to it.
 Open `/plugin` and use the [Computer Use switch](PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 to install and review Computer Use. The plugin updates independently of the Engine.
 The switch starts off and only controls the installed user plugin.
@@ -62,9 +65,10 @@ directory without modifying the installed one.
 ### `plugin.json` (Agent Plugins v1.0.0)
 
 The standard's manifest root is closed: `$schema`, `name`, and the optional
-well-known fields (`version`, `description`, `author`, `homepage`,
-`repository`, `license`, `keywords`, `extensions`). An unknown root key is a
-parse error. Client-specific data lives under `extensions`, keyed by
+well-known fields (`version`, `displayName`, `description`, `author`, `homepage`,
+`repository`, `license`, `privacyPolicyUrl`, `termsOfServiceUrl`, `keywords`,
+`extensions`). An unknown root key is named in the review and has no effect.
+Client-specific data lives under `extensions`, keyed by
 reverse-domain namespace: unknown vendor namespaces are ignored, never
 rejected — that is what lets a bundle authored for another client load here —
 while unknown keys inside Codewhale's own `extensions["net.codewhale"]`
@@ -81,8 +85,11 @@ sibling `mcp.json` under `mcpServers`, with `stdio`, `streamable-http`, or
 `sse` transports (`type` may be omitted and is inferred from `command` vs
 `url`). Codewhale-only server options — timeouts, tool filters, env-backed
 credentials, enablement — ride per-server under `extensions["net.codewhale"]`.
-The `env` names `PLUGIN_ROOT` and `PLUGIN_DATA` are reserved by the standard
-for the host runtime and are rejected in plugin definitions.
+The `env` names `PLUGIN_ROOT` and `PLUGIN_DATA` are reserved by the standard.
+Codewhale sets both for every server it starts from a `plugin.json` bundle, and
+fills in `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in `args`, `env` and `cwd`. A server
+that sets a value of its own is left out by name. See
+[the folder names](CLAUDE_PLUGIN_COMPAT.md#connectors).
 
 ### `plugin.toml` (legacy Codewhale format)
 
@@ -130,7 +137,7 @@ a migration warning from `/plugin validate` (and `0.0.0` displayed when
 parse error (`deny_unknown_fields`), reported by byte offset without echoing
 manifest values.
 
-### Validation (both formats)
+### Validation
 
 Component paths must be relative, contained, present, and free of symbolic
 links or Windows reparse points (including junctions and mount points). The v1
@@ -138,12 +145,20 @@ schema rejects unknown MCP fields, ambiguous local/remote
 transport combinations, unbounded lists/timeouts, and overlapping tool
 filters.
 
+In a JSON manifest one bad entry does not refuse the bundle. A server in
+`mcp.json`, a path in a list or a skill that breaks these rules is left out by name
+with its reason, and the rest is reviewed. A legacy `plugin.toml` is refused as a
+whole.
+
 Remote MCP URLs must use HTTPS, except for explicit loopback HTTP endpoints.
-They cannot contain user information, a query, or a fragment. Literal headers
-are rejected: authentication must name a source environment variable through
-`env_headers` or `bearer_token_env_var`. A remote bundle must declare exactly
-the normalized host set used by its endpoints in
-`capabilities.network_hosts`; endpoint scheme, normalized host, port, and path
+They cannot contain user information or a fragment, and a query may not carry a
+credential (`plugin.toml` allows no query). A fixed header may not be a credential
+or a header Codewhale controls (`plugin.toml` allows no fixed header):
+authentication must name a source environment variable through
+`env_headers` or `bearer_token_env_var`. A remote bundle that declares
+`capabilities` must list exactly the normalized host set used by its endpoints in
+`capabilities.network_hosts`, and for any other JSON manifest the review derives that
+set; endpoint scheme, normalized host, port, and path
 remain bound to the review. Redirects are limited and must retain that exact
 normalized origin. Reviewed remote transports use an explicit no-proxy HTTP
 client: plugin bundles never read or use ambient `HTTP_PROXY`, `HTTPS_PROXY`,
@@ -151,9 +166,11 @@ or `NO_PROXY` values, because proxy credentials and proxy observation are
 outside the reviewed authority. User-authored MCP configuration keeps its
 existing explicit proxy support.
 
-Local stdio environment entries must use exact `${SOURCE_ENV}` references.
-The review shows destination and source names, but never reads or prints their
-values. Plugin children inherit only Codewhale's base secret-scrubbed child
+Local stdio environment entries in a `plugin.toml` must use exact `${SOURCE_ENV}`
+references. A JSON manifest may also use a fixed value, `${SOURCE_ENV:-value}` or a
+mix of the two, unless the name or the value looks like a credential.
+The review shows destination and source names, but never reads or prints a
+variable's value. Plugin children inherit only Codewhale's base secret-scrubbed child
 environment plus those reviewed mappings; credential-capable proxy variables
 and the broader compatibility environment used by user-authored MCP
 configuration are not inherited ambiently. Absolute arguments and parent
@@ -163,15 +180,21 @@ staged paths before spawn.
 Every stdio argument is shown losslessly as a JSON string during review.
 Common credential-bearing flags and known literal token shapes are rejected
 from argv; credentials must instead use a reviewed environment mapping.
-Plugin-contributed MCP OAuth is disabled, including discovery, login, refresh, and token storage;
-a manifest declaring OAuth fields on a plugin MCP server fails validation.
+For browser sign-in, declare only the remote URL. Once the person reviews the plugin
+and starts sign-in, Codewhale handles discovery, login, refresh and credential storage.
+The grant belongs to the reviewed bundle and endpoint. A manifest that declares
+its own OAuth fields fails validation.
 
 ### Active and inactive component surfaces
 
 Codewhale activates declarative `[skills]`, `[mcp_servers.*]`,
 `[commands]`, `[agents]`, and `[hooks]` components from its content-addressed
 runtime snapshot. Commands use markdown command files, Agents use Fleet TOML
-profiles, and Hooks use `HooksConfig` TOML files. A component may name one file
+profiles or Claude-style Markdown agent files, and Hooks use `HooksConfig` TOML files.
+Hooks from a Claude plugin keep their own format and
+[run in the OS sandbox](CLAUDE_PLUGIN_COMPAT.md#hooks); hooks from TOML files run
+with your permissions, like the hooks in your own config. The review lists the event
+and command of both. A component may name one file
 or a directory of the corresponding files. Ordinary user/workspace commands
 and Agent profiles keep precedence over plugin contributions; trusted project
 hooks run after plugin hooks.
@@ -200,7 +223,7 @@ The accept/reject behavior is deliberately loud, never silent:
 
 - Compatibility is per-component: `full` when every declared surface has an
   adapter (or the bundle is empty), `partial` when supported components can
-  activate beside named inactive surfaces, and `unsupported` when the bundle
+  activate beside named inactive surfaces or parts that were left out, and `unsupported` when the bundle
   only declares surfaces Codewhale cannot activate yet. The same versioned
   activation policy (v3) drives those labels, the runtime adapters, and the
   capability hash. Executing LSP or native code must change that policy,
@@ -215,7 +238,7 @@ The accept/reject behavior is deliberately loud, never silent:
   Full Access, Bypass, or an exact session grant for the reviewed build can
   satisfy that gate without a prompt. Toggling the flag
   re-reviews every plugin. See
-  [the design](design/TS_EXTENSION_HOST.md#as-built-phase-1-2026-09-25).
+  [tool rules](EXTENSIONS.md#tool-rules).
   The [plugin author guide](EXTENSIONS.md) includes a tested typed example,
   diagnostic workflow and Node's erasable-TypeScript restrictions.
 - A **recognized-but-inactive** declaration (`lsp`, `native`, a non-empty
@@ -230,12 +253,14 @@ The accept/reject behavior is deliberately loud, never silent:
 - An **all-unsupported** bundle can be reviewed and trusted, but `/plugin
   enable` fails closed and names the inactive surfaces. There is nothing
   Codewhale can honestly activate.
-- An **unrecognized** section or field is a validation failure, not an
-  inventory entry: unknown top-level TOML tables, unknown MCP server fields,
-  unknown `plugin.json` root keys, and unknown keys inside
-  `extensions["net.codewhale"]` are all rejected outright. The single
-  ignore-without-error case is another vendor's `extensions` namespace in the
-  Agent Plugins format, which the standard requires clients to skip.
+- An **unrecognized** section or field in Codewhale's own formats is a validation
+  failure, not an inventory entry: unknown top-level TOML tables, unknown MCP
+  server fields in `plugin.toml`, and unknown keys inside
+  `extensions["net.codewhale"]` are all rejected outright. An unknown
+  `plugin.json` root key is named in the review, and an `mcp.json` server with an
+  unknown field is left out by name. Another vendor's `extensions` namespace is
+  skipped, as the standard requires.
+- A bundle whose every part was **left out** is refused, with the reasons.
 - `capabilities.network_hosts` is not a future surface: it is enforced today,
   and must exactly match the normalized host set of the bundle's remote MCP
   endpoints (so it cannot be declared without them, or omitted with them).
@@ -375,11 +400,12 @@ entries, terminates an idle plugin stdio child, and denies persisted queued
 Skills carrying the older authority receipt.
 
 The review distinguishes remote MCP endpoints from local stdio MCP servers.
-A local stdio server is a child process running with the Codewhale user's host
-filesystem and network authority; plugin trust is not an OS sandbox. The
-review therefore shows the command, argument count, working directory,
-environment-variable names, and this host-authority warning without printing
-environment or header values. MCP tool approval still applies after the
+Local stdio servers in native Codewhale manifests run with the user's
+filesystem and network permissions. Imported local servers
+[require an OS sandbox](CLAUDE_PLUGIN_COMPAT.md#connectors) and stay off
+when it is unavailable. The review shows the command, argument count,
+working directory, environment variable names and the applicable restrictions.
+It keeps environment and header values private. MCP tool approval still applies after the
 server starts.
 
 Trust receipts live in `~/.codewhale/plugins/state.json`. Atomic owner-only
@@ -466,7 +492,7 @@ parse local Kimi-, Claude-, Codex-, and Codewhale-format catalog documents; see
 the marketplace section below (`/plugin install` fetches
 one reviewed source, and `/plugin suggest` ranks only what is already
 installed), no ambient compatibility discovery, no automatic trust, no
-plugin-contributed MCP OAuth, no LSP adapter or MCP subscription adapter, no
+plugin-managed OAuth credentials, no LSP adapter or MCP subscription adapter, no
 native plugin runtime outside the experimental `extension_host` flag, no
 foreign executable plugin runtime import, and no on-disk auto-migration of a
 legacy `plugin.toml` to `plugin.json`. The explicit offline
@@ -478,6 +504,11 @@ capability review, hash-bound trust and enable flow; conversion executes no
 code or package manager. It does not migrate arbitrary bundles or reproduce
 another client's runtime or policy.
 The other capabilities above remain later work rather than implied support.
+
+For a reviewed, fixed HTTP connector without credential fields, Codewhale
+can handle [sign-in on the host](MCP.md#plugin-contributed-mcp). The Linear
+and Notion workflows use this route. Review the service and tool list before
+enabling a workflow. Installing it does not sign you in or approve a write.
 
 ## Marketplace catalogs (#5311)
 

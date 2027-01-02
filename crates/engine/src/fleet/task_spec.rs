@@ -337,15 +337,17 @@ pub fn validate_task_spec_document(doc: &FleetTaskSpecDocument) -> Result<()> {
             bail!("fleet task {} objective cannot be empty", task.id);
         }
         validate_worker_profile(&task.id, task.worker.as_ref())?;
-        if task
-            .metadata
-            .contains_key(super::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY)
-        {
-            bail!(
-                "fleet task {} metadata key {} is reserved for the durable Runtime selection receipt",
-                task.id,
-                super::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY
-            );
+        for key in [
+            super::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY,
+            super::worker_runtime::selected_route::BINDING_KEY,
+            super::worker_runtime::selected_route::ONE_OFF_KEY,
+        ] {
+            if task.metadata.contains_key(key) {
+                bail!(
+                    "fleet task {} metadata key {key} is reserved for the durable Runtime selection receipt",
+                    task.id
+                );
+            }
         }
         validate_tags(&task.id, &task.tags)?;
         validate_workspace_requirements(task)?;
@@ -420,6 +422,12 @@ fn validate_worker_profile(task_id: &str, worker: Option<&FleetTaskWorkerProfile
     validate_worker_token(task_id, "worker.model_class", worker.model_class.as_deref())?;
     validate_worker_model(task_id, worker.model.as_deref())?;
     validate_worker_token(task_id, "worker.provider", worker.provider.as_deref())?;
+    if let Some(version) = worker.route_version {
+        anyhow::ensure!(
+            version == 1 && worker.provider.is_some(),
+            "fleet task {task_id} expects worker.route_version = 1 with worker.provider and worker.model"
+        );
+    }
     if worker.provider.is_some() {
         anyhow::ensure!(
             worker
@@ -528,6 +536,22 @@ pub fn verify_task_result(
     task: &FleetTaskSpec,
     input: &FleetTaskVerificationInput,
 ) -> FleetTaskVerification {
+    if let Some(worker) = task
+        .worker
+        .as_ref()
+        .filter(|worker| worker.route_version.is_some())
+        && !input.resolved_route.as_ref().is_some_and(|route| {
+            route.source == "worker_terminal_metadata"
+                && super::worker_runtime::selected_route::matches(worker, route)
+        })
+    {
+        return fail(
+            FleetTaskFailureKind::Verifier,
+            0.0,
+            "Missing or mismatched worker route evidence",
+            "Check the worker provider and model against the selected Fleet route before retrying",
+        );
+    }
     match &task.scorer {
         Some(FleetScorerSpec::ExitCode) => verify_exit_code(input.exit_code),
         Some(FleetScorerSpec::FileExists { path }) => verify_file_exists(workspace, path),
@@ -584,6 +608,7 @@ pub fn prepare_verification_receipt(
         "failure_kind": verification.failure_kind.clone(),
         "score": verification.score.clone(),
         "evidence": verification.evidence.clone(),
+        "resolved_route": input.resolved_route.as_ref(),
         "artifacts": input.artifacts.clone(),
     });
     let bytes =
@@ -945,6 +970,7 @@ mod tests {
             objective: Some(format!("Verify {id}")),
             instructions: format!("do {id}"),
             worker: Some(FleetTaskWorkerProfile {
+                route_version: None,
                 provider: None,
                 agent_profile: None,
                 expected_revision: None,

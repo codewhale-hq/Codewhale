@@ -61,7 +61,10 @@ fn agent_mode_elevates_writes_without_granting_network() {
         .as_ref()
         .expect("Plan mode should make the shell sandbox policy explicit");
     assert!(
-        matches!(plan_policy, codewhale_sandbox::SandboxPolicy::ReadOnly { .. }),
+        matches!(
+            plan_policy,
+            codewhale_sandbox::SandboxPolicy::ReadOnly { .. }
+        ),
         "Plan mode must use ReadOnly sandbox to deny workspace writes (#1077); got {plan_policy:?}",
     );
     assert!(!plan_policy.has_network_access());
@@ -183,11 +186,14 @@ async fn session_update_preserves_reasoning_tool_only_turn() {
     };
     let Event::SessionUpdated {
         source: _,
-        messages, .. } = event else {
+        messages,
+        ..
+    } = event
+    else {
         panic!("expected session update event");
     };
 
-    assert_eq!(*messages, vec![assistant]);
+    assert_eq!(messages, vec![assistant]);
 }
 
 #[tokio::test]
@@ -610,8 +616,8 @@ async fn ordinary_request_bodies_do_not_inject_the_todo_list() {
         .mount(&server)
         .await;
 
-    let api_config = Config::default()
-    .with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
     let todos = crate::tools::todo::new_shared_todo_list();
     let plan = crate::tools::plan::new_shared_plan_state();
     let work = crate::work_graph::new_shared_work_runtime(todos.clone(), plan.clone());
@@ -1044,6 +1050,7 @@ async fn unchanged_compaction_config_is_acknowledged_silently() {
     let run = tokio::spawn(engine.run());
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: crate::core::ops::SessionControlId::new(),
             session_id: Some("resumed-session".to_string()),
@@ -1103,7 +1110,7 @@ async fn unchanged_compaction_config_is_acknowledged_silently() {
                 ..
             } => {
                 assert_eq!(session_id, "resumed-session");
-                assert_eq!(*messages, restored_messages);
+                assert_eq!(messages, restored_messages);
                 assert_eq!(model, current.model);
                 assert_eq!(workspace, tmp.path());
                 session_updated = true;
@@ -1156,7 +1163,10 @@ async fn change_mode_op_updates_current_mode_and_emits_status() {
         .expect("event");
     let Event::SessionUpdated {
         source: _,
-        messages, .. } = session_updated else {
+        messages,
+        ..
+    } = session_updated
+    else {
         panic!("should emit SessionUpdated after mode change, got: {session_updated:?}");
     };
     assert!(
@@ -1241,6 +1251,7 @@ async fn sync_session_restores_current_mode() {
     let run = tokio::spawn(engine.run());
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: crate::core::ops::SessionControlId::new(),
             session_id: Some("plan-session".to_string()),
@@ -1325,6 +1336,7 @@ async fn sync_session_without_prompt_repins_full_system_prompt_on_next_turn() {
 
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: crate::core::ops::SessionControlId::new(),
             session_id: Some("fresh-session".to_string()),
@@ -1428,6 +1440,7 @@ async fn sync_session_same_id_does_not_finalize_live_worker() {
     // construction-time UUID.
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: crate::core::ops::SessionControlId::new(),
             session_id: Some("session-keep".to_string()),
@@ -1452,6 +1465,7 @@ async fn sync_session_same_id_does_not_finalize_live_worker() {
     // A same-id re-sync is a reload, not a conversation boundary.
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: crate::core::ops::SessionControlId::new(),
             session_id: Some("session-keep".to_string()),
@@ -1497,6 +1511,7 @@ async fn sync_session_different_id_finalizes_live_worker() {
     let run = tokio::spawn(engine.run());
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: crate::core::ops::SessionControlId::new(),
             session_id: Some("session-a".to_string()),
@@ -1524,6 +1539,7 @@ async fn sync_session_different_id_finalizes_live_worker() {
     // finalized with the session-closed reason.
     handle
         .send(Op::SyncSession {
+            fresh_route: None,
             expected: None,
             control: crate::core::ops::SessionControlId::new(),
             session_id: Some("session-b".to_string()),
@@ -1564,6 +1580,55 @@ async fn sync_session_different_id_finalizes_live_worker() {
 }
 
 #[tokio::test]
+async fn shutdown_interrupts_live_workers_instead_of_cancelling_them() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().to_path_buf();
+    let config = EngineConfig {
+        workspace: workspace.clone(),
+        model: "deepseek-v4-pro".to_string(),
+        ..Default::default()
+    };
+    let (engine, handle) = Engine::new(config, &Config::default());
+    let manager = engine.subagent_manager.clone();
+    let session_id = engine.session.id.clone();
+    let (own, foreign) = {
+        let mut manager = manager.write().await;
+        let own = manager.insert_test_running_direct_child("own", &workspace);
+        manager.assign_test_session_owner(&own, &session_id);
+        let foreign = manager.insert_test_running_direct_child("foreign", &workspace);
+        manager.assign_test_session_owner(&foreign, "another-session");
+        (own, foreign)
+    };
+    let run = tokio::spawn(engine.run());
+    handle.send(Op::Shutdown).await.expect("shutdown");
+    tokio::time::timeout(Duration::from_secs(20), run)
+        .await
+        .expect("engine stops")
+        .expect("engine joins");
+
+    let manager = manager.read().await;
+    let record = manager.get_worker_record(&own).expect("own worker record");
+    assert_eq!(
+        record.status,
+        crate::tools::subagent::AgentWorkerStatus::Interrupted
+    );
+    assert!(
+        record
+            .latest_message
+            .as_deref()
+            .is_some_and(|reason| reason.contains("parent session closed"))
+    );
+    assert!(
+        !manager
+            .get_worker_record(&foreign)
+            .expect("foreign worker record")
+            .status
+            .is_terminal(),
+        "closing one session leaves another session's worker running"
+    );
+}
+
+#[tokio::test]
 async fn sync_session_migrates_one_checkpoint_and_strips_its_system_carrier() {
     let tmp = tempdir().expect("tempdir");
     let config = EngineConfig {
@@ -1584,6 +1649,7 @@ async fn sync_session_migrates_one_checkpoint_and_strips_its_system_carrier() {
     for round in 0..2 {
         handle
             .send(Op::SyncSession {
+                fresh_route: None,
                 expected: None,
                 control: crate::core::ops::SessionControlId::new(),
                 session_id: Some("compacted-session".to_string()),

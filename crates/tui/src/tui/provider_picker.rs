@@ -80,6 +80,7 @@ mod key_entry;
 mod list_row;
 mod list_view;
 mod setup_screens;
+mod shelf;
 
 use codewhale_config::descriptors::defaults::{
     DS4_BASE_URL, DS4_DEFAULT_MODEL, LM_STUDIO_BASE_URL,
@@ -252,6 +253,7 @@ pub struct ProviderPickerView {
     setup_screen: setup_screens::SetupScreen,
     key_page_hitbox: RefCell<Option<Rect>>,
     model_pick_connection_checked: bool,
+    suggested_model: Option<String>,
     /// An error surfaced after a failed key verification, shown inline
     /// in the key-entry stage. Cleared when the user edits the input.
     key_entry_error: Option<String>,
@@ -2203,6 +2205,7 @@ impl ProviderPickerView {
             setup_screen: setup_screens::SetupScreen::default(),
             key_page_hitbox: RefCell::new(None),
             model_pick_connection_checked: false,
+            suggested_model: None,
             key_entry_error: None,
             locale: Locale::En,
             subscription_auth_choice: SubscriptionAuthChoice::ApiKey,
@@ -2586,7 +2589,7 @@ impl ProviderPickerView {
     }
 
     fn move_selection(&mut self, step: i64) {
-        let visible = self.visible_indices();
+        let visible = self.navigation_indices();
         let has_toggle = self.last_row().is_some();
         let slots = visible.len() + usize::from(has_toggle);
         if slots == 0 {
@@ -2629,7 +2632,7 @@ impl ProviderPickerView {
     }
 
     fn move_selection_clamped(&mut self, step: i64) {
-        let visible = self.visible_indices();
+        let visible = self.navigation_indices();
         let has_toggle = self.last_row().is_some();
         let slots = visible.len() + usize::from(has_toggle);
         if slots == 0 {
@@ -2654,7 +2657,7 @@ impl ProviderPickerView {
 
     fn select_first_visible(&mut self) {
         self.toggle_row_selected = false;
-        if let Some(&index) = self.visible_indices().first() {
+        if let Some(&index) = self.navigation_indices().first() {
             self.selected_idx = index;
         }
     }
@@ -2665,7 +2668,7 @@ impl ProviderPickerView {
             return;
         }
         self.toggle_row_selected = false;
-        if let Some(&index) = self.visible_indices().last() {
+        if let Some(&index) = self.navigation_indices().last() {
             self.selected_idx = index;
         }
     }
@@ -2936,6 +2939,7 @@ impl ProviderPickerView {
             })
             .unwrap_or(0);
         self.selected_model = self.model_options.get(self.model_selected_idx).cloned();
+        self.suggested_model.clone_from(&self.selected_model);
     }
 
     pub(crate) fn has_model_choices(&self) -> bool {
@@ -3010,6 +3014,7 @@ impl ProviderPickerView {
             select_preferred_model_option(&models, preferred.trim(), preferred_wire.trim());
         self.model_options = models;
         self.model_selected_idx = selected.min(self.model_options.len().saturating_sub(1));
+        self.suggested_model.clone_from(&selected_model);
         self.selected_model = selected_model;
     }
 
@@ -3050,6 +3055,7 @@ impl ProviderPickerView {
             .map(|value| value.trim())
             .filter(|value| !value.is_empty())?;
         Some(ViewEvent::ProviderPickerSetupConfirmed {
+            pin_model: self.suggested_model.as_deref() != Some(model),
             identity: self.selected_identity()?,
             api_key: api_key.to_string(),
             model: model.to_string(),
@@ -3594,10 +3600,6 @@ impl ProviderPickerView {
 
 impl ProviderPickerView {
     fn picker_key(&mut self, key: KeyEvent) -> ViewAction {
-        self.picker_key_from(key, false)
-    }
-
-    fn picker_key_from(&mut self, key: KeyEvent, from_menu: bool) -> ViewAction {
         self.last_choice_mouse_selected = None;
         self.hovered_choice = None;
         if let Some(action) = self.connection_check_key(key) {
@@ -3606,39 +3608,25 @@ impl ProviderPickerView {
         if let Some(action) = self.list_overlay_key(key) {
             return action;
         }
+        if self.move_in_shelf(key) {
+            return ViewAction::None;
+        }
         let bare = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
         let shortcut = !self.onboarding_mode
-            && ((from_menu
-                || key.modifiers == KeyModifiers::ALT
-                || key.modifiers == KeyModifiers::ALT | KeyModifiers::SHIFT)
-                && matches!(key.code, KeyCode::Char(c) if c.is_ascii_alphabetic())
-                || (!self.search_mode
-                    && self.query.is_empty()
+            && (key.modifiers.difference(KeyModifiers::SHIFT) == KeyModifiers::ALT
+                || (!self.searching()
                     && bare
                     && matches!(key.code, KeyCode::Char(c) if c.is_ascii_uppercase() || key.modifiers == KeyModifiers::SHIFT)));
-        if self.stage == Stage::List
-            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-        {
-            match key.code {
-                KeyCode::Char('/') if !self.search_mode && self.query.is_empty() => {
-                    self.search_mode = true;
-                    return ViewAction::None;
-                }
-                KeyCode::Char(ch) if self.search_mode && !from_menu => {
-                    let mut query = self.query.clone();
-                    query.push(ch);
-                    self.update_query(query);
-                    return ViewAction::None;
-                }
-                _ => {}
-            }
-        }
         match self.stage {
             Stage::List => match key.code {
                 _ if crate::tui::shell_key_routing::is_tool_details_shortcut(&key) => {
                     self.open_provider_details()
                 }
-                KeyCode::Esc if self.search_mode || !self.query.is_empty() => {
+                KeyCode::Char('/') if bare && !self.searching() => {
+                    self.search_mode = true;
+                    ViewAction::None
+                }
+                KeyCode::Esc if self.searching() => {
                     self.search_mode = false;
                     self.update_query(String::new());
                     ViewAction::None
@@ -3670,7 +3658,9 @@ impl ProviderPickerView {
                     self.toggle_show_all_providers();
                     ViewAction::None
                 }
-                KeyCode::Char(' ') if key.modifiers.is_empty() && self.on_last_row() => {
+                KeyCode::Char(' ')
+                    if key.modifiers.is_empty() && self.on_last_row() && !self.searching() =>
+                {
                     self.open_last_row();
                     ViewAction::None
                 }
@@ -4259,9 +4249,10 @@ impl ModalView for ProviderPickerView {
     }
 
     fn occupied_region(&self, area: Rect) -> Rect {
-        match self.setup_window() {
+        let shelf = self.provider_shelf(area);
+        match self.setup_window(shelf.as_ref()) {
             Some(window) => window.region(area),
-            None if self.stage == Stage::List => self.everyday_region(area),
+            None if self.stage == Stage::List => self.everyday_region(area, shelf.as_ref()),
             None => area,
         }
     }
@@ -4273,8 +4264,13 @@ impl ModalView for ProviderPickerView {
         *self.toggle_row_hitbox.borrow_mut() = None;
         self.list_screen.forget_hits();
         *self.key_page_hitbox.borrow_mut() = None;
-        if let Some(window) = self.setup_window() {
-            self.render_setup_window(&window, area, buf);
+        let area = area.intersection(buf.area);
+        let shelf = self.provider_shelf(area);
+        if shelf.is_none() {
+            self.list_screen.shelf.borrow_mut().take();
+        }
+        if let Some(window) = self.setup_window(shelf.as_ref()) {
+            self.render_setup_window(&window, area, buf, shelf);
             return;
         }
         let preferred_height = match self.stage {
@@ -4284,7 +4280,7 @@ impl ModalView for ProviderPickerView {
             | Stage::ExternalConsentRevokeConfirm
             | Stage::CustomForm => 12,
             _ => {
-                self.render_list(area, buf);
+                self.render_list(area, buf, shelf);
                 return;
             }
         };
@@ -4477,6 +4473,7 @@ fn select_preferred_model_option(
 #[cfg(test)]
 mod tests {
     mod chatgpt;
+    mod list_keys;
 
     use super::*;
     use crate::test_support::EnvVarGuard;
@@ -4596,10 +4593,6 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    fn alt(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::ALT)
-    }
-
     fn ctrl(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::CONTROL)
     }
@@ -4687,7 +4680,7 @@ mod tests {
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &Config::default());
         move_to_provider(&mut picker, ProviderKind::OpenaiCodex);
         render_text(&picker, 100, 36);
-        picker.handle_key(alt(KeyCode::Char('e')));
+        picker.handle_key(key(KeyCode::Char('E')));
         assert_eq!(picker.stage, Stage::ChatgptAuthChoice);
         assert_eq!(picker.list_usage.selection, None);
         picker.handle_key(key(KeyCode::Enter));
@@ -5480,7 +5473,7 @@ api_key = "fixture-moonshot-key"
         picker.handle_key(key(KeyCode::Esc));
         assert!(!picker.search_mode);
         assert!(picker.query.is_empty());
-        picker.handle_key(alt(KeyCode::Char('a')));
+        picker.handle_key(key(KeyCode::Char('A')));
         assert_ne!(picker.view, view);
         picker.handle_key(key(KeyCode::Char('/')));
         picker.handle_key(key(KeyCode::Esc));
@@ -5519,7 +5512,7 @@ api_key = "fixture-moonshot-key"
                 }),
                 ViewAction::None
             ));
-            keyboard.handle_key(alt(KeyCode::Char('a')));
+            keyboard.handle_key(key(KeyCode::Char('A')));
             assert_eq!(picker.view, keyboard.view);
             assert_eq!(picker.selected_idx, keyboard.selected_idx);
             // No matches must not retain clickable provider rows from the
@@ -5544,13 +5537,13 @@ api_key = "fixture-moonshot-key"
         let configured_count = picker.filtered_rows().len();
         assert_eq!(picker.view, ProviderListView::Configured);
 
-        let action = picker.handle_key(alt(KeyCode::Char('a')));
+        let action = picker.handle_key(key(KeyCode::Char('A')));
         assert!(matches!(action, ViewAction::None));
         assert_eq!(picker.view, ProviderListView::Catalog);
         assert_eq!(picker.filtered_rows().len(), picker.rows.len());
         assert!(picker.filtered_rows().len() > configured_count);
 
-        picker.handle_key(alt(KeyCode::Char('a')));
+        picker.handle_key(key(KeyCode::Char('A')));
         assert_eq!(picker.view, ProviderListView::Configured);
         assert_eq!(picker.filtered_rows().len(), configured_count);
     }
@@ -5698,6 +5691,7 @@ api_key = "fixture-moonshot-key"
 
     #[test]
     fn recovery_model_pick_restores_exact_kimi_code_k3_without_catalog_leakage() {
+        let _catalog = codewhale_engine::provider_lake::lock_live_snapshot();
         let mut config = {
             let __cw_config_init_7_0 = Some("moonshot".to_string());
             let __cw_config_init_7_1 = Some(codewhale_runtime::config::ProvidersConfig {
@@ -6982,7 +6976,7 @@ api_key = "fixture-moonshot-key"
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
 
         assert!(matches!(
-            picker.handle_key(alt(KeyCode::Char('c'))),
+            picker.handle_key(key(KeyCode::Char('C'))),
             ViewAction::None
         ));
         assert_eq!(picker.stage, Stage::CustomForm);
@@ -7021,6 +7015,7 @@ api_key = "fixture-moonshot-key"
 
     #[test]
     fn model_prices_live_in_the_details_and_not_on_the_list() {
+        let _catalog = codewhale_engine::provider_lake::lock_live_snapshot();
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::Ollama);
@@ -7106,7 +7101,7 @@ api_key = "fixture-moonshot-key"
         let rendered = render_text(&picker, 100, 28);
         assert!(!rendered.contains("I LM Studio"), "{rendered}");
         assert!(matches!(
-            picker.handle_key(alt(KeyCode::Char('i'))),
+            picker.handle_key(key(KeyCode::Char('I'))),
             ViewAction::None
         ));
         assert_eq!(picker.stage, Stage::CustomForm);
@@ -7227,7 +7222,7 @@ api_key = "fixture-moonshot-key"
         };
         let mut picker = ProviderPickerView::new(ProviderKind::Custom, &config);
 
-        let action = picker.handle_key(alt(KeyCode::Char('m')));
+        let action = picker.handle_key(key(KeyCode::Char('M')));
 
         match action {
             ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels { identity }) => {
@@ -7519,7 +7514,7 @@ api_key = "fixture-moonshot-key"
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::Openrouter);
 
-        let action = picker.handle_key(alt(KeyCode::Char('m')));
+        let action = picker.handle_key(key(KeyCode::Char('M')));
 
         // #3083: `M` jumps to the model picker scoped to the highlighted
         // provider rather than acting as a type-ahead seek.
@@ -7539,7 +7534,7 @@ api_key = "fixture-moonshot-key"
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
 
-        let action = picker.handle_key(alt(KeyCode::Char('m')));
+        let action = picker.handle_key(key(KeyCode::Char('M')));
 
         match action {
             ViewAction::EmitAndClose(ViewEvent::ProviderPickerOpenModels { identity }) => {
@@ -7629,7 +7624,7 @@ api_key = "fixture-moonshot-key"
         collapsed.handle_key(key(KeyCode::End));
         assert!(collapsed.toggle_row_selected);
         assert!(matches!(
-            collapsed.handle_key(alt(KeyCode::Char('r'))),
+            collapsed.handle_key(key(KeyCode::Char('R'))),
             ViewAction::None
         ));
         assert_eq!(collapsed.stage, Stage::List);
@@ -8000,7 +7995,7 @@ api_key = "fixture-moonshot-key"
         assert_eq!(picker.view, ProviderListView::Catalog);
 
         assert!(matches!(
-            picker.handle_key(alt(KeyCode::Char('l'))),
+            picker.handle_key(key(KeyCode::Char('L'))),
             ViewAction::None
         ));
         assert_eq!(picker.view, ProviderListView::Local);
@@ -8320,7 +8315,7 @@ api_key = "fixture-moonshot-key"
 
         let rendered = render_text(&picker, 96, 20);
 
-        assert!(rendered.contains("Providers"), "{rendered}");
+        assert!(rendered.contains("Connect a provider"), "{rendered}");
         assert!(rendered.contains("Suggested"), "{rendered}");
     }
 
@@ -8606,7 +8601,7 @@ api_key = "fixture-moonshot-key"
         move_to_provider(&mut picker, ProviderKind::Stepfun);
 
         assert!(matches!(
-            picker.handle_key(alt(KeyCode::Char('r'))),
+            picker.handle_key(key(KeyCode::Char('R'))),
             ViewAction::None
         ));
         assert_eq!(picker.stage, Stage::StepfunBillingRoute);
@@ -8657,7 +8652,7 @@ api_key = "fixture-moonshot-key"
         let config = stepfun_config(None);
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::Stepfun);
-        picker.handle_key(alt(KeyCode::Char('r')));
+        picker.handle_key(key(KeyCode::Char('R')));
         picker.handle_key(key(KeyCode::Char('2')));
         picker.handle_key(key(KeyCode::Enter));
         for c in "step-plan-key".chars() {
@@ -8731,7 +8726,7 @@ api_key = "fixture-moonshot-key"
         move_to_provider(&mut picker, ProviderKind::Stepfun);
         assert_eq!(picker.rows[picker.selected_idx].base_url, custom);
 
-        picker.handle_key(alt(KeyCode::Char('r')));
+        picker.handle_key(key(KeyCode::Char('R')));
         assert_eq!(picker.stage, Stage::KeyEntry);
         assert_eq!(picker.pending_base_url, None);
         assert_eq!(picker.rows[picker.selected_idx].base_url, custom);
@@ -8756,7 +8751,7 @@ api_key = "fixture-moonshot-key"
         ));
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::Stepfun);
-        picker.handle_key(alt(KeyCode::Char('r')));
+        picker.handle_key(key(KeyCode::Char('R')));
 
         assert_eq!(picker.stage, Stage::StepfunBillingRoute);
         assert_eq!(picker.stepfun_billing_route, StepfunBillingRoute::StepPlan);
@@ -8992,7 +8987,7 @@ api_key = "fixture-moonshot-key"
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::Xai);
-        picker.handle_key(alt(KeyCode::Char('e')));
+        picker.handle_key(key(KeyCode::Char('E')));
         assert_eq!(picker.stage, Stage::ExternalConsentChoice);
         let rendered = render_text(&picker, 100, 24);
         assert!(rendered.contains("Gate 1 of 2"), "{rendered}");
@@ -9156,13 +9151,13 @@ api_key = "fixture-moonshot-key"
         );
 
         let collapsed_render = render_text(&picker, 80, 24);
-        for words in ["Show all providers".to_string(), format!("{hidden} more")] {
-            assert!(
-                collapsed_render.contains(&words),
-                "collapsed catalog must show its toggle:\n{collapsed_render}"
-            );
-        }
-
+        assert_eq!(
+            collapsed_render.matches("Show more providers").count(),
+            1,
+            "{collapsed_render}"
+        );
+        assert!(!collapsed_render.contains(&format!("{hidden} more")));
+        assert!(collapsed_render.contains("Search providers"));
         picker.handle_key(key(KeyCode::End));
         assert!(picker.toggle_row_selected);
         picker.handle_key(key(KeyCode::Enter));
@@ -9206,7 +9201,7 @@ api_key = "fixture-moonshot-key"
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         move_to_provider(&mut picker, ProviderKind::XiaomiMimo);
 
-        let action = picker.handle_key(alt(KeyCode::Char('r')));
+        let action = picker.handle_key(key(KeyCode::Char('R')));
 
         assert!(matches!(action, ViewAction::None));
         assert_eq!(picker.stage, Stage::KeyEntry);
@@ -9251,7 +9246,7 @@ api_key = "fixture-moonshot-key"
         ] {
             let mut picker = ProviderPickerView::new(provider, &config);
             move_to_provider(&mut picker, provider);
-            picker.handle_key(alt(KeyCode::Char('r')));
+            picker.handle_key(key(KeyCode::Char('R')));
             if picker.stage == Stage::KeySourceChoice {
                 picker.handle_key(key(KeyCode::Enter));
             }
@@ -9294,7 +9289,12 @@ api_key = "fixture-moonshot-key"
         assert!(rendered.contains("Enter"), "rendered: {rendered}");
         assert!(rendered.contains("Enter models"), "{rendered}");
         assert!(rendered.contains("Ctrl+U use"), "{rendered}");
-        assert!(rendered.contains("R change key"), "{rendered}");
+        assert!(
+            rendered.contains(
+                crate::tui::shell_key_routing::display_chord("Alt+R change key").as_ref()
+            ),
+            "{rendered}"
+        );
     }
 
     #[test]
@@ -9439,7 +9439,7 @@ api_key = "fixture-moonshot-key"
         picker.rows[picker.selected_idx].credential_state = CredentialState::ExternalConsent;
         picker.rows[picker.selected_idx].route_ok = false;
         assert!(!picker.selected_has_key());
-        picker.handle_key(alt(KeyCode::Char('e')));
+        picker.handle_key(key(KeyCode::Char('E')));
         assert_eq!(picker.stage, Stage::ChatgptAuthChoice);
         let rendered = render_text(&picker, 100, 24);
         assert_eq!(picker.choice_row_hitboxes.borrow().len(), 1);
@@ -9761,7 +9761,10 @@ api_key = "fixture-moonshot-key"
         assert_eq!(shown.selected_provider(), ProviderKind::Xai);
         assert!(shown.row_visible(shown.selected_idx));
         let screen = render_text(&shown, 80, 24);
-        assert!(screen.contains("Another app's sign-in"), "{screen}");
+        assert!(
+            screen.contains("Uses a sign-in from another app."),
+            "{screen}"
+        );
         assert!(screen.contains("Enter models"), "{screen}");
 
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
@@ -9837,7 +9840,7 @@ api_key = "fixture-moonshot-key"
         // #5772: revocation requires its own confirmation and clears only
         // Codewhale-owned consent state.
         assert!(matches!(
-            picker.handle_key(alt(KeyCode::Char('x'))),
+            picker.handle_key(key(KeyCode::Char('X'))),
             ViewAction::None
         ));
         assert_eq!(picker.stage, Stage::ExternalConsentRevokeConfirm);
@@ -9858,7 +9861,7 @@ api_key = "fixture-moonshot-key"
         // means the step the user actually came from (#5772).
         assert_eq!(picker.stage, Stage::List);
         assert!(matches!(
-            picker.handle_key(alt(KeyCode::Char('x'))),
+            picker.handle_key(key(KeyCode::Char('X'))),
             ViewAction::None
         ));
         assert!(matches!(
@@ -10075,7 +10078,7 @@ api_key = "fixture-moonshot-key"
         move_to_provider(&mut picker, ProviderKind::OpenaiCodex);
 
         assert!(matches!(
-            picker.handle_key(alt(KeyCode::Char('x'))),
+            picker.handle_key(key(KeyCode::Char('X'))),
             ViewAction::None
         ));
         assert_eq!(picker.stage, Stage::ExternalConsentRevokeConfirm);
@@ -10311,7 +10314,7 @@ api_key = "fixture-moonshot-key"
         let rendered = render_text(&picker, 80, 23);
 
         assert!(rendered.contains("DeepSeek needs a key."), "{rendered}");
-        assert!(rendered.contains("Suggested"), "{rendered}");
+        assert!(rendered.contains("Connect a provider"), "{rendered}");
         assert!(details(&picker).contains("Default model:"));
     }
 
@@ -10432,7 +10435,7 @@ api_key = "fixture-moonshot-key"
         let config = Config::default();
         let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
         // Browse full catalog and move highlight.
-        picker.handle_key(alt(KeyCode::Char('a')));
+        picker.handle_key(key(KeyCode::Char('A')));
         picker.handle_key(key(KeyCode::Down));
         let remembered_id = picker.rows[picker.selected_idx].provider_id.clone();
         let action = picker.handle_key(key(KeyCode::Esc));
@@ -10535,7 +10538,11 @@ api_key = "fixture-moonshot-key"
             .positions()
             .map(|position| buf[position].symbol())
             .collect::<String>();
-        let expected_count = format!("{matched} found");
+        let expected_count = if picker.list_screen.shelf.borrow().is_some() {
+            format!("Available providers {matched}")
+        } else {
+            format!("{matched} found")
+        };
         assert!(
             text.contains(&expected_count),
             "expected `{expected_count}` in rendered search header: {text}"
@@ -10559,184 +10566,6 @@ api_key = "fixture-moonshot-key"
         let config =
             Config::default().with_legacy_root(Some("existing-deepseek-key".to_string()), None);
         ProviderPickerView::new(ProviderKind::Deepseek, &config)
-    }
-
-    #[test]
-    fn letter_shortcuts_use_alt_or_shift_in_every_view_and_plain_letters_search() {
-        for view in [ProviderListView::Configured, ProviderListView::Catalog] {
-            for modifiers in [
-                KeyModifiers::ALT,
-                KeyModifiers::ALT | KeyModifiers::SHIFT,
-                KeyModifiers::NONE,
-                KeyModifiers::SHIFT,
-            ] {
-                let mut picker = everyday_picker_with_saved_key();
-                if view == ProviderListView::Catalog {
-                    picker.toggle_view();
-                }
-                let code = 'M';
-                let action = picker.handle_key(KeyEvent::new(KeyCode::Char(code), modifiers));
-                assert!(
-                    !matches!(action, ViewAction::None) || picker.stage == Stage::ModelPick,
-                    "{modifiers:?}+M must open the models in {view:?}: {action:?}"
-                );
-                assert!(picker.query.is_empty(), "{}", picker.query);
-
-                let mut picker = everyday_picker_with_saved_key();
-                if view == ProviderListView::Catalog {
-                    picker.toggle_view();
-                }
-                let code = 'R';
-                picker.handle_key(KeyEvent::new(KeyCode::Char(code), modifiers));
-                assert_eq!(picker.stage, Stage::KeyEntry, "{modifiers:?}+R in {view:?}");
-            }
-            for typed in ["m", "r"] {
-                let mut picker = everyday_picker_with_saved_key();
-                if view == ProviderListView::Catalog {
-                    picker.toggle_view();
-                }
-                let before = picker.stage;
-                picker.handle_key(key(KeyCode::Char(typed.chars().next().unwrap())));
-                assert_eq!(picker.stage, before, "{typed} in {view:?}");
-                assert_eq!(picker.query, typed, "{typed} in {view:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn every_listed_provider_key_does_what_pressing_it_in_the_list_does() {
-        let _lock = crate::test_support::lock_test_env();
-        let state = |picker: &ProviderPickerView, action: ViewAction| {
-            format!(
-                "{action:?} {:?} {:?} {:?} {} {}",
-                picker.stage,
-                picker.view,
-                picker.selected_idx,
-                picker.search_mode,
-                picker.show_all_providers
-            )
-        };
-        let fresh = |view| {
-            let mut picker = everyday_picker_with_saved_key();
-            if view == ProviderListView::Catalog {
-                picker.toggle_view();
-            }
-            picker
-        };
-        for view in [ProviderListView::Configured, ProviderListView::Catalog] {
-            let count = fresh(view).list_key_rows().len();
-            assert!(count >= 9, "{count}");
-            for index in 0..count {
-                let mut direct = fresh(view);
-                let pressed = direct.list_key_rows()[index].key;
-                let action = direct.handle_key(pressed);
-                let expected = state(&direct, action);
-                let untouched = fresh(view);
-                assert_ne!(
-                    expected,
-                    state(&untouched, ViewAction::None),
-                    "{pressed:?} is listed in {view:?} and does nothing"
-                );
-                let mut listed = fresh(view);
-                listed.handle_key(key(KeyCode::Char('?')));
-                for _ in 0..index {
-                    listed.handle_key(key(KeyCode::Down));
-                }
-                let action = listed.handle_key(key(KeyCode::Enter));
-                assert_eq!(state(&listed, action), expected, "{pressed:?} in {view:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn listed_provider_keys_work_while_search_text_is_present() {
-        let _lock = crate::test_support::lock_test_env();
-        let state = |picker: &ProviderPickerView, action: ViewAction| {
-            format!(
-                "{action:?} {:?} {:?} {:?} {}",
-                picker.stage, picker.view, picker.selected_idx, picker.show_all_providers
-            )
-        };
-        let fresh = |view, searching: bool| {
-            let mut picker = everyday_picker_with_saved_key();
-            if view == ProviderListView::Catalog {
-                picker.toggle_view();
-            }
-            if searching {
-                picker.handle_key(key(KeyCode::Char('/')));
-                for ch in "deep".chars() {
-                    picker.handle_key(key(KeyCode::Char(ch)));
-                }
-            }
-            picker
-        };
-        for view in [ProviderListView::Configured, ProviderListView::Catalog] {
-            let keys: Vec<_> = fresh(view, false)
-                .list_key_rows()
-                .into_iter()
-                .map(|row| row.key)
-                .collect();
-            assert!(keys.len() >= 9, "{keys:?}");
-            assert!(keys.iter().any(|key| key.code == KeyCode::Char('/')));
-            let filtered: Vec<_> = fresh(view, true)
-                .list_key_rows()
-                .into_iter()
-                .map(|row| row.key)
-                .collect();
-            assert_eq!(
-                filtered,
-                keys.into_iter()
-                    .filter(|key| !matches!(key.code, KeyCode::Char('/') | KeyCode::Tab))
-                    .collect::<Vec<_>>(),
-                "{view:?}"
-            );
-            for pressed in filtered {
-                let mut direct = fresh(view, false);
-                let action = direct.handle_key(pressed);
-                let expected = state(&direct, action);
-                let mut searching = fresh(view, true);
-                assert_eq!(searching.query, "deep");
-                let action = searching.handle_key(pressed);
-                assert_eq!(
-                    state(&searching, action),
-                    expected,
-                    "{pressed:?} in {view:?} while searching"
-                );
-                if pressed == KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT) {
-                    assert_eq!(searching.view, ProviderListView::Local);
-                    assert!(searching.query.is_empty());
-                    assert!(!searching.search_mode);
-                    assert!(searching.search_origin.is_none());
-                    assert!(searching.row_visible(searching.selected_idx));
-                } else {
-                    assert!(searching.search_mode, "{pressed:?} ended the search");
-                    assert_eq!(searching.query, "deep", "{pressed:?} edited the query");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn provider_search_returns_to_a_visible_route_after_a_refresh_or_view_change() {
-        let _lock = crate::test_support::lock_test_env();
-        let mut picker = everyday_picker_with_saved_key();
-        picker.toggle_view();
-        move_to_provider(&mut picker, ProviderKind::Anthropic);
-        picker.update_query("deep".into());
-        let mut fresh = everyday_picker_with_saved_key();
-        for row in &mut fresh.rows {
-            row.is_configured = row.provider == ProviderKind::Deepseek;
-        }
-        fresh.rows.reverse();
-        picker.finish_connection_check(fresh);
-        picker.handle_key(key(KeyCode::Esc));
-        assert_eq!(picker.selected_provider(), ProviderKind::Anthropic);
-        picker.update_query("deep".into());
-        picker.handle_key(alt(KeyCode::Char('a')));
-        assert_eq!(picker.view, ProviderListView::Configured);
-        picker.handle_key(key(KeyCode::Esc));
-        assert!(picker.row_visible(picker.selected_idx));
-        assert_eq!(picker.selected_provider(), ProviderKind::Deepseek);
     }
 
     #[test]
@@ -10864,13 +10693,29 @@ api_key = "fixture-moonshot-key"
     }
 
     #[test]
-    fn the_everyday_list_shows_at_least_ten_providers_in_a_small_terminal() {
+    fn the_catalog_keeps_whole_cards_and_every_provider_reachable() {
         let mut picker = everyday_picker_with_saved_key();
         picker.toggle_view();
-        for (width, height, least) in [(60, 20, 6), (80, 24, 10), (120, 36, 18)] {
+        for (width, height) in [(60, 20), (80, 24), (120, 36)] {
             render_text(&picker, width, height);
-            let shown = picker.list_row_hitboxes.borrow().len();
-            assert!(shown >= least, "{shown} providers at {width}x{height}");
+            picker.handle_key(key(KeyCode::Home));
+            for idx in picker.navigation_indices() {
+                assert_eq!(picker.selected_idx, idx);
+                let rendered = render_text(&picker, width, height);
+                {
+                    let hits = picker.list_row_hitboxes.borrow();
+                    assert!(hits.len() >= 2, "{width}x{height}: {rendered}");
+                    assert!(hits.iter().all(|(rect, _)| rect.height == 3
+                        && rect.right() <= width
+                        && rect.bottom() <= height));
+                    assert!(
+                        hits.iter().any(|(_, hit)| *hit == idx),
+                        "{idx} at {width}x{height}: {rendered}"
+                    );
+                }
+                picker.handle_key(key(KeyCode::Right));
+            }
+            assert_eq!(picker.selected_idx, picker.navigation_indices()[0]);
         }
     }
 
@@ -10948,6 +10793,7 @@ api_key = "fixture-moonshot-key"
             "local",
             "codex",
             "xai",
+            "xAI",
             "replicate",
             "individual",
         ] {

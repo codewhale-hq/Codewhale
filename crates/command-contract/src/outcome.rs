@@ -230,7 +230,10 @@ pub enum ConfigAction {
     CompactionChanged(crate::config::CommandCompactionConfig),
     StreamChunkTimeoutChanged(u64),
     SubagentRuntimeChanged(crate::config::CommandSubagentRuntimeConfig),
-    SearchProviderChanged(crate::config::CommandSearchProvider),
+    SearchProviderChanged {
+        provider: Option<crate::config::CommandSearchProvider>,
+        session_only: bool,
+    },
     PromptSuggestionChanged {
         enabled: bool,
     },
@@ -268,6 +271,7 @@ pub enum CoreNavigationAction {
     OpenWorktreeManager,
     OpenAgentBoard,
     OpenAgentView,
+    OpenFolderPicker,
     SwitchWorkspace { workspace: std::path::PathBuf },
     VoiceCapture,
 }

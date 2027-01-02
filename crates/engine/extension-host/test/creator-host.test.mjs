@@ -274,7 +274,7 @@ test('list_version_exemptions answers the target version with no broker call', a
   const registered = host.registry.find((r) => r.op === 'register' && r.spec.name === 'plugin_manager')
   const exRes = await host.call('tool/call', makeCallParams(registered.handle, 'pm-ex-1', { action: 'list_version_exemptions' }, { session_id: 's1' }))
   assert.deepEqual(JSON.parse(exRes.content[0].text), {
-    runtimeVersion: '0.2.2-rc.1',
+    runtimeVersion: '0.4.0-rc.1',
     exemptions: [],
     warnings: ['Codewhale does not exempt plugins from the host compatibility contract.'],
   })
@@ -480,11 +480,11 @@ export function apply(ctx) {
   assert.equal(calls.length, 0)
 })
 
-test('a plugin-tier host refuses a plugin that injects pluginManager, sandboxPolicy or approval, or provides sandboxPolicy or approval', async (t) => {
+test('a plugin-tier host refuses approval injection and replacing sandboxPolicy, approval or pluginManager', async (t) => {
   const calls = []
   const pluginRoot = new HostRoot(fakeRpc(async (params) => { calls.push(params); return {} }), 'plugin')
 
-  for (const service of ['sandboxPolicy', 'approval']) {
+  for (const service of ['approval']) {
     const file = makeTempPlugin(t, `export const inject = ['${service}']; export function apply() {}`)
     const res = await pluginRoot.activate({ owner: makeOwner(`bad-inject-${service}`), plugin_name: `bad-${service}`, entry: file, config: {} })
     assert.equal(res.status, 'failed', service)
@@ -492,10 +492,12 @@ test('a plugin-tier host refuses a plugin that injects pluginManager, sandboxPol
   }
 
   for (const service of ['sandboxPolicy', 'approval', 'pluginManager']) {
-    const file = makeTempPlugin(t, `export function apply(ctx) { ctx.root.provide('${service}', {}) }`)
-    const res = await pluginRoot.activate({ owner: makeOwner(`bad-provide-${service}`), plugin_name: `bad-p-${service}`, entry: file, config: {} })
-    assert.equal(res.status, 'failed', service)
-    assert.match(res.diagnostic, new RegExp(`plugin may not provide core service \`${service}\``))
+    for (const [spelling, root] of [['name', 'ctx.root'], ['symbol', "ctx[Symbol.for('cordis.root')]"]]) {
+      const file = makeTempPlugin(t, `export function apply(ctx) { ${root}.provide('${service}', {}) }`)
+      const res = await pluginRoot.activate({ owner: makeOwner(`bad-provide-${service}-${spelling}`), plugin_name: `bad-p-${service}-${spelling}`, entry: file, config: {} })
+      assert.equal(res.status, 'failed', service)
+      assert.match(res.diagnostic, new RegExp(`plugin may not provide core service \`${service}\``))
+    }
   }
 
   const catalogPlugin = makeTempPlugin(t, `

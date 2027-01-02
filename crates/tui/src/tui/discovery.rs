@@ -8,8 +8,6 @@ use std::borrow::Cow;
 use codewhale_config::AppMode;
 use codewhale_execpolicy::ApprovalMode;
 use codewhale_localization::{Locale, MessageId, tr};
-use codewhale_ratatui::NativeComposerPlan;
-use ratatui::{buffer::Buffer, layout::Rect, style::Style, text::Span};
 use unicode_width::UnicodeWidthStr;
 
 use crate::tui::app::App;
@@ -151,7 +149,8 @@ pub(crate) fn fill_composer(app: &mut App, text: String) {
 }
 
 pub(crate) fn launch_is_first_run(app: &App) -> bool {
-    app.launch.saved_sessions == 0
+    !app.launch.recent_loading
+        && app.launch.saved_sessions == 0
         && app.launch.total_workspace_sessions == 0
         && app.launch.recent.is_empty()
         && !app.launch.recent_expanded
@@ -162,6 +161,7 @@ pub(crate) fn launch_is_first_run(app: &App) -> bool {
 /// The examples the launch screen should offer right now.
 pub(crate) fn launch_examples(app: &App) -> &'static [Example] {
     if !app.guidance.enabled()
+        || app.launch.recent_loading
         || (app.onboarding_needs_api_key && !launch_is_first_run(app))
         || app.launch.return_to_session
         || app.launch.recent_expanded
@@ -195,42 +195,13 @@ pub(crate) fn permission_line(app: &App) -> MessageId {
     }
 }
 
+#[cfg(test)]
 fn first_sentence(text: &str) -> Option<&str> {
     text.find(". ")
         .map(|at| at + 1)
         .or_else(|| text.find('。').map(|at| at + '。'.len_utf8()))
         .or_else(|| text.find("। ").map(|at| at + '।'.len_utf8()))
         .map(|end| &text[..end])
-}
-
-/// On the launch screen, say what the permission mode means on the spare row
-/// under the empty prompt. A composer without that row goes without the line.
-pub(crate) fn paint_permission_line(app: &App, plan: &NativeComposerPlan, buf: &mut Buffer) {
-    let text = plan.geometry.text;
-    if !app.launch.visible
-        || app.launch.return_to_session
-        || app.launch.dissolve_started_ms.is_some()
-        || !app.composer_display_input().is_empty()
-        || app.is_history_search_active()
-        || text.height < 2
-    {
-        return;
-    }
-    let line = tr(app.ui_locale, permission_line(app));
-    let Some(line) = [Some(line.as_ref()), first_sentence(&line)]
-        .into_iter()
-        .flatten()
-        .find(|line| line.width() <= usize::from(text.width))
-    else {
-        return;
-    };
-    let row = Rect::new(text.x, text.bottom() - 1, text.width, 1);
-    buf.set_span(
-        row.x,
-        row.y,
-        &Span::styled(line, Style::default().fg(app.ui_theme.text_muted)),
-        row.width,
-    );
 }
 
 /// The permission key and what it does, for a prompt with `room` cells free.
@@ -359,6 +330,40 @@ mod tests {
                 assert_eq!(app.approval_mode, ApprovalMode::AcceptEdits);
             }
         }
+    }
+
+    #[test]
+    fn pending_session_counts_do_not_paint_first_run_examples() {
+        use crate::tui::app::LaunchRowId;
+        use crate::tui::underwater::{launch_rows_for_app, refresh_launch_row_hitboxes};
+
+        let folder = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(folder.path());
+        app.launch.visible = true;
+        app.launch.saved_sessions = 0;
+        app.launch.recent.clear();
+        app.launch.total_workspace_sessions = 0;
+        app.launch.recent_loading = true;
+        app.set_contextual_tips_enabled(true);
+        for keyless in [false, true] {
+            app.onboarding_needs_api_key = keyless;
+            assert!(!launch_is_first_run(&app));
+            assert!(launch_examples(&app).is_empty());
+            refresh_launch_row_hitboxes(&mut app, ratatui::layout::Rect::new(0, 0, 80, 24));
+            let rows = launch_rows_for_app(&app);
+            assert!(rows.iter().any(|row| row.id == LaunchRowId::NewSession));
+            assert!(
+                !rows
+                    .iter()
+                    .any(|row| matches!(row.id, LaunchRowId::Example(_)))
+            );
+        }
+        app.launch.recent_loading = false;
+        assert!(launch_is_first_run(&app));
+        assert_eq!(launch_examples(&app), Example::LAUNCH);
+        app.launch.saved_sessions = 500;
+        assert!(!launch_is_first_run(&app));
+        assert!(launch_examples(&app).is_empty());
     }
 
     #[test]

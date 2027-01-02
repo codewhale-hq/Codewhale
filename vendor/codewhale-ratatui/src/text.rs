@@ -76,6 +76,9 @@ fn cut(text: &str, max: usize, ascii: bool, at_word: bool) -> Cow<'_, str> {
     for (at, g) in text.grapheme_indices(true) {
         let w = width(g);
         if used + w > budget {
+            if in_word && g.chars().all(char::is_whitespace) {
+                word_end = Some(at);
+            }
             break;
         }
         used += w;
@@ -84,6 +87,9 @@ fn cut(text: &str, max: usize, ascii: bool, at_word: bool) -> Cow<'_, str> {
             if in_word {
                 word_end = Some(at);
             }
+            in_word = false;
+        } else if breaks_after(g) {
+            word_end = Some(end);
             in_word = false;
         } else {
             in_word = true;
@@ -99,6 +105,21 @@ fn cut(text: &str, max: usize, ascii: bool, at_word: bool) -> Cow<'_, str> {
         body
     };
     Cow::Owned(format!("{body}{ellipsis}"))
+}
+
+fn breaks_after(grapheme: &str) -> bool {
+    grapheme.chars().next().is_some_and(|first| {
+        matches!(
+            first,
+            '\u{3001}'..='\u{30ff}'
+                | '\u{3400}'..='\u{4dbf}'
+                | '\u{4e00}'..='\u{9fff}'
+                | '\u{ff01}'..='\u{ff60}'
+        ) && !matches!(
+            first,
+            '（' | '「' | '『' | '【' | '〔' | '《' | '〈' | '［' | '｛'
+        )
+    })
 }
 
 /// Pad `text` with spaces to exactly `cells` wide (truncating first).
@@ -137,6 +158,7 @@ mod tests {
 
     #[test]
     fn prose_is_cut_between_words() {
+        assert_eq!(truncate_words("one two three", 8, false), "one two…");
         let hint = "Works in this session; asks before edits and shell commands";
         assert_eq!(
             truncate_words(hint, 40, false),
@@ -148,5 +170,13 @@ mod tests {
         );
         // One long word still fits by cutting inside it.
         assert_eq!(truncate_words("supercalifragilistic", 8, false), "superca…");
+        assert_eq!(
+            truncate_words("在 Codewhale 询问前读取文件", 21, false),
+            "在 Codewhale 询问前…"
+        );
+        assert_eq!(
+            truncate_words("モデル 選択（新規）", 13, false),
+            "モデル 選択…"
+        );
     }
 }

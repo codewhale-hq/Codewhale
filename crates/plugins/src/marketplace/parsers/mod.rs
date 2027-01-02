@@ -26,11 +26,12 @@ use super::types::{
 /// declaration; the install-time review decides the real activation
 /// policy binding.
 pub(super) fn declared_catalog_compatibility(declared: &PluginInventory) -> PluginCompatibility {
-    let supported = declared.skills > 0 || declared.mcp_servers > 0;
-    let unsupported = declared.commands > 0
+    let supported = declared.skills > 0
+        || declared.mcp_servers > 0
+        || declared.commands > 0
         || declared.agents > 0
-        || declared.hooks > 0
-        || declared.lsp > 0
+        || declared.hooks > 0;
+    let unsupported = declared.lsp > 0
         || declared.native > 0
         || !declared.filesystem_roots.is_empty()
         || !declared.network_hosts.is_empty()

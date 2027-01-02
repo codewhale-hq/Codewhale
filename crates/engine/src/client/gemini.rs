@@ -882,6 +882,12 @@ impl CodewhaleClient {
                                 yield Ok(event);
                             }
                         }
+                        Err(_) if decoder.next_index != 0 => {
+                            yield Err(LlmError::ParseError(
+                                "Invalid JSON in a Gemini Generate Content stream event".into(),
+                            ).into());
+                            return;
+                        }
                         Err(e) => {
                             logging::warn(format!("Failed to parse Gemini SSE chunk: {e}"));
                         }

@@ -63,7 +63,7 @@ async fn wait_host(manager: &ExtensionHostManager, predicate: impl Fn() -> bool)
 }
 
 fn cohort_pid(manager: &ExtensionHostManager, cohort: &HostCohort) -> Option<u32> {
-    let rt = manager.shared.cohort_runtime(cohort)?;
+    let rt = manager.class_runtime(cohort)?;
     let slot = rt.host.lock().expect("host lock");
     match &*slot {
         HostSlot::Ready(host) => host.pid,
@@ -323,7 +323,7 @@ async fn an_agent_approved_owner_never_loads_into_the_reviewed_host() {
         let reg = manager.shared.registry.lock().unwrap();
         let child_id = fixture.plugin_id("child-persona");
         let entry = reg.owner(&child_id).expect("agent plugin must be present");
-        assert_eq!(entry.cohort, cohort_agent);
+        assert_eq!(entry.cohort.class(), cohort_agent);
     }
 
     let tool = host_tool(&engine, fixture.workspace(), "two_first");
@@ -447,8 +447,7 @@ async fn two_projects_agent_plugins_do_not_share_a_host() {
     assert!(tools2.get("ctx_probe").is_some());
     assert!(tools2.get("two_first").is_none());
 
-    let agent_cohorts = manager.shared.agent_cohorts.lock().unwrap();
-    assert_eq!(agent_cohorts.len(), 2);
+    assert_eq!(manager.shared.plugin_runtimes().len(), 3);
 }
 
 #[tokio::test]
@@ -457,17 +456,20 @@ async fn a_person_review_moves_the_owner_and_its_data() {
         return;
     };
     let _policy = TestPolicyGuard::extension_host(true);
-    let fixture = CohortTestFixture::new(&["two-entries", "plugin-context", "crash-tool"]).await;
+    let fixture = CohortTestFixture::new(&["two-entries", "plugin-context"]).await;
     fixture.review_by_person("two-entries");
     fixture.review_by_agent("plugin-context");
-    fixture.review_by_agent("crash-tool");
 
     let manager = fixture.manager(node);
     let engine = manager.attach(fixture.registry());
     engine.sync().await.unwrap();
 
-    let pid_reviewed_before =
-        cohort_pid(&manager, &HostCohort::reviewed()).expect("reviewed host pre-started");
+    let bystander = HostCohort::owner(
+        PluginCohort::Reviewed,
+        &fixture.plugin_id("two-entries"),
+        "two-entries",
+    );
+    let pid_reviewed_before = cohort_pid(&manager, &bystander).expect("reviewed host pre-started");
     let agent_cohort = HostCohort::agent(fixture.workspace());
     let pid_agent_before = cohort_pid(&manager, &agent_cohort).expect("agent host must be running");
     assert_ne!(pid_reviewed_before, pid_agent_before);
@@ -497,20 +499,6 @@ async fn a_person_review_moves_the_owner_and_its_data() {
 
     let reviewed_data =
         super::supervisor::plugin_data_dir(&fixture.home, &plugin_id, "plugin-context");
-    assert!(
-        !reviewed_data.exists(),
-        "migration deferred while agent host live"
-    );
-    assert!(
-        agent_data.join("note.txt").exists(),
-        "agent data intact while deferred"
-    );
-
-    let mut reg = (*fixture.registry()).clone();
-    reg.disable("crash-tool").unwrap();
-    engine.set_plugins(Arc::new(reg));
-    engine.sync().await.ok();
-
     wait_host(&manager, || reviewed_data.exists() && !agent_data.exists()).await;
 
     let content = std::fs::read_to_string(reviewed_data.join("note.txt")).unwrap();
@@ -518,7 +506,7 @@ async fn a_person_review_moves_the_owner_and_its_data() {
 
     engine.sync().await.ok();
     assert_eq!(
-        cohort_pid(&manager, &HostCohort::reviewed()),
+        cohort_pid(&manager, &bystander),
         Some(pid_reviewed_before),
         "reviewed host remained running across migration"
     );
@@ -590,15 +578,12 @@ async fn a_crash_loop_in_an_agent_cohort_leaves_the_reviewed_host_running() {
     }
 
     wait_host(&manager, || {
-        manager
-            .shared
-            .cohort_runtime(&agent_cohort)
-            .is_some_and(|rt| {
-                rt.host
-                    .lock()
-                    .map(|slot| matches!(&*slot, HostSlot::Failed { .. }))
-                    .unwrap_or(false)
-            })
+        manager.class_runtime(&agent_cohort).is_some_and(|rt| {
+            rt.host
+                .lock()
+                .map(|slot| matches!(&*slot, HostSlot::Failed { .. }))
+                .unwrap_or(false)
+        })
     })
     .await;
 
@@ -635,137 +620,147 @@ async fn a_crash_loop_in_an_agent_cohort_leaves_the_reviewed_host_running() {
 }
 
 #[tokio::test]
-async fn a_departed_owner_retires_its_agent_host_when_idle() {
-    let Some(node) = node_for_tests("a_departed_owner_retires_its_agent_host_when_idle") else {
+async fn each_plugin_has_a_process_that_ends_with_it_and_leaves_the_others_alone() {
+    let Some(node) =
+        node_for_tests("each_plugin_has_a_process_that_ends_with_it_and_leaves_the_others_alone")
+    else {
         return;
     };
     let _policy = TestPolicyGuard::extension_host(true);
     let fixture = CohortTestFixture::new(&["two-entries", "child-persona"]).await;
-    fixture.review_by_agent("two-entries");
-    fixture.review_by_agent("child-persona");
+    fixture.review_by_person("two-entries");
+    fixture.review_by_person("child-persona");
+    let cohort =
+        |name: &str| HostCohort::owner(PluginCohort::Reviewed, &fixture.plugin_id(name), name);
+    let (first, second) = (cohort("two-entries"), cohort("child-persona"));
 
     let manager = fixture.manager(node);
     let engine = manager.attach(fixture.registry());
     engine.sync().await.unwrap();
+    let first_pid = cohort_pid(&manager, &first).expect("a process for the first plugin");
+    let second_pid = cohort_pid(&manager, &second).expect("a process for the second plugin");
+    assert_ne!(first_pid, second_pid);
+    let status = super::render_status(&manager);
+    for pid in [first_pid, second_pid] {
+        assert!(status.contains(&format!("pid {pid}")), "{status}");
+    }
+    let generation = manager.shared.ready_host(&first).unwrap().generation;
 
-    let agent_cohort = HostCohort::agent(fixture.workspace());
-    let pid1 = cohort_pid(&manager, &agent_cohort).expect("agent host running");
-    let gen1 = {
-        let rt = manager.shared.cohort_runtime(&agent_cohort).unwrap();
-        rt.host_generation.load(std::sync::atomic::Ordering::SeqCst)
-    };
-
-    let mut reg = discover_with_config(&fixture.config);
-    reg.disable("two-entries").unwrap();
-    engine.set_plugins(Arc::new(reg));
+    let mut disabled = discover_with_config(&fixture.config);
+    disabled.disable("two-entries").unwrap();
+    engine.set_plugins(Arc::new(disabled));
     engine.sync().await.unwrap();
+    wait_host(&manager, || manager.shared.cohort_runtime(&first).is_none()).await;
+    assert_eq!(cohort_pid(&manager, &second), Some(second_pid));
 
-    assert_eq!(
-        cohort_pid(&manager, &agent_cohort),
-        Some(pid1),
-        "disabling 1st owner does not stop agent host while 2nd owner remains"
+    let mut enabled = discover_with_config(&fixture.config);
+    enabled.enable("two-entries").unwrap();
+    engine.set_plugins(Arc::new(enabled));
+    engine.sync().await.unwrap();
+    assert_ne!(
+        cohort_pid(&manager, &first).expect("a new process"),
+        first_pid
     );
-
-    let mut reg2 = discover_with_config(&fixture.config);
-    reg2.disable("two-entries").unwrap();
-    reg2.disable("child-persona").unwrap();
-    engine.set_plugins(Arc::new(reg2));
-    engine.sync().await.unwrap();
-
-    wait_host(&manager, || {
-        let rt = manager.shared.cohort_runtime(&agent_cohort);
-        rt.as_ref().is_none_or(|rt| {
-            rt.host
-                .lock()
-                .map(|slot| matches!(&*slot, HostSlot::Idle))
-                .unwrap_or(false)
-        })
-    })
-    .await;
-
-    let plugin_id = fixture.plugin_id("child-persona");
-    let agent_data = super::supervisor::owner_data_dir(
-        &fixture.home,
-        &agent_cohort,
-        &plugin_id,
-        "child-persona",
-    );
-    assert!(agent_data.parent().unwrap().exists());
-
-    fixture.review_by_agent("two-entries");
-    engine.set_plugins(fixture.registry());
-    engine.sync().await.unwrap();
-
-    let pid2 = cohort_pid(&manager, &agent_cohort).expect("agent host restarted");
-    assert_ne!(pid1, pid2);
-    let gen2 = {
-        let rt = manager.shared.cohort_runtime(&agent_cohort).unwrap();
-        rt.host_generation.load(std::sync::atomic::Ordering::SeqCst)
-    };
-    assert!(gen2 > gen1);
+    assert!(manager.shared.ready_host(&first).unwrap().generation > generation);
+    assert_eq!(cohort_pid(&manager, &second), Some(second_pid));
 }
 
 #[test]
-fn granting_a_host_service_to_an_agent_cohort_grants_it_to_every_plugin_in_that_cohort_and_no_other_cohort()
- {
-    let mut reg = super::registry::OwnerRegistry::default();
+fn a_service_granted_to_one_plugin_is_granted_to_no_other() {
+    let mut registry = super::registry::OwnerRegistry::default();
+    let mut owner = |plugin_id: &str, services: Vec<DshService>| {
+        let cohort = HostCohort::owner(PluginCohort::Reviewed, plugin_id, plugin_id);
+        let owner = registry
+            .begin_owner(
+                cohort,
+                plugin_id,
+                plugin_id,
+                Some(fake_authority(plugin_id)),
+                "hash",
+            )
+            .unwrap();
+        registry.set_host_services(&owner, services);
+        owner
+    };
+    let network = owner("network-only", vec![DshService::Network]);
+    let llm = owner("llm-only", vec![DshService::Llm]);
+    let none = owner("none", Vec::new());
+    for (owner, held) in [
+        (&network, Some(DshService::Network)),
+        (&llm, Some(DshService::Llm)),
+        (&none, None),
+    ] {
+        for service in DshService::ALL {
+            assert_eq!(
+                registry.host_service_granted(owner, service),
+                held == Some(service),
+                "{} {}",
+                owner.plugin_id,
+                service.name()
+            );
+        }
+    }
+}
 
-    let cohort1 = HostCohort::agent("/workspace/alpha");
-    let cohort2 = HostCohort::agent("/workspace/beta");
-
-    let auth1 = fake_authority("plugin-a");
-    let auth2 = fake_authority("plugin-b");
-    let auth3 = fake_authority("plugin-c");
-
-    let owner1 = reg
+#[test]
+fn a_plugin_process_holds_no_other_plugin() {
+    let mut registry = super::registry::OwnerRegistry::default();
+    let refused = registry
         .begin_owner(
-            cohort1.clone(),
-            "plugin-a",
-            "Plugin A",
-            Some(auth1),
-            "hash-a",
+            HostCohort::owner(PluginCohort::Reviewed, "alpha", "alpha"),
+            "beta",
+            "beta",
+            Some(fake_authority("beta")),
+            "hash",
         )
-        .unwrap();
-    let owner2 = reg
-        .begin_owner(
-            cohort1.clone(),
-            "plugin-b",
-            "Plugin B",
-            Some(auth2),
-            "hash-b",
-        )
-        .unwrap();
-    let owner3 = reg
-        .begin_owner(
-            cohort2.clone(),
-            "plugin-c",
-            "Plugin C",
-            Some(auth3),
-            "hash-c",
-        )
-        .unwrap();
+        .unwrap_err();
+    assert!(refused.contains("another plugin"), "{refused}");
+}
 
-    reg.set_host_services(&owner1, vec![DshService::Network]);
-    reg.set_host_services(&owner2, vec![DshService::Network]);
-    reg.set_host_services(&owner3, vec![]);
-
-    assert!(reg.host_service_granted(&owner1, DshService::Network));
-    assert!(reg.host_service_granted(&owner2, DshService::Network));
-    assert!(!reg.host_service_granted(&owner3, DshService::Network));
-
-    reg.set_host_services(&owner2, vec![]);
-    assert!(!reg.host_service_granted(&owner1, DshService::Network));
-    assert!(!reg.host_service_granted(&owner2, DshService::Network));
-
-    reg.revoke_owner(&owner2.plugin_id);
-    assert!(!reg.host_service_granted(&owner1, DshService::Network));
-    reg.host_process_started(cohort1);
-    assert!(reg.host_service_granted(&owner1, DshService::Network));
+#[test]
+fn plugin_host_notifications_only_mutate_their_current_owner() {
+    use super::supervisor::HostEvents;
+    let manager = ExtensionHostManager::new(ExtensionHostOptions::default());
+    let cohort = |id: &str| HostCohort::owner(PluginCohort::Reviewed, id, id);
+    let events = |id: &str| {
+        manager.shared.get_or_create_cohort_runtime(&cohort(id));
+        super::Events {
+            shared: Arc::downgrade(&manager.shared),
+            cohort: cohort(id),
+            generation: 0,
+        }
+    };
+    let owner = {
+        let mut registry = manager.shared.registry.lock().unwrap();
+        let owner = registry
+            .begin_owner(
+                cohort("alpha"),
+                "alpha",
+                "alpha",
+                Some(fake_authority("alpha")),
+                "hash",
+            )
+            .unwrap();
+        registry.mark_active(&owner);
+        owner
+    };
+    let failure = super::protocol::FaultedParams {
+        owner,
+        error: "fixture error".into(),
+    };
+    events("beta").faulted(&failure);
+    assert_eq!(manager.owner_state("alpha"), Some(OwnerState::Active));
+    events("alpha").faulted(&failure);
+    assert_eq!(
+        manager.owner_state("alpha"),
+        Some(OwnerState::Faulted("fixture error".into()))
+    );
 }
 
 #[tokio::test]
 async fn an_agent_cohort_host_cannot_read_or_write_another_cohorts_data() {
-    let home = Path::new("/tmp/cw-cohort-home");
+    let isolated = tempfile::tempdir().unwrap();
+    let home = isolated.path();
     let cohort_a = HostCohort::agent("/proj/alpha");
     let cohort_b = HostCohort::agent("/proj/beta");
     let dir_a = super::supervisor::host_cohort_data_dir(home, &cohort_a).unwrap();
@@ -822,8 +817,7 @@ async fn an_agent_cohort_host_cannot_read_or_write_another_cohorts_data() {
     std::fs::write(dest_dir.join("existing.txt"), "pre-existing reviewed data").unwrap();
 
     let is_sandboxed = manager
-        .shared
-        .cohort_runtime(&agent_cohort)
+        .class_runtime(&agent_cohort)
         .and_then(|rt| {
             rt.host.lock().ok().map(|slot| match &*slot {
                 HostSlot::Ready(h) => matches!(h.sandbox, HostSandbox::Wrapped(_)),
@@ -853,6 +847,7 @@ async fn an_agent_cohort_host_cannot_read_or_write_another_cohorts_data() {
 
         for (label, target) in [
             ("reviewed", dest_dir.join("existing.txt")),
+            ("another plugin's", agent_data.join("agent_file.txt")),
             ("sibling", sibling_after.join("sibling.txt")),
             ("builtin", builtin_fixture_dir.join("builtin.txt")),
         ] {
@@ -872,6 +867,19 @@ async fn an_agent_cohort_host_cannot_read_or_write_another_cohorts_data() {
             assert_eq!(payload["ok"], false, "agent host cannot write {label} data");
         }
 
+        let peer_manifest = fixture
+            .registry()
+            .authority_for("two-entries")
+            .unwrap()
+            .staged_manifest;
+        let result = probe_read
+            .execute(json!({"path": peer_manifest.to_string_lossy()}), &context)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result.content).unwrap()["ok"],
+            false
+        );
         let secret_probe_id = fixture.plugin_id("secret-probe");
         let own_data = super::supervisor::owner_data_dir(
             &fixture.home,
@@ -904,7 +912,7 @@ async fn an_agent_cohort_host_cannot_read_or_write_another_cohorts_data() {
         );
         let reviewed_ready = reg
             .owner(&secret_probe_id)
-            .is_some_and(|e| e.state == OwnerState::Active && e.cohort == HostCohort::reviewed());
+            .is_some_and(|e| e.state == OwnerState::Active && e.cohort.is_reviewed());
         failed && reviewed_ready
     })
     .await;
@@ -920,8 +928,7 @@ async fn an_agent_cohort_host_cannot_read_or_write_another_cohorts_data() {
     );
 
     let reviewed_sandboxed = manager
-        .shared
-        .cohort_runtime(&HostCohort::reviewed())
+        .class_runtime(&HostCohort::reviewed())
         .and_then(|rt| {
             rt.host.lock().ok().map(|slot| match &*slot {
                 HostSlot::Ready(h) => matches!(h.sandbox, HostSandbox::Wrapped(_)),
@@ -1033,8 +1040,8 @@ async fn a_record_made_from_a_marked_shell_runs_in_the_agent_cohort_and_an_unmar
     let reg = manager.shared.registry.lock().unwrap();
     let context_id = fixture.plugin_id("plugin-context");
     assert_eq!(
-        reg.owner(&context_id).map(|e| &e.cohort),
-        Some(&HostCohort::agent(fixture.workspace())),
+        reg.owner(&context_id).map(|e| e.cohort.class()),
+        Some(HostCohort::agent(fixture.workspace())),
         "auto_review record runs in agent cohort"
     );
     let crash_id = fixture.plugin_id("crash-tool");

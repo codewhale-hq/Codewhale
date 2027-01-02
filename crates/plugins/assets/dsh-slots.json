@@ -1,0 +1,1775 @@
+{
+  "upstream": {
+    "package": "@deepseek-ai/dsh-cordis-client-runner",
+    "version": "0.4.0-rc.1",
+    "slots": 161
+  },
+  "renderers": {
+    "customize.plugins.detail": {
+      "source": "apps/desktop/src/renderer/customize/plugins/PluginsPage.tsx",
+      "surfaces": [
+        "desktop",
+        "web"
+      ],
+      "where": "On the plugin page under Customize, Plugins."
+    },
+    "conversation.composer.dock": {
+      "source": "apps/desktop/src/renderer/conversation/Composer.tsx",
+      "surfaces": [
+        "desktop",
+        "web"
+      ],
+      "where": "Below the conversation composer."
+    },
+    "conversation.chat.node": {
+      "source": "apps/desktop/src/renderer/conversation/Transcript.tsx",
+      "surfaces": [
+        "desktop",
+        "web"
+      ],
+      "where": "In the conversation transcript."
+    },
+    "workpane.panel": {
+      "source": "apps/desktop/src/renderer/panels/plugin-panels.tsx",
+      "surfaces": [
+        "desktop",
+        "web"
+      ],
+      "where": "In the work pane."
+    },
+    "sidebar.section": {
+      "source": "apps/desktop/src/renderer/sidebar/plugin-sections.tsx",
+      "surfaces": [
+        "desktop",
+        "web"
+      ],
+      "where": "In the sidebar."
+    },
+    "command.row": {
+      "source": "apps/desktop/src/renderer/command/plugin-widgets.tsx",
+      "surfaces": [
+        "desktop",
+        "web"
+      ],
+      "where": "In the command list."
+    }
+  },
+  "seats": {
+    "context-menu.icon": {
+      "slot": "contextMenu.icon",
+      "cardinality": "one entry per key; the menu item names the key",
+      "place": "The 16 px icon cell of a menu item, before its label.",
+      "owner_props": {
+        "key": "string",
+        "src": "string | undefined"
+      },
+      "hooks": [
+        "useTheme",
+        "useMediaQuery",
+        "useMobile",
+        "useDocumentPortal",
+        "useDocumentViewport",
+        "useRemoteAccess",
+        "useResource",
+        "useContextMenu",
+        "useWorkspaces",
+        "usePanelInfo",
+        "useSessions",
+        "useSessionStatus",
+        "useSessionRetainInfo",
+        "useSessionAccess",
+        "useWorkspaceAccess"
+      ],
+      "size": "16 by 16 px, no scrolling, no pointer input",
+      "empty": "Draw the item without an icon."
+    },
+    "session.environment.row": {
+      "slot": "conversation.session.panel.environment.row",
+      "cardinality": "a list; ascending `order`, then registration order; a repeated `id` replaces that row",
+      "place": "The Environment section of the session panel, under the project and folder rows.",
+      "owner_props": {
+        "presentation": "'docked' | 'overlay'",
+        "dismissOverlay": "() => void"
+      },
+      "register_options": {
+        "id": "string",
+        "order": "number | undefined",
+        "label": "string | (() => string) | undefined"
+      },
+      "hooks": [
+        "useTheme",
+        "useMediaQuery",
+        "useMobile",
+        "useDocumentPortal",
+        "useDocumentViewport",
+        "useRemoteAccess",
+        "useResource",
+        "useContextMenu",
+        "useWorkspaces",
+        "usePanelInfo",
+        "useSessions",
+        "useSessionStatus",
+        "useSessionRetainInfo",
+        "useSessionAccess",
+        "useWorkspaceAccess",
+        "sessionId",
+        "useSession",
+        "useConversation",
+        "useChat",
+        "useInput",
+        "inputActions",
+        "useProjection",
+        "useAccess",
+        "useTrajectory"
+      ],
+      "size": "Full width of the section, height from the content",
+      "empty": "Leave the section as it is."
+    },
+    "conversation.composer": {
+      "slot": "conversation.composer",
+      "cardinality": "a chain; entries run in ascending order and the first whose `select(owner)` is not null takes the composer's place, with that value as its `matched` prop",
+      "place": "Instead of the composer card while an entry is selected. A Codewhale approval or question always comes first.",
+      "owner_props": {
+        "sessionId": "string | undefined",
+        "session": "SessionSnapshot | undefined",
+        "pendingInteraction": "SessionPendingInteraction | undefined"
+      },
+      "register_options": {
+        "select": "(owner) => unknown | null"
+      },
+      "hooks": [
+        "useTheme",
+        "useMediaQuery",
+        "useMobile",
+        "useDocumentPortal",
+        "useDocumentViewport",
+        "useRemoteAccess",
+        "useResource",
+        "useContextMenu",
+        "useWorkspaces",
+        "usePanelInfo",
+        "useSessions",
+        "useSessionStatus",
+        "useSessionRetainInfo",
+        "useSessionAccess",
+        "useWorkspaceAccess",
+        "sessionId",
+        "useSession",
+        "useConversation",
+        "useChat",
+        "useInput",
+        "inputActions",
+        "useProjection",
+        "useAccess",
+        "useTrajectory"
+      ],
+      "size": "Full width of the composer, height from the content, overlays in the frame's own document",
+      "empty": "Draw the composer. Return to it when the frame fails or the plugin stops."
+    },
+    "settings.display.item": {
+      "slot": "settings.general.group.display.item",
+      "cardinality": "a list; ascending `order`, then registration order; a repeated `id` replaces that row",
+      "place": "The Display group of General settings, after Codewhale's own rows, with the plugin's name beside the row.",
+      "owner_props": {},
+      "register_options": {
+        "id": "string",
+        "order": "number | undefined",
+        "label": "string | (() => string) | undefined"
+      },
+      "hooks": [
+        "useTheme",
+        "useMediaQuery",
+        "useMobile",
+        "useDocumentPortal",
+        "useDocumentViewport",
+        "useRemoteAccess",
+        "useResource",
+        "useContextMenu",
+        "useWorkspaces",
+        "usePanelInfo",
+        "useSessions",
+        "useSessionStatus",
+        "useSessionRetainInfo",
+        "useSessionAccess",
+        "useWorkspaceAccess"
+      ],
+      "size": "Full width of the group, height from the content",
+      "empty": "Leave the group as it is."
+    },
+    "session.activity.icon": {
+      "slot": "conversation.session.panel.activity.icon",
+      "cardinality": "one entry per key; the key is the activity's `id`",
+      "place": "The 16 px glyph of one activity in the session panel and its header button.",
+      "owner_props": {},
+      "hooks": [
+        "useTheme",
+        "useMediaQuery",
+        "useMobile",
+        "useDocumentPortal",
+        "useDocumentViewport",
+        "useRemoteAccess",
+        "useResource",
+        "useContextMenu",
+        "useWorkspaces",
+        "usePanelInfo",
+        "useSessions",
+        "useSessionStatus",
+        "useSessionRetainInfo",
+        "useSessionAccess",
+        "useWorkspaceAccess",
+        "sessionId",
+        "useSession",
+        "useConversation",
+        "useChat",
+        "useInput",
+        "inputActions",
+        "useProjection",
+        "useAccess",
+        "useTrajectory"
+      ],
+      "size": "16 by 16 px, no scrolling, no pointer input",
+      "empty": "Draw Codewhale's own activity glyph."
+    }
+  },
+  "slots": {
+    "plugins.bundle.config": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "kind": "keyed",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "A bundle's own configuration, keyed by the bundle's package name and rendered on the bundle's page between its description and its rows (`view: 'page'` only).",
+      "upstreamEntries": 6
+    },
+    "plugins.row.config": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "kind": "keyed",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "The configuration of one row a bundle declares, keyed by `<package name>#<row id>` with the row id as the bundle's patch declares it: the row on the bundle's page gains a configure control that opens the entry's page, headed by the plugin's display title and description.",
+      "upstreamEntries": 3
+    },
+    "plugins.tab": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Tabs after the page's own Installed tab, such as Discover: `label` names the tab and `order` places it.",
+      "upstreamEntries": 1
+    },
+    "plugins.detail.section": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Sections under a detail page's own content: after the source on a bundle's page, after the configuration on a row's or an official plugin's page.",
+      "upstreamEntries": 0
+    },
+    "plugins.item": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "One official plugin the Plugins page lists in its Official group after the official bundles: `label` is the card's title and `order` its place.",
+      "upstreamEntries": 6
+    },
+    "plugins.detail.actions": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Controls at the head of a detail page, before the page's own switch and uninstall, rendered with the page's subject.",
+      "upstreamEntries": 0
+    },
+    "plugins.detail.badge": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Tags beside a detail page's title, after the version, beta, and problem tags the page draws itself, rendered with the page's subject.",
+      "upstreamEntries": 1
+    },
+    "settings.section": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "One settings page per list entry, rendered through the `settings.section.view` Factory.",
+      "upstreamEntries": 5
+    },
+    "settings.section.icon": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Optional navigation icons addressed by the matching settings.section id.",
+      "upstreamEntries": 0
+    },
+    "settings.plugin.item": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "earlier": true
+    },
+    "settings.general.item": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Legacy additive preferences in the default Preferences group.",
+      "upstreamEntries": 3
+    },
+    "settings.plugins.tab": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "earlier": true
+    },
+    "web-ui.plugin.item": {
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "earlier": true
+    },
+    "conversation.chat.node": {
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Final Chat node renderer, keyed by `ChatNodeKind`.",
+      "upstreamEntries": 19
+    },
+    "conversation.chat.turnTail": {
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Ordered feature contributions before a completed Turn's action row.",
+      "upstreamEntries": 4
+    },
+    "conversation.chat.assistant-actions": {
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Ordered actions for one finalized assistant message.",
+      "upstreamEntries": 3
+    },
+    "conversation.chat.commandview": {
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Command row keyed by the command name.",
+      "upstreamEntries": 1
+    },
+    "conversation.chat.text-interaction": {
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Area-local text gestures and surfaces; each consumer registers its own synchronous admission.",
+      "upstreamEntries": 1
+    },
+    "conversation.user.text.node": {
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "One business-owned inline renderer for a pure JSON text node.",
+      "upstreamEntries": 9
+    },
+    "tool.call.toolview": {
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Key by wire name, including custom tools; a typo never renders.",
+      "upstreamEntries": 68
+    },
+    "conversation.view": {
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Registered Conversation target Views, rendered one at a time.",
+      "upstreamEntries": 3
+    },
+    "conversation.input.dock": {
+      "decision": "seat",
+      "seat": "conversation.composer.dock",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Full-width entries above the composer card; fixed overlays must portal to the document body because the docked composer contains them.",
+      "upstreamEntries": 6
+    },
+    "conversation.input.overlay": {
+      "decision": "seat",
+      "seat": "conversation.composer.dock",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Floating entries rendered inside the resident composer card; fixed overlays must portal to the document body because the docked composer contains them.",
+      "upstreamEntries": 5
+    },
+    "conversation.input.right": {
+      "decision": "seat",
+      "seat": "conversation.composer.dock",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Compact controls before the composer submit action; fixed overlays must portal to the document body because the docked composer contains them.",
+      "upstreamEntries": 0
+    },
+    "conversation.composer.dock": {
+      "decision": "seat",
+      "seat": "conversation.composer.dock",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Ambient entries below the composer card; fixed overlays must portal to the document body because the docked composer contains them.",
+      "upstreamEntries": 2
+    },
+    "sidebar.right.pane.tab": {
+      "decision": "seat",
+      "seat": "workpane.panel",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "One tab's body, dispatched with the `id` of the type in force for `tab.kind`.",
+      "upstreamEntries": 15
+    },
+    "sidebar.right.pane.tab.title": {
+      "decision": "seat",
+      "seat": "workpane.panel",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "A tab's title as its chip (and a floating panel's header) shows it, dispatched with the same key and information hook as the body.",
+      "upstreamEntries": 11
+    },
+    "shell.overlay": {
+      "decision": "seat",
+      "seat": "workpane.panel",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Frame-wide floating layer, above every column and outside their scroll containers.",
+      "upstreamEntries": 40
+    },
+    "main": {
+      "decision": "seat",
+      "seat": "workpane.panel",
+      "kind": "keyed",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Central panel selected by sidebar entry id.",
+      "upstreamEntries": 5
+    },
+    "main.conversation": {
+      "decision": "seat",
+      "seat": "workpane.panel",
+      "kind": "single",
+      "scope": "session-maybe",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Conversation shell beneath its root-scoped main-panel entry.",
+      "upstreamEntries": 1
+    },
+    "main.page-menu": {
+      "decision": "seat",
+      "seat": "workpane.panel",
+      "earlier": true
+    },
+    "sidebar.panellist": {
+      "decision": "seat",
+      "seat": "sidebar.section",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Global panel icons.",
+      "upstreamEntries": 4
+    },
+    "sidebar.channels": {
+      "decision": "seat",
+      "seat": "sidebar.section",
+      "earlier": true
+    },
+    "sidebar.workspaces": {
+      "decision": "seat",
+      "seat": "sidebar.section",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "The workspace/session browsing region: section header, search, the grouped/flat session list, and every workspace dialog.",
+      "upstreamEntries": 1
+    },
+    "sidebar.footer.action": {
+      "decision": "seat",
+      "seat": "sidebar.section",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Optional actions beside Settings at the sidebar foot.",
+      "upstreamEntries": 1
+    },
+    "sidebar.session.row.leading": {
+      "decision": "seat",
+      "seat": "sidebar.section",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Leading decoration of one Session row, in the 16px cell before the title that the row's own state dot otherwise occupies.",
+      "upstreamEntries": 2
+    },
+    "sidebar.workspaces.session.row.action": {
+      "decision": "seat",
+      "seat": "sidebar.section",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "The hover buttons at the end of one Session row, in ascending `order`, after the \"...\" menu trigger.",
+      "upstreamEntries": 2
+    },
+    "conversation.session.header.actions": {
+      "decision": "seat",
+      "seat": "command.row",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Title-adjacent Session actions in ascending order; overflow is clipped and faded before the utilities, so overlays must portal.",
+      "upstreamEntries": 2
+    },
+    "conversation.session.header.lineage": {
+      "decision": "seat",
+      "seat": "command.row",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional replacement for one Session breadcrumb title; overlays must portal because the title area clips overflow.",
+      "upstreamEntries": 1
+    },
+    "conversation.session.header.utilities": {
+      "decision": "seat",
+      "seat": "command.row",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Right-aligned Session utilities in ascending order.",
+      "upstreamEntries": 3
+    },
+    "contextMenu.icon": {
+      "decision": "planned",
+      "seat": "context-menu.icon",
+      "reason": "No seat inside a menu yet.",
+      "kind": "keyed",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Business-owned glyph or image selected by the action's icon key.",
+      "upstreamEntries": 7
+    },
+    "app-cast.overlay": {
+      "decision": "none",
+      "reason": "It belongs to one DSH feature that Codewhale does not have.",
+      "kind": "keyed",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "A provider renders its latest snapshot in the preview, above video and below panel controls.",
+      "upstreamEntries": 1
+    },
+    "connectors.custom": {
+      "decision": "none",
+      "reason": "Codewhale's own Connectors page shows custom servers.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Detail renderer for custom MCP servers inside the Connectors section detail pane; this plugin registers the custom MCP server editor there once the manager's Remote exists.",
+      "upstreamEntries": 1
+    },
+    "contextMenu.content": {
+      "decision": "planned",
+      "seat": "context-menu.content",
+      "reason": "No seat inside a menu yet.",
+      "kind": "keyed",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional React rows for existing extension positions; data contributions need no renderer.",
+      "upstreamEntries": 2
+    },
+    "conversation.approval.detail": {
+      "decision": "none",
+      "reason": "What a person is asked to approve is drawn by Codewhale alone.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional detail for the Tool call correlated with an approval request.",
+      "upstreamEntries": 1
+    },
+    "conversation.chat.aside": {
+      "decision": "planned",
+      "seat": "conversation.aside",
+      "reason": "No seat beside the transcript yet.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "One Session-level occupant beside the transcript, such as a summary panel.",
+      "upstreamEntries": 1
+    },
+    "conversation.chat.flow": {
+      "decision": "none",
+      "reason": "It replaces a part of the conversation that Codewhale draws itself.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Ordered Chat rows and local echoes with viewport-bound visibility hooks.",
+      "upstreamEntries": 1
+    },
+    "conversation.chat.markdown.fence": {
+      "decision": "planned",
+      "seat": "conversation.markdown.fence",
+      "reason": "No seat inside rendered Markdown yet.",
+      "kind": "hoc",
+      "scope": "session",
+      "replaceRisk": "wraps-owner-content",
+      "summary": "Language-keyed layers around one Markdown fence in the Chat flow; the content is the plain code block.",
+      "upstreamEntries": 4
+    },
+    "conversation.chat.message.images": {
+      "decision": "none",
+      "reason": "It replaces a part of the conversation that Codewhale draws itself.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Renderer for one consecutive group of durable message images.",
+      "upstreamEntries": 1
+    },
+    "conversation.chat.reasoning.body": {
+      "decision": "none",
+      "reason": "It replaces a part of the conversation that Codewhale draws itself.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Expanded reasoning body with raw and display-ready text.",
+      "upstreamEntries": 2
+    },
+    "conversation.chat.selection-actions": {
+      "decision": "planned",
+      "seat": "conversation.selection.actions",
+      "reason": "No seat on selected text yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Secondary actions rendered after Quote text inside the floating selection pill.",
+      "upstreamEntries": 1
+    },
+    "conversation.chat.user-actions": {
+      "decision": "planned",
+      "seat": "conversation.user.actions",
+      "reason": "No seat on a user message yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Ordered actions for one durable user message.",
+      "upstreamEntries": 0
+    },
+    "conversation.chat.user.before": {
+      "decision": "planned",
+      "seat": "conversation.user.before",
+      "reason": "No seat on a user message yet.",
+      "kind": "chain",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Message-source decoration owned and rendered by the user Node entry.",
+      "upstreamEntries": 1
+    },
+    "conversation.chat.user.images": {
+      "decision": "none",
+      "reason": "It replaces a part of the conversation that Codewhale draws itself.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "User-message images, including pending and local-echo previews, independently replaceable from output images.",
+      "upstreamEntries": 1
+    },
+    "conversation.composer": {
+      "decision": "planned",
+      "seat": "conversation.composer",
+      "reason": "No seat that stands in for the composer yet.",
+      "kind": "chain",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Selector-routed replacements for the current Session's resident composer; fixed overlays must portal to the document body because the docked composer contains them.",
+      "upstreamEntries": 5
+    },
+    "conversation.composer.bar": {
+      "decision": "none",
+      "reason": "The composer itself is Codewhale's; a plugin adds to it through the composer dock.",
+      "kind": "single",
+      "scope": "session-maybe",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Resident composer body, including the no-Session inert state; fixed overlays must portal to the document body because the docked composer contains them.",
+      "upstreamEntries": 1
+    },
+    "conversation.header": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "session-maybe",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Resident navigation container, including when no Session is selected.",
+      "upstreamEntries": 1
+    },
+    "conversation.header.leading": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Global navigation before the Session title, available without a Session.",
+      "upstreamEntries": 0
+    },
+    "conversation.hero.agentPreset": {
+      "decision": "none",
+      "reason": "Codewhale's own control picks the preset.",
+      "kind": "single",
+      "scope": "session-maybe",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Agent-preset control staged for a New Session.",
+      "upstreamEntries": 1
+    },
+    "conversation.hero.brand.mark": {
+      "decision": "none",
+      "reason": "The name and mark in the window are Codewhale's.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Brand mark shown before the blank-session headline.",
+      "upstreamEntries": 0
+    },
+    "conversation.hero.frame": {
+      "decision": "planned",
+      "seat": "conversation.home",
+      "reason": "No seat on the new-session page yet.",
+      "kind": "hoc",
+      "scope": "root",
+      "replaceRisk": "wraps-owner-content",
+      "summary": "Layers wrapping the Conversation scroll body; `hero` reports a blank, standalone home.",
+      "upstreamEntries": 1
+    },
+    "conversation.hero.headline": {
+      "decision": "planned",
+      "seat": "conversation.home",
+      "reason": "No seat on the new-session page yet.",
+      "kind": "hoc",
+      "scope": "root",
+      "replaceRisk": "wraps-owner-content",
+      "summary": "Layers wrapping the default headline text of the standalone blank home; a layer that omits `children` replaces that text, and the preview badge still follows it.",
+      "upstreamEntries": 1
+    },
+    "conversation.hero.options": {
+      "decision": "planned",
+      "seat": "conversation.home",
+      "reason": "No seat on the new-session page yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Compact options right-aligned in the New Session row after the workspace and preset controls; rendered only with a Session.",
+      "upstreamEntries": 1
+    },
+    "conversation.hero.workspace": {
+      "decision": "none",
+      "reason": "Codewhale owns choosing folders and what a session may reach.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Workspace picker shown by the blank-session Hero.",
+      "upstreamEntries": 1
+    },
+    "conversation.hero.workspace.directoryFlow": {
+      "decision": "none",
+      "reason": "Codewhale owns choosing folders and what a session may reach.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Directory-flow hole under the conversation empty-state picker (declared by the WorkspacePicker entry).",
+      "upstreamEntries": 1
+    },
+    "conversation.hero.workspace.mark": {
+      "decision": "planned",
+      "seat": "conversation.home",
+      "reason": "No seat on the new-session page yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Marks inside the New Session workspace control, before its folder icon: what a plugin adds to the workspace's name for this Session, such as the machine its tool calls run on.",
+      "upstreamEntries": 1
+    },
+    "conversation.input.activity": {
+      "decision": "planned",
+      "seat": "conversation.composer.action",
+      "reason": "No seat in the composer row yet.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Compact action after the model selector; it can expand across the toolbar while retaining the editor and submit action, and fixed overlays must portal to the document body because the docked composer contains them.",
+      "upstreamEntries": 1
+    },
+    "conversation.input.attachments": {
+      "decision": "none",
+      "reason": "Codewhale's own rail shows attachments.",
+      "kind": "single",
+      "scope": "session-maybe",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional draft-attachment rail and drop target; fixed overlays must portal to the document body because the docked composer contains them.",
+      "upstreamEntries": 1
+    },
+    "conversation.input.left": {
+      "decision": "planned",
+      "seat": "conversation.composer.action",
+      "reason": "No seat in the composer row yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Compact controls at the left of the composer tool row; fixed overlays must portal to the document body because the docked composer contains them.",
+      "upstreamEntries": 1
+    },
+    "conversation.input.model": {
+      "decision": "none",
+      "reason": "Codewhale's own control picks the model.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Model selector inside the composer tool row.",
+      "upstreamEntries": 2
+    },
+    "conversation.input.model.label": {
+      "decision": "none",
+      "reason": "Codewhale's own control picks the model.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Non-interactive inline model label; selection controls remain owner-managed.",
+      "upstreamEntries": 0
+    },
+    "conversation.input.model.options": {
+      "decision": "none",
+      "reason": "Codewhale's own control picks the model.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Session options appended after model and reasoning controls in the root menu.",
+      "upstreamEntries": 1
+    },
+    "conversation.input.model.pane": {
+      "decision": "none",
+      "reason": "Codewhale's own control picks the model.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Plugin-owned content displayed as a model-menu detail pane.",
+      "upstreamEntries": 1
+    },
+    "conversation.input.model.teamIcon": {
+      "decision": "none",
+      "reason": "Codewhale's own control picks the model.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Inline Team indicator shown before the trigger's effort caption, and as the compact trigger icon when the composer collapses the text.",
+      "upstreamEntries": 1
+    },
+    "conversation.input.permission": {
+      "decision": "none",
+      "reason": "What a person is asked to approve is drawn by Codewhale alone.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Current-session permission control inside the composer tool row; fixed overlays must portal to the document body because the docked composer contains them.",
+      "upstreamEntries": 2
+    },
+    "conversation.input.placeholder": {
+      "decision": "planned",
+      "seat": "conversation.composer.action",
+      "reason": "No seat in the composer row yet.",
+      "kind": "chain",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Select by Session id to show noninteractive inline guidance in the built-in empty editor.",
+      "upstreamEntries": 0
+    },
+    "conversation.input.plan": {
+      "decision": "none",
+      "reason": "What a person is asked to approve is drawn by Codewhale alone.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Plan control inside the composer tool row; fixed overlays must portal to the document body because the docked composer contains them.",
+      "upstreamEntries": 1
+    },
+    "conversation.input.reference.icon": {
+      "decision": "planned",
+      "seat": "conversation.composer.action",
+      "reason": "No seat in the composer row yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Decorative draft reference icon keyed by source name.",
+      "upstreamEntries": 0
+    },
+    "conversation.plan-review.actions": {
+      "decision": "none",
+      "reason": "What a person is asked to approve is drawn by Codewhale alone.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Actions for the exact plan under review; approval remains with the question composer.",
+      "upstreamEntries": 1
+    },
+    "conversation.session": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Strict per-Session Conversation body.",
+      "upstreamEntries": 1
+    },
+    "conversation.session.header": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Strict per-Session title, actions, and View navigation.",
+      "upstreamEntries": 1
+    },
+    "conversation.session.header.corner": {
+      "decision": "planned",
+      "seat": "command.row",
+      "reason": "The header row takes one kind of entry today.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "The header's far-right corner, past the utilities' edge and into the header's own padding, for one control.",
+      "upstreamEntries": 1
+    },
+    "conversation.session.header.views.actions": {
+      "decision": "planned",
+      "seat": "command.row",
+      "reason": "The header row takes one kind of entry today.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Rows of the View tab row's More menu; the header shows More only while this list has registrations.",
+      "upstreamEntries": 1
+    },
+    "conversation.session.panel.activity.icon": {
+      "decision": "planned",
+      "seat": "session.activity.icon",
+      "reason": "No seat in the session panel yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Decorative 16px Session island glyph for one `SessionPanelActivity`, keyed by its `id`.",
+      "upstreamEntries": 4
+    },
+    "conversation.session.panel.activity.item.actions": {
+      "decision": "planned",
+      "seat": "session.activity.item",
+      "reason": "No seat in the session panel yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional controls at the end of one activity's item rows, keyed by the activity's `id`, for operations besides the row's own `action`, such as opening the item in another place.",
+      "upstreamEntries": 1
+    },
+    "conversation.session.panel.activity.item.content": {
+      "decision": "planned",
+      "seat": "session.activity.item",
+      "reason": "No seat in the session panel yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional expanded body for an `expand`-action activity item, keyed by the activity's `id`.",
+      "upstreamEntries": 2
+    },
+    "conversation.session.panel.activity.item.details": {
+      "decision": "planned",
+      "seat": "session.activity.item",
+      "reason": "No seat in the session panel yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional custom hover-card body for one activity's items, keyed by the activity's `id`.",
+      "upstreamEntries": 1
+    },
+    "conversation.session.panel.activity.item.status": {
+      "decision": "planned",
+      "seat": "session.activity.item",
+      "reason": "No seat in the session panel yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Optional per-item status override or custom glyph for one activity section's items, keyed by the activity's `id` (for plugins that need custom per-item icons such as app icons or custom sub-state glyphs).",
+      "upstreamEntries": 0
+    },
+    "conversation.session.panel.environment.row": {
+      "decision": "planned",
+      "seat": "session.environment.row",
+      "reason": "No seat in the session panel yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Rows of the built-in Environment section in ascending `order`; they receive the section's owner values.",
+      "upstreamEntries": 6
+    },
+    "conversation.session.panel.section": {
+      "decision": "planned",
+      "seat": "session.panel.section",
+      "reason": "No seat in the session panel yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Custom sections of the Session panel for static environment or workspace context (such as Environment and Change requests).",
+      "upstreamEntries": 2
+    },
+    "conversation.session.panel.section.actions": {
+      "decision": "planned",
+      "seat": "session.panel.section",
+      "reason": "No seat in the session panel yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Trailing content of one section title, such as a count, keyed by the section's `id`.",
+      "upstreamEntries": 1
+    },
+    "conversation.trajectory.images": {
+      "decision": "none",
+      "reason": "It belongs to one DSH feature that Codewhale does not have.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Renderer for one group of durable record images in the Trajectory ledger.",
+      "upstreamEntries": 1
+    },
+    "deliverables.file.actions": {
+      "decision": "planned",
+      "seat": "file.actions",
+      "reason": "No seat on a file yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Open one file through its authorized Session event coordinates.",
+      "upstreamEntries": 1
+    },
+    "deliverables.review.file.actions": {
+      "decision": "planned",
+      "seat": "file.actions",
+      "reason": "No seat on a file yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "The same file actions owned by a changed-file review tab.",
+      "upstreamEntries": 1
+    },
+    "devtools.bottom.tab": {
+      "decision": "none",
+      "reason": "It belongs to one DSH feature that Codewhale does not have.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Contributed bodies of the Developer tools bottom-panel tabs, ordered by the slot ledger.",
+      "upstreamEntries": 1
+    },
+    "forge.change-request.card.actions": {
+      "decision": "none",
+      "reason": "It belongs to DSH's code host view, which Codewhale does not have.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Icon buttons a plugin adds to a change request card's head, before the card's actions menu.",
+      "upstreamEntries": 0
+    },
+    "forge.changes.file.menu": {
+      "decision": "none",
+      "reason": "It belongs to DSH's code host view, which Codewhale does not have.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Rows a plugin adds to a file's menu, below the built-in rows.",
+      "upstreamEntries": 0
+    },
+    "forge.changes.toolbar": {
+      "decision": "none",
+      "reason": "It belongs to DSH's code host view, which Codewhale does not have.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Tools a plugin adds to the changes toolbar, after its flexible space and before the thread list toggle.",
+      "upstreamEntries": 0
+    },
+    "forge.diff.comment.actions": {
+      "decision": "none",
+      "reason": "It belongs to DSH's code host view, which Codewhale does not have.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Buttons a plugin adds to the line comment form, between Add to input and the code host actions.",
+      "upstreamEntries": 0
+    },
+    "forge.diff.line.annotation": {
+      "decision": "none",
+      "reason": "It belongs to DSH's code host view, which Codewhale does not have.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "The content of one line annotation, keyed by its source; the changes view draws the frame around it.",
+      "upstreamEntries": 0
+    },
+    "forge.review.conversation": {
+      "decision": "none",
+      "reason": "It belongs to DSH's code host view, which Codewhale does not have.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "The review detail's conversation about one change request, in the Session its chat tab shows.",
+      "upstreamEntries": 1
+    },
+    "plugins.add.actions": {
+      "decision": "none",
+      "reason": "Codewhale's own page installs plugins.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Additional MenuItemButton rows after installation: 72px high, with a title and a description capped at two lines.",
+      "upstreamEntries": 1
+    },
+    "plugins.bundle.activation": {
+      "decision": "planned",
+      "seat": "customize.plugins.detail",
+      "reason": "The plugin page has one place for a plugin today.",
+      "kind": "keyed",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional guidance after the user enables a bundle from the list, keyed by npm package name.",
+      "upstreamEntries": 2
+    },
+    "plugins.bundle.settings": {
+      "decision": "planned",
+      "seat": "customize.plugins.detail",
+      "reason": "The plugin page has one place for a plugin today.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Additional settings for a bundle, after its own configuration and before its component rows.",
+      "upstreamEntries": 1
+    },
+    "plugins.item.control": {
+      "decision": "planned",
+      "seat": "customize.plugins.detail",
+      "reason": "The plugin page has one place for a plugin today.",
+      "kind": "keyed",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional control shared by a built-in item's card and detail header, keyed by its registration id.",
+      "upstreamEntries": 1
+    },
+    "plugins.item.preview": {
+      "decision": "planned",
+      "seat": "customize.plugins.detail",
+      "reason": "The plugin page has one place for a plugin today.",
+      "kind": "keyed",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional feature preview beside the built-in item's identity, keyed by registration id.",
+      "upstreamEntries": 1
+    },
+    "plugins.section.detail": {
+      "decision": "planned",
+      "seat": "customize.plugins.detail",
+      "reason": "The plugin page has one place for a plugin today.",
+      "kind": "keyed",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Detail view for an entry of a workspace section registered via `ctx.pluginSections`, keyed by the section id.",
+      "upstreamEntries": 1
+    },
+    "rightbar": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "The right column: a track the centre makes room for, or nothing.",
+      "upstreamEntries": 1
+    },
+    "rightbar.session": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Session content selected by the root-scoped right Sidebar controller.",
+      "upstreamEntries": 1
+    },
+    "root": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "The built-in render-tree root hole (seeded by SlotCore): the one slot the shell itself renders, and the ancestor of every other seat.",
+      "upstreamEntries": 1
+    },
+    "settings.action": {
+      "decision": "none",
+      "reason": "Sign-in, account and provider settings are Codewhale's own.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Optional actions rendered in the content-column header before Close.",
+      "upstreamEntries": 1
+    },
+    "settings.close": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "The close button's visually-hidden label text (the button itself — icon, geometry, focus — is shell chrome).",
+      "upstreamEntries": 1
+    },
+    "settings.general.group": {
+      "decision": "planned",
+      "seat": "settings.group.item",
+      "reason": "No seat inside a settings group yet.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "One titled group in General Settings.",
+      "upstreamEntries": 6
+    },
+    "settings.general.group.data.item": {
+      "decision": "planned",
+      "seat": "settings.group.item",
+      "reason": "No seat inside a settings group yet.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Data and Session-log preferences.",
+      "upstreamEntries": 2
+    },
+    "settings.general.group.display.item": {
+      "decision": "planned",
+      "seat": "settings.display.item",
+      "reason": "No seat inside a settings group yet.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Session and work-step display preferences.",
+      "upstreamEntries": 5
+    },
+    "settings.general.group.interaction.item": {
+      "decision": "planned",
+      "seat": "settings.group.item",
+      "reason": "No seat inside a settings group yet.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Sending behavior, shortcuts, and link preferences.",
+      "upstreamEntries": 3
+    },
+    "settings.general.group.notifications.item": {
+      "decision": "planned",
+      "seat": "settings.group.item",
+      "reason": "No seat inside a settings group yet.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Notification preferences contributed by available providers.",
+      "upstreamEntries": 0
+    },
+    "settings.general.group.updates.item": {
+      "decision": "planned",
+      "seat": "settings.group.item",
+      "reason": "No seat inside a settings group yet.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Release and update information.",
+      "upstreamEntries": 2
+    },
+    "settings.header": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "The panel title text seat.",
+      "upstreamEntries": 1
+    },
+    "settings.launcher": {
+      "decision": "none",
+      "reason": "Sign-in, account and provider settings are Codewhale's own.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional sidebar account launcher; opens the shell-owned settings panel.",
+      "upstreamEntries": 1
+    },
+    "settings.launcher.notifications": {
+      "decision": "none",
+      "reason": "Sign-in, account and provider settings are Codewhale's own.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Notifications in the row above the account launcher; the contribution owns its markup and lifecycle.",
+      "upstreamEntries": 1
+    },
+    "settings.models.footer": {
+      "decision": "none",
+      "reason": "Sign-in, account and provider settings are Codewhale's own.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Ordered extension area after the provider rows and the add controls.",
+      "upstreamEntries": 0
+    },
+    "settings.models.provider-card": {
+      "decision": "none",
+      "reason": "Sign-in, account and provider settings are Codewhale's own.",
+      "kind": "keyed",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "One provider card's adapter extension area, dispatched with the serving adapter's namespace as `entryKey` on every card that renders a directory row: a saved row's card (its first-run setup posture included) and the add-provider draft card.",
+      "upstreamEntries": 0
+    },
+    "settings.models.sign-in": {
+      "decision": "none",
+      "reason": "Sign-in, account and provider settings are Codewhale's own.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional account login choice before the credential editor.",
+      "upstreamEntries": 1
+    },
+    "settings.notice": {
+      "decision": "none",
+      "reason": "Sign-in, account and provider settings are Codewhale's own.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional content anchored above the launcher row at the launcher row's full width.",
+      "upstreamEntries": 1
+    },
+    "settings.onboarding": {
+      "decision": "none",
+      "reason": "Codewhale's own first-run steps.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Root-scoped onboarding steps contributed by settings features.",
+      "upstreamEntries": 2
+    },
+    "settings.remoteConnection.content": {
+      "decision": "none",
+      "reason": "Pairing a device is Codewhale's own.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Complete Remote connection panel with QR, login-link, and pairing approval state.",
+      "upstreamEntries": 1
+    },
+    "settings.remoteConnection.extensions": {
+      "decision": "none",
+      "reason": "Pairing a device is Codewhale's own.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Additional options rendered after the active Remote connection panel.",
+      "upstreamEntries": 1
+    },
+    "settings.trigger": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "The sidebar-foot trigger row content: icon + label, supplied as slot content (the accessible name comes from the content — rail state renders the label visually hidden).",
+      "upstreamEntries": 1
+    },
+    "shell.bottom": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Full-width bottom content below all three columns.",
+      "upstreamEntries": 1
+    },
+    "shell.leading": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Window-chrome seat at the frame's top-left, over every main panel.",
+      "upstreamEntries": 1
+    },
+    "shell.quota-notice": {
+      "decision": "none",
+      "reason": "Sign-in, account and provider settings are Codewhale's own.",
+      "kind": "chain",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Frame-wide quota notice chain.",
+      "upstreamEntries": 1
+    },
+    "sidebar": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "The whole left column.",
+      "upstreamEntries": 1
+    },
+    "sidebar.brand.mark": {
+      "decision": "none",
+      "reason": "The name and mark in the window are Codewhale's.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Brand mark rendered in the expanded brand row and collapsed rail.",
+      "upstreamEntries": 2
+    },
+    "sidebar.brand.name": {
+      "decision": "none",
+      "reason": "The name and mark in the window are Codewhale's.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Brand name rendered beside the expanded mark.",
+      "upstreamEntries": 2
+    },
+    "sidebar.chat.conversation": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Session-scoped Conversation occurrence hosted by one Sidebar chat tab.",
+      "upstreamEntries": 1
+    },
+    "sidebar.panellist.actions": {
+      "decision": "planned",
+      "seat": "sidebar.section",
+      "reason": "The sidebar takes one kind of entry today.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Rows of the panel list's More menu; the sidebar shows More only while this list has registrations.",
+      "upstreamEntries": 1
+    },
+    "sidebar.panellist.trailing": {
+      "decision": "planned",
+      "seat": "sidebar.section",
+      "reason": "The sidebar takes one kind of entry today.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Non-interactive inline content at the end of a panel's navigation row, registered with the panel's id, such as a count.",
+      "upstreamEntries": 1
+    },
+    "sidebar.right.tab.document": {
+      "decision": "planned",
+      "seat": "file.preview",
+      "reason": "No seat for a file preview yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Document body selected by a registered implementation id.",
+      "upstreamEntries": 8
+    },
+    "sidebar.right.tab.document.action": {
+      "decision": "planned",
+      "seat": "file.preview",
+      "reason": "No seat for a file preview yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Renderer-specific controls before the document toolbar's reload button.",
+      "upstreamEntries": 2
+    },
+    "sidebar.right.tab.document.actions": {
+      "decision": "planned",
+      "seat": "file.actions",
+      "reason": "No seat on a file yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Header toolbar contributions acting on the previewed file, rendered after the preview's own controls once the file's Host path is known.",
+      "upstreamEntries": 1
+    },
+    "sidebar.right.tab.document.office.native": {
+      "decision": "planned",
+      "seat": "file.preview",
+      "reason": "No seat for a file preview yet.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Optional Desktop renderer for DOCX, XLSX, and PPTX sources.",
+      "upstreamEntries": 1
+    },
+    "sidebar.right.tab.document.office.native.action": {
+      "decision": "planned",
+      "seat": "file.preview",
+      "reason": "No seat for a file preview yet.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Native controls alongside the shared document reload action.",
+      "upstreamEntries": 1
+    },
+    "sidebar.right.tab.document.office.pdf": {
+      "decision": "planned",
+      "seat": "file.preview",
+      "reason": "No seat for a file preview yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "PDF presentation supplied with Office-owned converted bytes.",
+      "upstreamEntries": 1
+    },
+    "sidebar.right.tab.document.office.pdf.action": {
+      "decision": "planned",
+      "seat": "file.preview",
+      "reason": "No seat for a file preview yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "PDF preview warnings forwarded into the Office toolbar beside missing-font notices.",
+      "upstreamEntries": 1
+    },
+    "sidebar.right.tab.document.office.spreadsheet": {
+      "decision": "planned",
+      "seat": "file.preview",
+      "reason": "No seat for a file preview yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Browser workbook presentation used after native rendering fails.",
+      "upstreamEntries": 1
+    },
+    "sidebar.right.tab.document.unpreviewable": {
+      "decision": "planned",
+      "seat": "file.preview",
+      "reason": "No seat for a file preview yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Empty-state contributions for a file this preview cannot render, offered where Retry would stand once the file's Host path is known.",
+      "upstreamEntries": 1
+    },
+    "sidebar.right.tab.files.actions": {
+      "decision": "planned",
+      "seat": "file.actions",
+      "reason": "No seat on a file yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Workspace directory actions after the `files` page's reload control.",
+      "upstreamEntries": 1
+    },
+    "sidebar.right.tab.guide": {
+      "decision": "planned",
+      "seat": "workpane.guide",
+      "reason": "No seat on the empty panel yet.",
+      "kind": "chain",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "The guide tab's body.",
+      "upstreamEntries": 0
+    },
+    "sidebar.right.tab.guide.actions": {
+      "decision": "planned",
+      "seat": "workpane.guide",
+      "reason": "No seat on the empty panel yet.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Rows of the guide's More menu; the guide shows More only while this list has registrations.",
+      "upstreamEntries": 1
+    },
+    "sidebar.right.tab.guide.entry": {
+      "decision": "planned",
+      "seat": "workpane.guide",
+      "reason": "No seat on the empty panel yet.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "One provider's guide card, with the standard card as the owner's fallback.",
+      "upstreamEntries": 2
+    },
+    "sidebar.right.tab.menu.item": {
+      "decision": "planned",
+      "seat": "context-menu.content",
+      "reason": "No seat inside a menu yet.",
+      "kind": "list",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Extra items at the end of one tab's actions menu, in registration order.",
+      "upstreamEntries": 0
+    },
+    "sidebar.session.action": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "hoc",
+      "scope": "root",
+      "replaceRisk": "wraps-owner-content",
+      "summary": "HOC layer around the inner content of the New-session row — the Tooltip and button the shell passes as `children`, rendered only while the Peer may create Sessions.",
+      "upstreamEntries": 0
+    },
+    "sidebar.session.row.hover": {
+      "decision": "planned",
+      "seat": "sidebar.session.row",
+      "reason": "No seat inside a session row yet.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Section of the Session row's hover card between its relative time and its trailing status line.",
+      "upstreamEntries": 3
+    },
+    "sidebar.session.row.trailing": {
+      "decision": "planned",
+      "seat": "sidebar.session.row",
+      "reason": "No seat inside a session row yet.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Non-interactive icons after the row's time label, before its pin marker, in ascending `order`.",
+      "upstreamEntries": 1
+    },
+    "sidebar.settings": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "The settings seat at the sidebar foot.",
+      "upstreamEntries": 1
+    },
+    "sidebar.toggle.badge": {
+      "decision": "none",
+      "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Non-interactive notification inside the collapsed sidebar expand button.",
+      "upstreamEntries": 1
+    },
+    "sidebar.workspaces.directoryFlow": {
+      "decision": "none",
+      "reason": "Codewhale owns choosing folders and what a session may reach.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Directory-flow hole under the sidebar browsing region (declared by the WorkspaceBrowser entry).",
+      "upstreamEntries": 1
+    },
+    "sidebar.workspaces.header.action": {
+      "decision": "planned",
+      "seat": "sidebar.section",
+      "reason": "The sidebar takes one kind of entry today.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Actions in the header of the sidebar's browsing region, immediately after its \"Add workspace\" button: one more way to add a workspace, such as a folder that is not picked on this machine.",
+      "upstreamEntries": 1
+    },
+    "sidebar.workspaces.session.menu.item": {
+      "decision": "planned",
+      "seat": "context-menu.content",
+      "reason": "No seat inside a menu yet.",
+      "kind": "list",
+      "scope": "root",
+      "replaceRisk": "none",
+      "summary": "Legacy external Session menu rows, in ascending `order`, rendered together before the built-in Archive action.",
+      "upstreamEntries": 0
+    },
+    "sidechat.conversation": {
+      "decision": "none",
+      "reason": "It belongs to one DSH feature that Codewhale does not have.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Replace the embedded child Conversation; receives its Session scope and no owner data.",
+      "upstreamEntries": 1
+    },
+    "tool.call.images": {
+      "decision": "none",
+      "reason": "It replaces a part of the conversation that Codewhale draws itself.",
+      "kind": "single",
+      "scope": "session",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Durable images of a settled image-bearing Tool call, rendered through the attachment presentation plugin.",
+      "upstreamEntries": 1
+    },
+    "tool.view.cordis": {
+      "decision": "none",
+      "reason": "It belongs to one DSH feature that Codewhale does not have.",
+      "kind": "keyed",
+      "scope": "session",
+      "replaceRisk": "none",
+      "summary": "Interactive Package-owned region rendered inside the latest eligible `cordis_run` card in the conversation flow.",
+      "upstreamEntries": 0
+    },
+    "workspace.dialogs.directoryFlow": {
+      "decision": "none",
+      "reason": "Codewhale owns choosing folders and what a session may reach.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Directory-flow hole under the Edit workspace dialog (declared by that `shell.overlay` entry): the dialog's \"Add folder\" opens it.",
+      "upstreamEntries": 1
+    },
+    "workspace.picker.directoryFlow": {
+      "decision": "none",
+      "reason": "Codewhale owns choosing folders and what a session may reach.",
+      "kind": "single",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Directory-flow hole under every `workspace.picker` Factory occurrence (declared by the Factory definition).",
+      "upstreamEntries": 1
+    },
+    "workspace.toast": {
+      "decision": "none",
+      "reason": "Codewhale draws its own notices.",
+      "kind": "keyed",
+      "scope": "root",
+      "replaceRisk": "shadows-shipped-ui",
+      "summary": "Workspace notices selected by their existing business discriminator.",
+      "upstreamEntries": 13
+    },
+    "sidebar.schedule": {
+      "decision": "planned",
+      "seat": "sidebar.schedule",
+      "reason": "Scheduled tasks need their own sidebar section and actions to open task settings or create a task.",
+      "external": true
+    }
+  }
+}

@@ -95,9 +95,9 @@ models = [
   "kimi-k3.1-pro",
   "kimi-k3.1-pro-highspeed",
   "kimi-k3",
-  "kimi-k2.7-code",
-  "kimi-k2.7-code-highspeed",
-  "kimi-k2.6",
+  { id = "kimi-k2.7-code", curated = true },
+  { id = "kimi-k2.7-code-highspeed", curated = true },
+  { id = "kimi-k2.6", curated = true },
 ]
 
 [[providers]]
@@ -207,9 +207,9 @@ default = "muse-spark-1.3"
 models = [
   "muse-spark-1.1",
   "muse-spark-1.2",
-  "muse-spark-1.2-contributor",
+  { id = "muse-spark-1.2-contributor", curated = true },
   "muse-spark-1.3",
-  "muse-spark-1.3-contributor",
+  { id = "muse-spark-1.3-contributor", curated = true },
   "muse-wonder-1.0",
   "muse-ember-1.0",
 ]
@@ -503,3 +503,129 @@ open_weights = true
 modalities = { "input" = ["text"], "output" = ["text"] }
 limit = { "context" = 1000000, "output" = 384000 }
 cost = { "input" = 1.2, "output" = 1.2, "cache_read" = 0.6 }
+
+[[curated]]
+provider = "moonshot"
+id = "kimi-k2.7-code"
+reason = "Carried from the 2026-12-14 lock. Models.dev moonshotai no longer lists kimi-k2.7-code (checked 2027-01-01, upstream sha256 137861142e9eda128b0c03600e6f1ccd388cd59859f6d95128fac847982660b9); keep its dated metadata without claiming current account access."
+
+[curated.row]
+canonical_model_id = "moonshotai/kimi-k2.7-code"
+name = "Kimi K2.7 Code"
+description = "Coding-focused Kimi model, stronger on long-horizon repo work with less overthinking"
+family = "kimi-code"
+knowledge = "2025-01"
+release_date = "2026-06-12"
+last_updated = "2026-06-12"
+attachment = true
+reasoning = true
+reasoning_options = []
+interleaved = { "field" = "reasoning_content" }
+tool_call = true
+structured_output = true
+temperature = false
+open_weights = true
+modalities = { "input" = ["text", "image", "video"], "output" = ["text"] }
+limit = { "context" = 262144, "output" = 262144 }
+cost = { "input" = 0.95, "output" = 4, "cache_read" = 0.19 }
+status = "deprecated"
+
+[[curated]]
+provider = "moonshot"
+id = "kimi-k2.7-code-highspeed"
+reason = "Carried from the 2026-12-14 lock. Models.dev moonshotai no longer lists kimi-k2.7-code-highspeed (checked 2027-01-01, upstream sha256 137861142e9eda128b0c03600e6f1ccd388cd59859f6d95128fac847982660b9); keep its dated metadata without claiming current account access."
+
+[curated.row]
+canonical_model_id = "moonshotai/kimi-k2.7-code-highspeed"
+name = "Kimi K2.7 Code HighSpeed"
+description = "Lower-latency Kimi Code variant for interactive edits and coding-agent loops"
+family = "kimi-code"
+knowledge = "2025-01"
+release_date = "2026-06-12"
+last_updated = "2026-06-12"
+attachment = true
+reasoning = true
+reasoning_options = []
+interleaved = { "field" = "reasoning_content" }
+tool_call = true
+structured_output = true
+temperature = false
+open_weights = true
+modalities = { "input" = ["text", "image", "video"], "output" = ["text"] }
+limit = { "context" = 262144, "output" = 262144 }
+cost = { "input" = 1.9, "output" = 8, "cache_read" = 0.38 }
+status = "deprecated"
+
+[[curated]]
+provider = "moonshot"
+id = "kimi-k2.6"
+reason = "Carried from the 2026-12-14 lock. Models.dev moonshotai no longer lists kimi-k2.6 (checked 2027-01-01, upstream sha256 137861142e9eda128b0c03600e6f1ccd388cd59859f6d95128fac847982660b9); keep its dated metadata without claiming current account access."
+
+[curated.row]
+canonical_model_id = "moonshotai/kimi-k2.6"
+name = "Kimi K2.6"
+description = "Multimodal Kimi workhorse for agent loops, coding tasks, and visual context"
+family = "kimi"
+knowledge = "2025-01"
+release_date = "2026-04-20"
+last_updated = "2026-04-20"
+attachment = true
+reasoning = true
+reasoning_options = [{ "type" = "toggle" }]
+interleaved = { "field" = "reasoning_content" }
+tool_call = true
+structured_output = true
+temperature = false
+open_weights = true
+modalities = { "input" = ["text", "image", "video"], "output" = ["text"] }
+limit = { "context" = 262144, "output" = 262144 }
+cost = { "input" = 0.95, "output" = 4, "cache_read" = 0.16 }
+status = "deprecated"
+
+[[curated]]
+provider = "meta"
+id = "muse-spark-1.2-contributor"
+reason = "Carried from the 2026-12-14 lock. Models.dev meta no longer lists muse-spark-1.2-contributor (checked 2027-01-01, upstream sha256 137861142e9eda128b0c03600e6f1ccd388cd59859f6d95128fac847982660b9); keep its dated metadata without claiming current account access."
+
+[curated.row]
+canonical_model_id = "meta/muse-spark-1.2"
+name = "Muse Spark 1.2 Contributor"
+description = "Muse Spark 1.2 is a coding-focused update to Muse Spark 1.1 with improvements in code generation, complex debugging, codebase understanding, and end-to-end developer workflows."
+family = "muse-spark"
+release_date = "2026-08-05"
+last_updated = "2026-08-05"
+attachment = true
+reasoning = true
+reasoning_options = [{ "type" = "effort", "values" = ["minimal", "low", "medium", "high", "xhigh"] }]
+tool_call = true
+structured_output = true
+temperature = true
+open_weights = false
+modalities = { "input" = ["text", "image", "video", "pdf", "audio"], "output" = ["text"] }
+limit = { "context" = 1048576, "output" = 131072 }
+cost = { "input" = 0.1, "output" = 0.2, "cache_read" = 0.002 }
+status = "deprecated"
+
+[[curated]]
+provider = "meta"
+id = "muse-spark-1.3-contributor"
+reason = "Carried from the 2026-12-14 lock. Models.dev meta no longer lists muse-spark-1.3-contributor (checked 2027-01-01, upstream sha256 137861142e9eda128b0c03600e6f1ccd388cd59859f6d95128fac847982660b9); keep its dated metadata without claiming current account access."
+
+[curated.row]
+canonical_model_id = "meta/muse-spark-1.3"
+name = "Muse Spark 1.3 Contributor"
+description = "Muse Spark 1.3 is a multimodal reasoning model from Meta for long-running agentic, multi-agent, and coding workflows. It improves long-horizon agent collaboration, instruction following, and coding efficiency relative to Muse Spark 1.2."
+family = "muse-spark"
+release_date = "2026-09-02"
+last_updated = "2026-09-02"
+attachment = true
+reasoning = true
+reasoning_options = [{ "type" = "effort", "values" = ["minimal", "low", "medium", "high", "xhigh"] }]
+tool_call = true
+structured_output = true
+temperature = true
+open_weights = false
+modalities = { "input" = ["text", "image", "video", "pdf", "audio"], "output" = ["text"] }
+limit = { "context" = 1048576, "output" = 131072 }
+cost = { "input" = 0.1, "output" = 0.2, "cache_read" = 0.002 }
+status = "deprecated"

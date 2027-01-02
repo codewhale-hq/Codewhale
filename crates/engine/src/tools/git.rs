@@ -242,28 +242,50 @@ async fn git_status(input: Value, context: ToolContext) -> Result<ToolResult, To
         .to_vec();
     shown.extend(args.iter().cloned());
     let command_str = format_command(&git_ctx.working_dir, &shown);
-    let output = run_git_status_async(git_ctx.working_dir.clone(), args).await?;
+    let native = if git_ctx.pathspec.is_none() {
+        let dir = git_ctx.working_dir.clone();
+        on_blocking_pool(move || {
+            match codewhale_util::git_metadata::read_status(
+                &dir,
+                std::time::Duration::from_secs(60),
+            ) {
+                Ok(status) => Ok(Some(status)),
+                Err(codewhale_util::git_metadata::GitReadError::Unsupported(_)) => Ok(None),
+                Err(error) => Err(ToolError::execution_failed(error.to_string())),
+            }
+        })
+        .await?
+    } else {
+        None
+    };
+    let (stdout, native_head) = if let Some(status) = native {
+        (status.porcelain(true), status.head.id)
+    } else {
+        let output = run_git_status_async(git_ctx.working_dir.clone(), args).await?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let message = format!("git status failed: {}", stderr.trim());
-        return Ok(ToolResult::error(message).with_metadata(json!({
-            "command": command_str,
-            "exit_code": output.status.code(),
-            "stderr": stderr.trim(),
-        })));
-    }
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let message = format!("git status failed: {}", stderr.trim());
+            return Ok(ToolResult::error(message).with_metadata(json!({
+                "command": command_str,
+                "exit_code": output.status.code(),
+                "stderr": stderr.trim(),
+            })));
+        }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+        (String::from_utf8_lossy(&output.stdout).into_owned(), None)
+    };
     let (branch, entries) = match stdout
         .strip_prefix("## ")
         .and_then(|rest| rest.split_once('\n'))
     {
         Some((branch, entries)) => (Some(branch), entries),
-        None => (None, &*stdout),
+        None => (None, stdout.as_str()),
     };
     let unborn = branch.is_some_and(|branch| branch.starts_with("No commits yet on "));
-    let head_sha = if unborn {
+    let head_sha = if native_head.is_some() {
+        native_head
+    } else if unborn {
         None
     } else {
         resolve_commit_ref_named(&git_ctx.working_dir, "head", "HEAD")
@@ -501,20 +523,46 @@ async fn git_diff(input: Value, context: ToolContext) -> Result<ToolResult, Tool
     }
 
     let command_str = format_command(&git_ctx.working_dir, &args);
-    let output = run_git_command_async(git_ctx.working_dir.clone(), args).await?;
+    let native = if git_ctx.pathspec.is_none()
+        && rev.is_none()
+        && base.is_none()
+        && unified == DEFAULT_UNIFIED
+    {
+        let dir = git_ctx.working_dir.clone();
+        on_blocking_pool(move || {
+            use codewhale_util::git_metadata::{self, DiffScope, GitReadError};
+            let scope = if cached {
+                DiffScope::Staged
+            } else {
+                DiffScope::Unstaged
+            };
+            match git_metadata::read_diff(&dir, scope, std::time::Duration::from_secs(60)) {
+                Ok(diff) => Ok(Some(diff)),
+                Err(GitReadError::Unsupported(_)) => Ok(None),
+                Err(error) => Err(ToolError::execution_failed(error.to_string())),
+            }
+        })
+        .await?
+    } else {
+        None
+    };
+    let content = if let Some(text) = native {
+        text
+    } else {
+        let output = run_git_command_async(git_ctx.working_dir.clone(), args).await?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let message = format!("git diff failed: {}", stderr.trim());
-        return Ok(ToolResult::error(message).with_metadata(json!({
-            "command": command_str,
-            "exit_code": output.status.code(),
-            "stderr": stderr.trim(),
-        })));
-    }
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let message = format!("git diff failed: {}", stderr.trim());
+            return Ok(ToolResult::error(message).with_metadata(json!({
+                "command": command_str,
+                "exit_code": output.status.code(),
+                "stderr": stderr.trim(),
+            })));
+        }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let content = stdout.into_owned();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
 
     Ok(ToolResult::success(content).with_metadata(json!({
         "command": command_str,

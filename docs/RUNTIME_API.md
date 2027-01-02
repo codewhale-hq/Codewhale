@@ -474,6 +474,84 @@ records use revision nonces and signed-out tombstones so cancelled or stale
 login completion cannot restore an account after logout. Older authenticated
 records remain readable; older binaries fail closed on signed-out tombstones.
 
+#### Connectors on the signed-in account
+
+`capabilities.account_connectors: true` advertises everything in this section.
+The built-in `codewhale-account` server requires an enrolled device and an
+approved project configuration, or an explicit host grant. See
+[Connectors on your Codewhale account](MCP.md#connectors-on-your-codewhale-account)
+for what a person sees and how each action asks.
+
+A host can lend the Engine a key instead, for a computer nobody is signed in on.
+These routes require the configured master token in the Authorization header.
+Device, browser and mobile sessions cannot use them. Responses use
+`Cache-Control: private, no-store`.
+
+| Route | Operation |
+| --- | --- |
+| `GET /v1/account/connectors` | Where the connectors come from now. Never the token. |
+| `PUT /v1/account/connectors` | Lend a key: `{ "url", "token", "expires_at", "revision" }`. |
+| `DELETE /v1/account/connectors/{revision}` | Take that key back. |
+
+`GET` answers:
+
+```json
+{
+  "state": "ready",
+  "source": "granted",
+  "revision": "key_01J7Y6Q9W4",
+  "expires_at": "2026-12-28T20:00:00.000Z"
+}
+```
+
+`state` is `ready`, `signed_out`, `off` (the person turned the connectors off on
+this computer) or `unavailable`, which adds a `reason`. `source` is `session`,
+`device`, `granted` or `null`. `revision` and `expires_at` describe a lent key
+and are otherwise `null`.
+
+`PUT` accepts exactly those four fields. `url` is an `https` address (or a
+loopback one) whose path is `/api/plugins/mcp`. `token` is a connector key:
+`cwc_key_`, 24 hexadecimal characters, `_` and 43 base64url characters.
+`expires_at` is an RFC 3339 time in the future. `revision` is an opaque ID of at
+most 200 visible characters. Anything else is `400 invalid_account_connectors`,
+and a key that is already held stays. The reply is
+`{ "revision", "expires_at", "backend": "memory", "stored": false }`. A new `PUT`
+replaces the held key at once, for running conversations as well as for a thread
+created right after it. Each replacement invalidates approvals for the previous
+key. Hosts must assign each new key a fresh revision so a delayed deletion can
+only remove the intended key.
+
+`DELETE` answers `{ "removed", "revision" }`. `removed` is `false` when that key
+was already replaced, taken back or expired; a newer key is never touched.
+
+A lent key is held in memory only. It is never written to disk, configuration or
+logs, and it is gone when the Engine restarts, when it expires, or when the
+service refuses it. A lent key takes precedence over the enrolled device.
+Each request still requires a local decision. The Engine omits the computer
+name and any account-wide decision when using the key.
+Memory-only custody has the limits described for session-only provider keys
+under `PUT /v1/providers/{id}/key`.
+
+**Turns from someone else.** `"account_connectors": false` on
+`POST /v1/threads/{id}/turns` runs that turn without the owner's connectors. A
+call to one is refused with a plain sentence. The tool catalog does not change.
+Sub-agents of the turn and the follow-ups it triggers by itself are covered; the
+next message starts afresh. `POST /v1/threads/{id}/turns/{turn_id}/steer` takes
+the same field, and there `false` removes the connectors for the rest of the
+running turn. `true` or no value never brings them back. On a turn the field is
+part of the `operation_key` fingerprint. Work the turn schedules, or hands to
+another conversation, runs under its own turn.
+
+**Waiting for the owner.** An action can wait for a person: for approval in the
+app, or for a connection that has stopped working. That is a successful tool
+result, not an error. When the connection needs its owner, the tool item's
+`metadata.account_connector` is
+`{ status, invocation_id, connection, connector_id, action, url }`. `status` is
+`sign_in_required`, `key_required` or `check_required`; `action` is `sign_in`,
+`new_key` or `check`; `url` is the page to open, or `null`. The action runs once
+the person has done so, and the agent waits for it with the account's own wait
+tool. A client offers the button and does not send the action again.
+
 #### Remote Control for one conversation
 
 This is a preview. It works only with a Codewhale service that accepts this
@@ -520,6 +598,11 @@ Both routes return `remoteApprovals`. It defaults to true and persists per
 conversation across restarts. Turning it off blocks remote approvals, including
 for pending requests. Remote denials and messages still work. This setting
 does not make tools ask for permission when the conversation already allows them.
+
+While it is on, the service stores the conversation's recent user and assistant
+messages, including up to 64 from before it was turned on, and each new message
+and reply. Tool output is not sent. Turning it off does not delete what was
+stored.
 
 Turning off Remote Control
 refuses anything not yet started, stops sharing, and leaves a running reply to finish
@@ -1048,6 +1131,14 @@ bounded `-32603` error, with a null ID if echoing the original ID would also
 exceed the limit. Oversized notifications refuse before writing and use the
 existing operation cleanup; they do not report truncated success.
 
+A host start that finds its Runtime store already held looks for the owner's
+authenticated receipt at each private endpoint the same environment can select
+for that store, and attaches only to a receipt naming exactly that store and
+config. It waits at most five seconds for an owner that is still starting, then
+refuses without taking the lease. An attach that gets no answer is never sent
+again. An owner of another version or `--config` is refused with its reason. An
+explicit `--socket-path` uses only that endpoint.
+
 When no process owns the Runtime store, ACP claims its own exclusive canonical
 Runtime owner. When a non-ACP Runtime host already owns it (the desktop app,
 `codewhale app-server --http` or `codewhale serve --http`), ACP attaches to that
@@ -1369,12 +1460,23 @@ as quoted third-party text inside a directional isolate (such as `<bdi>`) beside
 
 **Sessions** (durable session manager)
 - `GET /v1/sessions?limit=50&search=<fuzzy>&include_archived=false&archived_only=false&include_non_interactive=false&workspace=<path>&sort=recent|name|size`
-- `GET /v1/sessions/summary?…` (same query params; projected row shape)
+- `GET /v1/sessions/summary?…` (same query parameters, projected row shape)
+
+  Both listings default to 50 rows and return up to 500 per page. When
+  `X-Codewhale-Has-More` is `true`, pass `X-Codewhale-Next-Cursor` as the
+  next request’s `cursor` parameter. Keep the same filters and sort order.
+  Start without a cursor after changing them. If the last row was removed
+  or its sort key changed, the server returns HTTP 400 so you can restart.
+  The metadata response remains an object containing `sessions`, and the
+  summary response remains an array.
+
 - `GET /v1/sessions/{id}` (add `?peek=true&entries=12` for a bounded, redacted
   read-only peek instead of the full transcript). The full response carries
   `turn_outcomes` when a turn ended `Failed`: `{ status, error, ended_at,
   after_message_count }` per failure, oldest first, bounded to 64, with the
-  error text the transcript showed and secrets redacted
+  error text the transcript showed and secrets redacted. The full detail also
+  carries the saved `session_role` when one was set, and omits it for a
+  session without a role
 - `PATCH /v1/sessions/{id}` (`{ "title"?: string, "archived"?: bool }`)
 - `DELETE /v1/sessions/{id}`
 - `POST /v1/sessions/{id}/resume-thread` returns the open thread that already
@@ -1429,8 +1531,8 @@ Saved-document and checkpoint publication uses a native source captured before
 snapshot preparation or queueing. Both physical records must still match under
 the existing session write admission before archival, pruning, replacement or
 checkpoint consumption. A mismatch refuses and retains recovery. Optional
-serialized `publication_id` metadata identifies a generation; it does not grant
-write authority. An unknown checkpoint needs explicit held resume/attach/promotion
+serialized `publication_id` metadata identifies a generation and `revision`
+orders the saves of one session; neither grants write authority. An unknown checkpoint needs explicit held resume/attach/promotion
 before automatic completion can consume it. Runtime prefix-restore validation
 remains distinct from the full-document predicate required for a later write.
 Optional usage-store damage remains visible as incomplete coverage while valid
@@ -1871,6 +1973,32 @@ Refusals carry `error.code`:
 | `mode_locked` | `409` | The thread already has a turn, so its mode cannot change. |
 | `mode_not_supported_with_executor` | `400` | `agent_preset` with `executor` (another vendor's agent). |
 
+### Session roles
+
+`GET /v1/roles` lists the session roles a client can offer in this workspace:
+every `<id>.md` role file and `<id>.toml` agent profile the workspace and
+`$CODEWHALE_HOME` resolve, in source-precedence order. Each row carries the
+resolved role (`id`, `display_name`, `text`, `source_path`, `sha256`) plus
+`scope` (`workspace` or `personal`) and `kind` (`role` or `agent_profile`).
+A candidate file that cannot be used is skipped and reported in `warnings`
+rather than failing the listing. `GET /v1/roles/{id}` resolves one role by id:
+`404` for an unknown id, `400` for an invalid id or an unusable file. A
+thread's `role` / `role_text` fields (see [session roles](SESSION_ROLES.md))
+accept any id the listing returns; a role with no file can still be sent as
+`role_text`. Advertised as `capabilities.session_roles` on
+`GET /v1/runtime/info`.
+
+`PUT /v1/roles/{id}` creates or replaces the Markdown role file
+`<id>.md`: `{ "text": "...", "scope": "workspace" | "personal" }`, with
+`scope` defaulting to `workspace`. A `workspace` role is written to
+`<workspace>/.codewhale/roles/<id>.md` through the same confinement a read
+enforces (a link at any level below the workspace is refused); a `personal`
+role is written to `$CODEWHALE_HOME/roles/<id>.md` and never replaces a link.
+The id grammar and 4,096-byte text ceiling are the same as for reads; refused
+requests write nothing. Agent profiles (`.toml`) are not editable through
+this route. `DELETE /v1/roles/{id}?scope=workspace|personal` removes the
+Markdown role file in that scope (`204`, or `404` when no such file exists).
+
 ### Read markers
 
 `POST /v1/threads/{id}/read` with `{"item_id": "<item id>"}` records that a
@@ -1970,6 +2098,97 @@ the turn's plugin tool catalog immediately for the next model request without
 restarting the thread, adds a completed `status` item to that turn, and publishes
 a `thread.plugin_changed` event (`plugin`, `action`, `content_hash`,
 `decided_by`, `services`, `tools_added`, `tools_removed`).
+
+#### Thread file scope
+
+Full Access and the other permission postures decide which calls need approval.
+They never decide which files the file tools can reach. That is the file scope,
+`project` (the default) or `machine`, stored as the thread's existing
+`trust_mode`. Capability: `thread_file_scope`.
+
+- `GET /v1/threads/{id}/file-scope` reports it.
+- `PUT /v1/threads/{id}/file-scope` with `{"scope": "project"}` narrows it, and
+  with `{"scope": "machine", "confirm_machine": true}` widens it. Both answer the
+  same body as `GET`. Send `confirm_machine` only after a person has confirmed.
+
+```json
+{
+  "thread_id": "thr_…",
+  "selected": "machine",
+  "effective": "project",
+  "limited_by": "plan",
+  "active_turn": "project",
+  "machine_refused": "workspace_untrusted",
+  "added_paths": []
+}
+```
+
+`selected` is the saved choice. `effective` is what file tools get now, after
+every limit, and `limited_by` names the limit when the two differ:
+`delegated_worker`, `managed_policy`, `workspace_untrusted`, `plan` or `remote_session`. A
+`remote_session` limit ends when the owner sends the next message.
+`active_turn` is present only while a turn runs and is the scope that turn holds.
+`machine_refused` is present when `machine` cannot be chosen now, with the same
+code the `PUT` would answer. `added_paths` are folders outside the workspace that
+file tools can also reach under `project`. The scope does not describe shell
+commands or MCP servers.
+
+`machine` answers `403` with `owner_required` for every caller except the Runtime
+token, `workspace_untrusted` until the thread's folder is trusted,
+`managed_policy` when an organization policy lowers the thread's permission, and
+`delegated_worker` when the parent session does not hold it. It answers `400`
+`confirmation_required` without `confirm_machine`. Threads run by an external
+agent answer `409` `external_agent` on both methods, because Codewhale does not
+control that agent's file access.
+
+Thread creation, generic updates, history overrides and turn requests cannot
+grant machine access. One that carries `trust_mode: true` is refused as a whole:
+none of its other fields is saved. For the owner, creation, `PATCH` and turn
+requests answer `403` `confirmation_required`. That includes
+`PATCH /v1/threads/{id}` with
+`{"mode": "agent", "permission_posture": "full_access", "trust_mode": true}`, and
+`{"permission_posture": "ask", "trust_mode": true}`, which leaves the saved
+permission and file scope as they were. Send the permission change without
+`trust_mode: true`. Narrowing with `trust_mode: false` remains supported.
+
+Clients should check for `thread_file_scope` and confirm the choice with the
+user. Then the owner, holding the Runtime token, uses the dedicated route on a
+thread whose folder is already trusted:
+
+```http
+PUT /v1/threads/thr_…/file-scope
+Authorization: Bearer <runtime token>
+Content-Type: application/json
+
+{"scope": "machine", "confirm_machine": true}
+```
+
+Read the scope back and check `effective`, not only `selected`:
+
+```http
+GET /v1/threads/thr_…/file-scope
+Authorization: Bearer <runtime token>
+```
+
+```json
+{
+  "thread_id": "thr_…",
+  "selected": "machine",
+  "effective": "machine",
+  "added_paths": []
+}
+```
+
+Choosing `ask` with `PATCH /v1/threads/{id}` and `{"permission_posture": "ask"}`
+resets file scope to `project`, so the next `GET` reports `project` for both
+`selected` and `effective`. Switching back to Full Access leaves it there until
+the owner sends the confirmed `PUT` again. Moving a thread to another
+`workspace` also returns it to `project`. A fork starts in the project. Removing
+folder trust limits the next turn to the project.
+
+Machine access does not enable unsandboxed retries. Automatic runtime retries
+require a separately configured `danger-full-access` sandbox and Full Access
+approval, subject to managed policy.
 
 **Turns** (within a thread)
 - `POST /v1/threads/{id}/turns`
@@ -2255,8 +2474,23 @@ is being written, the rule stays, the response says `delivered: false`, and
 `permission.rules_saved` is the record. Running threads of this Runtime use the
 new rule on their next matching call.
 
-A client sends `remember_scope` only when `GET /v1/runtime/info` reports
-`capabilities.approval_remember_workspace`, and treats a `200` without
+`remember_scope: "account"` belongs to one kind of approval only. When an action
+of the [account's connectors](#connectors-on-the-signed-in-account) asks, the
+approval carries `"approval_kind": "account_connector"` and an
+`account_connector` object:
+`{ version, connection, connector_id, tool, tool_id, read_only, can_always_allow, reason?, sent }`.
+Only the Engine sets them; the same names inside a tool's `input` mean nothing.
+`input` is exactly what would be sent. `sent` is the same content as lines to
+show. Characters that hide or reorder text are written out, such as `\u202e`.
+Clients display `sent`. For older Engines that omit it, show the input as
+escaped JSON. The Engine sets `can_always_allow` to `false` and asks about each
+call separately. A client can allow or deny that call. A request to remember
+`account` on any other approval is `400`, and on one with
+`can_always_allow: false` it is `422 remember_ineligible` and the approval stays
+pending. No grant, saved rule, automatic review or timeout answers this card.
+
+A client sends `remember_scope: "workspace"` only when `GET /v1/runtime/info`
+reports `capabilities.approval_remember_workspace`, and treats a `200` without
 `standing_rules` as "no rule was saved": the request body ignores unknown
 fields, so an older Runtime, or a misspelt field, answers the request as the
 plain `remember` choice.
@@ -2364,7 +2598,9 @@ Cursors:
 
 - `since_seq` is the per-thread cursor: events with `seq > since_seq` are sent.
   Omitted (and no `Last-Event-ID`), the stream starts from the beginning of the
-  thread's history.
+  thread's history. A reconnect can read only the tail needed for the cursor.
+  It may succeed even if an older record outside that range is malformed.
+  Replaying the full history still reports the malformed record.
 - Every journal frame carries `id: <seq>`, so a browser `EventSource` can
   resume through the `Last-Event-ID` header it sends on reconnect. An explicit
   `since_seq` wins over the header, so a deliberate replay from `0` is never
@@ -2619,7 +2855,14 @@ degrade with an explanation otherwise.
 - `POST /v1/automations/{id}/pause`
 - `POST /v1/automations/{id}/resume`
 - `POST /v1/automations/{id}/adopt`
+- `POST /v1/automations/{id}/runs/{run_id}/settle?owner_confirmed_gone=false`
 - `GET /v1/automations/{id}/runs?limit=20`
+
+`settle` marks an unfinished run from another runtime store as failed with the
+reason `owner lost`, so the schedule and deletion work again. It refuses while
+the old runtime is still running. If the old store is missing, ownership cannot
+be checked; send `owner_confirmed_gone=true` only after a person confirms that
+the runtime is gone. In the terminal, use `/automation settle <id> <run-id>`.
 
 Create and update requests accept an optional `model`. When present, each
 scheduled or manually triggered run uses that model; omitting it keeps the
@@ -2686,9 +2929,12 @@ the raised access. Before you raise a thread, review the automations and
 triggers that name it: `GET /v1/automations` and `GET /v1/triggers?thread_id=`.
 
 **Delayed triggers** (one-shot messages; the HTTP face of `send_later`)
-- `GET /v1/triggers?thread_id=&status=&limit=50` — newest first; `thread_id`
-  filters by destination thread, `status` is one of `pending`,
-  `dispatching`, `fired`, `canceled`, `failed`
+- `GET /v1/triggers?thread_id=&status=&limit=50&cursor=` returns an array,
+  newest first, with ties ordered by trigger ID. The page size is 1–200.
+  Filter by destination with `thread_id` and by `status` with `pending`,
+  `dispatching`, `fired`, `canceled` or `failed`. When
+  `X-Codewhale-Has-More` is `true`, pass the `X-Codewhale-Next-Cursor`
+  response header as `cursor` and keep the filters unchanged.
 - `POST /v1/triggers` — `{"message", "fire_at" | "delay_minutes",
   "thread_id"?, "workspace"?, "owner_session_id"?}`; exactly one of `fire_at`
   (RFC 3339, in the future) or `delay_minutes` (>= 1). `owner_session_id`
@@ -2784,7 +3030,7 @@ The handler reuses `config::set_workspace_trust`, the writer behind `/trust on|o
 
 Project skills and commands consult trust at their existing load or turn boundaries. Project hooks and project MCP servers (when `.codewhale/mcp.json` is already approved) also need their separate digest approval and recheck authority before execution; once approved, restart the engine or reload the pool to rebuild project MCP connections, as this request does not disconnect an existing pool or interrupt a running turn. Project instruction files such as `AGENTS.md` and project rules are loaded by the existing context loader independently of this flag, so revoking workspace trust does not remove those instructions or their persisted history.
 
-This persisted project decision is separate from a thread’s `trust_mode` / Full Access and from `/trust add <path>` external-path grants. `/trust on|off --save` changes session file-tool trust and the persisted project record. This HTTP route changes only the persisted project record. Its POST requires the same Runtime write authority as other state-changing routes; watch device tokens can read status but cannot write trust.
+This persisted project decision is separate from a thread’s `trust_mode` ([file scope](#thread-file-scope)), from its permission posture and from `/trust add <path>` external-path grants. `/trust on|off --save` changes session file-tool trust and the persisted project record. This HTTP route changes only the persisted project record. Its POST requires the same Runtime write authority as other state-changing routes; watch device tokens can read status but cannot write trust.
 
 **Introspection**
 - `GET /v1/workspace/status`
@@ -2792,6 +3038,9 @@ This persisted project decision is separate from a thread’s `trust_mode` / Ful
 - `GET /v1/workspace/files?path=<dir>&limit=<1-2000>`, `GET /v1/workspace/files/read?path=<file>&offset=&limit=`
   and `PUT /v1/workspace/files` (see workspace files and session artifacts above)
 - `GET /v1/modes` (see Conversation modes)
+- `GET /v1/roles` and `GET /v1/roles/{id}` — session roles this workspace and
+  `$CODEWHALE_HOME` resolve; `PUT` / `DELETE /v1/roles/{id}` create, replace or
+  remove their Markdown files (see Session roles)
 - `GET /v1/skills`
 - `GET /v1/skills/{name}` — one skill's routing metadata (`source`,
   `invocation`, `aliases`, `bundled_tier`, `enabled`) plus its full
@@ -2803,6 +3052,24 @@ This persisted project decision is separate from a thread’s `trust_mode` / Ful
   `capabilities.skill_detail` on `GET /v1/runtime/info`, which is the source a
   client should use rather than probing this path: a `404` here means "no such
   skill" and is indistinguishable from "no such route".
+- `GET /v1/apps/mcp/catalog` — the [connector catalog](MCP.md#connector-catalog)
+  this runtime holds, in the shape the account service serves it (`schema`,
+  `revision`, `source`, `connections`, `withheld`), so one reader fits both. Each
+  entry adds `configured` and `servers`: the names of the servers set up at that
+  address in the effective configuration. `status` is `qualified`,
+  `needs-sign-in`, `needs-read` or `documented`. Only `qualified` means checked,
+  on `checkedAt`; label the others as not checked yet, and never show an id
+  listed in `withheld`, even from a copy of your own. The list is long, so show
+  the `featured` entries first and offer a search. `origin` is `bundled` or
+  `service`, and `confirmedAt` is when the service last confirmed the copy. The
+  route answers at once from the held copy. `refreshing` is true while a newer
+  one is being read, so read the route again shortly after. To add an entry, send
+  its `url`, and its `enabledTools` as `enabled_tools`, to
+  `POST /v1/apps/mcp/servers`. When `auth` is `bearer`, `token.url` is the
+  vendor's page for making a key, and `token.headers`, when present, names the
+  headers that carry it (`env_headers`) in place of `bearer_token_env_var`. A
+  header's `scheme` is not added for you: the environment variable's value must
+  start with it and a space, as in `Apikey <key>`.
 - `GET /v1/apps/mcp/servers` — each row reports `connected` and
   `has_connection_backoff`; while a server is cooling down after a failed
   connect it also carries `last_error`, that attempt's diagnosis (at most 2048
@@ -2814,6 +3081,14 @@ This persisted project decision is separate from a thread’s `trust_mode` / Ful
   non-secret `label` and optional `workspace` when the provider exposes them,
   and `auth_state` (`awaiting_browser`, `connected`, `signed_out` or `failed`)
   when known. Tokens are never returned.
+- `GET /v1/apps/mcp/servers` always lists the
+  [account's connectors](#connectors-on-the-signed-in-account) as
+  `codewhale-account` with `origin: "account"`, also when signed out or turned
+  off. Its `account` object has the fields of `GET /v1/account/connectors` plus
+  `needs[]`: connections whose owner has to act, each
+  `{ id, connector_id, connection, action }`. `enable` and `disable` work on it
+  and are saved in the person's own `mcp.json`; it cannot be created, edited or
+  removed.
 - `POST /v1/apps/mcp/servers/{name}/auth` accepts `{"command": "start" |
   "status" | "cancel", "intent"?: "reconnect" | "switch_account"}`. `start`
   clears the stored grant, revokes it at the provider when supported, and
@@ -2821,7 +3096,9 @@ This persisted project decision is separate from a thread’s `trust_mode` / Ful
   `previous_grant_cleared`. Only one flow runs per server; a new start cancels
   the previous one and stale callbacks are rejected. `cancel` never persists a
   partial grant and reports `signed_out`, `idle` or `connected` with
-  `had_grant`.
+  `had_grant`. A `start` refused with `error.code`
+  `mcp_sign_in_service_unchecked` is for a service whose sign-in Codewhale has
+  [not checked](MCP.md): offer an access token instead of a retry.
 - `POST /v1/apps/mcp/servers/{name}/logout` removes the stored OAuth grant and
   returns `signed_out` with `had_grant`.
 - `GET /v1/apps/mcp/servers/{name}` reports `desktop_bearer` for a Desktop
@@ -3036,12 +3313,12 @@ wrapper yet — the raw routes are the contract for now.
   thread's projected sandbox policy. `tty: true` merges stderr into stdout
   and gives the command a terminal (required for interactive programs);
   background jobs are never killed at `timeout_ms`. A relative `cwd`
-  resolves against the thread workspace. Outside trust mode `cwd` must stay
-  inside it after symlinks resolve (`403` otherwise): unlike the shell tool,
-  this route does not follow `workspace_follow_symlinks` or `/trust add`
-  roots, so a symlink leading out of the workspace is refused. The job runs
-  in the resolved directory that was checked (a later symlink retarget does
-  not move it); a `cwd` that resolves to a non-UTF-8 path is a `400`
+  resolves against the thread workspace. A directory outside it requires
+  effective `machine` file scope on the thread and on any active turn.
+  Otherwise `cwd` must stay inside the workspace after symlinks resolve
+  (`403` if it leaves). Neither `workspace_follow_symlinks` nor `/trust add`
+  extends this boundary. The job runs in the checked directory even if the
+  symlink changes later. A `cwd` that resolves to a non-UTF-8 path is a `400`
 - `GET /v1/threads/{id}/jobs/{job_id}` — one job's status + metadata
 - `GET /v1/threads/{id}/jobs/{job_id}/output?stream=<stdout|stderr>&cursor=
   <bytes>&max_bytes=<1-512KiB>&wait_ms=<0-30s>&format=<base64|text>` — the
@@ -3257,18 +3534,23 @@ thread deletion.
     scoped to one workspace rather than joining person-reviewed plugins.
   - `outside_reach` (`bool`): `true` when an agent-approved plugin belongs to
     another project workspace, keeping `active: false` in this workspace.
+  - `native_isolation` names the launch policy. `per-plugin-sandbox-required`
+    means the Engine refuses a native plugin without its own sandboxed process.
+    The policy applies even when a plugin is disabled.
   - `host_services`: array of `{"service", "state": "can_use" |
-    "not_offered", "withheld_by"?: [{ "id", "name" }]}`. `withheld_by` is
-    omitted when empty; when present, `withheld_by` means the service is off for
-    now because those active peers do not include that host service in their own
-    review.
+    "not_offered"}`. A service the person left off in the review is
+    `not_offered`. Each plugin runs in its own process, so another plugin's
+    review never turns a service off. A disabled plugin can still show
+    `can_use` for a retained grant. Check `active` before using it.
+    Earlier builds could also report `withheld_by`.
 - `GET /v1/apps/plugins/{selector}` — flattens the summary entry with bundle
   metadata (`repository`, `license`, `keywords`, `staged`), `installed_from`
   (the folder, repository or download a user-scoped plugin was installed from,
   without credentials or a query string; omitted when the installer left no
   record and for built-in and project plugins), `review` (confirmation
-  `token`, capabilities, and optional `host_services` preview for interactive
-  person review), `reviewed_at` (`string | null`, RFC 3339 timestamp of the
+  `token`, capabilities, `hooks` with one line for each hook that gives its
+  event, matcher and full command, and optional `host_services` preview for
+  interactive person review), `reviewed_at` (`string | null`, RFC 3339 timestamp of the
   latest recorded review, distinct from when the plugin was enabled), and
   `review_history` (newest-first list of `{"reviewed_at": "<rfc3339>",
   "approved_by"?: PluginApprover}`). Re-reviewing an agent-approved plugin as a
@@ -3291,6 +3573,19 @@ thread deletion.
   from the installed plugin, or the plugin is replaced before the write,
   nothing changes and the call returns `409 Conflict` (`plugin_changed`). A
   request without them acts on the current installation.
+
+- `POST /v1/apps/plugins/{selector}/trust` takes the bundle `token`. To grant
+  services, first require `review.host_services.selectable == true`. Older
+  Engines can ignore a selection and approve every offered service.
+  Send `host_services_token` from the same review and an explicit
+  `host_services` array of offered names. An empty list grants none. A stale
+  token or a service outside that review is refused. For clients that omit the
+  array, the service token grants the previously supported services on first
+  review. On later reviews it can only retain services already granted, and
+  after revocation it grants none. A bundle token alone grants no host
+  services. Always select `fs`, `subprocess` and `mcp_manager` explicitly.
+  For `mcp_manager`, show the full `review.host_services.mcp_endpoint` URL.
+  The Engine refuses to register a different destination.
 
 **Plugin index**
 - `GET /v1/apps/plugin-index` — `{workspace, items: [...], unavailable: [...],
@@ -3726,12 +4021,13 @@ missing file a 404.
   with `send: true` means submit the client's current draft)
 - `POST /v1/voice/control` `{ "composer": "draft text" }` — assisted
   dictation that shows the model the composer text; `assisted: false` in the
-  response means local whisper, Groq, or DeepSeek ASR handled the audio and the
+  response means local, Groq, or DeepSeek ASR handled the audio and the
   composer context was never seen
 - `POST /v1/voice/transcribe` `{ "audio_base64", "mime_type", "mode",
   "composer", "language" }` — transcribe client-uploaded WAV/OGG audio without
   requiring a host microphone (`CODEWHALE_DISABLE_VOICE=1` does not block
-  uploaded audio)
+  uploaded audio). `language` sets the language for `local-tiny`; other
+  backends ignore it
 - `POST /v1/voice/tts` `{ "text", "voice", "voice_id", "format",
   "filter_markdown" }` — synthesize speech with the shared Engine voice
   backend (Xiaomi MiMo, DeepSeek Tools, or host OS WAV) and answer JSON `{ ok: true, mime_type,
@@ -3744,13 +4040,13 @@ The runtime owns the host microphone, uploaded audio decoding, TTS synthesis,
 and ASR dispatch — the same implementation the TUI's `/voice` commands run,
 headless. Recording is one blocking capture per host (requests serialize; the
 loser gets `ok:false`/`no_speech`, not a fought-over device). Provider ASR
-resolves its key lazily so local-whisper and Groq paths work without provider
+resolves its key lazily so `local-tiny`, `local-whisper` and Groq paths work without provider
 auth; uploaded audio and TTS support DeepSeek `/v1/tools/asr` and
 `/v1/tools/tts` when configured. Interim and final transcription use the
-selected ASR backend. If local whisper or Groq fails, the error stays on that
+selected ASR backend. If a local backend or Groq fails, the error stays on that
 backend: the runtime never retries the recording or composer text with the
 active model provider. Automatic selection uses that route only when it is local
-or a custom endpoint, after local whisper and Groq; otherwise select provider
+or a custom endpoint, after the local backends and Groq; otherwise select provider
 ASR explicitly.
 Failure is data: `no_recorder`, `no_speech`, `no_provider_auth`, `missing_dependency`,
 `invalid_input`, `transcription_failed`, `synthesis_failed`.
@@ -4273,6 +4569,24 @@ URL; no status, error or log line carries it, the key, the code or the verifier.
 
 ### `POST /v1/providers/{id}/switch`
 
+To set a startup preference, send one of the following request bodies.
+
+```json
+{ "model_preference": { "mode": "recommended" } }
+```
+```json
+{ "model_preference": { "mode": "latest_family", "model_family": "sonnet" } }
+```
+```json
+{ "model_preference": { "mode": "pinned", "model": "deepseek-v4-pro" } }
+```
+
+Omit the top-level `model` when sending an automatic preference. With a pin,
+a supplied `model` must match. `GET /v1/providers` separates `model_preference`
+from the local `resolved_model` and `recommended_model`. An older selection of
+unknown origin appears as `legacy_model`. An unavailable preview can be null.
+Model rows include `model_family` and `release_date` when the catalog supplies them.
+
 ```json
 // request  (model is optional; omit to take the provider default)
 { "model": "qwen3.8-max" }
@@ -4320,6 +4634,11 @@ takes effect after `POST /v1/config/reload`.
 it before reading the fields below, sending `search_provider` on an approval
 answer, or rendering the consent card.
 
+Check `capabilities.search_explicit_ask` before saving an explicit `ask`
+preference. Older servers can expose `search_consent` and still remove the
+preference on `ask`, which lets a saved provider or key imply consent.
+When the new capability is absent, hide the explicit Ask and Reset controls.
+
 `GET /v1/config` reports:
 
 - `search_third_party`: the effective `[search] third_party` value, `ask`, `on`
@@ -4328,16 +4647,56 @@ answer, or rendering the consent card.
   search was already set up with a pinned provider, `CODEWHALE_SEARCH_PROVIDER`,
   a Tavily key, `[search] api_key` or `FIRECRAWL_API_KEY`, which reads as `on`)
   or `default` (unset, reads as `ask`).
-- `search_providers[]`: `{ id, label, keyless }` choices, starting with
-  `{ "id": "any" }`, then the keyless services, then keyed services whose key is
-  present now.
+- `saved_search_provider` holds the saved web pin or `null`. `search_provider`
+  and `search_provider_source` describe the resolved external web service
+  and how it was selected. A model-native search may run first.
+- `search_providers[]` lists selectable web options as `{ id, label, keyless }`,
+  starting with `any`. `search_setup_catalog[]` also includes services that
+  need setup.
+- `saved_image_search_provider` holds the recognized `[search] image_provider`
+  pin or `null`. `image_search_provider` gives the effective image route,
+  including higher-priority settings. An unset route uses `duckduckgo_images`.
+  An unrecognized or unreadable route returns `null`. A web pin by itself
+  never selects the paid `deepseek_search` image route.
+- `image_search_setup_catalog[]` reports the independent image choices.
+  Both setup catalogs provide `id`, `label`, `aliases`, `capabilities`, `access`,
+  `ready`, `reason`, `setup_url`, `source` and `editable`. They omit credentials.
+  A ready entry describes local setup only. The tool still checks network
+  policy and image approval. Older servers may omit the image fields.
+  These fields are read-only. Choose an image route in `/search-provider`.
 
-`POST /v1/config` with key `search_third_party` accepts `ask`, `on` or `off`;
-`ask` removes the key. Any other value is `400`. Running threads read the key
+`POST /v1/config` with key `search_third_party` accepts `ask`, `on`, `off`
+or `reset`. Saving `ask` keeps an explicit prompt preference. Only `reset`
+removes the key. Any other value is `400`. Running threads read the key
 again before each web search, so the response has `requires_reload: false`.
 Key `search_provider` with value `any` removes the `[search] provider` pin.
+Use `"pin": true` with `"persist": true` to pin a provider that already
+matches the automatic selection. A passive round trip preserves automatic
+selection. Higher-priority settings still apply.
 Running threads also use a newly saved provider from their next web search, and
 `GET /v1/config` reports it without a reload.
+
+When `capabilities.thread_search_provider` is true,
+`GET /v1/threads/{id}/search-provider` returns
+`{"session_search_provider":null}` for a thread that follows the saved choice.
+An owner authenticated with the Runtime token can use
+`PUT /v1/threads/{id}/search-provider` with `{"provider":"bing"}` to select
+a ready service for that thread. Choose an id from `search_providers`.
+The response includes the selected id as `session_search_provider`.
+Selecting `any` uses automatic selection for the thread, even with a saved
+pin. `DELETE` on the same route resumes following the saved choice and
+returns a null selection. The selection survives Engine eviction until the
+thread is deleted or the Runtime restarts. A higher-priority setting takes
+precedence.
+
+These operations leave the config file, other threads and consent decisions
+unchanged. A dry run of `POST /v1/config` does not change the selection.
+A missing thread returns 404. A write without owner authority or with a
+higher-priority setting returns 403. An unavailable or unknown provider
+returns 400. A busy thread, archived thread, external executor or isolated
+chat returns 409 on selection. The setup catalogs describe locally configured
+credentials only. Do not send credentials to the selection route, the generic
+config route, or a model provider key route to set up search.
 
 With `ask`, an interactive turn whose web search would go to a third-party
 service (every backend except the route's provider-native search and a
@@ -4727,6 +5086,20 @@ model is preserved. Cross-origin preflights advertise only `Authorization`,
 allowed (#561, #4454).
 
 ## Managed Fleet Runtime and SDK helpers
+
+When `fleet_selected_models` is available, `GET /v1/fleet/selected/models`
+returns `null` for no selection or the selected Fleet's `name`, `scope`,
+opaque `revision` and ordered `models`. Each row includes the exact
+`provider` and `model`, `operator`, `roles`, `shortlist` and `removable`.
+Reading does not refresh credentials or create a Fleet.
+
+Drivers can `PUT` to the same path with `expected_revision`, `provider`,
+`model` and `action`. For `add`, also pass the exact `selection` from
+the provider models inventory. For `remove`, only a removable shortlist
+entry can be deleted, even if the provider has since gone offline.
+Both return the updated view. On HTTP 409, reload the selected Fleet and
+provider inventory before asking the user to retry. Operator routes, member
+pins and per-provider worker approvals remain separate.
 
 `GET /v1/fleet/profiles` reads the captured workspace's effective roster,
 including its selected Fleet and admitted plugins, without opening a run ledger.

@@ -31,7 +31,8 @@ use crate::task_manager::{NewTaskRequest, SharedTaskManager, TaskStatus};
 use codewhale_util::utils::spawn_supervised;
 
 mod foreign_runs;
-pub use foreign_runs::ForeignBlockingRun;
+mod run_paths;
+pub use foreign_runs::{AUTOMATION_OWNER_LOST_REASON, ForeignBlockingRun, RunOwnerUnverified};
 
 #[derive(Clone)]
 pub struct ThreadEventSink(pub Arc<dyn Fn(String, &'static str, serde_json::Value) + Send + Sync>);
@@ -1495,60 +1496,6 @@ impl AutomationManager {
         Self::open(default_automations_dir())
     }
 
-    fn automation_path(&self, id: &str) -> Result<PathBuf> {
-        ensure_safe_storage_id("automation id", id)?;
-        Ok(self.automations_dir.join(format!("{id}.json")))
-    }
-
-    fn runs_dir_for(&self, automation_id: &str) -> Result<PathBuf> {
-        ensure_safe_storage_id("automation id", automation_id)?;
-        Ok(self.runs_dir.join(automation_id))
-    }
-
-    fn trigger_path(&self, trigger_id: &str) -> Result<PathBuf> {
-        ensure_safe_storage_id("trigger id", trigger_id)?;
-        Ok(self.triggers_dir.join(format!("{trigger_id}.json")))
-    }
-
-    /// Current run file name: `{sortable-created-at}-{run_id}.json`. The
-    /// fixed-width timestamp prefix makes directory listings sort
-    /// chronologically without reading file contents (see [`Self::list_runs`]).
-    fn run_path(&self, run: &AutomationRunRecord) -> Result<PathBuf> {
-        ensure_safe_storage_id("run id", &run.id)?;
-        Ok(self.runs_dir_for(&run.automation_id)?.join(format!(
-            "{}-{}.json",
-            run_file_stamp(run.created_at),
-            run.id
-        )))
-    }
-
-    /// Pre-sortable-name run file: `{run_id}.json` (run ids are UUIDs, so
-    /// these carry no ordering hint and must be read to learn `created_at`).
-    fn legacy_run_path(&self, automation_id: &str, run_id: &str) -> Result<PathBuf> {
-        ensure_safe_storage_id("run id", run_id)?;
-        Ok(self
-            .runs_dir_for(automation_id)?
-            .join(format!("{run_id}.json")))
-    }
-
-    /// Terminal-run archive for one automation. Lives beside — never inside —
-    /// the live `runs/` tree so `list_runs` and scheduler scans cannot see it.
-    fn archive_dir_for(&self, automation_id: &str) -> Result<PathBuf> {
-        ensure_safe_storage_id("automation id", automation_id)?;
-        Ok(self.archive_dir.join(automation_id))
-    }
-
-    /// Archived run file name: the same sortable `{stamp}-{run_id}.json` shape
-    /// as live runs, so legacy-named runs are normalized when archived.
-    fn archive_run_path(&self, run: &AutomationRunRecord) -> Result<PathBuf> {
-        ensure_safe_storage_id("run id", &run.id)?;
-        Ok(self.archive_dir_for(&run.automation_id)?.join(format!(
-            "{}-{}.json",
-            run_file_stamp(run.created_at),
-            run.id
-        )))
-    }
-
     pub fn create_automation(&self, req: CreateAutomationRequest) -> Result<AutomationRecord> {
         validate_name_and_prompt(&req.name, &req.prompt)?;
         let schedule = AutomationSchedule::parse_rrule(&req.rrule)?;
@@ -2371,6 +2318,29 @@ impl AutomationManager {
     /// a definition that may have been edited during the enqueue await.
     fn finish_scheduled_run(&self, run: &AutomationRunRecord, now: DateTime<Utc>) -> Result<()> {
         self.with_transaction(|| {
+            // A terminal receipt already on disk (for example an explicit
+            // owner-lost settlement) is final. A late enqueue result from an
+            // older dispatch must not overwrite it (#7916).
+            if let Some(existing) = self.stored_run(run)?
+                && matches!(
+                    existing.status,
+                    AutomationRunStatus::Completed
+                        | AutomationRunStatus::Failed
+                        | AutomationRunStatus::Canceled
+                )
+            {
+                if existing.status != run.status
+                    || existing.error != run.error
+                    || existing.ended_at != run.ended_at
+                {
+                    tracing::warn!(
+                        automation_id = %run.automation_id,
+                        run_id = %run.id,
+                        "Refusing stale automation run receipt: terminal state already recorded"
+                    );
+                }
+                return Ok(());
+            }
             self.save_run(run)?;
             if matches!(
                 run.status,
@@ -2797,9 +2767,20 @@ impl AutomationManager {
         status_filter: Option<DelayedTriggerStatus>,
         limit: Option<usize>,
     ) -> Result<Vec<DelayedTriggerRecord>> {
-        let mut out = Vec::new();
-        if !self.triggers_dir.exists() {
-            return Ok(out);
+        self.trigger_page(status_filter, None, None, limit)
+    }
+
+    pub fn trigger_page(
+        &self,
+        status_filter: Option<DelayedTriggerStatus>,
+        destination: Option<&str>,
+        after: Option<(DateTime<Utc>, &str)>,
+        limit: Option<usize>,
+    ) -> Result<Vec<DelayedTriggerRecord>> {
+        use std::cmp::Reverse;
+        let mut page = std::collections::BTreeMap::new();
+        if !self.triggers_dir.exists() || limit == Some(0) {
+            return Ok(Vec::new());
         }
         for entry in fs::read_dir(&self.triggers_dir)
             .with_context(|| format!("Failed to read {}", self.triggers_dir.display()))?
@@ -2827,18 +2808,29 @@ impl AutomationManager {
                     {
                         continue;
                     }
-                    out.push(record);
+                    if destination
+                        .is_some_and(|id| record.destination_thread_id.as_deref() != Some(id))
+                        || after.is_some_and(|(date, id)| {
+                            (Reverse(record.created_at), record.trigger_id.as_str())
+                                <= (Reverse(date), id)
+                        })
+                    {
+                        continue;
+                    }
+                    page.insert(
+                        (Reverse(record.created_at), record.trigger_id.clone()),
+                        record,
+                    );
+                    if limit.is_some_and(|cap| page.len() > cap) {
+                        page.pop_last();
+                    }
                 }
                 None => {
                     tracing::warn!("Skipping unreadable trigger file {}", path.display());
                 }
             }
         }
-        out.sort_by_key(|r| std::cmp::Reverse(r.created_at));
-        if let Some(limit) = limit {
-            out.truncate(limit);
-        }
-        Ok(out)
+        Ok(page.into_values().collect())
     }
 
     /// List session-owned triggers, applying ownership before sorting and limit.
@@ -4047,7 +4039,7 @@ pub fn spawn_scheduler(
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use chrono::{FixedOffset, LocalResult, NaiveDate};
+    use eastern_timezone::Eastern2026;
     use tokio::sync::mpsc;
 
     use crate::task_manager::{
@@ -4740,78 +4732,6 @@ mod tests {
 
     struct AutomationNoopExecutor;
     struct AutomationWatcherNoopExecutor;
-
-    /// A deterministic America/New_York-compatible zone for the 2026 DST
-    /// boundary tests. Keeping the transition table local avoids mutating the
-    /// process-wide `TZ` setting while the test binary runs in parallel.
-    #[derive(Debug, Clone, Copy)]
-    struct Eastern2026;
-
-    impl Eastern2026 {
-        fn standard_offset() -> FixedOffset {
-            FixedOffset::west_opt(5 * 60 * 60).expect("valid standard offset")
-        }
-
-        fn daylight_offset() -> FixedOffset {
-            FixedOffset::west_opt(4 * 60 * 60).expect("valid daylight offset")
-        }
-
-        fn time(month: u32, day: u32, hour: u32) -> NaiveDateTime {
-            NaiveDate::from_ymd_opt(2026, month, day)
-                .expect("valid transition date")
-                .and_hms_opt(hour, 0, 0)
-                .expect("valid transition time")
-        }
-    }
-
-    impl TimeZone for Eastern2026 {
-        type Offset = FixedOffset;
-
-        fn from_offset(_offset: &Self::Offset) -> Self {
-            Self
-        }
-
-        fn offset_from_local_date(&self, local: &NaiveDate) -> LocalResult<Self::Offset> {
-            self.offset_from_local_datetime(
-                &local
-                    .and_hms_opt(12, 0, 0)
-                    .expect("valid local date midpoint"),
-            )
-        }
-
-        fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<Self::Offset> {
-            let gap_start = Self::time(3, 8, 2);
-            let gap_end = Self::time(3, 8, 3);
-            let fold_start = Self::time(11, 1, 1);
-            let fold_end = Self::time(11, 1, 2);
-
-            if *local >= gap_start && *local < gap_end {
-                LocalResult::None
-            } else if *local >= fold_start && *local < fold_end {
-                LocalResult::Ambiguous(Self::daylight_offset(), Self::standard_offset())
-            } else if *local >= gap_end && *local < fold_start {
-                LocalResult::Single(Self::daylight_offset())
-            } else {
-                LocalResult::Single(Self::standard_offset())
-            }
-        }
-
-        fn offset_from_utc_date(&self, utc: &NaiveDate) -> Self::Offset {
-            self.offset_from_utc_datetime(
-                &utc.and_hms_opt(12, 0, 0).expect("valid UTC date midpoint"),
-            )
-        }
-
-        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> Self::Offset {
-            let daylight_start = Self::time(3, 8, 7);
-            let daylight_end = Self::time(11, 1, 6);
-            if *utc >= daylight_start && *utc < daylight_end {
-                Self::daylight_offset()
-            } else {
-                Self::standard_offset()
-            }
-        }
-    }
 
     #[async_trait]
     impl TaskExecutor for AutomationNoopExecutor {
@@ -6715,6 +6635,7 @@ model = "private-model"
             std::env::remove_var("CODEWHALE_HOME");
         }
     }
+    mod eastern_timezone;
     mod ownership;
     mod recovery;
     mod scheduler_wait;

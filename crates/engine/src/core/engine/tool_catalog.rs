@@ -1024,20 +1024,27 @@ impl ToolSurfacePolicy {
                 }
             }
         }
-        if allowed_tools
-            .as_deref()
-            .is_some_and(|rules| !tool_matches_any_rule(rules, TOOL_RESULT_RETRIEVAL_NAME))
-            && !always_load_matches(always_load, TOOL_RESULT_RETRIEVAL_NAME)
+        let implicit_retrieval =
+            !tool_allowed(allowed_tools.as_deref(), TOOL_RESULT_RETRIEVAL_NAME);
+        if implicit_retrieval
+            && let Some(tool) = catalog
+                .iter_mut()
+                .find(|tool| tool.name == TOOL_RESULT_RETRIEVAL_NAME)
         {
-            for tool in &mut catalog {
-                if tool.name == TOOL_RESULT_RETRIEVAL_NAME {
-                    tool.defer_loading = Some(true);
-                }
-            }
+            tool.defer_loading = Some(true);
         }
         settle_discovery_surface(&mut catalog, false, had_cache_control);
         let mut active_names = initial_active_tools(&catalog);
-        active_names.retain(|name| catalog.iter().any(|tool| tool.name == *name));
+        if implicit_retrieval && active_names.remove(TOOL_RESULT_RETRIEVAL_NAME) {
+            if let Some(first) = catalog
+                .iter()
+                .find(|tool| tool.name != TOOL_RESULT_RETRIEVAL_NAME)
+            {
+                active_names.insert(first.name.clone());
+            } else {
+                catalog.clear();
+            }
+        }
         let active = active_tools_for_request(
             &mode_visible_catalog(&catalog, mode),
             &active_names,
@@ -1057,6 +1064,19 @@ impl ToolSurfacePolicy {
             extension_tool_names: HashSet::new(),
             max_tool_calls,
         }
+    }
+
+    pub(super) fn restore_cached_names(
+        &self,
+        active: &mut HashSet<String>,
+        cache: &ToolActivationCache,
+    ) {
+        active.extend(
+            cache
+                .names()
+                .filter(|name| tool_allowed(self.allowed_tools.as_deref(), name))
+                .map(str::to_owned),
+        );
     }
 
     pub(super) fn with_extension_tool_names(mut self, names: HashSet<String>) -> Self {
@@ -2682,9 +2702,12 @@ fn execute_tool_search_inner(
             .collect::<Vec<_>>();
         if !details.is_empty() {
             payload["details"] = json!(details);
-        } else if visible.iter().any(|tool| {
-            tool.name.eq_ignore_ascii_case(query.trim()) && active_tools.contains(&tool.name)
-        }) {
+        } else if find_named_tool(
+            visible.iter(),
+            wire_query.as_deref().unwrap_or(query.trim()),
+        )
+        .is_some_and(|tool| active_tools.contains(&tool.name))
+        {
             payload["note"] = json!("This tool is already active. Use its current schema.");
         } else if payload["unavailable_tool_references"]
             .as_array()
@@ -3377,14 +3400,16 @@ pub(super) fn describe_tools_in_session(
             }
             let exact = (!regex)
                 .then(|| {
-                    crate::mcp::names::resolve_provider_alias(&query.trim().to_ascii_lowercase())
+                    crate::mcp::names::resolve_provider_alias(query.trim()).or_else(|| {
+                        crate::mcp::names::resolve_provider_alias(
+                            &query.trim().to_ascii_lowercase(),
+                        )
+                    })
                 })
                 .flatten();
             let names = if let Some(name) = exact {
-                scoped
-                    .iter()
-                    .any(|tool| tool.name == name)
-                    .then_some(name)
+                find_named_tool(scoped.iter().copied(), &name)
+                    .map(|tool| tool.name.clone())
                     .into_iter()
                     .collect()
             } else if query.trim().is_empty() || cu {

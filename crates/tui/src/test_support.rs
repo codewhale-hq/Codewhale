@@ -1,5 +1,10 @@
 pub(crate) use codewhale_engine::test_support::*;
 
+pub(crate) fn lock_offline_runtime_env() -> (EnvVarGuard, TestEnvLock) {
+    let lock = lock_test_env();
+    (EnvVarGuard::set("CODEWHALE_DISABLE_CLOUD_FACTS", "1"), lock)
+}
+
 #[cfg(unix)]
 mod tests {
     use std::path::Path;

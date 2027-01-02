@@ -5,750 +5,11 @@ var __export = (target, all) => {
     __defProp(target, name3, { get: all[name3], enumerable: true });
 };
 
-// node_modules/@deepseek-ai/dsh-util-values/lib/index.js
-var SIMPLE_ESCAPES = {
-  '"': '"',
-  "\\": "\\",
-  "/": "/",
-  b: "\b",
-  f: "\f",
-  n: "\n",
-  r: "\r",
-  t: "	"
-};
-var CONTENT_ESCAPE = /[\\\u0000-\u001f]/u;
-function isWhitespace(c) {
-  return c === " " || c === "\n" || c === "\r" || c === "	";
-}
-function isHex(c) {
-  return c >= "0" && c <= "9" || c >= "a" && c <= "f" || c >= "A" && c <= "F";
-}
-var PartialArguments = class PartialArguments2 {
-  /** The view of a call with no arguments available. */
-  static EMPTY = PartialArguments2.fromObject({});
-  /**
-  * View finished argument text without scanning it until a reader asks.
-  * @param text - the complete argument JSON text.
-  * @returns a sealed view.
-  */
-  static fromText(text) {
-    const view = new PartialArguments2();
-    view.append(text);
-    view.sealed = true;
-    return view;
-  }
-  /**
-  * View an already parsed argument payload, such as a PTC dispatch object.
-  * @param value - the parsed argument value.
-  * @returns a sealed view; a non-object payload has no fields.
-  */
-  static fromObject(value) {
-    const view = new PartialArguments2();
-    view.object = typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
-    view.sealed = true;
-    return view;
-  }
-  /**
-  * The source: text so far or a parsed object, plus whether it can still grow.
-  * These are the only enumerable fields, so two views over the same source
-  * compare equal structurally however far each has been read.
-  */
-  chunks = [];
-  object;
-  sealed = false;
-  #ends = [];
-  #size = 0;
-  #consumed = 0;
-  #mode = "root";
-  #escape = false;
-  #keyStart = 0;
-  #keyEscaped = false;
-  #key = "";
-  #current = null;
-  #nestedEnds = [];
-  #nestedInString = false;
-  #invalidAt;
-  #invalidValue = false;
-  #entries = /* @__PURE__ */ new Map();
-  #order = [];
-  #reads = /* @__PURE__ */ new Map();
-  /** Whether this view rejects further appends; does not scan text or register reads. */
-  get isSealed() {
-    return this.sealed;
-  }
-  /** Whether indexing or a content read found invalid JSON; unread value contents are not validated. */
-  get invalid() {
-    this.scan();
-    return this.#mode === "invalid" || this.#invalidValue;
-  }
-  /**
-  * Retain streamed argument text without scanning or comparing observed answers.
-  * @param fragment - the text following every fragment appended before.
-  */
-  append(fragment) {
-    if (this.sealed) throw new Error("PartialArguments: cannot append to a sealed view");
-    if (fragment.length === 0) return;
-    this.chunks.push(fragment);
-    this.#size += fragment.length;
-    this.#ends.push(this.#size);
-  }
-  /**
-  * Reconcile a streamed prefix with authoritative complete text without joining the fragments.
-  * @param text - the final argument text, which replaces missing or conflicting deltas.
-  * @returns this view sealed with its caches retained when every character matches; otherwise a new sealed view.
-  */
-  settle(text) {
-    if (this.object !== void 0 || text.length !== this.#size) return PartialArguments2.fromText(text);
-    let offset = 0;
-    for (const chunk of this.chunks) {
-      if (!text.startsWith(chunk, offset)) return PartialArguments2.fromText(text);
-      offset += chunk.length;
-    }
-    this.chunks = text.length === 0 ? [] : [text];
-    this.#ends = text.length === 0 ? [] : [text.length];
-    this.sealed = true;
-    return this;
-  }
-  /**
-  * Compare observed answers and advance their publication baseline. Unread views remain unscanned.
-  * @returns whether any observed answer changed since its first read or the preceding refresh.
-  */
-  refresh() {
-    if (this.#reads.size === 0) return false;
-    this.scan();
-    let changed = false;
-    let completions = false;
-    for (const read of this.#reads.values()) {
-      if (read.completion) {
-        completions = true;
-        continue;
-      }
-      changed = this.refreshRead(read) || changed;
-    }
-    if (completions) {
-      for (const read of this.#reads.values()) if (read.completion) changed = this.refreshRead(read) || changed;
-    }
-    if (this.sealed) this.#reads.clear();
-    return changed;
-  }
-  refreshRead(read) {
-    const now = read.answer();
-    if (Object.is(now, read.last)) return false;
-    read.last = now;
-    return true;
-  }
-  /**
-  * Check whether no further fields can arrive.
-  * @returns whether the outer object closed, indexing failed, or the view is sealed; unread values are not validated.
-  */
-  closed() {
-    return this.remember("closed", "", () => this.closedNow());
-  }
-  /**
-  * List discovered fields in first-appearance order.
-  * @returns top-level keys seen so far, in first-appearance order.
-  */
-  keys() {
-    return this.remember("keys", "", () => this.keysNow(), (keys) => keys.length);
-  }
-  /**
-  * Check whether a top-level field has appeared.
-  * @param key - argument name.
-  * @returns whether the field has appeared (a string opened or another value began).
-  */
-  has(key) {
-    return this.remember("has", key, () => this.hasNow(key));
-  }
-  /**
-  * Check whether a field's closing delimiter has arrived, without validating its contents.
-  * @param key - argument name.
-  * @returns whether its delimiter arrived and no content reader has reported an error for this value.
-  */
-  complete(key) {
-    return this.remember("complete", key, () => this.completeNow(key));
-  }
-  /**
-  * Read string length without materializing its text.
-  * @param key - argument name.
-  * @param options - change granularity for a streaming string.
-  * @returns decoded UTF-16 length of the string field so far; undefined when absent or not a string.
-  */
-  stringLength(key, options) {
-    const step = Math.max(1, Math.floor(options?.step ?? 1));
-    const offset = options?.offset ?? 0;
-    return this.remember(`length:${step}:${offset}`, key, () => this.lengthNow(key), (length) => length === void 0 ? void 0 : Math.ceil((length + offset) / step));
-  }
-  /**
-  * Check a string against a decoded UTF-16 length limit without materializing it.
-  * @param key - argument name.
-  * @param maxLength - decoded UTF-16 limit, floored to at least zero.
-  * @returns whether the string is longer than the limit; false when absent or not a string.
-  */
-  stringExceeds(key, maxLength) {
-    const limit = Math.max(0, Math.floor(maxLength));
-    return this.remember(`exceeds:${limit}`, key, () => (this.lengthNow(key, limit + 1) ?? 0) > limit);
-  }
-  /**
-  * Read a decoded string, including a streaming prefix.
-  * @param key - argument name.
-  * @returns the string field's decoded text so far; undefined when absent or not a string.
-  */
-  text(key) {
-    return this.remember("text", key, () => this.textNow(key));
-  }
-  /**
-  * Read at most the first decoded UTF-16 units of a string.
-  * @param key - argument name.
-  * @param maxLength - maximum decoded UTF-16 length, floored to at least one.
-  * @returns the bounded string prefix; undefined when absent or not a string.
-  */
-  textPrefix(key, maxLength) {
-    const limit = Math.max(1, Math.floor(maxLength));
-    return this.remember(`prefix:${limit}`, key, () => this.textPrefixNow(key, limit));
-  }
-  /**
-  * Read a completed non-string argument.
-  * @param key - argument name.
-  * @returns the parsed non-string value once it closed; undefined while open, absent, or a string.
-  */
-  value(key) {
-    return this.remember("value", key, () => this.valueNow(key));
-  }
-  /** Answer a question and, on a streaming view, remember it for change detection. */
-  remember(kind, key, read, comparison) {
-    this.scan();
-    const result = read();
-    if (!this.sealed) {
-      const id = `${kind}/${key}`;
-      if (!this.#reads.has(id)) this.#reads.set(id, {
-        completion: kind === "complete",
-        answer: comparison === void 0 ? read : () => comparison(read()),
-        last: comparison === void 0 ? result : comparison(result)
-      });
-    }
-    return result;
-  }
-  closedNow() {
-    return this.sealed || this.#mode === "closed" || this.#mode === "invalid";
-  }
-  keysNow() {
-    return this.object === void 0 ? this.#order : Object.keys(this.object);
-  }
-  hasNow(key) {
-    return this.object === void 0 ? this.#entries.has(key) : Object.hasOwn(this.object, key);
-  }
-  completeNow(key) {
-    if (this.object !== void 0) return Object.hasOwn(this.object, key);
-    const entry = this.#entries.get(key);
-    return entry !== void 0 && entry.end >= 0 && (entry.kind === "string" ? entry.invalidAt === void 0 : !entry.invalid);
-  }
-  lengthNow(key, limit = Number.POSITIVE_INFINITY) {
-    if (this.object !== void 0) {
-      const field = Object.hasOwn(this.object, key) ? this.object[key] : void 0;
-      return typeof field === "string" ? field.length : void 0;
-    }
-    const entry = this.#entries.get(key);
-    if (entry?.kind !== "string") return void 0;
-    if (entry.text !== void 0 && entry.text.at === entry.end) return entry.text.length;
-    const read = entry.length ??= {
-      at: entry.start,
-      length: 0,
-      text: ""
-    };
-    this.readString(entry, read, limit, false);
-    return read.length;
-  }
-  textNow(key) {
-    if (this.object !== void 0) {
-      const field = Object.hasOwn(this.object, key) ? this.object[key] : void 0;
-      return typeof field === "string" ? field : void 0;
-    }
-    const entry = this.#entries.get(key);
-    if (entry?.kind !== "string") return void 0;
-    if (entry.text === void 0 && entry.end >= 0 && entry.needsDecoding && entry.invalidAt === void 0) {
-      let text;
-      try {
-        text = JSON.parse(`"${this.slice(entry.start, entry.end)}"`);
-      } catch (_error) {
-      }
-      if (text !== void 0) entry.text = {
-        at: entry.end,
-        length: text.length,
-        text
-      };
-    }
-    const read = entry.text ??= {
-      at: entry.start,
-      length: 0,
-      text: ""
-    };
-    this.readString(entry, read, Number.POSITIVE_INFINITY, true);
-    return read.text;
-  }
-  textPrefixNow(key, maxLength) {
-    if (this.object !== void 0) {
-      const field = Object.hasOwn(this.object, key) ? this.object[key] : void 0;
-      return typeof field === "string" ? field.slice(0, maxLength) : void 0;
-    }
-    const entry = this.#entries.get(key);
-    if (entry?.kind !== "string") return void 0;
-    const prefixes = entry.prefixes ??= /* @__PURE__ */ new Map();
-    let read = prefixes.get(maxLength);
-    if (read === void 0) {
-      read = {
-        at: entry.start,
-        length: 0,
-        text: ""
-      };
-      prefixes.set(maxLength, read);
-    }
-    this.readString(entry, read, maxLength, true);
-    return read.text;
-  }
-  valueNow(key) {
-    if (this.object !== void 0) {
-      if (!Object.hasOwn(this.object, key)) return void 0;
-      const field = this.object[key];
-      return typeof field === "string" ? void 0 : field;
-    }
-    const entry = this.#entries.get(key);
-    if (entry?.kind !== "value" || entry.end < 0 || entry.invalid) return void 0;
-    if (entry.parsed === void 0) try {
-      entry.parsed = JSON.parse(this.slice(entry.start, entry.end));
-    } catch (_error) {
-      entry.invalid = true;
-      this.#invalidValue = true;
-    }
-    return entry.parsed;
-  }
-  chunkAt(at) {
-    let low = 0;
-    let high = this.#ends.length;
-    while (low < high) {
-      const mid = low + high >>> 1;
-      if (this.#ends[mid] <= at) low = mid + 1;
-      else high = mid;
-    }
-    return low;
-  }
-  /** Materialize only a requested range, never the cumulative source. */
-  slice(start, end) {
-    if (start >= end) return "";
-    const first = this.chunkAt(start);
-    const last = this.chunkAt(end - 1);
-    const base = first === 0 ? 0 : this.#ends[first - 1];
-    if (first === last) return this.chunks[first].slice(start - base, end - base);
-    const parts = [this.chunks[first].slice(start - base)];
-    for (let i = first + 1; i < last; i++) parts.push(this.chunks[i]);
-    parts.push(this.chunks[last].slice(0, end - this.#ends[last - 1]));
-    return parts.join("");
-  }
-  readString(entry, read, limit, materialize) {
-    const end = Math.min(entry.end < 0 ? this.#consumed : entry.end, entry.invalidAt ?? Number.POSITIVE_INFINITY, this.#invalidAt ?? Number.POSITIVE_INFINITY);
-    if (!entry.needsDecoding) {
-      const length = Math.min(end - read.at, limit - read.length);
-      if (length <= 0) return;
-      if (materialize) read.text += this.slice(read.at, read.at + length);
-      read.at += length;
-      read.length += length;
-      return;
-    }
-    let chunkIndex = this.chunkAt(read.at);
-    while (read.at < end && read.length < limit) {
-      const base = chunkIndex === 0 ? 0 : this.#ends[chunkIndex - 1];
-      const chunk = this.chunks[chunkIndex];
-      const remaining = chunk.slice(read.at - base, Math.min(chunk.length, end - base));
-      const boundary = remaining.search(CONTENT_ESCAPE);
-      const length = Math.min(boundary < 0 ? remaining.length : boundary, limit - read.length);
-      if (length > 0) {
-        if (materialize) read.text += remaining.slice(0, length);
-        read.at += length;
-        read.length += length;
-        if (read.at === base + chunk.length) chunkIndex++;
-        continue;
-      }
-      const type = remaining.length > 1 ? remaining[1] : read.at + 1 < end ? this.chunks[chunkIndex + 1][0] : void 0;
-      let decoded;
-      let width = 2;
-      if (remaining[0] === "\\" && type === void 0 && entry.end < 0) return;
-      if (remaining[0] === "\\" && type === "u") {
-        const hex = this.slice(read.at + 2, Math.min(end, read.at + 6));
-        let valid = true;
-        for (let i = 0; i < hex.length; i++) if (!isHex(hex[i])) valid = false;
-        if (valid) {
-          if (hex.length < 4 && entry.end < 0) return;
-          if (hex.length === 4) decoded = String.fromCharCode(Number.parseInt(hex, 16));
-        }
-        width = 6;
-      } else if (remaining[0] === "\\" && type !== void 0) decoded = SIMPLE_ESCAPES[type];
-      if (decoded === void 0) {
-        entry.invalidAt = read.at;
-        this.#invalidValue = true;
-        return;
-      }
-      if (materialize) read.text += decoded;
-      read.length++;
-      read.at += width;
-      while (chunkIndex < this.chunks.length && read.at >= this.#ends[chunkIndex]) chunkIndex++;
-    }
-  }
-  /** Locate new field ranges without decoding or parsing their contents. */
-  scan() {
-    if (this.object !== void 0 || this.#consumed === this.#size) return;
-    for (let i = this.chunkAt(this.#consumed); i < this.chunks.length && this.#invalidAt === void 0; i++) {
-      const pending = this.chunks[i];
-      const base = i === 0 ? 0 : this.#ends[i - 1];
-      for (let index = this.#consumed - base; index < pending.length && this.#mode !== "invalid"; index++) {
-        if (this.#mode === "string" || this.#mode === "nested" && this.#nestedInString) {
-          const end = this.stringBoundary(pending, index);
-          this.#consumed += end - index;
-          index = end;
-          if (index === pending.length) break;
-        }
-        this.step(pending[index], this.#consumed);
-        this.#consumed++;
-      }
-    }
-  }
-  /** Only raw quotes and their preceding backslash runs can terminate a string. */
-  stringBoundary(fragment, start) {
-    let at = start;
-    while (true) {
-      const quote = fragment.indexOf('"', at);
-      const end = quote < 0 ? fragment.length : quote;
-      if (this.#mode === "string") {
-        const entry = this.#current;
-        if (!entry.needsDecoding && CONTENT_ESCAPE.test(fragment.slice(at, end))) entry.needsDecoding = true;
-      }
-      let slashStart = end;
-      while (slashStart > at && fragment[slashStart - 1] === "\\") slashStart--;
-      const escaped = (end - slashStart) % 2 === 1 !== (slashStart === at && this.#escape);
-      this.#escape = quote < 0 && escaped;
-      if (quote < 0 || !escaped) return end;
-      at = quote + 1;
-    }
-  }
-  step(c, at) {
-    switch (this.#mode) {
-      case "root":
-        if (isWhitespace(c)) return;
-        if (c === "{") {
-          this.#mode = "key-or-end";
-          return;
-        }
-        this.fail();
-        return;
-      case "key-or-end":
-        if (isWhitespace(c)) return;
-        if (c === "}") {
-          this.#mode = "closed";
-          return;
-        }
-        if (c === '"') {
-          this.beginKey(at);
-          return;
-        }
-        this.fail();
-        return;
-      case "key-only":
-        if (isWhitespace(c)) return;
-        if (c === '"') {
-          this.beginKey(at);
-          return;
-        }
-        this.fail();
-        return;
-      case "key":
-        this.stepKey(c, at);
-        return;
-      case "colon":
-        if (isWhitespace(c)) return;
-        if (c === ":") {
-          this.#mode = "value";
-          return;
-        }
-        this.fail();
-        return;
-      case "value":
-        this.beginValue(c, at);
-        return;
-      case "string": {
-        const entry = this.#current;
-        entry.end = at;
-        this.#current = null;
-        this.#mode = "comma-or-end";
-        return;
-      }
-      case "scalar":
-        this.stepScalar(c, at);
-        return;
-      case "nested":
-        this.stepNested(c, at);
-        return;
-      case "comma-or-end":
-        if (isWhitespace(c)) return;
-        if (c === ",") {
-          this.#mode = "key-only";
-          return;
-        }
-        if (c === "}") {
-          this.#mode = "closed";
-          return;
-        }
-        this.fail();
-        return;
-      case "closed":
-        if (isWhitespace(c)) return;
-        this.fail();
-        return;
-      /* v8 ignore next 2 -- scan() stops stepping once the view is invalid. */
-      case "invalid":
-        return;
-      /* v8 ignore next 2 -- Every scanner mode has a handler above. */
-      default:
-        assertNever(this.#mode);
-    }
-  }
-  fail() {
-    this.#invalidAt = this.#consumed;
-    this.#mode = "invalid";
-    this.#current = null;
-  }
-  beginKey(at) {
-    this.#mode = "key";
-    this.#keyStart = at + 1;
-    this.#keyEscaped = false;
-    this.#escape = false;
-  }
-  stepKey(c, at) {
-    if (c < " ") {
-      this.fail();
-      return;
-    }
-    if (this.#escape) {
-      this.#escape = false;
-      return;
-    }
-    if (c === "\\") {
-      this.#escape = true;
-      this.#keyEscaped = true;
-      return;
-    }
-    if (c !== '"') return;
-    const raw = this.slice(this.#keyStart, at);
-    if (this.#keyEscaped) try {
-      this.#key = JSON.parse(`"${raw}"`);
-    } catch (_error) {
-      this.fail();
-      return;
-    }
-    else this.#key = raw;
-    this.#mode = "colon";
-  }
-  open(entry) {
-    if (!this.#entries.has(this.#key)) this.#order.push(this.#key);
-    this.#entries.set(this.#key, entry);
-    this.#current = entry;
-  }
-  beginValue(c, at) {
-    if (isWhitespace(c)) return;
-    if (c === '"') {
-      this.open({
-        kind: "string",
-        start: at + 1,
-        end: -1,
-        needsDecoding: false,
-        invalidAt: void 0,
-        length: void 0,
-        text: void 0,
-        prefixes: void 0
-      });
-      this.#escape = false;
-      this.#mode = "string";
-      return;
-    }
-    if (c === "}" || c === "," || c === ":" || c === "]") {
-      this.fail();
-      return;
-    }
-    this.open({
-      kind: "value",
-      start: at,
-      end: -1,
-      parsed: void 0,
-      invalid: false
-    });
-    if (c === "{" || c === "[") {
-      this.#mode = "nested";
-      this.#nestedEnds = [c === "{" ? "}" : "]"];
-      this.#nestedInString = false;
-      this.#escape = false;
-      return;
-    }
-    this.#mode = "scalar";
-  }
-  stepScalar(c, at) {
-    if (c !== "," && c !== "}" && !isWhitespace(c)) return;
-    this.closeValue(at);
-    this.#mode = c === "," ? "key-only" : c === "}" ? "closed" : "comma-or-end";
-  }
-  stepNested(c, at) {
-    if (this.#nestedInString) {
-      this.#nestedInString = false;
-      return;
-    }
-    if (c === '"') {
-      this.#nestedInString = true;
-      return;
-    }
-    if (c === "{" || c === "[") {
-      this.#nestedEnds.push(c === "{" ? "}" : "]");
-      return;
-    }
-    if (c === "}" || c === "]") {
-      if (this.#nestedEnds.pop() !== c) {
-        this.fail();
-        return;
-      }
-      if (this.#nestedEnds.length === 0) {
-        this.closeValue(at + 1);
-        this.#mode = "comma-or-end";
-      }
-    }
-  }
-  closeValue(end) {
-    const entry = this.#current;
-    entry.end = end;
-    this.#current = null;
-  }
-};
-function assertNever(value, context) {
-  const rendered = JSON.stringify(value) ?? String(value);
-  throw new Error(`unreachable variant${context ? ` in ${context}` : ""}: ${rendered}`);
-}
-function hasIntrinsicConstructor(prototype, name3) {
-  const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
-  if (typeof constructor !== "function") return false;
-  try {
-    return constructor.name === name3 && constructor.prototype === prototype && Function.prototype.toString.call(constructor) === Function.prototype.toString.call(name3 === "Array" ? Array : Object);
-  } catch {
-    return false;
-  }
-}
-function isIntrinsicObjectPrototype(value) {
-  return Object.getPrototypeOf(value) === null && hasIntrinsicConstructor(value, "Object");
-}
-function hasPlainArrayPrototype(value) {
-  const prototype = Object.getPrototypeOf(value);
-  if (!Array.isArray(prototype) || !hasIntrinsicConstructor(prototype, "Array")) return false;
-  const objectPrototype = Object.getPrototypeOf(prototype);
-  return typeof objectPrototype === "object" && objectPrototype !== null && isIntrinsicObjectPrototype(objectPrototype);
-}
-function hasPlainObjectPrototype(value) {
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === null || typeof prototype === "object" && isIntrinsicObjectPrototype(prototype);
-}
-function enumerableStringKeys(value) {
-  const keys = Reflect.ownKeys(value);
-  if (keys.some((key) => typeof key !== "string" || !Object.prototype.propertyIsEnumerable.call(value, key))) return void 0;
-  return keys;
-}
-function walkJsonValue(value, detach) {
-  const ancestors = /* @__PURE__ */ new Set();
-  let root;
-  let parent;
-  const assign = (item) => {
-    if (parent === void 0) {
-      if (detach) root = item;
-    } else if (parent.kind === "array") {
-      if (parent.target !== void 0) parent.target[parent.key] = item;
-    } else if (parent.target !== void 0) Object.defineProperty(parent.target, parent.key, {
-      value: item,
-      enumerable: true,
-      configurable: true,
-      writable: true
-    });
-  };
-  const frames = [];
-  let current = value;
-  for (; ; ) {
-    if (current === null) assign(null);
-    else if (typeof current === "boolean" || typeof current === "string") assign(current);
-    else if (typeof current === "number") {
-      if (!Number.isFinite(current) || Object.is(current, -0)) return void 0;
-      assign(current);
-    } else {
-      if (typeof current !== "object") return void 0;
-      if (ancestors.has(current)) return void 0;
-      if (Array.isArray(current)) {
-        if (!hasPlainArrayPrototype(current)) return void 0;
-        const length = current.length;
-        if (Reflect.ownKeys(current).length !== length + 1) return void 0;
-        const target = detach ? [] : void 0;
-        if (target !== void 0) assign(target);
-        let indices;
-        if (!Number.isInteger(length)) {
-          indices = [];
-          for (let index = length - 1; index >= 0; index--) indices.push(index);
-        }
-        frames.push({
-          kind: "array",
-          source: current,
-          length: indices?.length ?? length,
-          index: 0,
-          key: 0,
-          indices,
-          target
-        });
-      } else {
-        if (!hasPlainObjectPrototype(current)) return void 0;
-        const keys = enumerableStringKeys(current);
-        if (keys === void 0) return void 0;
-        const target = detach ? {} : void 0;
-        if (target !== void 0) assign(target);
-        frames.push({
-          kind: "object",
-          source: current,
-          keys,
-          index: 0,
-          key: "",
-          target
-        });
-      }
-      ancestors.add(current);
-    }
-    for (; ; ) {
-      const frame = frames.at(-1);
-      if (frame === void 0) return detach ? root : true;
-      const length = frame.kind === "array" ? frame.length : frame.keys.length;
-      if (frame.index >= length) {
-        ancestors.delete(frame.source);
-        frames.pop();
-        continue;
-      }
-      const index = frame.index++;
-      parent = frame;
-      if (frame.kind === "array") {
-        const key = frame.indices === void 0 ? index : frame.indices[frame.indices.length - index - 1];
-        if (key === void 0) return void 0;
-        if (!Object.prototype.hasOwnProperty.call(frame.source, key)) return void 0;
-        frame.key = key;
-        current = frame.source[key];
-      } else {
-        const key = frame.keys[index];
-        if (key === void 0) return void 0;
-        frame.key = key;
-        current = frame.source[key];
-      }
-      break;
-    }
-  }
-}
-function isJsonValue(value) {
-  return walkJsonValue(value, false) === true;
-}
+// src/dsh/upstream/creator/plugin-manager/tools.js
+import { assertNever as assertNever2 } from "@deepseek-ai/dsh-util-values";
 
 // src/dsh/upstream/creator/sandbox/escalation.js
+import { assertNever } from "@deepseek-ai/dsh-util-values";
 var en = { escalation: (mode, justification) => `Allow this operation with ${mode} permissions: ${justification}` };
 var zh = { escalation: (mode, justification) => `允许本次操作使用 ${mode} 权限：${justification}` };
 var ja = { escalation: (mode, justification) => `${mode} 権限でこの操作を許可します：${justification}` };
@@ -801,809 +62,47 @@ async function approveEscalation(request, approval) {
   }
 }
 
-// src/dsh/dsh-message-compat.js
-var HarnessError = class extends Error {
-  code;
-  constructor(message, code, options) {
-    super(message, options);
-    this.code = code;
-    this.name = new.target.name;
-  }
-};
-var LlmError = class extends HarnessError {
-  constructor(message, code, options) {
-    super(message, code, options);
-    this.name = "LlmError";
-  }
-};
-var UserQuestionError = class extends HarnessError {
-  constructor(message, code, options) {
-    super(message, code, options);
-    this.name = "UserQuestionError";
-  }
-};
-Object.defineProperty(HarnessError, "name", { value: "HarnessError" });
-Object.defineProperty(LlmError, "name", { value: "LlmError" });
-Object.defineProperty(UserQuestionError, "name", { value: "UserQuestionError" });
-
-// src/dsh/dsh-tools-compat.js
-var JsonSchemaError = class extends HarnessError {
-  /** Individual schema violations in walk order. */
-  violations;
-  constructor(violations) {
-    super(`unsupported JSON schema: ${violations.join("; ")}`, "UNSUPPORTED_SCHEMA");
-    this.name = "JsonSchemaError";
-    this.violations = violations;
-  }
-};
-var CONSTRAINT_KEYWORDS = /* @__PURE__ */ new Set([
-  "type",
-  "oneOf",
-  "properties",
-  "required",
-  "additionalProperties",
-  "items",
-  "enum",
-  "const"
-]);
-var ANNOTATION_KEYWORDS = /* @__PURE__ */ new Set([
-  "description",
-  "title",
-  "default",
-  "examples"
-]);
-var SCHEMA_TYPES = [
-  "object",
-  "array",
-  "string",
-  "number",
-  "integer",
-  "boolean",
-  "null"
-];
-function hasIntrinsicConstructor2(prototype, name3) {
-  const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
-  if (typeof constructor !== "function") return false;
-  try {
-    return constructor.name === name3 && constructor.prototype === prototype && Function.prototype.toString.call(constructor) === `function ${name3}() { [native code] }`;
-  } catch {
-    return false;
-  }
-}
-function isIntrinsicObjectPrototype2(value) {
-  return Object.getPrototypeOf(value) === null && hasIntrinsicConstructor2(value, "Object");
-}
-function isPlainJsonRecord(value) {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  try {
-    const prototype = Object.getPrototypeOf(value);
-    return prototype === null || typeof prototype === "object" && isIntrinsicObjectPrototype2(prototype);
-  } catch {
-    return false;
-  }
-}
-function hasPlainArrayPrototype2(value) {
-  const prototype = Object.getPrototypeOf(value);
-  if (!Array.isArray(prototype) || !hasIntrinsicConstructor2(prototype, "Array")) return false;
-  const objectPrototype = Object.getPrototypeOf(prototype);
-  return typeof objectPrototype === "object" && objectPrototype !== null && isIntrinsicObjectPrototype2(objectPrototype);
-}
-function hasOnlyEnumerableStringKeys(value) {
-  try {
-    return Reflect.ownKeys(value).every((key) => typeof key === "string" && Object.prototype.propertyIsEnumerable.call(value, key));
-  } catch {
-    return false;
-  }
-}
-function isJsonSchemaRecord(value) {
-  return isPlainJsonRecord(value) && hasOnlyEnumerableStringKeys(value);
-}
-function isPlainJsonArray(value) {
-  if (!Array.isArray(value)) return false;
-  try {
-    if (!hasPlainArrayPrototype2(value) || Reflect.ownKeys(value).length !== value.length + 1) return false;
-    for (let index = 0; index < value.length; index++) if (!Object.hasOwn(value, index)) return false;
-    return true;
-  } catch {
-    return false;
-  }
-}
-function isJsonNumber(value) {
-  return typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0);
-}
-function scalarMatches(type, value) {
-  switch (type) {
-    case "string":
-      return typeof value === "string";
-    case "number":
-      return isJsonNumber(value);
-    case "integer":
-      return isJsonNumber(value) && Number.isInteger(value);
-    case "boolean":
-      return typeof value === "boolean";
-    case "null":
-      return value === null;
-    /* v8 ignore next -- JsonSchemaScalarType is closed; this retains compile-time exhaustiveness. */
-    default:
-      return assertNever(type, "JsonSchemaType");
-  }
-}
-var ONE_OF_SIBLING_KEYWORDS = [
-  "properties",
-  "required",
-  "additionalProperties",
-  "items",
-  "enum",
-  "const"
-];
-function checkObjectSchemaTail(node, path, properties, violations) {
-  const hasRequired = Object.hasOwn(node, "required");
-  const required = hasRequired ? node.required : void 0;
-  if (hasRequired) if (!isPlainJsonArray(required) || required.some((entry) => typeof entry !== "string")) violations.push(`${path}.required must be an array of strings`);
-  else {
-    const declared = isJsonSchemaRecord(properties) ? properties : {};
-    for (const key of required) if (!Object.hasOwn(declared, key)) violations.push(`${path}.required names "${key}" which is not in properties`);
-  }
-  if (Object.hasOwn(node, "additionalProperties") && typeof node.additionalProperties !== "boolean") violations.push(`${path}.additionalProperties must be a boolean`);
-}
-function checkSchemaNode(root, rootPath, violations, seen) {
-  const tasks = [{
-    kind: "enter",
-    node: root,
-    path: rootPath
-  }];
-  for (let task = tasks.pop(); task !== void 0; task = tasks.pop()) {
-    if (task.kind === "leave") {
-      seen.delete(task.node);
-      continue;
-    }
-    if (task.kind === "one-of-tail") {
-      for (const key of ONE_OF_SIBLING_KEYWORDS) if (Object.hasOwn(task.node, key)) violations.push(`${task.path}.${key} is not supported beside oneOf`);
-      continue;
-    }
-    if (task.kind === "object-tail") {
-      checkObjectSchemaTail(task.node, task.path, task.properties, violations);
-      continue;
-    }
-    const { node, path } = task;
-    if (!isJsonSchemaRecord(node)) {
-      violations.push(`${path} must be a schema object`);
-      continue;
-    }
-    if (seen.has(node)) {
-      violations.push(`${path} is circular`);
-      continue;
-    }
-    seen.add(node);
-    tasks.push({
-      kind: "leave",
-      node
-    });
-    for (const key of Object.keys(node)) {
-      if (CONSTRAINT_KEYWORDS.has(key)) continue;
-      if (ANNOTATION_KEYWORDS.has(key)) {
-        try {
-          if (!isJsonValue(node[key])) violations.push(`${path}.${key} annotation must be lossless JSON data`);
-        } catch {
-          violations.push(`${path}.${key} annotation must be lossless JSON data`);
-        }
-        continue;
-      }
-      violations.push(`${path}.${key} is not a supported keyword (subset: type/oneOf/properties/required/additionalProperties/items/enum/const + annotations)`);
-    }
-    if (Object.hasOwn(node, "description") && typeof node.description !== "string") violations.push(`${path}.description must be a string`);
-    if (Object.hasOwn(node, "title") && typeof node.title !== "string") violations.push(`${path}.title must be a string`);
-    const hasType = Object.hasOwn(node, "type");
-    const hasOneOf = Object.hasOwn(node, "oneOf");
-    if (hasType && hasOneOf) {
-      violations.push(`${path} cannot declare both type and oneOf`);
-      continue;
-    }
-    if (!hasType && !hasOneOf) {
-      for (const key of ONE_OF_SIBLING_KEYWORDS) if (Object.hasOwn(node, key)) violations.push(`${path}.${key} requires type or oneOf`);
-      continue;
-    }
-    if (hasOneOf) {
-      const oneOf = node.oneOf;
-      tasks.push({
-        kind: "one-of-tail",
-        node,
-        path
-      });
-      if (!isPlainJsonArray(oneOf) || oneOf.length < 2) violations.push(`${path}.oneOf must be an array of at least two schemas`);
-      else for (let index = oneOf.length - 1; index >= 0; index--) tasks.push({
-        kind: "enter",
-        node: oneOf[index],
-        path: `${path}.oneOf[${index}]`
-      });
-      continue;
-    }
-    const type = node.type;
-    if (typeof type !== "string" || !SCHEMA_TYPES.includes(type)) {
-      violations.push(Array.isArray(type) ? `${path}.type must be a single type string (type arrays are not supported)` : `${path}.type must be one of ${SCHEMA_TYPES.join("/")}`);
-      continue;
-    }
-    const schemaType = type;
-    for (const [key, types] of Object.entries({
-      properties: ["object"],
-      required: ["object"],
-      additionalProperties: ["object"],
-      items: ["array"],
-      enum: [
-        "string",
-        "number",
-        "integer",
-        "boolean",
-        "null"
-      ],
-      const: [
-        "string",
-        "number",
-        "integer",
-        "boolean",
-        "null"
-      ]
-    })) if (Object.hasOwn(node, key) && !types.includes(schemaType)) violations.push(`${path}.${key} is not supported on type "${schemaType}"`);
-    switch (schemaType) {
-      case "object": {
-        const properties = Object.hasOwn(node, "properties") ? node.properties : void 0;
-        tasks.push({
-          kind: "object-tail",
-          node,
-          path,
-          properties
-        });
-        if (Object.hasOwn(node, "properties")) if (!isJsonSchemaRecord(properties)) violations.push(`${path}.properties must be an object of schemas`);
-        else {
-          const entries = Object.entries(properties);
-          for (let index = entries.length - 1; index >= 0; index--) {
-            const entry = entries[index];
-            if (entry === void 0) continue;
-            tasks.push({
-              kind: "enter",
-              node: entry[1],
-              path: `${path}.properties.${entry[0]}`
-            });
-          }
-        }
-        break;
-      }
-      case "array":
-        if (Object.hasOwn(node, "items")) tasks.push({
-          kind: "enter",
-          node: node.items,
-          path: `${path}.items`
-        });
-        break;
-      case "string":
-      case "number":
-      case "integer":
-      case "boolean":
-      case "null": {
-        const hasEnum = Object.hasOwn(node, "enum");
-        const allowed = hasEnum ? node.enum : void 0;
-        const enumValid = isPlainJsonArray(allowed) && allowed.length > 0 && allowed.every((entry) => scalarMatches(schemaType, entry));
-        if (hasEnum && !enumValid) violations.push(`${path}.enum must be a non-empty array of ${schemaType} values`);
-        const hasConst = Object.hasOwn(node, "const");
-        const declaredConst = hasConst ? node.const : void 0;
-        const constValid = scalarMatches(schemaType, declaredConst);
-        if (hasConst) {
-          if (!constValid) violations.push(`${path}.const must be a ${schemaType} value`);
-          else if (enumValid && !allowed.includes(declaredConst)) violations.push(`${path}.const must be one of ${path}.enum when both are declared`);
-        }
-        break;
-      }
-      /* v8 ignore next -- schemaType was narrowed from the closed SCHEMA_TYPES table above. */
-      default:
-        assertNever(schemaType, "JsonSchemaType");
-    }
-  }
-}
-function assertSupportedJsonSchema(schema) {
-  const violations = [];
-  checkSchemaNode(schema, "schema", violations, /* @__PURE__ */ new Set());
-  if (violations.length > 0) throw new JsonSchemaError(violations);
-}
-function safelyIsJsonValue(value) {
-  try {
-    return isJsonValue(value);
-  } catch {
-    return false;
-  }
-}
-function diagnosticPath(path) {
-  return path === "" ? "arguments" : path;
-}
-function propertyPath(path, key) {
-  return path === "" ? key : `${path}.${key}`;
-}
-function losslessValueViolation(path) {
-  return [`"${diagnosticPath(path)}" must be a lossless JSON value`];
-}
-function appendViolations(target, source) {
-  for (const violation of source) target.push(violation);
-}
-function valueFrame(node, value, path) {
-  return {
-    node,
-    value,
-    path,
-    catches: false,
-    phase: "start",
-    children: [],
-    childIndex: 0,
-    violations: [],
-    tailViolations: [],
-    matches: 0
-  };
-}
-function checkScalarValue(node, value, path) {
-  const allowed = Object.hasOwn(node, "enum") ? node.enum : void 0;
-  if (allowed !== void 0 && !allowed.includes(value)) return [`"${diagnosticPath(path)}" must be one of ${JSON.stringify(allowed)}`];
-  if (Object.hasOwn(node, "const") && value !== node.const) return [`"${diagnosticPath(path)}" must be ${JSON.stringify(node.const)}`];
-  return [];
-}
-function checkValue(schema, value, path) {
-  const frames = [valueFrame(schema, value, path)];
-  let rootResult;
-  const receive = (result) => {
-    const parent = frames.at(-1);
-    if (parent === void 0) {
-      rootResult = result;
-      return;
-    }
-    if (parent.kind === "oneOf") {
-      if (result.length === 0) parent.matches++;
-    } else appendViolations(parent.violations, result);
-  };
-  const finish = (result) => {
-    frames.pop();
-    receive(result);
-  };
-  while (frames.length > 0) {
-    const frame = frames.at(-1);
-    if (frame === void 0) break;
-    try {
-      if (frame.phase === "children") {
-        if (frame.childIndex < frame.children.length) {
-          const child = frame.children[frame.childIndex];
-          if (child === void 0) throw new Error("missing schema-value child frame");
-          frame.childIndex++;
-          frames.push(valueFrame(child.node, child.value, child.path));
-          continue;
-        }
-        if (frame.kind === "oneOf") {
-          finish(frame.matches === 1 ? [] : [`"${diagnosticPath(frame.path)}" must match exactly one oneOf branch (matched ${frame.matches})`]);
-          continue;
-        }
-        appendViolations(frame.violations, frame.tailViolations);
-        if (frame.violations.length > 0) finish(frame.violations);
-        else if (frame.kind === "object") finish(safelyIsJsonValue(frame.value) ? [] : [`"${diagnosticPath(frame.path)}" must be a lossless JSON object`]);
-        else finish(safelyIsJsonValue(frame.value) ? [] : [`"${diagnosticPath(frame.path)}" must be a dense lossless JSON array`]);
-        continue;
-      }
-      const nodeType = Object.hasOwn(frame.node, "type") ? frame.node.type : void 0;
-      frame.catches = !(nodeType !== void 0 && !SCHEMA_TYPES.includes(nodeType));
-      const oneOf = Object.hasOwn(frame.node, "oneOf") ? frame.node.oneOf : void 0;
-      if (oneOf !== void 0) {
-        frame.kind = "oneOf";
-        frame.children = Array.from(oneOf, (branch) => ({
-          node: branch,
-          value: frame.value,
-          path: frame.path
-        }));
-        frame.childIndex = 0;
-        frame.matches = 0;
-        frame.phase = "children";
-        continue;
-      }
-      if (nodeType === void 0) {
-        finish(safelyIsJsonValue(frame.value) ? [] : losslessValueViolation(frame.path));
-        continue;
-      }
-      switch (nodeType) {
-        case "object": {
-          if (!isPlainJsonRecord(frame.value)) {
-            finish([`"${diagnosticPath(frame.path)}" must be an object`]);
-            break;
-          }
-          const properties = Object.hasOwn(frame.node, "properties") ? frame.node.properties ?? {} : {};
-          const violations = [];
-          const required = Object.hasOwn(frame.node, "required") ? frame.node.required ?? [] : [];
-          for (const key of required) if (!Object.hasOwn(frame.value, key) || frame.value[key] === void 0) violations.push(`missing required property "${propertyPath(frame.path, key)}"`);
-          const children = [];
-          for (const [key, child] of Object.entries(properties)) {
-            if (!Object.hasOwn(frame.value, key) || frame.value[key] === void 0) continue;
-            children.push({
-              node: child,
-              value: frame.value[key],
-              path: propertyPath(frame.path, key)
-            });
-          }
-          const tailViolations = [];
-          if (Object.hasOwn(frame.node, "additionalProperties") && frame.node.additionalProperties === false) {
-            for (const key of Object.keys(frame.value)) if (!Object.hasOwn(properties, key)) tailViolations.push(`"${propertyPath(frame.path, key)}" is not a declared property (additionalProperties: false)`);
-          }
-          frame.kind = "object";
-          frame.children = children;
-          frame.childIndex = 0;
-          frame.violations = violations;
-          frame.tailViolations = tailViolations;
-          frame.phase = "children";
-          break;
-        }
-        case "array": {
-          if (!Array.isArray(frame.value)) {
-            finish([`"${diagnosticPath(frame.path)}" must be an array`]);
-            break;
-          }
-          const items = Object.hasOwn(frame.node, "items") ? frame.node.items : void 0;
-          const children = items === void 0 ? [] : frame.value.flatMap((entry, index) => [{
-            node: items,
-            value: entry,
-            path: `${frame.path}[${index}]`
-          }]);
-          frame.kind = "array";
-          frame.children = children;
-          frame.childIndex = 0;
-          frame.violations = [];
-          frame.phase = "children";
-          break;
-        }
-        case "string":
-          finish(typeof frame.value === "string" ? checkScalarValue(frame.node, frame.value, frame.path) : [`"${diagnosticPath(frame.path)}" must be a string`]);
-          break;
-        case "number":
-          finish(typeof frame.value !== "number" ? [`"${diagnosticPath(frame.path)}" must be a number`] : !isJsonNumber(frame.value) ? [`"${diagnosticPath(frame.path)}" must be a finite JSON number`] : checkScalarValue(frame.node, frame.value, frame.path));
-          break;
-        case "integer":
-          finish(!isJsonNumber(frame.value) || !Number.isInteger(frame.value) ? [`"${diagnosticPath(frame.path)}" must be an integer`] : checkScalarValue(frame.node, frame.value, frame.path));
-          break;
-        case "boolean":
-          finish(typeof frame.value === "boolean" ? checkScalarValue(frame.node, frame.value, frame.path) : [`"${diagnosticPath(frame.path)}" must be a boolean`]);
-          break;
-        case "null":
-          finish(frame.value === null ? checkScalarValue(frame.node, frame.value, frame.path) : [`"${diagnosticPath(frame.path)}" must be null`]);
-          break;
-        default:
-          finish(assertNever(nodeType, "JsonSchemaType"));
-      }
-    } catch (error) {
-      let failed = frames.pop();
-      while (failed !== void 0 && !failed.catches) failed = frames.pop();
-      if (failed === void 0) throw error;
-      receive(losslessValueViolation(failed.path));
-    }
-  }
-  return rootResult ?? losslessValueViolation(path);
-}
-function validateJsonSchemaValue(schema, value, path = "value") {
-  return checkValue(schema, value, path);
-}
-var ANNOTATION_KEYS = [
-  "description",
-  "title",
-  "default",
-  "examples"
-];
-function authorError(message) {
-  throw new JsonSchemaError([message]);
-}
-function copyAnnotations(source, target) {
-  if (Object.hasOwn(source, "description")) target.description = source.description;
-  if (Object.hasOwn(source, "title")) target.title = source.title;
-  if (Object.hasOwn(source, "default")) target.default = source.default;
-  if (Object.hasOwn(source, "examples")) target.examples = source.examples;
-}
-function assertAuthorKeys(source, path, allowed) {
-  for (const key of Object.keys(source)) if (!allowed.includes(key)) authorError(`${path}.${key} is not supported by the value schema DSL`);
-}
-function assignCompiledNode(destination, node) {
-  switch (destination.kind) {
-    case "root":
-      destination.holder.value = node;
-      break;
-    case "property":
-      Object.defineProperty(destination.target, destination.key, {
-        value: node,
-        enumerable: true,
-        configurable: true,
-        writable: true
-      });
-      break;
-    case "item":
-      destination.target.items = node;
-      break;
-    case "one-of":
-      destination.target[destination.index] = node;
-      break;
-  }
-}
-function assignCompiledPropertyMap(destination, compiled) {
-  if (destination.kind === "root") destination.holder.value = compiled;
-  else destination.target.properties = compiled.properties;
-}
-function runSchemaCompiler(initial) {
-  const seen = /* @__PURE__ */ new Set();
-  const tasks = [initial];
-  for (let task = tasks.pop(); task !== void 0; task = tasks.pop()) {
-    if (task.kind === "leave") {
-      seen.delete(task.input);
-      continue;
-    }
-    if (task.kind === "property-map-tail") {
-      if (task.required.length > 0) {
-        task.compiled.required = task.required;
-        if (task.destination.kind === "object") task.destination.target.required = task.required;
-      }
-      continue;
-    }
-    if (task.kind === "property") {
-      if (!isJsonSchemaRecord(task.property)) authorError(`${task.path} must be a value schema object`);
-      if (Object.hasOwn(task.property, "required") && task.property.required !== true) authorError(`${task.path}.required must be true when present`);
-      if (Object.hasOwn(task.property, "required") && task.property.required === true) task.required.push(task.key);
-      tasks.push({
-        kind: "value",
-        input: task.property,
-        path: task.path,
-        allowRequired: true,
-        destination: {
-          kind: "property",
-          target: task.properties,
-          key: task.key
-        }
-      });
-      continue;
-    }
-    if (task.kind === "property-map") {
-      if (!isJsonSchemaRecord(task.input)) authorError(`${task.path} must be an object of value schemas`);
-      if (seen.has(task.input)) authorError(`${task.path} is circular`);
-      seen.add(task.input);
-      const compiled = { properties: {} };
-      const required = [];
-      assignCompiledPropertyMap(task.destination, compiled);
-      tasks.push({
-        kind: "leave",
-        input: task.input
-      });
-      tasks.push({
-        kind: "property-map-tail",
-        compiled,
-        required,
-        destination: task.destination
-      });
-      const entries = Object.entries(task.input);
-      for (let index = entries.length - 1; index >= 0; index--) {
-        const entry = entries[index];
-        if (entry === void 0) continue;
-        tasks.push({
-          kind: "property",
-          property: entry[1],
-          path: `${task.path}.${entry[0]}`,
-          key: entry[0],
-          properties: compiled.properties,
-          required
-        });
-      }
-      continue;
-    }
-    const { input, path } = task;
-    if (!isJsonSchemaRecord(input)) authorError(`${path} must be a value schema object`);
-    if (seen.has(input)) authorError(`${path} is circular`);
-    seen.add(input);
-    const authorKeys = [...ANNOTATION_KEYS, ...task.allowRequired ? ["required"] : []];
-    const node = {};
-    assignCompiledNode(task.destination, node);
-    tasks.push({
-      kind: "leave",
-      input
-    });
-    if (Object.hasOwn(input, "oneOf")) {
-      assertAuthorKeys(input, path, [
-        ...authorKeys,
-        "oneOf",
-        "type"
-      ]);
-      if (Object.hasOwn(input, "type")) authorError(`${path} cannot declare both type and oneOf`);
-      if (!isPlainJsonArray(input.oneOf)) authorError(`${path}.oneOf must be an array of at least two value schemas`);
-      const branches = [];
-      node.oneOf = branches;
-      copyAnnotations(input, node);
-      for (let index = input.oneOf.length - 1; index >= 0; index--) tasks.push({
-        kind: "value",
-        input: input.oneOf[index],
-        path: `${path}.oneOf[${index}]`,
-        allowRequired: false,
-        destination: {
-          kind: "one-of",
-          target: branches,
-          index
-        }
-      });
-      continue;
-    }
-    const inputType = Object.hasOwn(input, "type") ? input.type : void 0;
-    switch (inputType) {
-      case "json":
-        assertAuthorKeys(input, path, [...authorKeys, "type"]);
-        copyAnnotations(input, node);
-        break;
-      case "object":
-        assertAuthorKeys(input, path, [
-          ...authorKeys,
-          "type",
-          "properties",
-          "additionalProperties"
-        ]);
-        if (!Object.hasOwn(input, "additionalProperties") || typeof input.additionalProperties !== "boolean") authorError(`${path}.additionalProperties must be explicitly true or false`);
-        node.type = "object";
-        copyAnnotations(input, node);
-        node.additionalProperties = input.additionalProperties;
-        if (Object.hasOwn(input, "properties")) tasks.push({
-          kind: "property-map",
-          input: input.properties,
-          path: `${path}.properties`,
-          destination: {
-            kind: "object",
-            target: node
-          }
-        });
-        break;
-      case "array":
-        assertAuthorKeys(input, path, [
-          ...authorKeys,
-          "type",
-          "items"
-        ]);
-        node.type = "array";
-        copyAnnotations(input, node);
-        if (Object.hasOwn(input, "items")) tasks.push({
-          kind: "value",
-          input: input.items,
-          path: `${path}.items`,
-          allowRequired: false,
-          destination: {
-            kind: "item",
-            target: node
-          }
-        });
-        break;
-      case "string":
-      case "number":
-      case "integer":
-      case "boolean":
-      case "null":
-        assertAuthorKeys(input, path, [
-          ...authorKeys,
-          "type",
-          "enum",
-          "const"
-        ]);
-        node.type = inputType;
-        copyAnnotations(input, node);
-        if (Object.hasOwn(input, "enum")) {
-          if (!isPlainJsonArray(input.enum)) authorError(`${path}.enum must be a non-empty array of scalar values`);
-          node.enum = Array.from(input.enum, (entry) => entry);
-        }
-        if (Object.hasOwn(input, "const")) node.const = input.const;
-        break;
-      default:
-        authorError(`${path}.type must be string/number/integer/boolean/null/array/object/json, or use oneOf`);
-    }
-  }
-}
-function compilePropertyMap(input, path) {
-  const holder = {};
-  runSchemaCompiler({
-    kind: "property-map",
-    input,
-    path,
-    destination: {
-      kind: "root",
-      holder
-    }
-  });
-  return holder.value ?? authorError(`${path} did not compile`);
-}
-function compileValueSchema(input, path) {
-  const holder = {};
-  runSchemaCompiler({
-    kind: "value",
-    input,
-    path,
-    allowRequired: false,
-    destination: {
-      kind: "root",
-      holder
-    }
-  });
-  return holder.value ?? authorError(`${path} did not compile`);
-}
-function valueSchemaSpecToJsonSchema(spec) {
-  const schema = compileValueSchema(spec, "schema");
-  assertSupportedJsonSchema(schema);
-  return schema;
-}
-function parameterSchemaSpecToJsonSchema(spec) {
-  const compiled = compilePropertyMap(spec, "parameters");
-  const schema = {
-    type: "object",
-    properties: compiled.properties,
-    ...compiled.required === void 0 ? {} : { required: compiled.required }
-  };
-  assertSupportedJsonSchema(schema);
-  return schema;
-}
-var ToolArgsError = class extends HarnessError {
-  /** Individual violations in schema-walk order. */
-  violations;
-  constructor(violations) {
-    super(`invalid arguments: ${violations.join("; ")}`, "INVALID_ARGS");
-    this.name = "ToolArgsError";
-    this.violations = violations;
-  }
-};
-function defineTool(options) {
-  const userExecute = options.execute;
-  const userFinalizeContent = options.finalizeContent;
-  const userProjectContent = options.projectContent;
-  const userRender = options.output.render;
-  const userPresentationMeta = options.output.presentationMeta;
-  const userPresentCall = options.presentCall;
-  const userPresentResult = options.presentResult;
-  const userIsConcurrencySafe = options.isConcurrencySafe;
-  if (options.timeoutMs !== void 0 && (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)) throw new Error(`defineTool(${options.name}): timeoutMs must be a positive finite number`);
-  const parameters = parameterSchemaSpecToJsonSchema(options.parameters);
-  const outputSchema = valueSchemaSpecToJsonSchema(options.output.schema);
-  const validate = (args) => validateJsonSchemaValue(parameters, args, "");
-  const tool = {
-    name: options.name,
-    description: options.description,
-    parameters,
-    output: {
-      schema: outputSchema,
-      render(args, value) {
-        return userRender(args, value);
-      },
-      ...userPresentationMeta !== void 0 ? { presentationMeta(args, value) {
-        return userPresentationMeta(args, value);
-      } } : {}
-    },
-    ...options.deferLoading === true ? { deferLoading: options.deferLoading } : {},
-    ...options.timeoutMs !== void 0 ? { timeoutMs: options.timeoutMs } : {},
-    async execute(args, exec) {
-      const violations = validate(args);
-      if (violations.length > 0) throw new ToolArgsError(violations);
-      return userExecute(args, exec);
-    }
-  };
-  if (userProjectContent) tool.projectContent = (exec, result) => userProjectContent(exec, result);
-  if (userFinalizeContent) tool.finalizeContent = (exec, result) => userFinalizeContent(exec, result);
-  if (userPresentCall) tool.presentCall = (args) => {
-    if (validate(args).length > 0) return void 0;
-    return userPresentCall(args);
-  };
-  if (userPresentResult) tool.presentResult = (args, result) => {
-    if (validate(args).length > 0) return void 0;
-    return userPresentResult(args, result);
-  };
-  if (userIsConcurrencySafe) tool.isConcurrencySafe = (args) => {
-    if (validate(args).length > 0) return false;
-    return userIsConcurrencySafe(args);
-  };
-  return tool;
-}
+// src/dsh/upstream/creator/plugin-manager/tools.js
+import { defineTool } from "@deepseek-ai/dsh-tools";
 
 // src/dsh/compatibility.json
 var compatibility_default = {
-  version: 3,
-  target_dsh_version: "0.2.2-rc.1",
+  version: 4,
+  target_dsh_version: "0.4.0-rc.1",
+  supported_dsh_versions: [
+    {
+      version: "0.4.0-rc.1"
+    },
+    {
+      version: "0.2.2-rc.5"
+    },
+    {
+      version: "0.2.2-rc.4"
+    },
+    {
+      version: "0.2.2-rc.3"
+    },
+    {
+      version: "0.2.2-rc.2"
+    },
+    {
+      version: "0.2.2-rc.1"
+    },
+    {
+      version: "0.2.1-rc.5"
+    }
+  ],
   provided_services: {
     dsh: [
       "tools",
       "commands",
       "storage",
       "skills",
+      "workingDirectory",
+      "sandboxPolicy",
+      "fs",
+      "subprocess",
+      "mcpManager",
       "sessions",
       "userQuestions",
       "subagents",
@@ -1655,6 +154,8 @@ var compatibility_default = {
     "sessions",
     "llm",
     "sandboxPolicy",
+    "workingDirectory",
+    "mcpManager",
     "credentials",
     "fs",
     "subprocess",
@@ -1707,315 +208,54 @@ var compatibility_default = {
     "@deepseek-ai/dsh-cordis-host-runner": "host-spine",
     "@deepseek-ai/dsh-host-webserver": "host-spine"
   },
-  module_singletons: {
-    "@codewhale/dsh-composition": "dsh-composition",
-    "@deepseek-ai/cordis-plugin-loader": "dsh-loader",
-    "@deepseek-ai/cordis-plugin-include": "dsh-include",
-    "@deepseek-ai/cordis-plugin-group": "dsh-group",
-    "@deepseek-ai/cordis": "cordis",
-    "@deepseek-ai/schemastery": "schemastery",
-    "@deepseek-ai/cosmokit": "cosmokit",
-    cosmokit: "cosmokit",
-    "@deepseek-ai/dsh-tools": "dsh-tools",
-    "@deepseek-ai/dsh-error": "dsh-error",
-    "@deepseek-ai/dsh-util-values": "dsh-util-values",
-    "@deepseek-ai/dsh-commands/brand": "dsh-commands-brand",
-    "@deepseek-ai/dsh-llm": "dsh-llm-values",
-    "@deepseek-ai/dsh-session": "dsh-session-values",
-    "@deepseek-ai/dsh-session/surface": "dsh-session-surface",
-    "@deepseek-ai/dsh-system-prompt": "dsh-system-prompt-values",
-    "@deepseek-ai/dsh-user-questions": "dsh-user-questions-values",
-    "@deepseek-ai/dsh-credentials": "dsh-credentials",
-    "@deepseek-ai/dsh-settings": "dsh-settings",
-    "@deepseek-ai/dsh-home-paths": "dsh-home-paths",
-    "@deepseek-ai/dsh-atomic-write": "dsh-atomic-write",
-    "@deepseek-ai/dsh-skill": "dsh-skill",
-    "@deepseek-ai/dsh-typert-protocol": "dsh-typert-protocol",
-    "@deepseek-ai/dsh-workspace": "dsh-workspace",
-    "@deepseek-ai/dsh-subagent": "dsh-subagent",
-    "@deepseek-ai/dsh-agent": "dsh-agent",
-    "@deepseek-ai/dsh-app-boot": "dsh-app-boot"
-  },
-  definition_api: {
-    package: "@deepseek-ai/dsh-tools",
-    version: "0.2.2-rc.1",
-    license: "MIT",
-    tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-tools/-/dsh-tools-0.2.2-rc.1.tgz",
-    integrity: "sha512-svB49dLPCHkKHgGwik3dTvEH0sL1vKwIzlQgqjE4qzEqFbSEROW8fByk3g2y2lxDv8TqgEUa0Vp2qFrVbm2lfw==",
-    license_sha256: "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-    tarball_sha256: "bb94ee037bd7d3efe2d0654c6a1fa7084b268b895fa0ca6ceeb7e65d4fd6da72",
-    sources: [
-      {
-        file: "lib/shared-DTdn5dXO.js",
-        sha256: "d02f0d8f36878313b0dae3a1bba5b77f7db4cffc77a0b72772048a36bacf2cf0",
-        lines: [
-          [
-            22,
-            548
-          ]
-        ]
-      },
-      {
-        file: "lib/index.js",
-        sha256: "1889cbf718d64518dd83245d4dba1e1f080b2c5326259c3ed5b1be7a7666a2bd",
-        lines: [
-          [
-            7,
-            377
-          ]
-        ]
-      },
-      {
-        file: "lib/shared-DTdn5dXO.js",
-        sha256: "d02f0d8f36878313b0dae3a1bba5b77f7db4cffc77a0b72772048a36bacf2cf0",
-        lines: [
-          [
-            566,
-            596
-          ]
-        ]
-      }
-    ]
-  },
+  host_modules: [
+    "@codewhale/dsh-composition",
+    "@deepseek-ai/cordis",
+    "@deepseek-ai/cordis-plugin-group",
+    "@deepseek-ai/cordis-plugin-include",
+    "@deepseek-ai/cordis-plugin-loader",
+    "@deepseek-ai/cordis-plugin-timer",
+    "@deepseek-ai/cosmokit",
+    "@deepseek-ai/dsh-agent",
+    "@deepseek-ai/dsh-app-boot",
+    "@deepseek-ai/dsh-atomic-write",
+    "@deepseek-ai/dsh-auxiliary-model",
+    "@deepseek-ai/dsh-brand",
+    "@deepseek-ai/dsh-browser-use/brand",
+    "@deepseek-ai/dsh-commands",
+    "@deepseek-ai/dsh-commands/brand",
+    "@deepseek-ai/dsh-computer-use/brand",
+    "@deepseek-ai/dsh-credentials",
+    "@deepseek-ai/dsh-deepseek-auth",
+    "@deepseek-ai/dsh-error",
+    "@deepseek-ai/dsh-home-paths",
+    "@deepseek-ai/dsh-jobs/brand",
+    "@deepseek-ai/dsh-llm",
+    "@deepseek-ai/dsh-llm/brand",
+    "@deepseek-ai/dsh-output-retention",
+    "@deepseek-ai/dsh-scope",
+    "@deepseek-ai/dsh-session",
+    "@deepseek-ai/dsh-session-data",
+    "@deepseek-ai/dsh-session/surface",
+    "@deepseek-ai/dsh-settings",
+    "@deepseek-ai/dsh-skill",
+    "@deepseek-ai/dsh-storage",
+    "@deepseek-ai/dsh-storage-domain",
+    "@deepseek-ai/dsh-subagent",
+    "@deepseek-ai/dsh-subprocess",
+    "@deepseek-ai/dsh-system-prompt",
+    "@deepseek-ai/dsh-timeout",
+    "@deepseek-ai/dsh-tools",
+    "@deepseek-ai/dsh-typert-protocol",
+    "@deepseek-ai/dsh-user-approval",
+    "@deepseek-ai/dsh-user-questions",
+    "@deepseek-ai/dsh-util-crypto",
+    "@deepseek-ai/dsh-util-values",
+    "@deepseek-ai/dsh-workspace",
+    "@deepseek-ai/schemastery",
+    "cosmokit"
+  ],
   command_followup: "one-text-message-submit-on-success",
-  pure_api: {
-    file: "src/dsh/dsh-message-compat.js",
-    source_sha256: "018236676c31a588543e69d09821c53bc1138d14f4520b92ceba0e122cc8de78",
-    exports: {
-      "@deepseek-ai/dsh-llm": [
-        "createUserMessage",
-        "createAssistantMessage",
-        "createSystemMessage",
-        "createToolResultMessage",
-        "freezeMessage",
-        "contentHasImage",
-        "ReasoningEffortId",
-        "MessageId",
-        "ToolCallId",
-        "isAgentLoopRequest",
-        "resolveRetryPolicy",
-        "boundContextSummary",
-        "BlockAssembler",
-        "LlmAdapter",
-        "LlmError",
-        "HarnessError"
-      ],
-      "@deepseek-ai/dsh-session": [
-        "SessionId",
-        "SESSION_FORMAT_VERSION",
-        "KNOWN_SESSION_EVENT_TYPES",
-        "deriveEventMessage"
-      ],
-      "@deepseek-ai/dsh-system-prompt": [
-        "PERSONA_PREFIX_SECTION"
-      ],
-      "@deepseek-ai/dsh-user-questions": [
-        "UserQuestionError"
-      ]
-    },
-    packages: [
-      {
-        package: "@deepseek-ai/dsh-brand",
-        version: "0.2.2-rc.1",
-        license: "MIT",
-        tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-brand/-/dsh-brand-0.2.2-rc.1.tgz",
-        integrity: "sha512-ShGNEmNuEQA+bfkspWC2kGrdbrM4dFNhqlrNHIWsHO+PgVH1KoTKTLSraT1pt0A8YYk/moKE0gL2gY9dNBU+rw==",
-        tarball_sha256: "d953cb5e8dcd69be0b0347ce9a3b36421eefa751820cbe909f4a185348ad5530",
-        source_file: "lib/index.js",
-        source_sha256: "14feb59256b891982b2017d73ed03ee65e2a7365f48e4902a856acb0e52d5eb0",
-        excerpts: [
-          {
-            name: "brandString",
-            lines: [
-              20,
-              22
-            ],
-            sha256: "2f0b62ba6507db54836a99e24d1d219e598b6140e575d2cf5c63d86a18e5e8ac"
-          }
-        ],
-        license_sha256: "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-        license_text_sha256: "fe195482bb2bddf34ebced7531d6afb11c33fa42f248472736ad9fa9b9eb503b",
-        excerpted: true
-      },
-      {
-        package: "@deepseek-ai/dsh-util-crypto",
-        version: "0.2.2-rc.1",
-        license: "MIT",
-        tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-util-crypto/-/dsh-util-crypto-0.2.2-rc.1.tgz",
-        integrity: "sha512-I9Nhh3/64HPzjdR/mUt0J534FYHgodMUe0coXtA91+kxGcJQcSHOYouewv4hf0NWw0BuLh5zihTdtldZtobOWA==",
-        tarball_sha256: "c9ef0dfed280c83202f1d7bd5d32b1139a92a2fc375da62962ef709c3d1e4a6a",
-        source_file: "lib/index.js",
-        source_sha256: "640b26c8e5a1156c6c8e8749a22f805c9c0e34444778eb4ee9529be3e88ec862",
-        excerpts: [
-          {
-            name: "randomUUID",
-            lines: [
-              27,
-              33
-            ],
-            sha256: "e6c3b47d5cf366a149204c36d1697e658f61c48bfd96e66ec1c96deec3a8f4e2"
-          }
-        ],
-        license_sha256: "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-        license_text_sha256: "fe195482bb2bddf34ebced7531d6afb11c33fa42f248472736ad9fa9b9eb503b",
-        excerpted: true
-      },
-      {
-        package: "@deepseek-ai/dsh-llm",
-        version: "0.2.2-rc.1",
-        license: "MIT",
-        tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-llm/-/dsh-llm-0.2.2-rc.1.tgz",
-        integrity: "sha512-XeEvH+6bpkjx0E2P1B5ZE+WWa+VHp4DimQaJDKNUZEFouqHMuN1B61TIz6IzUquRxa/6X4yJy+qXQ9WwAeMw5w==",
-        tarball_sha256: "cbf45039d3ef63e26987de514928a847a8c2d0b049df8fb24c11684e203b05d4",
-        source_file: "lib/index.js",
-        source_sha256: "8e541fc98a11897706a122fde1db42f8b2a41b3b354ba3fcb932e9a16929ac6a",
-        excerpts: [
-          {
-            name: "createMessage",
-            lines: [
-              37,
-              42
-            ],
-            sha256: "74baa44c9dea1821d97bd4fe592b21baf31f60eaf06962a269fcf2ec88e352ae"
-          },
-          {
-            name: "createUserMessage",
-            lines: [
-              59,
-              64
-            ],
-            sha256: "2c4929c2c18e511aa0fefe216eb50e703191057bb15ba1412ddcfdcc8bfc020f"
-          },
-          {
-            name: "HarnessError declaration",
-            lines: [
-              126,
-              126
-            ],
-            sha256: "d260a23e0a20850d3b623cbeed54626b47d43fa74e000c5d529dc0a341ab63ee"
-          },
-          {
-            name: "HarnessError body",
-            lines: [
-              128,
-              134
-            ],
-            sha256: "30ee24ef29e412b1ab2f0ca89ab600bb0260022d1479d43ca2ad21173b774ccf"
-          }
-        ],
-        license_sha256: "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-        license_text_sha256: "fe195482bb2bddf34ebced7531d6afb11c33fa42f248472736ad9fa9b9eb503b",
-        excerpted: true
-      },
-      {
-        package: "@deepseek-ai/dsh-session",
-        version: "0.2.2-rc.1",
-        license: "MIT",
-        tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-session/-/dsh-session-0.2.2-rc.1.tgz",
-        integrity: "sha512-e0zx9HFNn8EyqrymGQS85SjKOyr61//ChTgIVDlCBSZvBB723fuXyi9LiHIIuPTlkgmWJl3gm5J51ebEXew7PQ==",
-        tarball_sha256: "b8b1b4a7b9c8efbdbe4c134ed3b18cddf11842b62ad7675c21c05b3afef1cfb5",
-        source_file: "lib/index.js",
-        source_sha256: "6fad466aa1f7aa64bfa038681ead5721f66c88e9891e25d357d2b8edbccd5494",
-        excerpts: [
-          {
-            name: "SessionId",
-            lines: [
-              13,
-              15
-            ],
-            sha256: "68a5778f0586d4e1c219ce6ae3cec3120a57446bbb91f371b4ba208533f48996"
-          }
-        ],
-        license_sha256: "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-        license_text_sha256: "fe195482bb2bddf34ebced7531d6afb11c33fa42f248472736ad9fa9b9eb503b",
-        excerpted: true
-      },
-      {
-        package: "@deepseek-ai/dsh-system-prompt",
-        version: "0.2.2-rc.1",
-        license: "MIT",
-        tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-system-prompt/-/dsh-system-prompt-0.2.2-rc.1.tgz",
-        integrity: "sha512-1p9imdrenPnJTkLb6Coq+ELBDjngblM/YGP1Pa/xf1oisjLHcCoK2n9kkOUTIfgvoFtqWfxZJNZeKef71ZmlrA==",
-        tarball_sha256: "5ecb3f2ff2f0c037287c22c1ef917f1ce5cdd4c8055d51da6646ed5a39fe02a9",
-        source_file: "lib/index.js",
-        source_sha256: "18b692b03bbb717589085f63b126cbcf22963763c5a0565bb3a7a5d254e8e4a7",
-        excerpts: [
-          {
-            name: "PERSONA_PREFIX_SECTION",
-            lines: [
-              61,
-              61
-            ],
-            sha256: "11338254c278626eea6887b9cb5dc94d16f2ab4dae4bd7e555ea608c4b15648f"
-          }
-        ],
-        license_sha256: "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-        license_text_sha256: "fe195482bb2bddf34ebced7531d6afb11c33fa42f248472736ad9fa9b9eb503b",
-        excerpted: true
-      },
-      {
-        package: "@deepseek-ai/dsh-util-values",
-        version: "0.2.2-rc.1",
-        license: "MIT",
-        tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-util-values/-/dsh-util-values-0.2.2-rc.1.tgz",
-        integrity: "sha512-UN4B/Fa9zAunYN3UuXDQ3QknxF/lMKNwTu2WxXKKEC+Ejz745po7I/JmsVFVa7+socfuwwTmVrfSsddRVU+lew==",
-        tarball_sha256: "e5de9a3c2600c70d72dba702cd0dfc8097264b7b6a7f393f4cfa799c81ecf759",
-        source_file: "lib/index.js",
-        source_sha256: "8b4ffdf40126d48bd22017b4671f7e90612d01833fc865f7a0b60d3de4183e8b",
-        excerpts: [
-          {
-            name: "deepFreeze",
-            lines: [
-              809,
-              845
-            ],
-            sha256: "66ee7f28877afa912496ba944a581ac74e7b87390e6a47c4c640d8f477bdc6e2"
-          }
-        ],
-        license_sha256: "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-        license_text_sha256: "fe195482bb2bddf34ebced7531d6afb11c33fa42f248472736ad9fa9b9eb503b",
-        excerpted: false
-      },
-      {
-        package: "@deepseek-ai/dsh-user-questions",
-        version: "0.2.2-rc.1",
-        license: "MIT",
-        tarball: "https://registry.npmjs.org/@deepseek-ai/dsh-user-questions/-/dsh-user-questions-0.2.2-rc.1.tgz",
-        integrity: "sha512-COY40boWZ7XEszSvMGZ4CY5ze5ujCdA+Trtqx5C6ioqWzH9e8YbkY7AxyCOadxVO++5zAsqvsAfq65cZUPIMGA==",
-        tarball_sha256: "e7c1c38234fea9c0634ec95272bd1005c48ce890d2b935c8442b4ae7fee1b51e",
-        source_file: "lib/index.js",
-        source_sha256: "69fee77aa57cc43de583d53a4877394c4cf3b5d58b8d7579fd8095c0a015bfbd",
-        excerpts: [
-          {
-            name: "UserQuestionError",
-            lines: [
-              430,
-              435
-            ],
-            sha256: "5d49a4ecdf40039b26824f3575a79820b48ed011f90641870f44fe5a41bf5ced"
-          }
-        ],
-        license_sha256: "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
-        license_text_sha256: "fe195482bb2bddf34ebced7531d6afb11c33fa42f248472736ad9fa9b9eb503b",
-        excerpted: true
-      }
-    ],
-    reuse: {
-      package: "@deepseek-ai/dsh-util-values",
-      version: "0.2.2-rc.1",
-      file: "lib/index.js",
-      symbol: "deepFreeze",
-      lines: [
-        809,
-        845
-      ],
-      sha256: "66ee7f28877afa912496ba944a581ac74e7b87390e6a47c4c640d8f477bdc6e2"
-    },
-    constructor_names: [
-      "HarnessError",
-      "UserQuestionError"
-    ]
-  },
   tool_caller_projection: "readonly-id-session-header-cwd",
   session_methods: {
     flush: "invocation-bound-acknowledged-checkpoint-with-host-redaction-policy"
@@ -2031,7 +271,8 @@ var compatibility_default = {
   },
   agents_methods: {},
   system_prompt_methods: {
-    section: "child-persona-slot-in-agent-created-only"
+    section: "child-persona-or-attributed-mcp-guidance",
+    getSectionOrder: "mcp-servers-or-child-persona"
   },
   tool_definition_fields: {
     deferLoading: "boolean-presentation-noop-engine-controls-loading"
@@ -2096,7 +337,7 @@ function withNextStep(result) {
     }
     /* v8 ignore next -- ChangeResult.application is a closed union */
     default:
-      return assertNever(result.application);
+      return assertNever2(result.application);
   }
 }
 function apply(ctx) {
@@ -2180,7 +421,7 @@ function apply(ctx) {
           return JSON.stringify(withNextStep(await manager.removeBundle(args.target)));
         /* v8 ignore next -- tool JSON validation rejects actions outside the declared enum */
         default:
-          return assertNever(args.action);
+          return assertNever2(args.action);
       }
     },
     presentCall: (args) => ({ card: "generic", title: "Manage profile plugins", kind: args.action.startsWith("list_") ? "read" : "other", rawInput: args })
@@ -2194,6 +435,7 @@ __export(tool_cordis_exports, {
   inject: () => inject,
   name: () => name
 });
+import { defineTool as defineTool2 } from "@deepseek-ai/dsh-tools";
 function presentInspectListCall() {
   return {
     card: "generic",
@@ -2215,7 +457,7 @@ function requireAgent(exec) {
   return exec.agent;
 }
 function apply2(ctx) {
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineTool2({
     name: "cordis_inspect_list",
     description: "List every Cordis Inspect Provider currently known to the Host, including local Host Providers and the latest manifests synchronized from the Client. Each entry includes its platform, purpose, read-only methods, and input/output schemas. Call this Tool before writing or configuring a plugin, then select the provider and method for cordis_inspect_query from its result. Do not guess names or treat an Inspect method as a business Service that Plugin code can call.",
     parameters: {},
@@ -2231,7 +473,7 @@ function apply2(ctx) {
     },
     presentCall: presentInspectListCall
   }));
-  ctx.tools.register(defineTool({
+  ctx.tools.register(defineTool2({
     name: "cordis_inspect_query",
     description: "Run a read-only query declared by an Inspect Provider. platform, provider, and method must come from cordis_inspect_list, and input must satisfy that method's schema. Use this Tool before writing plugin code to read exact Service methods, Event modes, plugin Config schemas, Tool schemas, theme tokens, or live Slot trees and props. Host queries run locally. A Client query waits for the first valid page response within the configured timeout; otherwise it reports a Client failure or asks you to reconnect and retry. This Tool cannot invoke business Service methods or modify the runtime.",
     parameters: {
@@ -2305,10 +547,13 @@ function isJson(value, depth = 0) {
   }
 }
 
+// src/dsh/inspect.ts
+import { assertSupportedJsonSchema, validateJsonSchemaValue } from "@deepseek-ai/dsh-tools";
+
 // src/dsh/inspect-catalog.json
 var inspect_catalog_default = {
   version: 1,
-  targetDshVersion: "0.2.2-rc.1",
+  targetDshVersion: "0.4.0-rc.1",
   host: {
     services: [
       {
@@ -2381,9 +626,99 @@ var inspect_catalog_default = {
         availabilityText: "Available to every plugin that injects it.",
         methods: [
           {
+            name: "registerProvider",
+            signature: "registerProvider(create: SkillProviderFactory): () => void",
+            summary: "Offer a /skills-<provider> command to list and preview user-invocable skills. No instructions are sent to the model."
+          },
+          {
             name: "registerRoot",
             signature: "registerRoot(definition: { path: string }): () => void",
             summary: "Add a bundle-relative folder of SKILL.md packages. At most 8 roots per plugin. Absolute paths, links, empty components, . and .. are refused."
+          }
+        ]
+      },
+      {
+        key: "workingDirectory",
+        group: "dsh",
+        summary: "The directory of the current tool invocation.",
+        availability: "tool-invocation",
+        availabilityText: "Answers only inside a live tool call of the plugin.",
+        methods: [
+          {
+            name: "get",
+            signature: "get(session: Session): string",
+            summary: "Read the working directory for this exact session."
+          },
+          {
+            name: "ensure",
+            signature: "ensure(agent: Agent, signal?: AbortSignal): Promise<string>",
+            summary: "Get the directory of this live caller."
+          },
+          {
+            name: "host",
+            signature: "host(session: Session): undefined",
+            summary: "The caller uses the local host."
+          }
+        ]
+      },
+      {
+        key: "sandboxPolicy",
+        group: "dsh",
+        summary: "Conservative read-only policy for local plugin execution.",
+        availability: "always",
+        availabilityText: "Available to every plugin that injects it.",
+        methods: [
+          {
+            name: "resolve",
+            signature: 'resolve(): { mode: "read-only" }',
+            summary: "Does not grant access to files, processes or the network."
+          }
+        ]
+      },
+      {
+        key: "fs",
+        group: "dsh",
+        summary: "Read-only text access through the Engine.",
+        availability: "review-grant",
+        availabilityText: "Served by the Engine only when the plugin's review granted it.",
+        methods: [
+          {
+            name: "resolve",
+            signature: "resolve(path: string, options?: { cwd?: string, signal?: AbortSignal }): Promise<FsTarget>",
+            summary: "Create a reference scoped to this invocation and workspace."
+          },
+          {
+            name: "readText",
+            signature: "readText(target: FsTarget, signal?: AbortSignal): Promise<string>",
+            summary: "Return a complete small text file. Truncated or formatted results are refused."
+          }
+        ]
+      },
+      {
+        key: "subprocess",
+        group: "dsh",
+        summary: "Bounded read-only Git queries through the Engine.",
+        availability: "review-grant",
+        availabilityText: "Served by the Engine only when the plugin's review granted it.",
+        methods: [
+          {
+            name: "spawn",
+            signature: "spawn(spec: SubprocessSpawnSpec): SubprocessHandle",
+            summary: "Collect the output of permitted Git queries at the workspace root. Interactive processes and environment overrides are refused."
+          }
+        ]
+      },
+      {
+        key: "mcpManager",
+        group: "dsh",
+        summary: "One reviewed hosted MCP endpoint, with authentication held by the Engine.",
+        availability: "review-grant",
+        availabilityText: "Served by the Engine only when the plugin's review granted it.",
+        methods: [
+          {
+            name: "register",
+            signature: "register(name: string, server: McpServer): () => void",
+            summary: "Propose the exact HTTPS server from the review. Credentials and redirects stay with Codewhale."
           }
         ]
       },
@@ -2455,14 +790,19 @@ var inspect_catalog_default = {
       {
         key: "systemPrompt",
         group: "dsh",
-        summary: "The child agent's persona slot, reachable only inside an agent/created listener.",
-        availability: "child-agent-hook",
-        availabilityText: "Answers only inside an agent/created listener, on the child agent.",
+        summary: "The child persona slot or an attributed section describing a reviewed MCP server.",
+        availability: "always",
+        availabilityText: "Available to every plugin that injects it.",
         methods: [
           {
             name: "section",
             signature: "agent.ctx.systemPrompt.section({ name: 'deployment:persona-prefix', order: agent.ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'), text: string }): () => void",
             summary: "Set the child's persona text, at most 32 KiB, once. name must be the string deployment:persona-prefix (the PERSONA_PREFIX_SECTION value) and order must be what getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') returns, which is 0. Anything else is refused. Called anywhere else it fails. The Engine's own system prompt cannot be replaced."
+          },
+          {
+            name: "getSectionOrder",
+            signature: 'getSectionOrder(name: "MCP_SERVERS"): number',
+            summary: "Use this order for a short attributed MCP guidance section bearing the managed server name."
           }
         ]
       },
@@ -3180,6 +1520,8 @@ var inspect_catalog_default = {
       "sessions",
       "llm",
       "sandboxPolicy",
+      "workingDirectory",
+      "mcpManager",
       "credentials",
       "fs",
       "subprocess",
@@ -3742,241 +2084,1504 @@ var inspect_catalog_default = {
     seats: [
       {
         seat: "customize.plugins.detail",
-        drawn: true,
-        where: "The plugin's own page under Customize, Plugins."
+        where: "On the plugin page under Customize, Plugins.",
+        surfaces: [
+          "desktop",
+          "web"
+        ]
       },
       {
         seat: "conversation.composer.dock",
-        drawn: false,
-        where: "Under the composer. The desktop app does not place it yet."
+        where: "Below the conversation composer.",
+        surfaces: [
+          "desktop",
+          "web"
+        ]
       },
       {
         seat: "conversation.chat.node",
-        drawn: false,
-        where: "Inside the conversation. The desktop app does not place it yet."
+        where: "In the conversation transcript.",
+        surfaces: [
+          "desktop",
+          "web"
+        ]
       },
       {
         seat: "workpane.panel",
-        drawn: false,
-        where: "The work pane. The desktop app does not place it yet."
+        where: "In the work pane.",
+        surfaces: [
+          "desktop",
+          "web"
+        ]
       },
       {
         seat: "sidebar.section",
-        drawn: false,
-        where: "The sidebar. The desktop app does not place it yet."
+        where: "In the sidebar.",
+        surfaces: [
+          "desktop",
+          "web"
+        ]
       },
       {
         seat: "command.row",
-        drawn: false,
-        where: "The command list. The desktop app does not place it yet."
+        where: "In the command list.",
+        surfaces: [
+          "desktop",
+          "web"
+        ]
       }
     ],
     slots: [
       {
         slot: "plugins.bundle.config",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        kind: "keyed",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
       },
       {
         slot: "plugins.row.config",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        kind: "keyed",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
       },
       {
         slot: "plugins.tab",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "plugins.detail.section",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "plugins.item",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "plugins.detail.actions",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "plugins.detail.badge",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "settings.section",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "settings.section.icon",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "settings.plugin.item",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        earlier: true
       },
       {
         slot: "settings.general.item",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "settings.plugins.tab",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        earlier: true
       },
       {
         slot: "web-ui.plugin.item",
         seat: "customize.plugins.detail",
-        supported: true
+        supported: true,
+        earlier: true
       },
       {
         slot: "conversation.chat.node",
         seat: "conversation.chat.node",
-        supported: true
+        supported: true,
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
       },
       {
         slot: "conversation.chat.turnTail",
         seat: "conversation.chat.node",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
       },
       {
         slot: "conversation.chat.assistant-actions",
         seat: "conversation.chat.node",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
       },
       {
         slot: "conversation.chat.commandview",
         seat: "conversation.chat.node",
-        supported: true
+        supported: true,
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
       },
       {
         slot: "conversation.chat.text-interaction",
         seat: "conversation.chat.node",
-        supported: true
+        supported: true,
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
       },
       {
         slot: "conversation.user.text.node",
         seat: "conversation.chat.node",
-        supported: true
+        supported: true,
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
       },
       {
         slot: "tool.call.toolview",
         seat: "conversation.chat.node",
-        supported: true
+        supported: true,
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
       },
       {
         slot: "conversation.view",
         seat: "conversation.chat.node",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
       },
       {
         slot: "conversation.input.dock",
         seat: "conversation.composer.dock",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
       },
       {
         slot: "conversation.input.overlay",
         seat: "conversation.composer.dock",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
       },
       {
         slot: "conversation.input.right",
         seat: "conversation.composer.dock",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
       },
       {
         slot: "conversation.composer.dock",
         seat: "conversation.composer.dock",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
       },
       {
         slot: "sidebar.right.pane.tab",
         seat: "workpane.panel",
-        supported: true
+        supported: true,
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "none"
       },
       {
         slot: "sidebar.right.pane.tab.title",
         seat: "workpane.panel",
-        supported: true
+        supported: true,
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "none"
       },
       {
         slot: "shell.overlay",
         seat: "workpane.panel",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "main",
         seat: "workpane.panel",
-        supported: true
+        supported: true,
+        kind: "keyed",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
       },
       {
         slot: "main.conversation",
         seat: "workpane.panel",
-        supported: true
+        supported: true,
+        kind: "single",
+        scope: "session-maybe",
+        replaceRisk: "shadows-shipped-ui"
       },
       {
         slot: "main.page-menu",
         seat: "workpane.panel",
-        supported: true
+        supported: true,
+        earlier: true
       },
       {
         slot: "sidebar.panellist",
         seat: "sidebar.section",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "sidebar.channels",
         seat: "sidebar.section",
-        supported: true
+        supported: true,
+        earlier: true
       },
       {
         slot: "sidebar.workspaces",
         seat: "sidebar.section",
-        supported: true
+        supported: true,
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
       },
       {
         slot: "sidebar.footer.action",
         seat: "sidebar.section",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "sidebar.session.row.leading",
         seat: "sidebar.section",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "sidebar.workspaces.session.row.action",
         seat: "sidebar.section",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
       },
       {
         slot: "conversation.session.header.actions",
         seat: "command.row",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
       },
       {
         slot: "conversation.session.header.lineage",
         seat: "command.row",
-        supported: true
+        supported: true,
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
       },
       {
         slot: "conversation.session.header.utilities",
         seat: "command.row",
-        supported: true
+        supported: true,
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
       },
       {
         slot: "contextMenu.icon",
         seat: null,
         supported: false,
-        reason: "no ADE seat yet"
+        reason: "No seat inside a menu yet.",
+        kind: "keyed",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "app-cast.overlay",
+        seat: null,
+        supported: false,
+        reason: "It belongs to one DSH feature that Codewhale does not have.",
+        kind: "keyed",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "connectors.custom",
+        seat: null,
+        supported: false,
+        reason: "Codewhale's own Connectors page shows custom servers.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "contextMenu.content",
+        seat: null,
+        supported: false,
+        reason: "No seat inside a menu yet.",
+        kind: "keyed",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.approval.detail",
+        seat: null,
+        supported: false,
+        reason: "What a person is asked to approve is drawn by Codewhale alone.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.chat.aside",
+        seat: null,
+        supported: false,
+        reason: "No seat beside the transcript yet.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.chat.flow",
+        seat: null,
+        supported: false,
+        reason: "It replaces a part of the conversation that Codewhale draws itself.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.chat.markdown.fence",
+        seat: null,
+        supported: false,
+        reason: "No seat inside rendered Markdown yet.",
+        kind: "hoc",
+        scope: "session",
+        replaceRisk: "wraps-owner-content"
+      },
+      {
+        slot: "conversation.chat.message.images",
+        seat: null,
+        supported: false,
+        reason: "It replaces a part of the conversation that Codewhale draws itself.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.chat.reasoning.body",
+        seat: null,
+        supported: false,
+        reason: "It replaces a part of the conversation that Codewhale draws itself.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.chat.selection-actions",
+        seat: null,
+        supported: false,
+        reason: "No seat on selected text yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.chat.user-actions",
+        seat: null,
+        supported: false,
+        reason: "No seat on a user message yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.chat.user.before",
+        seat: null,
+        supported: false,
+        reason: "No seat on a user message yet.",
+        kind: "chain",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.chat.user.images",
+        seat: null,
+        supported: false,
+        reason: "It replaces a part of the conversation that Codewhale draws itself.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.composer",
+        seat: null,
+        supported: false,
+        reason: "No seat that stands in for the composer yet.",
+        kind: "chain",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.composer.bar",
+        seat: null,
+        supported: false,
+        reason: "The composer itself is Codewhale's; a plugin adds to it through the composer dock.",
+        kind: "single",
+        scope: "session-maybe",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.header",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "session-maybe",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.header.leading",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.hero.agentPreset",
+        seat: null,
+        supported: false,
+        reason: "Codewhale's own control picks the preset.",
+        kind: "single",
+        scope: "session-maybe",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.hero.brand.mark",
+        seat: null,
+        supported: false,
+        reason: "The name and mark in the window are Codewhale's.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.hero.frame",
+        seat: null,
+        supported: false,
+        reason: "No seat on the new-session page yet.",
+        kind: "hoc",
+        scope: "root",
+        replaceRisk: "wraps-owner-content"
+      },
+      {
+        slot: "conversation.hero.headline",
+        seat: null,
+        supported: false,
+        reason: "No seat on the new-session page yet.",
+        kind: "hoc",
+        scope: "root",
+        replaceRisk: "wraps-owner-content"
+      },
+      {
+        slot: "conversation.hero.options",
+        seat: null,
+        supported: false,
+        reason: "No seat on the new-session page yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.hero.workspace",
+        seat: null,
+        supported: false,
+        reason: "Codewhale owns choosing folders and what a session may reach.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.hero.workspace.directoryFlow",
+        seat: null,
+        supported: false,
+        reason: "Codewhale owns choosing folders and what a session may reach.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.hero.workspace.mark",
+        seat: null,
+        supported: false,
+        reason: "No seat on the new-session page yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.input.activity",
+        seat: null,
+        supported: false,
+        reason: "No seat in the composer row yet.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.input.attachments",
+        seat: null,
+        supported: false,
+        reason: "Codewhale's own rail shows attachments.",
+        kind: "single",
+        scope: "session-maybe",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.input.left",
+        seat: null,
+        supported: false,
+        reason: "No seat in the composer row yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.input.model",
+        seat: null,
+        supported: false,
+        reason: "Codewhale's own control picks the model.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.input.model.label",
+        seat: null,
+        supported: false,
+        reason: "Codewhale's own control picks the model.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.input.model.options",
+        seat: null,
+        supported: false,
+        reason: "Codewhale's own control picks the model.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.input.model.pane",
+        seat: null,
+        supported: false,
+        reason: "Codewhale's own control picks the model.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.input.model.teamIcon",
+        seat: null,
+        supported: false,
+        reason: "Codewhale's own control picks the model.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.input.permission",
+        seat: null,
+        supported: false,
+        reason: "What a person is asked to approve is drawn by Codewhale alone.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.input.placeholder",
+        seat: null,
+        supported: false,
+        reason: "No seat in the composer row yet.",
+        kind: "chain",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.input.plan",
+        seat: null,
+        supported: false,
+        reason: "What a person is asked to approve is drawn by Codewhale alone.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.input.reference.icon",
+        seat: null,
+        supported: false,
+        reason: "No seat in the composer row yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.plan-review.actions",
+        seat: null,
+        supported: false,
+        reason: "What a person is asked to approve is drawn by Codewhale alone.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.session",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.session.header",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.session.header.corner",
+        seat: null,
+        supported: false,
+        reason: "The header row takes one kind of entry today.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.session.header.views.actions",
+        seat: null,
+        supported: false,
+        reason: "The header row takes one kind of entry today.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.session.panel.activity.icon",
+        seat: null,
+        supported: false,
+        reason: "No seat in the session panel yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.session.panel.activity.item.actions",
+        seat: null,
+        supported: false,
+        reason: "No seat in the session panel yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.session.panel.activity.item.content",
+        seat: null,
+        supported: false,
+        reason: "No seat in the session panel yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.session.panel.activity.item.details",
+        seat: null,
+        supported: false,
+        reason: "No seat in the session panel yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.session.panel.activity.item.status",
+        seat: null,
+        supported: false,
+        reason: "No seat in the session panel yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.session.panel.environment.row",
+        seat: null,
+        supported: false,
+        reason: "No seat in the session panel yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.session.panel.section",
+        seat: null,
+        supported: false,
+        reason: "No seat in the session panel yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "conversation.session.panel.section.actions",
+        seat: null,
+        supported: false,
+        reason: "No seat in the session panel yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "conversation.trajectory.images",
+        seat: null,
+        supported: false,
+        reason: "It belongs to one DSH feature that Codewhale does not have.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "deliverables.file.actions",
+        seat: null,
+        supported: false,
+        reason: "No seat on a file yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "deliverables.review.file.actions",
+        seat: null,
+        supported: false,
+        reason: "No seat on a file yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "devtools.bottom.tab",
+        seat: null,
+        supported: false,
+        reason: "It belongs to one DSH feature that Codewhale does not have.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "forge.change-request.card.actions",
+        seat: null,
+        supported: false,
+        reason: "It belongs to DSH's code host view, which Codewhale does not have.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "forge.changes.file.menu",
+        seat: null,
+        supported: false,
+        reason: "It belongs to DSH's code host view, which Codewhale does not have.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "forge.changes.toolbar",
+        seat: null,
+        supported: false,
+        reason: "It belongs to DSH's code host view, which Codewhale does not have.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "forge.diff.comment.actions",
+        seat: null,
+        supported: false,
+        reason: "It belongs to DSH's code host view, which Codewhale does not have.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "forge.diff.line.annotation",
+        seat: null,
+        supported: false,
+        reason: "It belongs to DSH's code host view, which Codewhale does not have.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "forge.review.conversation",
+        seat: null,
+        supported: false,
+        reason: "It belongs to DSH's code host view, which Codewhale does not have.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "plugins.add.actions",
+        seat: null,
+        supported: false,
+        reason: "Codewhale's own page installs plugins.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "plugins.bundle.activation",
+        seat: null,
+        supported: false,
+        reason: "The plugin page has one place for a plugin today.",
+        kind: "keyed",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "plugins.bundle.settings",
+        seat: null,
+        supported: false,
+        reason: "The plugin page has one place for a plugin today.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "plugins.item.control",
+        seat: null,
+        supported: false,
+        reason: "The plugin page has one place for a plugin today.",
+        kind: "keyed",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "plugins.item.preview",
+        seat: null,
+        supported: false,
+        reason: "The plugin page has one place for a plugin today.",
+        kind: "keyed",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "plugins.section.detail",
+        seat: null,
+        supported: false,
+        reason: "The plugin page has one place for a plugin today.",
+        kind: "keyed",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "rightbar",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "rightbar.session",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "root",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "settings.action",
+        seat: null,
+        supported: false,
+        reason: "Sign-in, account and provider settings are Codewhale's own.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "settings.close",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "settings.general.group",
+        seat: null,
+        supported: false,
+        reason: "No seat inside a settings group yet.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "settings.general.group.data.item",
+        seat: null,
+        supported: false,
+        reason: "No seat inside a settings group yet.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "settings.general.group.display.item",
+        seat: null,
+        supported: false,
+        reason: "No seat inside a settings group yet.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "settings.general.group.interaction.item",
+        seat: null,
+        supported: false,
+        reason: "No seat inside a settings group yet.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "settings.general.group.notifications.item",
+        seat: null,
+        supported: false,
+        reason: "No seat inside a settings group yet.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "settings.general.group.updates.item",
+        seat: null,
+        supported: false,
+        reason: "No seat inside a settings group yet.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "settings.header",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "settings.launcher",
+        seat: null,
+        supported: false,
+        reason: "Sign-in, account and provider settings are Codewhale's own.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "settings.launcher.notifications",
+        seat: null,
+        supported: false,
+        reason: "Sign-in, account and provider settings are Codewhale's own.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "settings.models.footer",
+        seat: null,
+        supported: false,
+        reason: "Sign-in, account and provider settings are Codewhale's own.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "settings.models.provider-card",
+        seat: null,
+        supported: false,
+        reason: "Sign-in, account and provider settings are Codewhale's own.",
+        kind: "keyed",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "settings.models.sign-in",
+        seat: null,
+        supported: false,
+        reason: "Sign-in, account and provider settings are Codewhale's own.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "settings.notice",
+        seat: null,
+        supported: false,
+        reason: "Sign-in, account and provider settings are Codewhale's own.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "settings.onboarding",
+        seat: null,
+        supported: false,
+        reason: "Codewhale's own first-run steps.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "settings.remoteConnection.content",
+        seat: null,
+        supported: false,
+        reason: "Pairing a device is Codewhale's own.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "settings.remoteConnection.extensions",
+        seat: null,
+        supported: false,
+        reason: "Pairing a device is Codewhale's own.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "settings.trigger",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "shell.bottom",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "shell.leading",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "shell.quota-notice",
+        seat: null,
+        supported: false,
+        reason: "Sign-in, account and provider settings are Codewhale's own.",
+        kind: "chain",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "sidebar.brand.mark",
+        seat: null,
+        supported: false,
+        reason: "The name and mark in the window are Codewhale's.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "sidebar.brand.name",
+        seat: null,
+        supported: false,
+        reason: "The name and mark in the window are Codewhale's.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "sidebar.chat.conversation",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "sidebar.panellist.actions",
+        seat: null,
+        supported: false,
+        reason: "The sidebar takes one kind of entry today.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.panellist.trailing",
+        seat: null,
+        supported: false,
+        reason: "The sidebar takes one kind of entry today.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.right.tab.document",
+        seat: null,
+        supported: false,
+        reason: "No seat for a file preview yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.right.tab.document.action",
+        seat: null,
+        supported: false,
+        reason: "No seat for a file preview yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.right.tab.document.actions",
+        seat: null,
+        supported: false,
+        reason: "No seat on a file yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.right.tab.document.office.native",
+        seat: null,
+        supported: false,
+        reason: "No seat for a file preview yet.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "sidebar.right.tab.document.office.native.action",
+        seat: null,
+        supported: false,
+        reason: "No seat for a file preview yet.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "sidebar.right.tab.document.office.pdf",
+        seat: null,
+        supported: false,
+        reason: "No seat for a file preview yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.right.tab.document.office.pdf.action",
+        seat: null,
+        supported: false,
+        reason: "No seat for a file preview yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.right.tab.document.office.spreadsheet",
+        seat: null,
+        supported: false,
+        reason: "No seat for a file preview yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "sidebar.right.tab.document.unpreviewable",
+        seat: null,
+        supported: false,
+        reason: "No seat for a file preview yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.right.tab.files.actions",
+        seat: null,
+        supported: false,
+        reason: "No seat on a file yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.right.tab.guide",
+        seat: null,
+        supported: false,
+        reason: "No seat on the empty panel yet.",
+        kind: "chain",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.right.tab.guide.actions",
+        seat: null,
+        supported: false,
+        reason: "No seat on the empty panel yet.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.right.tab.guide.entry",
+        seat: null,
+        supported: false,
+        reason: "No seat on the empty panel yet.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.right.tab.menu.item",
+        seat: null,
+        supported: false,
+        reason: "No seat inside a menu yet.",
+        kind: "list",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.session.action",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "hoc",
+        scope: "root",
+        replaceRisk: "wraps-owner-content"
+      },
+      {
+        slot: "sidebar.session.row.hover",
+        seat: null,
+        supported: false,
+        reason: "No seat inside a session row yet.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.session.row.trailing",
+        seat: null,
+        supported: false,
+        reason: "No seat inside a session row yet.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.settings",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "sidebar.toggle.badge",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "sidebar.workspaces.directoryFlow",
+        seat: null,
+        supported: false,
+        reason: "Codewhale owns choosing folders and what a session may reach.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "sidebar.workspaces.header.action",
+        seat: null,
+        supported: false,
+        reason: "The sidebar takes one kind of entry today.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidebar.workspaces.session.menu.item",
+        seat: null,
+        supported: false,
+        reason: "No seat inside a menu yet.",
+        kind: "list",
+        scope: "root",
+        replaceRisk: "none"
+      },
+      {
+        slot: "sidechat.conversation",
+        seat: null,
+        supported: false,
+        reason: "It belongs to one DSH feature that Codewhale does not have.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "tool.call.images",
+        seat: null,
+        supported: false,
+        reason: "It replaces a part of the conversation that Codewhale draws itself.",
+        kind: "single",
+        scope: "session",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "tool.view.cordis",
+        seat: null,
+        supported: false,
+        reason: "It belongs to one DSH feature that Codewhale does not have.",
+        kind: "keyed",
+        scope: "session",
+        replaceRisk: "none"
+      },
+      {
+        slot: "workspace.dialogs.directoryFlow",
+        seat: null,
+        supported: false,
+        reason: "Codewhale owns choosing folders and what a session may reach.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "workspace.picker.directoryFlow",
+        seat: null,
+        supported: false,
+        reason: "Codewhale owns choosing folders and what a session may reach.",
+        kind: "single",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "workspace.toast",
+        seat: null,
+        supported: false,
+        reason: "Codewhale draws its own notices.",
+        kind: "keyed",
+        scope: "root",
+        replaceRisk: "shadows-shipped-ui"
+      },
+      {
+        slot: "sidebar.schedule",
+        seat: null,
+        supported: false,
+        reason: "Scheduled tasks need their own sidebar section and actions to open task settings or create a task.",
+        external: true
       }
     ],
     theme: {
@@ -4010,7 +3615,7 @@ var inspect_catalog_default = {
 var catalog = inspect_catalog_default;
 var EMPTY_INPUT = { type: "object", properties: {}, additionalProperties: false };
 var ANY_OUTPUT = { description: "JSON data owned by this inspect provider." };
-var NO_CLIENT = "No client is connected. Plugin screens are drawn by the desktop app; in a terminal nothing is drawn, so every slot reports drawn: false.";
+var NO_CLIENT = "No client is connected. The desktop and web apps have panel renderers. A terminal draws no panels.";
 var exactInput = (field, description) => ({
   type: "object",
   properties: { [field]: { type: "string", description } },
@@ -4134,19 +3739,20 @@ function slotsProvider(sources) {
     platform: "client",
     id: "Slots",
     description: "The DSH slot names this host accepts, the seat each maps to, and whether the connected client draws that seat.",
-    methods: [method("listSubTree", "Return every slot with its seat and drawn state; with root, also that slot selected. Slots are static names here, not a live tree, and their props are not described by this host: a plugin registers on a slot, the Engine serves it on the mapped seat, and the client draws only the seats it places.", SUBTREE_INPUT)],
+    methods: [method("listSubTree", "List slot names, cardinality, scope and replacement risk. Each mapped seat names the clients with a renderer. Only seats reported by a connected client count as drawn. Set root to select a slot.", SUBTREE_INPUT)],
     run(_name, input) {
       const state = sources.client?.() ?? { connected: false };
-      const drawn = new Set(state.connected ? state.drawnSeats ?? catalog.client.seats.filter((s) => s.drawn).map((s) => s.seat) : []);
+      const drawn = new Set(state.connected ? state.drawnSeats ?? [] : []);
       const slots = catalog.client.slots.map((s) => ({
         type: "slot",
         name: s.slot,
         seat: s.seat,
         supported: s.supported,
         drawn: s.supported && drawn.has(s.seat),
+        ...s.kind ? { kind: s.kind, scope: s.scope, replaceRisk: s.replaceRisk } : s.external ? { external: true } : { earlier: true },
         ...s.reason ? { reason: s.reason } : {}
       }));
-      const seats = catalog.client.seats.map((s) => ({ seat: s.seat, drawn: drawn.has(s.seat), where: s.where }));
+      const seats = catalog.client.seats.map((s) => ({ seat: s.seat, drawn: drawn.has(s.seat), where: s.where, surfaces: s.surfaces }));
       const out = {
         client: state.connected ? { connected: true } : { connected: false, message: NO_CLIENT },
         seats,

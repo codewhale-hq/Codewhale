@@ -175,7 +175,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils musl-tools
+          sudo apt-get install -y binutils musl-tools zsh
           rustup target add ${{ matrix.target }}
       - name: Build
         shell: bash
@@ -240,6 +240,20 @@ jobs:
         timeout-minutes: 5
         shell: pwsh
         run: node scripts/release/windows-terminal-clipboard.mjs "target/${{ matrix.target }}/release/codewhale.exe" "${{ runner.temp }}/windows-clipboard"
+      - name: Exercise the Linux x64 nightly terminal
+        if: matrix.platform == 'linux-x64'
+        shell: bash
+        run: |
+          python3 scripts/e2e/terminal-acceptance.py extended --bin "target/${{ matrix.target }}/release/codewhale" --threads 1 \
+            --results "$RUNNER_TEMP/pty-failures/extended.json" --diagnostics "$RUNNER_TEMP/pty-failures"
+      - name: Retain sealed nightly terminal failure diagnostics
+        if: failure() && matrix.platform == 'linux-x64'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nightly-terminal-failures-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pty-failures/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Stage the binary
         shell: bash
         run: |

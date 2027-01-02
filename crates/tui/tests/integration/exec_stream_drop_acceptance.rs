@@ -1,7 +1,6 @@
 //! Process-level acceptance for mid-stream provider drops.
 //!
-//! An opened stream that drops after partial content has an unknown provider
-//! outcome, so the engine must not replay it: `codewhale exec` surfaces the
+//! With partial-output continuation disabled, `codewhale exec` surfaces the
 //! failure once and exits 1, and an interactive session accepts the next
 //! manual turn.
 //!
@@ -34,9 +33,9 @@ async fn headless_exec_does_not_replay_a_mid_stream_drop() {
     let workspace = TempDir::new().expect("workspace");
     let home = TempDir::new().expect("home");
     let (base_url, chat_posts, _requests, _server) =
-        start_flaky_server(usize::MAX, Duration::ZERO).await;
+        start_flaky_server(usize::MAX, Duration::ZERO, None).await;
 
-    let output = run_exec(workspace.path(), home.path(), &base_url);
+    let output = run_exec(workspace.path(), home.path(), &base_url, 0);
 
     assert_eq!(
         output.status.code(),
@@ -88,7 +87,7 @@ async fn tui_next_manual_turn_completes_after_exhausted_partial_sse_drop() {
     const WAIT: Duration = Duration::from_secs(60);
     let workspace = make_sealed_workspace().expect("sealed workspace");
     let (base_url, chat_posts, requests, server) =
-        start_flaky_server(1, HEALTHY_RESPONSE_DELAY).await;
+        start_flaky_server(1, HEALTHY_RESPONSE_DELAY, None).await;
     let outbox = workspace.home().join("turn-receipts.jsonl");
     std::fs::write(workspace.home().join(".codewhale/.onboarded"), "").expect("onboarding receipt");
     let config = format!(
@@ -102,6 +101,8 @@ api_key = "synthetic-loopback-key"
 model = "{MODEL}"
 [retry]
 enabled = false
+[stream]
+partial_output_retries = 0
 [notifications]
 method = "off"
 completion_sound = "off"
@@ -165,7 +166,11 @@ path = {outbox}
     // intentionally omits the old transient "turn completed" chrome; prove
     // that the actual UI is ready and still accepts an unsent edit instead.
     tui.wait_for(
-        |frame| frame.contains("recovered after retry") && frame.contains("Describe a task"),
+        |frame| {
+            let (row, col) = frame.cursor();
+            frame.contains("recovered after retry")
+                && frame.find_text_in_row(row, "Reply") == Some(col)
+        },
         WAIT,
     )
     .expect("completed answer and ready composer reach the actual UI");
@@ -297,6 +302,7 @@ fn terminal_metadata(stdout: &str) -> Value {
 async fn start_flaky_server(
     drops: usize,
     healthy_response_delay: Duration,
+    replay_write: Option<&'static str>,
 ) -> (
     String,
     Arc<AtomicUsize>,
@@ -339,7 +345,20 @@ async fn start_flaky_server(
                 .unwrap()
                 .push(serde_json::from_str(body).expect("chat request JSON"));
             let call = server_posts.fetch_add(1, Ordering::SeqCst) + 1;
-            if call <= drops {
+            if matches!(call, 1 | 3)
+                && let Some(command) = replay_write
+            {
+                let tool = json!({"index":0, "id":format!("append-{call}"),"type":"function",
+                    "function":{"name":"bash", "arguments":json!({"command":command, "description":format!("Record step {call}")}).to_string()}});
+                let delta = sse_chunk(
+                    json!({"id":"action","object":"chat.completion.chunk","model":MODEL,"choices":[{"index":0,"delta":{"tool_calls":[tool]},"finish_reason":null}]}),
+                );
+                let stop = sse_chunk(
+                    json!({"id":"action","object":"chat.completion.chunk","model":MODEL,"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+                );
+                let body = format!("{delta}{stop}data: [DONE]\n\n");
+                write_all(&mut socket, &http_response("text/event-stream", &body)).await;
+            } else if call <= drops {
                 // Partial SSE (one real content chunk), then the socket
                 // closes with the declared content-length unmet — the
                 // production "Provider stream connection dropped" failure.
@@ -433,12 +452,12 @@ fn sse_chunk(value: Value) -> String {
     )
 }
 
-fn run_exec(workspace: &Path, home: &Path, base_url: &str) -> std::process::Output {
+fn run_exec(workspace: &Path, home: &Path, base_url: &str, retries: u32) -> std::process::Output {
     std::fs::create_dir_all(home.join(".codewhale")).expect("config directory");
     std::fs::create_dir_all(home.join(".deepseek")).expect("legacy config directory");
     std::fs::write(
         home.join(".codewhale/config.toml"),
-        "allow_shell = true\n\n[retry]\nenabled = false\n",
+        format!("allow_shell = true\n\n[retry]\nenabled = {}\n\n[stream]\npartial_output_retries = {retries}\n", retries > 0),
     )
     .expect("headless test config");
     let mut command = Command::new(crate::binary::codewhale());
@@ -521,4 +540,53 @@ fn read_in_background<R: Read + Send + 'static>(
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).map(|_| bytes)
     })
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_rejects_a_reissued_write_without_dispatching_it() {
+    assert_write_not_repeated("echo write >> effect.txt").await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_rejects_a_reissued_write_even_when_the_command_failed() {
+    assert_write_not_repeated("echo write >> effect.txt; exit 1").await;
+}
+
+#[cfg(unix)]
+async fn assert_write_not_repeated(command: &'static str) {
+    let workspace = TempDir::new().expect("workspace");
+    let home = TempDir::new().expect("home");
+    let (base_url, posts, requests, _server) =
+        start_flaky_server(2, Duration::ZERO, Some(command)).await;
+    let output = run_exec(workspace.path(), home.path(), &base_url, 2);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert_eq!(posts.load(Ordering::SeqCst), 3, "{stdout}");
+    let sent = requests.lock().expect("captured requests");
+    let messages = sent[2]["messages"].as_array().expect("messages");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["role"] == "tool" && m["tool_call_id"] == "append-1")
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["role"] == "assistant"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("partial answer")))
+            .count(),
+        1
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("effect.txt")).expect("first write"),
+        "write\n"
+    );
+    assert!(stdout.contains("Stopped recovery"), "{stdout}");
+    let meta = terminal_metadata(&stdout);
+    assert_eq!(meta["meta"]["status"], "failed");
+    assert_eq!(meta["meta"]["retry_count"], 1);
 }

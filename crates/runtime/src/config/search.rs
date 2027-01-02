@@ -90,12 +90,20 @@ pub enum SearchProvider {
         alias = "tinysearch"
     )]
     TinyFish,
+    #[serde(rename = "serpapi", alias = "serp-api", alias = "serp_api")]
+    SerpApi,
+    #[serde(alias = "exa-mcp", alias = "exa_mcp")]
+    Exa,
+    #[serde(rename = "exa-api", alias = "exa_api")]
+    ExaApi,
 }
 
 impl SearchProvider {
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "exa" | "exa-mcp" | "exa_mcp" => Some(Self::Exa),
+            "exa-api" | "exa_api" => Some(Self::ExaApi),
             "bing" => Some(Self::Bing),
             "duckduckgo" | "duck-duck-go" | "duck_duck_go" | "ddg" => Some(Self::DuckDuckGo),
             "firecrawl" | "fire-crawl" | "fire_crawl" => Some(Self::Firecrawl),
@@ -114,6 +122,7 @@ impl SearchProvider {
             "searchapi" | "search-api" | "search_api" => Some(Self::SearchApi),
             "specstream" | "spec-stream" | "spec_stream" => Some(Self::SpecStream),
             "tinyfish" | "tiny-fish" | "tiny_fish" | "tinysearch" => Some(Self::TinyFish),
+            "serpapi" | "serp-api" | "serp_api" => Some(Self::SerpApi),
             _ => None,
         }
     }
@@ -121,6 +130,8 @@ impl SearchProvider {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Exa => "exa",
+            Self::ExaApi => "exa-api",
             Self::Bing => "bing",
             Self::DuckDuckGo => "duckduckgo",
             Self::Firecrawl => "firecrawl",
@@ -137,12 +148,13 @@ impl SearchProvider {
             Self::SearchApi => "searchapi",
             Self::SpecStream => "specstream",
             Self::TinyFish => "tinyfish",
+            Self::SerpApi => "serpapi",
         }
     }
 
     #[must_use]
     pub fn names_hint() -> &'static str {
-        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, baidu_html, volcengine, sofya, serply, deepseek, searchapi, specstream, tinyfish"
+        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, baidu_html, volcengine, sofya, serply, deepseek, searchapi, specstream, tinyfish, serpapi, exa, exa-api"
     }
 }
 
@@ -193,14 +205,14 @@ pub fn tavily_env_key() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-pub(super) fn search_env_provider() -> Option<SearchProvider> {
+pub(crate) fn search_env_provider() -> Option<SearchProvider> {
     std::env::var("CODEWHALE_SEARCH_PROVIDER")
         .or_else(|_| std::env::var("DEEPSEEK_SEARCH_PROVIDER"))
         .ok()
         .and_then(|raw| SearchProvider::parse(&raw))
 }
 
-pub(super) fn search_env_key() -> Option<String> {
+pub(crate) fn search_env_key() -> Option<String> {
     std::env::var("CODEWHALE_SEARCH_API_KEY")
         .or_else(|_| std::env::var("DEEPSEEK_SEARCH_API_KEY"))
         .ok()
@@ -233,23 +245,25 @@ pub struct SearchProviderResolution {
 }
 
 /// Web search provider configuration (`[search]` table in config.toml).
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
 pub struct SearchConfig {
     /// Search provider. Default: keyless `firecrawl`.
     #[serde(default)]
     pub provider: Option<SearchProvider>,
+    #[serde(default)]
+    pub image_provider: Option<String>,
     /// Optional search endpoint. With `duckduckgo`, this is a
     /// DuckDuckGo-compatible HTML endpoint. With `searxng`, this is the trusted
     /// SearXNG instance root or `/search` endpoint.
     #[serde(default)]
     pub base_url: Option<String>,
-    /// Optional for Firecrawl; required for Tavily, Bocha, Metaso, Baidu, Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream, or TinyFish.
+    /// Optional for Firecrawl; required for Tavily, Bocha, Metaso, Baidu, Volcengine, Sofya, Serply, DeepSeek, SearchApi, SpecStream, TinyFish, or SerpApi.
     /// Metaso also falls back to the `METASO_API_KEY` env var.
     /// Baidu also falls back to `BAIDU_SEARCH_API_KEY` env var.
     /// Serply also falls back to the `SERPLY_API_KEY` env var.
     /// SearchApi also falls back to the `SEARCHAPI_API_KEY` env var.
     /// SpecStream also falls back to the `SPECSTREAM_API_KEY` env var.
-    /// TinyFish also falls back to the `TINYFISH_API_KEY` env var.
+    /// TinyFish and SerpApi also fall back to `TINYFISH_API_KEY` and `SERPAPI_API_KEY`, respectively.
     /// Volcengine also falls back to `VOLCENGINE_API_KEY` / `VOLCENGINE_ARK_API_KEY` / `ARK_API_KEY` env vars.
     ///
     /// This slot is shared across providers. `TAVILY_API_KEY` is **not**
@@ -363,6 +377,8 @@ impl SearchProvider {
     #[must_use]
     pub fn display_name(self) -> &'static str {
         match self {
+            Self::Exa => "Exa MCP",
+            Self::ExaApi => "Exa API",
             Self::Bing => "Bing",
             Self::DuckDuckGo => "DuckDuckGo",
             Self::Firecrawl => "Firecrawl",
@@ -379,6 +395,7 @@ impl SearchProvider {
             Self::SearchApi => "SearchApi",
             Self::SpecStream => "SpecStream",
             Self::TinyFish => "TinyFish",
+            Self::SerpApi => "SerpApi",
         }
     }
 
@@ -386,12 +403,13 @@ impl SearchProvider {
     pub fn is_keyless(self) -> bool {
         matches!(
             self,
-            Self::Bing | Self::DuckDuckGo | Self::BaiduHtml | Self::Firecrawl
+            Self::Bing | Self::DuckDuckGo | Self::BaiduHtml | Self::Firecrawl | Self::Exa
         )
     }
 
     fn dedicated_key_envs(self) -> &'static [&'static str] {
         match self {
+            Self::ExaApi => &["EXA_API_KEY"],
             Self::Tavily => &["TAVILY_API_KEY"],
             Self::Metaso => &["METASO_API_KEY"],
             Self::Baidu => &["BAIDU_SEARCH_API_KEY"],
@@ -405,6 +423,7 @@ impl SearchProvider {
             Self::SearchApi => &["SEARCHAPI_API_KEY"],
             Self::SpecStream => &["SPECSTREAM_API_KEY"],
             Self::TinyFish => &["TINYFISH_API_KEY"],
+            Self::SerpApi => &["SERPAPI_API_KEY"],
             Self::DeepSeek => &["DEEPSEEK_API_KEY"],
             _ => &[],
         }
@@ -420,72 +439,11 @@ pub struct SearchProviderOption {
     pub keyless: bool,
 }
 
-const KEYED_PROVIDER_ORDER: [SearchProvider; 11] = [
-    SearchProvider::Tavily,
-    SearchProvider::Bocha,
-    SearchProvider::Metaso,
-    SearchProvider::Baidu,
-    SearchProvider::Volcengine,
-    SearchProvider::Sofya,
-    SearchProvider::Serply,
-    SearchProvider::DeepSeek,
-    SearchProvider::SearchApi,
-    SearchProvider::SpecStream,
-    SearchProvider::TinyFish,
-];
-
-#[must_use]
-pub fn is_dedicated_search_key_env(name: &str) -> bool {
-    KEYED_PROVIDER_ORDER
-        .iter()
-        .any(|provider| provider.dedicated_key_envs().contains(&name))
-}
-
-#[must_use]
-pub fn search_provider_options(
-    resolved: SearchProvider,
-    generic_key: Option<&str>,
-) -> Vec<SearchProviderOption> {
-    let has_env = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .is_some_and(|value| !value.trim().is_empty())
-    };
-    let generic_key = generic_key.map(str::trim).filter(|key| !key.is_empty());
-    let mut options = vec![SearchProviderOption {
-        id: SEARCH_PROVIDER_ANY.to_string(),
-        label: "Any".to_string(),
-        keyless: resolved.is_keyless(),
-    }];
-    for provider in [
-        SearchProvider::Firecrawl,
-        SearchProvider::DuckDuckGo,
-        SearchProvider::Bing,
-    ] {
-        options.push(SearchProviderOption {
-            id: provider.as_str().to_string(),
-            label: provider.display_name().to_string(),
-            keyless: true,
-        });
-    }
-    for provider in KEYED_PROVIDER_ORDER {
-        let keyed = provider
-            .dedicated_key_envs()
-            .iter()
-            .any(|name| has_env(name))
-            || (generic_key.is_some() && provider == resolved)
-            || (provider == SearchProvider::Tavily
-                && generic_key.is_some_and(looks_like_tavily_key));
-        if keyed {
-            options.push(SearchProviderOption {
-                id: provider.as_str().to_string(),
-                label: provider.display_name().to_string(),
-                keyless: false,
-            });
-        }
-    }
-    options
-}
+mod setup;
+#[cfg(test)]
+use setup::KEYED_PROVIDER_ORDER;
+pub(crate) use setup::trusted_endpoint;
+pub use setup::{SearchSetupEntry, is_dedicated_search_key_env, search_provider_options};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PersistedSearchChoice {
@@ -545,15 +503,14 @@ impl super::Config {
         &self,
         config_path: Option<&std::path::Path>,
     ) -> SearchProviderResolution {
-        self.saved_search_choice(config_path)
-            .and_then(|saved| saved.provider)
-            .map_or_else(
-                || self.search_provider_resolution(),
-                |provider| SearchProviderResolution {
-                    provider,
-                    source: SearchProviderSource::Config,
-                },
-            )
+        if !self.saved_search_provider_is_outranked()
+            && let Some(saved) = self.saved_search_choice(config_path)
+        {
+            let mut current = self.clone();
+            current.select_search_provider(saved.provider);
+            return current.search_provider_resolution();
+        }
+        self.search_provider_resolution()
     }
 
     #[must_use]
@@ -751,9 +708,12 @@ mod tests {
         assert!(is_dedicated_search_key_env("SPECSTREAM_API_KEY"));
         assert!(!is_dedicated_search_key_env("AWS_SECRET_ACCESS_KEY"));
         let options = search_provider_options(SearchProvider::SpecStream, Some("ss-1"));
-        let last = options.last().expect("the configured provider is offered");
+        let choice = options
+            .iter()
+            .find(|option| option.id == "specstream")
+            .expect("the configured provider is offered");
         assert_eq!(
-            (last.id.as_str(), last.label.as_str(), last.keyless),
+            (choice.id.as_str(), choice.label.as_str(), choice.keyless),
             ("specstream", "SpecStream", false)
         );
         assert!(!options[0].keyless);
@@ -802,14 +762,17 @@ mod tests {
     }
 
     #[test]
-    fn tinyfish_is_the_last_keyed_choice_and_never_the_default() {
-        assert_eq!(KEYED_PROVIDER_ORDER.last(), Some(&SearchProvider::TinyFish));
+    fn tinyfish_is_a_keyed_choice_and_never_the_default() {
+        assert!(KEYED_PROVIDER_ORDER.contains(&SearchProvider::TinyFish));
         assert!(!SearchProvider::TinyFish.is_keyless());
         assert!(is_dedicated_search_key_env("TINYFISH_API_KEY"));
         let options = search_provider_options(SearchProvider::TinyFish, Some("tf-1"));
-        let last = options.last().expect("the configured provider is offered");
+        let choice = options
+            .iter()
+            .find(|option| option.id == "tinyfish")
+            .expect("the configured provider is offered");
         assert_eq!(
-            (last.id.as_str(), last.label.as_str(), last.keyless),
+            (choice.id.as_str(), choice.label.as_str(), choice.keyless),
             ("tinyfish", "TinyFish", false)
         );
     }
@@ -821,6 +784,29 @@ mod tests {
             assert_eq!(
                 Config::default().search_provider_resolution().provider,
                 SearchProvider::Firecrawl
+            );
+        });
+    }
+
+    #[test]
+    fn serpapi_is_a_distinct_opt_in_google_search_provider() {
+        with_search_consent_env(&[], || {
+            let _key = EnvVarGuard::set("SERPAPI_API_KEY", "synthetic-serpapi-key");
+            let default = Config::default().search_provider_resolution().provider;
+            assert_eq!(default, SearchProvider::Firecrawl);
+            let configured: Config = toml::from_str("[search]\nprovider = 'serpapi'").unwrap();
+            let provider = configured.search_provider_resolution().provider;
+            assert_ne!(provider, SearchProvider::SearchApi);
+            for name in ["serpapi", "SerpApi", "serp-api", "serp_api"] {
+                assert_eq!(SearchProvider::parse(name), Some(provider));
+            }
+            assert_eq!(serde_json::to_string(&provider).unwrap(), "\"serpapi\"");
+            assert!(is_dedicated_search_key_env("SERPAPI_API_KEY"));
+            let choices = search_provider_options(default, None);
+            let choice = choices.last().unwrap();
+            assert_eq!(
+                (choice.id.as_str(), choice.label.as_str(), choice.keyless),
+                ("serpapi", "SerpApi", false)
             );
         });
     }

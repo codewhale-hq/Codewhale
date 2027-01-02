@@ -195,6 +195,7 @@ pub fn forces_full_access_prompt_for_key(approval_key: &str) -> bool {
         || approval_key.starts_with("extcall:ext:")
         || approval_key.starts_with(CREATOR_HUMAN_APPROVAL_KEY_PREFIX)
         || approval_key.starts_with(crate::tools::web::consent::CONSENT_APPROVAL_KEY_PREFIX)
+        || crate::mcp::account_connector::is_account_approval_key(approval_key)
 }
 
 /// Exact and grouping keys for one call, as the engine puts them on an
@@ -514,11 +515,19 @@ pub fn computer_use_batch_hidden_gate(tool_name: &str, input: &Value) -> Option<
         })
 }
 
-fn exact_shell_call_key(tool_name: &str, input: &serde_json::Value) -> String {
+pub(crate) fn shell_execution_input(input: &Value) -> std::borrow::Cow<'_, Value> {
+    if input.get("description").is_none() {
+        return std::borrow::Cow::Borrowed(input);
+    }
     let mut execution_input = input.clone();
     if let Some(fields) = execution_input.as_object_mut() {
         fields.remove("description");
     }
+    std::borrow::Cow::Owned(execution_input)
+}
+
+fn exact_shell_call_key(tool_name: &str, input: &Value) -> String {
+    let execution_input = shell_execution_input(input);
     format!("shell:{tool_name}:{}", hash_json_value(&execution_input))
 }
 

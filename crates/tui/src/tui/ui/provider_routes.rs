@@ -5,6 +5,7 @@
 //! Moved verbatim out of `ui.rs`.
 
 use super::*;
+use codewhale_engine::file_scope::FileScope;
 
 pub(crate) use crate::tui::provider_choice::{chosen_provider, switch_failed_receipt};
 
@@ -13,7 +14,7 @@ pub(crate) fn complete_trust_directory_onboarding(
     config: &Config,
 ) -> Result<(), String> {
     onboarding::mark_trusted(&app.workspace).map_err(|err| err.to_string())?;
-    app.trust_mode = true;
+    app.set_file_scope(FileScope::Project);
     // `rebind`, not `new`: trusting the directory can add project hooks, but
     // it does not start a new session. Hooks that already fired this session
     // reported a `DEEPSEEK_SESSION_ID`, and it has to keep meaning the same
@@ -37,7 +38,7 @@ pub(crate) fn complete_trust_directory_onboarding(
 /// Tools and hooks stay restricted for this session; the next launch will
 /// re-prompt until the user trusts (or uses an explicit trust command).
 pub(crate) fn continue_without_trusting_directory(app: &mut App) {
-    app.trust_mode = false;
+    app.set_file_scope(FileScope::Project);
     app.show_onboarding_notice(
         commands::trust_note::untrusted_notice(app),
         StatusToastLevel::Warning,
@@ -181,15 +182,41 @@ pub(crate) fn begin_first_connection_setup(app: &mut App) {
 }
 
 pub(crate) fn complete_provider_picker_onboarding(app: &mut App, provider: ProviderKind) {
-    // Ordinary `/provider` changes stay session-local until the operator
-    // answers the route-save prompt. Onboarding is different: choosing a
-    // provider is the explicit decision that establishes the startup route.
-    // Persist the exact live identity/model before advancing, otherwise a
-    // clean first run can finish on Ollama (or another non-DeepSeek route)
-    // while the next launch silently reconstructs the old DeepSeek default.
-    // The user-global `config.toml` owns this startup choice.
+    let saved = app.try_save_live_route_as_startup_default().map(|_| ());
+    finish_provider_setup(app, provider, saved);
+}
+
+pub(crate) async fn complete_provider_choice(
+    app: &mut App,
+    provider: ProviderKind,
+    pin_model: bool,
+) {
+    if pin_model {
+        complete_provider_picker_onboarding(app, provider);
+        return;
+    }
+    let identity = app.admitted_provider_identity().cloned();
+    let selected = app.config_path.clone();
+    #[cfg(test)]
+    let ticket = crate::test_support::env_scope_ticket();
+    let saved = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        let path = codewhale_engine::model_preference::preference_path(selected.as_deref())?;
+        codewhale_engine::model_preference::persist_recommended_if_unset(
+            &path,
+            &identity.map_err(anyhow::Error::msg)?,
+        )
+    })
+    .await
+    .map_err(anyhow::Error::from)
+    .and_then(|result| result);
+    finish_provider_setup(app, provider, saved);
+}
+
+fn finish_provider_setup(app: &mut App, provider: ProviderKind, saved: anyhow::Result<()>) {
     let earlier = app.route_receipt().cloned();
-    if let Err(err) = app.try_save_live_route_as_startup_default() {
+    if let Err(err) = saved {
         // Persistence is part of completing first-run provider setup. Keep
         // the provider step active on failure so the current session may
         // use the selected route, but onboarding cannot claim that the
@@ -212,6 +239,7 @@ pub(crate) fn complete_provider_picker_onboarding(app: &mut App, provider: Provi
         app.needs_redraw = true;
         return;
     }
+    app.pending_route_save = None;
     app.onboarding_provider = provider;
     app.onboarding_needs_api_key = false;
     app.onboarding_key_rejected = None;
@@ -684,7 +712,8 @@ pub(crate) fn validated_profile_default_route(
     let identity = config
         .active_provider_identity()
         .map_err(anyhow::Error::msg)?;
-    let model = config.default_model();
+    let model =
+        codewhale_engine::model_preference::try_launch_model(config).map_err(anyhow::Error::msg)?;
     resolve_runtime_route_for_identity(config, &identity, Some(&model))
         .and_then(codewhale_engine::route_runtime::ResolvedRuntimeRoute::validate)
         .map_err(anyhow::Error::msg)
@@ -1148,6 +1177,9 @@ async fn switch_provider_inner(
     // made in another folder.
     if !saved_lookup {
         app.note_session_route_change(&target_identity, &new_model);
+        if let Some(pending) = app.pending_route_save.as_mut() {
+            pending.automatic = model_override.is_none();
+        }
     }
     let persist_warning: Option<String> = None;
 

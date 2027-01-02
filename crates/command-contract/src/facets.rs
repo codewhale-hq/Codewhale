@@ -711,6 +711,7 @@ pub struct PluginMcpServerDetail {
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
     pub url: Option<String>,
+    pub headers: Vec<(String, String)>,
     pub env_headers: Vec<(String, String)>,
     pub bearer_token_env_var: Option<String>,
     pub connect_timeout_secs: Option<u64>,
@@ -764,7 +765,7 @@ pub struct PluginSummary {
 /// Carries every semantic value the render helpers consume. The complete
 /// `LoadedPlugin` never crosses the boundary; only branch-consumed fields are
 /// projected here (D10).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PluginDetail {
     /// Inventory summary string (host-computed, e.g. `skills=1 mcp=0`).
     pub inventory_summary: String,
@@ -794,6 +795,8 @@ pub struct PluginDetail {
     pub trusted: bool,
     pub enabled: bool,
     pub unsupported_labels: Vec<String>,
+    pub left_out_parts: Vec<String>,
+    pub hooks: Vec<String>,
     pub supported_labels: Vec<String>,
     pub skills: Vec<String>,
     pub commands: Vec<String>,
@@ -801,6 +804,7 @@ pub struct PluginDetail {
     pub filesystem_roots: Vec<String>,
     pub network_hosts: Vec<String>,
     pub stdio_mcp_servers: usize,
+    pub stdio_contained: bool,
     pub lifecycle_mutation: bool,
     pub mcp_servers: Vec<PluginMcpServerDetail>,
     pub diagnostics: Vec<PluginDiagnostic>,

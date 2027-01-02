@@ -678,13 +678,17 @@ impl HotbarSetupView {
         };
         let rows = self.actions_for_source(source);
         if rows.is_empty() {
-            EmptyState::new(
-                "No matching actions",
-                "Clear the filter or switch categories to find another bindable action.",
-            )
-            .primary_action("/", "filter")
-            .secondary_action("Esc", "clear filter")
-            .render(area, buf);
+            let empty = if self.filter_focused || !self.query.is_empty() {
+                EmptyState::new(
+                    "No matching actions",
+                    "Clear the filter or switch categories to find another bindable action.",
+                )
+                .primary_action("Esc", "clear filter")
+            } else {
+                EmptyState::new("No actions", "Switch categories to find a bindable action.")
+                    .primary_action("Tab", "category")
+            };
+            empty.render(area, buf);
             return;
         }
         let mut lines = vec![Line::from(Span::styled(
@@ -714,7 +718,6 @@ impl HotbarSetupView {
                 "Move through the catalog to preview the selected slot binding.",
             )
             .primary_action("Tab", "category")
-            .secondary_action("/", "filter")
             .render(area, buf);
             return;
         };
@@ -967,13 +970,19 @@ impl ModalView for HotbarSetupView {
         let inner = block.inner(popup_area);
         block.render(popup_area, buf);
 
-        let content = render_modal_footer(
-            inner,
-            buf,
-            &[
-                ActionHint::new("Tab/Shift+Tab", "source"),
-                ActionHint::new("↑/↓", "action"),
-                ActionHint::new("1-8", "slot"),
+        let mut hints = vec![
+            ActionHint::new("Tab/Shift+Tab", "source"),
+            ActionHint::new("↑/↓", "action"),
+            ActionHint::new("1-8", "slot"),
+        ];
+        if self.filter_focused {
+            hints.extend([
+                ActionHint::new("Enter", "assign"),
+                ActionHint::new("Delete", "clear"),
+                ActionHint::new("Esc", "clear filter"),
+            ]);
+        } else {
+            hints.extend([
                 ActionHint::new("/", "filter"),
                 ActionHint::new("Enter/A", "assign"),
                 ActionHint::new("Space", "toggle"),
@@ -981,8 +990,9 @@ impl ModalView for HotbarSetupView {
                 ActionHint::new("s", "save"),
                 ActionHint::new("d", "disable"),
                 ActionHint::new("Esc", "cancel"),
-            ],
-        );
+            ]);
+        }
+        let content = render_modal_footer(inner, buf, &hints);
         let header_height = content.height.min(5);
         let header = Rect {
             x: content.x,
@@ -1132,6 +1142,25 @@ mod tests {
 
     fn rendered_text(view: &HotbarSetupView) -> String {
         rendered_text_at(view, 140, 36)
+    }
+
+    #[test]
+    fn the_footer_drops_letter_actions_while_the_filter_takes_letters() {
+        let app = test_app();
+        let mut view = HotbarSetupView::new(&app, &Config::default());
+        assert!(rendered_text(&view).contains("s save"));
+        for code in [KeyCode::Char('/'), KeyCode::Char('s'), KeyCode::Char('d')] {
+            view.handle_key(key(code));
+        }
+        assert_eq!(view.query, "sd");
+        assert!(!view.confirm_disable);
+        let typing = rendered_text(&view);
+        for gone in ["s save", "d disable", "/ filter", "Enter/A", "C/Delete"] {
+            assert!(!typing.contains(gone), "{gone}: {typing}");
+        }
+        assert!(typing.contains("Esc clear filter"), "{typing}");
+        view.handle_key(key(KeyCode::Esc));
+        assert!(rendered_text(&view).contains("s save"));
     }
 
     #[test]

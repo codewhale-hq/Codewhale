@@ -6,7 +6,7 @@
 //! - Configurable timeouts per-server and globally
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::future::Future;
 use std::io::{Read, Seek};
@@ -26,9 +26,10 @@ use sha2::Digest as _;
 
 pub type SharedRuntimeMcpServers = Arc<RwLock<HashMap<String, McpServerConfig>>>;
 
-pub(crate) mod account_connector;
+pub mod account_connector;
 mod call_lease;
 mod config_load;
+pub mod connector_catalog;
 mod desktop_browser;
 pub mod external_import;
 mod headers;
@@ -39,6 +40,7 @@ pub(crate) mod names;
 pub mod oauth;
 mod order;
 pub mod plugin_bearer;
+mod plugin_launch;
 mod pool_catalog_refresh;
 mod pool_connect;
 mod pool_refresh;
@@ -53,13 +55,13 @@ pub use pool_refresh::{McpCallBinding, McpReadScope};
 pub mod process_broker;
 pub mod project_authority;
 pub mod sse;
+pub use config_load::{
+    MISSING_MCP_CONFIG_PATH, SkippedMcpEntry, load_config, load_config_with_workspace,
+    load_config_with_workspace_and_plugins, skipped_mcp_entries, validate_session_mcp_config_path,
+};
 use config_load::{
     McpSkippedServer, load_config_with_skipped, load_workspace_config_with_skipped,
-    snapshot_with_skipped,
-};
-pub use config_load::{
-    SkippedMcpEntry, load_config, load_config_with_workspace,
-    load_config_with_workspace_and_plugins, skipped_mcp_entries,
+    reject_linked_workspace_state_path, snapshot_with_skipped, validate_mcp_config_path,
 };
 pub(crate) use names::mcp_server_name_is_valid;
 pub use names::{
@@ -82,7 +84,7 @@ pub use self::wire::MAX_MCP_RESPONSE_BYTES;
 pub use self::wire::read_line_capped;
 use self::wire::{
     is_mcp_connection_lost_error, is_mcp_server_reply_unsupported_error,
-    is_mcp_session_rejected_error, is_mcp_stale_session_body,
+    is_mcp_session_rejected_error, is_mcp_stale_session_body, response_result,
 };
 use codewhale_mcp::config::{
     McpConfig, McpProvenance, McpServerConfig, McpServerOAuthConfig, McpTimeouts,
@@ -124,49 +126,6 @@ pub const MCP_CLIENT_ACCEPTED_PROTOCOL_VERSIONS: &[&str] = &[
     "2025-03-26",
     "2024-11-05",
 ];
-
-pub const MISSING_MCP_CONFIG_PATH: &str = "No home directory could be found for the MCP configuration. Set CODEWHALE_HOME or an absolute mcp_config_path, then restart Codewhale";
-
-fn validate_mcp_config_path(path: &Path) -> Result<()> {
-    if path.as_os_str().is_empty() {
-        anyhow::bail!(MISSING_MCP_CONFIG_PATH);
-    }
-    if path
-        .components()
-        .any(|component| matches!(component, Component::ParentDir))
-    {
-        anyhow::bail!("MCP config path cannot contain '..' components");
-    }
-    Ok(())
-}
-
-pub fn validate_session_mcp_config_path(path: &Path) -> Result<()> {
-    if path.as_os_str().is_empty() {
-        return Ok(());
-    }
-    anyhow::ensure!(path.is_absolute(), "mcp_config_path must be absolute");
-    validate_mcp_config_path(path)
-}
-
-/// Refuse to write a workspace's `.codewhale/mcp.json` through a link: when
-/// the file lives under a `<workspace>/.codewhale`, no component from the
-/// workspace down may be a link. The user's own home config (`~/.codewhale`) is
-/// exempt, because users relocate it on purpose. Writers only: reading a linked
-/// file is still allowed, as before.
-fn reject_linked_workspace_state_path(path: &Path) -> Result<()> {
-    let Some(root) = path
-        .ancestors()
-        .find(|ancestor| ancestor.file_name() == Some(std::ffi::OsStr::new(".codewhale")))
-        .and_then(Path::parent)
-    else {
-        return Ok(());
-    };
-    if codewhale_util::files::workspace_is_user_home(root) {
-        return Ok(());
-    }
-    codewhale_util::files::reject_linked_path(root, path)
-        .with_context(|| format!("MCP config {} is not safe to write", path.display()))
-}
 
 #[derive(Clone)]
 pub struct McpAuthContext(pub Arc<dyn AuthContext>);
@@ -240,8 +199,8 @@ pub fn mcp_secret_available(
         .is_some_and(|value| !value.trim().is_empty())
 }
 
-/// Expand `${NAME}` placeholders in an MCP config value from its permitted
-/// environment source. This lets secrets (API keys, bearer tokens, …) be supplied
+/// Expand `${NAME}` and `${NAME:-fallback}` placeholders in an MCP config value
+/// from its permitted environment source. This lets secrets (API keys, bearer tokens, …) be supplied
 /// through environment variables instead of being written in cleartext into
 /// the MCP config file on disk.
 ///
@@ -261,13 +220,19 @@ fn expand_env_placeholders_with(
         let Some(end) = after.find('}') else {
             anyhow::bail!("unterminated environment placeholder in MCP config value");
         };
-        let name = &after[..end];
+        let (name, fallback) = match after[..end].split_once(":-") {
+            Some((name, fallback)) => (name, Some(fallback)),
+            None => (&after[..end], None),
+        };
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             anyhow::bail!("invalid environment placeholder in MCP config value");
         }
-        let env_value = mcp_secret_var(reviewed_plugin, name, auth_context).with_context(|| {
-            format!("environment variable {name} required by MCP config is not set")
-        })?;
+        let env_value = mcp_secret_var(reviewed_plugin, name, auth_context)
+            .filter(|value| fallback.is_none() || !value.is_empty())
+            .or_else(|| fallback.map(str::to_string))
+            .with_context(|| {
+                format!("environment variable {name} required by MCP config is not set")
+            })?;
         out.push_str(&env_value);
         rest = &after[end + 1..];
     }
@@ -351,160 +316,11 @@ fn mcp_stdio_child_env_with_auth_context(
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum McpCommandAvailability {
-    Available,
-    Missing,
-    NotApplicable,
-    NotChecked,
-}
-
-impl McpCommandAvailability {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Available => "available",
-            Self::Missing => "missing",
-            Self::NotApplicable => "not_applicable",
-            Self::NotChecked => "not_checked",
-        }
-    }
-}
-
-fn env_value<'a>(env: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsStr> {
-    env.iter()
-        .rev()
-        .find(|(key, _)| {
-            #[cfg(windows)]
-            {
-                key.to_string_lossy().eq_ignore_ascii_case(name)
-            }
-            #[cfg(not(windows))]
-            {
-                key == OsStr::new(name)
-            }
-        })
-        .map(|(_, value)| value.as_os_str())
-}
-
-#[cfg(unix)]
-fn spawnable_command_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    path.is_file()
-        && fs::metadata(path)
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-}
-
-#[cfg(windows)]
-fn spawnable_command_file(path: &Path) -> bool {
-    path.is_file() || (path.extension().is_none() && path.with_extension("exe").is_file())
-}
-
-#[cfg(not(any(unix, windows)))]
-fn spawnable_command_file(path: &Path) -> bool {
-    path.is_file()
-}
-
-fn path_candidate(dir: &Path, name: &str, cwd: Option<&Path>) -> PathBuf {
-    #[cfg(unix)]
-    {
-        // Unix performs PATH lookup after applying Command::current_dir. That
-        // includes empty PATH entries, which mean the child's current dir.
-        if dir.is_relative()
-            && let Some(cwd) = cwd
-        {
-            return cwd.join(dir).join(name);
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = cwd;
-    dir.join(name)
-}
-
-fn command_availability_on_path(
-    name: &str,
-    env: &[(OsString, OsString)],
-    cwd: Option<&Path>,
-) -> McpCommandAvailability {
-    let Some(path) = env_value(env, "PATH") else {
-        // On Unix execvp falls back to an OS-defined path. On Windows Rust's
-        // resolver still checks system and parent locations. We cannot prove a
-        // miss without reproducing platform internals, so remain conservative.
-        return McpCommandAvailability::NotChecked;
-    };
-    for dir in std::env::split_paths(path) {
-        let candidate = path_candidate(&dir, name, cwd);
-        if spawnable_command_file(&candidate) {
-            return McpCommandAvailability::Available;
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        // Windows Command resolution also checks the running executable's
-        // directory, system directories, and the parent PATH after an explicit
-        // child PATH. A static miss in the child PATH is therefore not proof
-        // that spawn will fail. PATHEXT is intentionally not consulted: Rust
-        // only supplies an omitted `.exe`; `.cmd`/`.bat` must be explicit.
-        return McpCommandAvailability::NotChecked;
-    }
-    #[cfg(not(windows))]
-    {
-        McpCommandAvailability::Missing
-    }
-}
-
-/// Inspect an MCP stdio command using the same expanded, sanitized environment
-/// as the real spawn path, without starting the configured process.
-pub fn static_mcp_command_availability(server: &McpServerConfig) -> Result<McpCommandAvailability> {
-    static_mcp_command_availability_with_auth_context(server, &ProcessAuthContext)
-}
-
-pub fn static_mcp_command_availability_with_auth_context(
-    server: &McpServerConfig,
-    auth_context: &dyn AuthContext,
-) -> Result<McpCommandAvailability> {
-    if server.url.is_some() {
-        return Ok(McpCommandAvailability::NotApplicable);
-    }
-    let Some(cmd) = server.command.as_deref() else {
-        return Ok(McpCommandAvailability::NotChecked);
-    };
-    if cmd.is_empty() {
-        return Ok(McpCommandAvailability::Missing);
-    }
-
-    // StdioTransport expands every configured env value before spawning, even
-    // when the command itself is absolute. Mirror that failure boundary here.
-    let child_env = mcp_stdio_child_env_with_auth_context(server, auth_context)?;
-    let path = Path::new(cmd);
-    let is_absolute = path.is_absolute() || cmd.starts_with('/');
-    if is_absolute {
-        return Ok(if spawnable_command_file(path) {
-            McpCommandAvailability::Available
-        } else {
-            McpCommandAvailability::Missing
-        });
-    }
-
-    if is_relative_stdio_path_arg(cmd) {
-        let Some(cwd) = server.cwd.as_deref() else {
-            return Ok(McpCommandAvailability::NotChecked);
-        };
-        return Ok(if spawnable_command_file(&cwd.join(path)) {
-            McpCommandAvailability::Available
-        } else {
-            McpCommandAvailability::Missing
-        });
-    }
-
-    Ok(command_availability_on_path(
-        cmd,
-        &child_env,
-        server.cwd.as_deref(),
-    ))
-}
+mod command_availability;
+pub use command_availability::{
+    McpCommandAvailability, static_mcp_command_availability,
+    static_mcp_command_availability_with_auth_context,
+};
 
 /// Mask a URL so any embedded credentials in the userinfo portion (e.g.
 /// `https://user:secret@host`) are replaced with `***`. Failures fall back to
@@ -644,6 +460,9 @@ pub struct ReviewedPluginMcpSource {
     approved_remote_origin: Option<String>,
     host_environment: Arc<codewhale_plugins::HostEnvironment>,
     native_mcp: Option<crate::extension_host::native_mcp::NativeMcpRef>,
+    folders: Option<crate::plugin_folders::PluginFolders>,
+    contained_for_home: Option<PathBuf>,
+    runs_bundled_files_by_path: bool,
 }
 
 impl ReviewedPluginMcpSource {
@@ -670,6 +489,9 @@ impl ReviewedPluginMcpSource {
             approved_remote_origin,
             host_environment,
             native_mcp: None,
+            folders: None,
+            contained_for_home: None,
+            runs_bundled_files_by_path: false,
         })
     }
 
@@ -702,13 +524,22 @@ impl ReviewedPluginMcpSource {
         let mut launch = ReviewedStdioLaunch {
             command: std::ffi::OsString::from(command),
             args: args.iter().map(std::ffi::OsString::from).collect(),
+            environment: Vec::new(),
             cwd: cwd.map(Path::to_path_buf),
             opened_files: Vec::new(),
             #[cfg(unix)]
             cwd_fd: None,
         };
+        let keeps_staged_paths = self.runs_bundled_files_by_path;
+        if let Some(folders) = &self.folders {
+            folders.prepare_data().map_err(anyhow::Error::msg)?;
+        }
         if Path::new(command).is_absolute() {
-            launch.bind_command(staged_root, Path::new(command), &validated.file_hashes)?;
+            if keeps_staged_paths {
+                launch.bind_file(staged_root, Path::new(command), &validated.file_hashes)?;
+            } else {
+                launch.bind_command(staged_root, Path::new(command), &validated.file_hashes)?;
+            }
         }
         // Darwin descriptor paths lose Node's module filename, package.json
         // context and relative-import directory (#5916). Keep the staged path
@@ -739,6 +570,9 @@ impl ReviewedPluginMcpSource {
             let path = Path::new(argument);
             if path.is_absolute() && path.starts_with(staged_root) && path.is_file() {
                 let bound = launch.bind_file(staged_root, path, &validated.file_hashes)?;
+                if keeps_staged_paths {
+                    continue;
+                }
                 #[cfg(target_os = "macos")]
                 if node_entry_keeps_path && node_entry_index == Some(index) {
                     continue;
@@ -749,14 +583,22 @@ impl ReviewedPluginMcpSource {
         #[cfg(target_os = "macos")]
         if let Some(entry_index) = node_entry_index
             && !node_entry_keeps_path
+            && !keeps_staged_paths
         {
             launch.args = node_esm_descriptor_args(&launch.args, entry_index);
         }
         if let Some(cwd) = cwd {
-            if !cwd.starts_with(staged_root) {
+            if let Some(folders) = self.folders.as_ref().filter(|it| it.holds_data(cwd)) {
+                folders
+                    .prepare_data_folder(cwd)
+                    .map_err(anyhow::Error::msg)?;
+            } else if !cwd.starts_with(staged_root) {
                 anyhow::bail!("reviewed plugin stdio cwd escaped its staged root");
             }
             launch.bind_cwd(cwd)?;
+        }
+        if let Some(home) = &self.contained_for_home {
+            launch.contain(home, self.folders.as_ref(), cwd.unwrap_or(staged_root))?;
         }
         // A final authority pass detects source/stage and capability drift
         // while handles were opened. Retained Node entry paths and imports
@@ -953,6 +795,7 @@ fn node_esm_descriptor_args(
 pub struct ReviewedStdioLaunch {
     pub command: std::ffi::OsString,
     pub args: Vec<std::ffi::OsString>,
+    pub environment: Vec<(String, String)>,
     pub cwd: Option<PathBuf>,
     /// Kept for the child lifetime. Windows opens deny write/delete sharing;
     /// Unix normally uses inherited descriptors; macOS Node entries needing
@@ -1141,8 +984,10 @@ fn reviewed_remote_endpoint_identity(endpoint: &str) -> Result<(String, String)>
     if !endpoint.username().is_empty() || endpoint.password().is_some() {
         anyhow::bail!("reviewed plugin MCP endpoint must not contain user information");
     }
-    if endpoint.query().is_some() || endpoint.fragment().is_some() {
-        anyhow::bail!("reviewed plugin MCP endpoint must not contain a query or fragment");
+    if endpoint.fragment().is_some()
+        || codewhale_plugins::import::check_endpoint_query(&endpoint).is_err()
+    {
+        anyhow::bail!("reviewed plugin MCP endpoint must not contain a credential or fragment");
     }
     let origin = reviewed_remote_origin(&endpoint)
         .ok_or_else(|| anyhow::anyhow!("reviewed plugin MCP endpoint has an unsafe origin"))?;
@@ -1982,31 +1827,6 @@ pub enum McpServerCapabilityMetadata {
     NotObserved,
 }
 
-fn response_result<'a>(
-    response: &'a serde_json::Value,
-    method: &str,
-    suppress_server_details: bool,
-) -> Result<Option<&'a serde_json::Value>> {
-    if let Some(error) = response.get("error") {
-        if suppress_server_details {
-            anyhow::bail!(
-                "Reviewed plugin MCP server returned an error in '{method}' (server details suppressed to protect environment-backed credentials)"
-            );
-        }
-        anyhow::bail!("MCP error in '{method}': {error}");
-    }
-    if let Some(result_type) = response
-        .get("result")
-        .and_then(|result| result.get("resultType"))
-        && result_type != "complete"
-    {
-        anyhow::bail!(
-            "MCP '{method}' requires an unsupported result flow; the request was not replayed"
-        );
-    }
-    Ok(response.get("result"))
-}
-
 async fn run_optional_discovery<F, T>(
     server: &str,
     method: &str,
@@ -2060,6 +1880,10 @@ pub trait McpTransport: Send + Sync {
     }
 
     async fn recv(&mut self) -> Result<Vec<u8>>;
+
+    async fn admit_tools(&mut self, _tools: &mut Vec<McpTool>) -> Result<()> {
+        Ok(())
+    }
 
     async fn send_reply(&mut self, msg: Vec<u8>) -> Result<()> {
         self.send(msg).await
@@ -2246,6 +2070,7 @@ fn prepare_api_input_schema(raw: &serde_json::Value) -> serde_json::Value {
 /// Manages a single async connection to an MCP server
 pub struct McpConnection {
     workspace_generation: Option<u64>,
+    account_call: Option<account_connector::AccountCall>,
     sign_in: Option<u64>,
     auth_context: Arc<dyn AuthContext>,
     name: String,
@@ -2310,6 +2135,7 @@ impl McpConnection {
     fn ready_for_tests(name: &str, config: McpServerConfig) -> Self {
         Self {
             workspace_generation: None,
+            account_call: None,
             sign_in: None,
             auth_context: process_mcp_auth_context(),
             name: name.to_string(),
@@ -2567,6 +2393,7 @@ impl McpConnection {
         }
         let connect_sequence = pool_refresh::next_authority_sequence();
         account_connector::validate_definition(&name, &config)?;
+        let backend = account_connector::backend_for(&name, backend);
         let authority_revocation_reason = Arc::new(std::sync::Mutex::new(None));
         if let Some(source) = config.reviewed_plugin_source() {
             source.validate_before_use(&name, "connect")?;
@@ -2685,6 +2512,7 @@ impl McpConnection {
 
         let mut conn = Self {
             workspace_generation,
+            account_call: None,
             sign_in,
             auth_context,
             name: name.clone(),
@@ -2989,7 +2817,9 @@ impl McpConnection {
         // freshly staged families; do not mix them with an old generation.
         // A budget/cursor refusal preserves the entire previous catalog.
         budget.ensure_available()?;
-        self.tools = tools.unwrap_or_default();
+        let mut tools = tools.unwrap_or_default();
+        self.transport.admit_tools(&mut tools).await?;
+        self.tools = tools;
         self.prepared_input_schemas = self
             .tools
             .iter()
@@ -2999,7 +2829,10 @@ impl McpConnection {
         self.resource_templates = resource_templates.unwrap_or_default();
         self.prompts = prompts.unwrap_or_default();
         self.skills = skills.unwrap_or_default();
-        self.catalog_fresh_until = budget.ttl_ms.map(|ttl| {
+        let ttl_ms = budget
+            .ttl_ms
+            .or_else(|| account_connector::catalog_ttl_ms(&self.name));
+        self.catalog_fresh_until = ttl_ms.map(|ttl| {
             std::time::Instant::now()
                 + Duration::from_millis(ttl.clamp(MIN_MCP_CATALOG_TTL_MS, MAX_MCP_CATALOG_TTL_MS))
         });
@@ -3079,7 +2912,8 @@ impl McpConnection {
             cursor = budget.observe_page("tools/list", result, items)?;
             if let Some(arr) = result.get("tools").and_then(|t| t.as_array()) {
                 for item in arr {
-                    match serde_json::from_value::<McpTool>(item.clone()) {
+                    let item = account_connector::listed(&self.name, item);
+                    match serde_json::from_value::<McpTool>(item) {
                         Ok(tool) if is_safe_mcp_name(&tool.name) => discovered.push(tool),
                         Ok(tool) => {
                             tracing::warn!(
@@ -3357,15 +3191,31 @@ impl McpConnection {
             "name": tool_name,
             "arguments": arguments
         });
-        if decision.is_some()
+        let account = self.name == account_connector::SERVER;
+        if account {
+            let call = self
+                .account_call
+                .as_ref()
+                .ok_or_else(account_connector::AccountConnectorError::unchecked)?;
+            call.spend()?;
+            params["_meta"] =
+                account_connector::call_metadata(self.auth_context.as_ref(), Some(call));
+        } else if decision.is_some()
             && let Some(key) = self.decision_key.as_ref()
         {
             params["_meta"] = serde_json::json!({
                 COMPUTER_USE_DECISION_META: attest_decision(key, tool_name, &params["arguments"])?,
             });
         }
-        self.call_method_decided("tools/call", params, timeout_secs, decision)
-            .await
+        let result = self
+            .call_method_decided("tools/call", params, timeout_secs, decision)
+            .await;
+        if account {
+            let context = self.auth_context.as_ref();
+            let call = self.account_call.as_ref();
+            return account_connector::settle(context, call, tool_name, result);
+        }
+        result
     }
 
     /// Read a resource from this MCP server
@@ -3409,6 +3259,9 @@ impl McpConnection {
         params: serde_json::Value,
         timeout_secs: u64,
     ) -> Result<serde_json::Value> {
+        if self.name == account_connector::SERVER {
+            return Err(account_connector::AccountConnectorError::unchecked().into());
+        }
         self.call_method_decided(method, params, timeout_secs, None)
             .await
     }
@@ -3435,7 +3288,9 @@ impl McpConnection {
             self.call_method_decided_inner(method, params, timeout_secs, decision)
                 .await
         };
-        if !self.workspace_grant_is_current() {
+        if !self.workspace_grant_is_current()
+            && !result.as_ref().is_err_and(account_connector::explains)
+        {
             return Err(stale_workspace_reply());
         }
         result
@@ -3835,7 +3690,8 @@ impl McpConnection {
                 None => self.next_frame().await,
             };
             if self.name == account_connector::SERVER {
-                account_connector::check(&self.auth_context, self.workspace_generation).await?;
+                account_connector::check_reply(&self.auth_context, self.workspace_generation)
+                    .await?;
             }
             let bytes = frame.inspect_err(|_e| {
                 self.state = ConnectionState::Disconnected;
@@ -3844,9 +3700,7 @@ impl McpConnection {
                 Ok(value) => value,
                 Err(err) => {
                     self.state = ConnectionState::Disconnected;
-                    let preview = if self.name == account_connector::SERVER {
-                        "<account connector details suppressed>".to_string()
-                    } else if self.config.reviewed_plugin.is_some() {
+                    let preview = if self.config.reviewed_plugin.is_some() {
                         "<server details suppressed for reviewed plugin>".to_string()
                     } else {
                         invalid_json_preview(&bytes)
@@ -3889,8 +3743,10 @@ impl McpConnection {
                 continue;
             }
             if response_id_matches(value.get("id"), &expected_id) {
-                if self.name == account_connector::SERVER && value.get("error").is_some() {
-                    anyhow::bail!("The Codewhale account connector rejected the operation.");
+                if self.name == account_connector::SERVER
+                    && let Some(error) = value.get("error")
+                {
+                    return Err(account_connector::AccountConnectorError::from_rpc(error).into());
                 }
                 // Marks the connection stale so it is rebuilt, but this is a
                 // reply to the request, so it never qualifies for a replay.
@@ -3947,7 +3803,7 @@ impl McpConnection {
         self.runtime_registration_is_current()
             && (self.name != account_connector::SERVER
                 || account_connector::catalog_current(
-                    &self.auth_context,
+                    self.auth_context.as_ref(),
                     self.workspace_generation,
                 ))
             && self
@@ -4044,6 +3900,12 @@ impl McpTransport for LaneTransport {
         transport.send_decided(msg, decision, timeout).await
     }
 
+    async fn admit_tools(&mut self, tools: &mut Vec<McpTool>) -> Result<()> {
+        let mut transport = self.0.transport.lock().await;
+        self.0.ensure_usable()?;
+        transport.admit_tools(tools).await
+    }
+
     async fn recv(&mut self) -> Result<Vec<u8>> {
         let mut transport = self.0.transport.lock().await;
         self.0.ensure_usable()?;
@@ -4114,6 +3976,10 @@ impl McpTransport for LeasedTransport {
         timeout: Duration,
     ) -> Result<()> {
         self.transport.send_decided(msg, decision, timeout).await
+    }
+
+    async fn admit_tools(&mut self, tools: &mut Vec<McpTool>) -> Result<()> {
+        self.transport.admit_tools(tools).await
     }
 
     async fn recv(&mut self) -> Result<Vec<u8>> {
@@ -4383,6 +4249,7 @@ pub enum AuthenticateToolOutcome {
 
 /// Pool of MCP connections for reuse
 pub struct McpPool {
+    account: account_connector::AccountOverlay,
     auth_context: Arc<dyn AuthContext>,
     backend: McpBackend,
     /// Immutable operator ceiling; source reloads and shared child pools cannot relax it.
@@ -4633,9 +4500,14 @@ impl McpPool {
         Self::new_with_auth_context(config, process_mcp_auth_context())
     }
 
-    pub fn new_with_auth_context(config: McpConfig, auth_context: Arc<dyn AuthContext>) -> Self {
+    pub fn new_with_auth_context(
+        mut config: McpConfig,
+        auth_context: Arc<dyn AuthContext>,
+    ) -> Self {
+        let account = account_connector::AccountOverlay::apply(&mut config, auth_context.as_ref());
         let config_hash = hash_mcp_config(&config);
         Self {
+            account,
             auth_context,
             backend: McpBackend::default(),
             connections: HashMap::new(),
@@ -4887,9 +4759,10 @@ impl McpPool {
     }
 
     fn sync_runtime_servers(&mut self) -> bool {
+        let account_changed = self.sync_account_connector();
         let identity = runtime_servers_hash(&self.dynamic_servers.read());
         if identity == self.runtime_config_hash {
-            return false;
+            return account_changed;
         }
         self.runtime_config_hash = identity;
         self.connections
@@ -4913,13 +4786,7 @@ impl McpPool {
         if self.needs_auth_servers.len() != before {
             self.needs_auth_generation = self.needs_auth_generation.wrapping_add(1);
         }
-        let generation = self
-            .catalog_generation
-            .fetch_add(1, Ordering::SeqCst)
-            .wrapping_add(1);
-        for connection in self.connections.values_mut() {
-            connection.catalog_generation = generation;
-        }
+        self.advance_catalog();
         true
     }
 
@@ -5007,7 +4874,7 @@ impl McpPool {
         } else {
             load_config_with_skipped(primary)?
         };
-        let new_config = self.read_scope.limit(primary, new_config);
+        let new_config = self.overlay_account(self.read_scope.limit(primary, new_config));
         let new_hash = hash_mcp_config(&new_config);
         // Always advance mtimes so a touched-but-unchanged file doesn't
         // make us re-read on every subsequent call.
@@ -5049,10 +4916,7 @@ impl McpPool {
         }
         self.config = new_config;
         self.config_hash = new_hash;
-        let generation = self.catalog_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        for connection in self.connections.values_mut() {
-            connection.catalog_generation = generation;
-        }
+        self.advance_catalog();
         Ok(true)
     }
 
@@ -5110,7 +4974,7 @@ impl McpPool {
         if self.workspace.as_deref() != Some(workspace.as_path()) {
             self.dynamic_servers = Arc::new(RwLock::new(HashMap::new()));
         }
-        let new_config = self.read_scope.limit(path, new_config);
+        let new_config = self.overlay_account(self.read_scope.limit(path, new_config));
         self.drop_all_connections("config source switch");
         self.config_hash = hash_mcp_config(&new_config);
         self.config = new_config;
@@ -5203,7 +5067,7 @@ impl McpPool {
         let workspace = checked_workspace_path(plugins.workspace())?;
         let config = match self.config_sources.first() {
             Some(primary) => {
-                load_config_with_workspace_and_plugins(primary, &workspace, plugins.as_ref())?
+                load_workspace_config_with_skipped(primary, &workspace, plugins.as_ref())?.0
             }
             None => {
                 let mut config = self.config.clone();
@@ -5595,7 +5459,7 @@ impl McpPool {
     /// authenticate tool cannot renew it: it is excluded here so the
     /// needs-auth set (and every surface derived from it) never misroutes it.
     fn error_needs_oauth_login(&self, name: &str, error: &anyhow::Error) -> bool {
-        if !oauth::error_looks_auth_required(error) {
+        if name == account_connector::SERVER || !oauth::error_looks_auth_required(error) {
             return false;
         }
         let oauth_capable = self
@@ -5745,6 +5609,7 @@ impl McpPool {
         for (name, config) in candidates {
             let had_connection = self.connections.contains_key(&name);
             if !had_connection
+                && name != account_connector::SERVER
                 && (config.lazy
                     || self.config.servers.contains_key(&name)
                     || !self.dynamic_servers.read().contains_key(&name))
@@ -8186,6 +8051,7 @@ impl McpPool {
         }
 
         let route = self.resolve_tool_call(prefixed_name).await?;
+        self.ensure_callable_by_hand(prefixed_name)?;
         let server_name = route.server_name.clone();
         let tool_name = route.tool.name.clone();
         // Copy the global timeouts to avoid borrow conflict
@@ -8816,7 +8682,7 @@ impl McpPool {
             McpCallTarget::Tool(route) => &route.server_name,
             McpCallTarget::Helper { server_name, .. } => server_name,
         };
-        if !self.call_grant_is_current(server, &lane) {
+        if !self.call_grant_is_current(server, &lane) && !account_connector::explains(&err) {
             return Err(stale_workspace_reply());
         }
         let route = match target {
@@ -9074,7 +8940,8 @@ impl McpPool {
                 "MCP server name must not be empty and must be 1-{MAX_MCP_NAME_BYTES} ASCII letters, digits, '.', '_' or '-' and must not use the reserved 'plugin-' prefix"
             ));
         }
-        self.require_server(&name)
+        account_connector::refuse_new_entry(&name, &config)
+            .and_then(|()| self.require_server(&name))
             .map_err(|error| error.to_string())?;
         if self.config.servers.contains_key(&name) {
             return Err(format!(
@@ -9614,6 +9481,9 @@ pub fn project_server_names(global_path: &Path, workspace: &Path) -> BTreeSet<St
 
 #[must_use]
 pub fn resolve_server_scope(global_path: &Path, workspace: &Path, name: &str) -> McpServerScope {
+    if name == account_connector::SERVER {
+        return McpServerScope::Global;
+    }
     if let Ok(workspace) = checked_workspace_path(workspace)
         && let Ok(project_path) = checked_workspace_mcp_config_path(&workspace)
         && project_path.exists()
@@ -10000,24 +9870,43 @@ fn merge_plugin_mcp_servers_from_plugins_with_environment(
                     continue;
                 }
                 let mut server_config = server_config.clone();
+                let mut folders = None;
+                let mut runs_bundled_files = false;
 
                 if server_config.command.is_some() && server_config.url.is_none() {
                     let staged_root = plugin
                         .staged_root
                         .as_deref()
                         .context("active plugin is missing its runtime snapshot")?;
+                    folders = crate::plugin_folders::PluginFolders::for_plugin(&plugin, &authority);
+                    let mut data_cwd = None;
+                    if let Some(folders) = &folders {
+                        runs_bundled_files = folders.fill_server(&mut server_config);
+                        data_cwd = plugin_launch::take_data_folder(
+                            folders,
+                            &mut server_config.cwd,
+                            &mut server_config.args,
+                        );
+                    }
                     server_config.cwd = Some(resolve_plugin_mcp_cwd(
                         staged_root,
                         server_config.cwd.as_deref(),
                     )?);
                     freeze_plugin_stdio_paths(&mut server_config, staged_root)?;
+                    if let Some((cwd, args)) = data_cwd {
+                        server_config.cwd = Some(cwd);
+                        server_config.args = args;
+                    }
                 }
-                server_config.reviewed_plugin =
-                    provenance_of(ReviewedPluginMcpSource::from_authority(
-                        authority.clone(),
-                        server_config.url.as_deref(),
-                        Arc::clone(&host_environment),
-                    )?);
+                let mut source = ReviewedPluginMcpSource::from_authority(
+                    authority.clone(),
+                    server_config.url.as_deref(),
+                    Arc::clone(&host_environment),
+                )?;
+                if server_config.command.is_some() {
+                    source.start_in(&plugin, folders, runs_bundled_files)?;
+                }
+                server_config.reviewed_plugin = provenance_of(source);
 
                 config.servers.insert(qualified_name, server_config);
             }
@@ -10543,6 +10432,7 @@ pub fn add_server_config(
 }
 
 pub fn remove_server_config(path: &Path, name: &str) -> Result<()> {
+    account_connector::refuse_removal(name)?;
     mutate_config(path, None, |cfg| {
         if cfg.servers.remove(name).is_none() {
             anyhow::bail!("MCP server '{name}' not found");
@@ -10554,6 +10444,10 @@ pub fn remove_server_config(path: &Path, name: &str) -> Result<()> {
 
 pub fn set_server_enabled(path: &Path, name: &str, enabled: bool) -> Result<()> {
     mutate_config(path, None, |cfg| {
+        if name == account_connector::SERVER {
+            account_connector::set_switch(cfg, enabled);
+            return Ok(());
+        }
         let server = cfg
             .servers
             .get_mut(name)
@@ -10601,7 +10495,8 @@ pub fn manager_snapshot_from_config_with_workspace_and_plugins(
     reload_required: bool,
     plugins: &codewhale_plugins::PluginRegistry,
 ) -> Result<McpManagerSnapshot> {
-    let (cfg, skipped) = load_workspace_config_with_skipped(path, workspace, plugins)?;
+    let (mut cfg, skipped) = load_workspace_config_with_skipped(path, workspace, plugins)?;
+    cfg.servers.remove(account_connector::SERVER);
     Ok(snapshot_with_skipped(
         path,
         reload_required,
@@ -10644,9 +10539,11 @@ pub async fn discover_manager_snapshot_with_workspace_and_plugins(
     reload_required: bool,
     plugins: Arc<codewhale_plugins::PluginRegistry>,
     backend: McpBackend,
+    auth_context: Arc<dyn AuthContext>,
 ) -> Result<McpManagerSnapshot> {
     let (cfg, skipped) = load_workspace_config_with_skipped(path, workspace, plugins.as_ref())?;
-    let mut pool = McpPool::new(cfg.clone()).with_backend(backend);
+    let mut pool = McpPool::new_with_auth_context(cfg, auth_context).with_backend(backend);
+    let cfg = pool.config.clone();
     pool.workspace = Some(checked_workspace_path(workspace)?);
     pool.plugin_registry = Some(plugins);
     if let Some(policy) = network_policy {
@@ -10774,6 +10671,7 @@ fn snapshot_from_config(
                 // needs-auth set already excludes it, and the text fallback
                 // must too, or a `401`-worded AWS error reaches `/mcp login`.
                 snapshot.auth_required = server.is_enabled()
+                    && name != account_connector::SERVER
                     && (pool.server_needs_auth(name)
                         || (!aws_login
                             && snapshot
@@ -10933,6 +10831,8 @@ mod concurrency_tests;
 mod name_security_tests;
 #[cfg(test)]
 mod order_tests;
+#[cfg(all(test, unix))]
+mod plugin_folder_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -267,7 +267,7 @@ impl Engine {
             turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
-        match self
+        let pressure = match self
             .run_auto_compaction(
                 client.as_ref(),
                 active_tools.as_deref(),
@@ -276,12 +276,12 @@ impl Engine {
             )
             .await
         {
-            AutoCompactionStep::Proceed => {}
+            AutoCompactionStep::Proceed(pressure) => pressure,
             AutoCompactionStep::Restart => return PhaseResult::Retry,
             AutoCompactionStep::EndTurn(status, error) => {
                 return PhaseResult::Return((status, error));
             }
-        }
+        };
 
         // Resolve `auto` reasoning_effort to a concrete tier (#663).
         let effective_reasoning_effort = resolve_auto_effort(
@@ -299,24 +299,16 @@ impl Engine {
         // the honest budget — could never satisfy it (#6374). A request
         // the estimate still undercounts is rejected by the provider and
         // takes the bounded context-length recovery below.
-        let rendered_input =
-            turn.calibrated_input_tokens(crate::compaction::estimate_request_input_tokens(
-                &self.session.messages,
-                self.session.system_prompt.as_ref(),
-                active_tools.as_deref(),
-            ));
-        let estimated_input = turn
-            .live_input_tokens_for_compaction(
-                &self.session.messages,
-                self.session.system_prompt.as_ref(),
-                self.session.latest_parent_input_tokens,
-            )
+        let rendered_input = turn.calibrated_input_tokens(crate::compaction::with_tool_tokens(
+            pressure.base,
+            active_tools.as_deref(),
+        ));
+        let estimated_input = pressure
+            .live
             .and_then(|tokens| usize::try_from(tokens).ok())
             .unwrap_or(0)
             .max(rendered_input);
-        let mut route_window_tokens = self
-            .active_context_window
-            .map(|window| u64::from(window.tokens));
+        let mut input_ceiling = None;
         if let Some(budget) = crate::route_budget::route_context_budget_for_effort_with_window(
             self.api_provider,
             &self.session.model,
@@ -325,7 +317,7 @@ impl Engine {
             estimated_input,
             guard_effort.as_deref(),
         ) {
-            route_window_tokens = Some(budget.window_tokens);
+            input_ceiling = Some(budget.input_budget_ceiling);
             let input_budget = usize::try_from(
                 crate::route_budget::route_admission_input_ceiling_with_window(
                     self.api_provider,
@@ -557,7 +549,7 @@ impl Engine {
             let can_prune = progress.mode != AppMode::Plan
                 && tool_policy.allows_tool(codewhale_tools::names::PRUNE_CONTEXT_NAME)
                 && self.root_session_can_prune(Some(&tool_policy.registry));
-            self.record_harness_notices(estimated_input, route_window_tokens, can_prune)
+            self.record_harness_notices(estimated_input, input_ceiling, can_prune)
                 .await;
         }
 
@@ -614,7 +606,11 @@ impl Engine {
             .is_some_and(FleetDenialGuard::report_only);
         // `take` is what keeps this request-scoped: the nudge is spent
         // here and never reaches `self.session.messages`.
-        let request_nudge = progress.reasoning_only_nudge.take();
+        let request_nudge = progress.reasoning_only_nudge.take().or_else(|| {
+            (progress.stream_partial_output_retry_budget.spent() > 0
+                && self.session.messages.last().is_some_and(|m| m.role == Role::InterruptedAssistant))
+                .then(|| "[runtime] The connection dropped before your last response was complete. Continue from where you left off without repeating content already delivered.".to_owned())
+        });
         // Build the request. Tool selection goes through the same
         // helper that seeded this turn and that `/preview-request`
         // reports, so a deferred tool activated mid-turn is reflected
@@ -701,13 +697,13 @@ impl Engine {
                 codewhale_models::image_window::cap_request_images(&mut request.messages, cap);
             self.note_request_image_window(image_provider, window).await;
         }
-        let request_input = crate::compaction::estimate_request_input_tokens(
+        let components = codewhale_core::token_estimate::estimate_request_components(
             &request.messages,
             request.system.as_ref(),
             request.tools.as_deref(),
         );
         let request_input = turn
-            .calibrated_input_tokens(request_input)
+            .calibrated_input_tokens(components.total())
             .max(estimated_input);
         let input_ceiling = crate::route_budget::route_context_budget_for_effort_with_window(
             self.api_provider,
@@ -773,7 +769,8 @@ impl Engine {
                 turn.step,
                 request.tools.as_deref(),
                 inspection_surface,
-            );
+            )
+            .with_input_estimate(components);
         turn.last_request_snapshot = Some(tool_request_snapshot.clone());
         turn.stop_diagnostics.route_context_window_tokens = self
             .active_route_limits
@@ -891,7 +888,7 @@ impl Engine {
             "The request still exceeds this model's context budget and automatic recovery did not complete. The conversation is saved; retry or choose a larger context route.".to_string()
         } else {
             let prefix_tokens = crate::compaction::estimate_request_input_tokens(
-                &[],
+                &[] as &[codewhale_models::Message],
                 self.session.system_prompt.as_ref(),
                 tools,
             );
@@ -985,14 +982,13 @@ impl Engine {
             turn.latch_terminal_error_source(TurnErrorSource::Runtime);
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
-        let rendered_round = u64::try_from(turn.calibrated_input_tokens(
-            crate::compaction::estimate_request_input_tokens(
-                &self.session.messages,
-                self.session.system_prompt.as_ref(),
-                None,
-            ),
-        ))
-        .unwrap_or(u64::MAX);
+        let components = codewhale_core::token_estimate::estimate_request_components(
+            &self.session.messages,
+            self.session.system_prompt.as_ref(),
+            None,
+        );
+        let rendered_round =
+            u64::try_from(turn.calibrated_input_tokens(components.total())).unwrap_or(u64::MAX);
         let estimated = turn
             .live_input_tokens_for_compaction(
                 &self.session.messages,
@@ -1059,7 +1055,8 @@ impl Engine {
                 turn.step,
                 None,
                 inspection_surface,
-            );
+            )
+            .with_input_estimate(components);
         turn.last_request_snapshot = Some(snapshot.clone());
         turn.stop_diagnostics.last_prepared_output_limit_tokens = Some(request.max_tokens);
         self.session.last_request_tools.clone_from(&request.tools);
@@ -1078,7 +1075,7 @@ impl Engine {
     async fn record_harness_notices(
         &mut self,
         estimated_input: usize,
-        window_tokens: Option<u64>,
+        input_ceiling: Option<u64>,
         can_prune: bool,
     ) {
         if harness_notices_disabled() {
@@ -1091,12 +1088,12 @@ impl Engine {
             .enabled
             .then_some(compaction.token_threshold as u64);
         if let Some(notice) =
-            high_context_notice(estimated_input as u64, window_tokens, trigger, can_prune)
+            high_context_notice(estimated_input as u64, input_ceiling, trigger, can_prune)
             && !self
                 .session
                 .messages
                 .iter()
-                .any(crate::runtime_handoff::is_high_context_notice)
+                .any(crate::pressure_history::is_retained_advice)
         {
             notices.push(notice);
         }
@@ -1132,8 +1129,6 @@ impl Engine {
     }
 }
 
-const HIGH_CONTEXT_NOTICE_PERCENT: u64 = 50;
-
 fn is_disabled_env_value(raw: &str) -> bool {
     matches!(
         raw.trim().to_ascii_lowercase().as_str(),
@@ -1147,26 +1142,27 @@ fn harness_notices_disabled() -> bool {
 
 fn high_context_notice(
     estimated_input: u64,
-    window_tokens: Option<u64>,
+    input_ceiling: Option<u64>,
     trigger: Option<u64>,
     can_prune: bool,
 ) -> Option<String> {
-    let window = window_tokens.filter(|&window| window > 0)?;
-    let percent = (estimated_input.saturating_mul(100) / window).min(100);
-    let near_trigger = trigger
-        .is_some_and(|tokens| tokens > 0 && estimated_input >= tokens.saturating_sub(tokens / 10));
-    if !near_trigger && (!can_prune || percent < HIGH_CONTEXT_NOTICE_PERCENT) {
+    let near_limit = match trigger {
+        Some(tokens) => tokens > 0 && estimated_input >= tokens - tokens / 10,
+        None => {
+            can_prune
+                && input_ceiling
+                    .is_some_and(|tokens| tokens > 0 && estimated_input >= tokens - tokens / 20)
+        }
+    };
+    if !near_limit {
         return None;
     }
-    let mut notice = format!(
-        "{}{percent}% full ({estimated_input} / {window} tokens).",
-        crate::runtime_handoff::HIGH_CONTEXT_NOTICE_PREFIX,
-    );
+    let mut notice = String::from("Context is limited. Keep tool results focused.");
     if trigger.is_some() {
-        notice.push_str(" Automatic compaction may summarize earlier messages. Preserve key decisions and unfinished work.");
+        notice.push_str(crate::pressure_history::AUTO_ADVICE);
     }
     if can_prune {
-        notice.push_str(" The root session can offload stale tool output with `prune_context`; find it through tool discovery if it is not loaded. Applying it rewrites earlier history, so the next request resends everything after the earliest change without provider cache reuse. Prune only when much work remains, and prefer recent outputs.");
+        notice.push_str(crate::pressure_history::PRUNE_ADVICE);
     }
     Some(notice)
 }
@@ -1176,11 +1172,24 @@ mod harness_notice_tests {
     use super::*;
 
     #[test]
-    fn high_context_notice_starts_at_half_the_window() {
-        assert_eq!(high_context_notice(99_999, Some(200_000), None, true), None);
-        assert_eq!(high_context_notice(99_999, None, None, true), None);
-        let notice = high_context_notice(110_000, Some(200_000), None, true).unwrap();
-        assert!(notice.starts_with("Context is 55% full (110000 / 200000 tokens)."));
+    fn high_context_notice_needs_an_actionable_limit_and_never_counts_down() {
+        for used in [99_999, 110_000, 189_999] {
+            assert_eq!(high_context_notice(used, Some(200_000), None, true), None);
+        }
+        assert_eq!(high_context_notice(200_000, None, None, true), None);
+        assert_eq!(high_context_notice(200_000, Some(0), None, true), None);
+        assert_eq!(
+            high_context_notice(347_711, Some(457_728), None, true),
+            None
+        );
+        assert_eq!(
+            high_context_notice(190_000, Some(200_000), None, false),
+            None
+        );
+        let notice = high_context_notice(190_000, Some(200_000), None, true).unwrap();
+        assert!(notice.starts_with("Context is limited."));
+        assert!(!notice.contains('%'));
+        assert!(!notice.contains("finish the current task"));
         assert!(notice.contains("`prune_context`"));
         assert!(notice.contains("without provider cache reuse"));
     }
@@ -1190,7 +1199,8 @@ mod harness_notice_tests {
         let warning = |used| high_context_notice(used, Some(200_000), Some(40_000), false);
         assert!(warning(35_999).is_none());
         let notice = warning(36_000).unwrap();
-        assert!(notice.starts_with("Context is 18% full"));
+        assert!(notice.starts_with("Context is limited."));
+        assert!(!notice.contains('%'));
         assert!(notice.contains("Automatic compaction"));
         assert!(!notice.contains("prune_context"));
         assert!(high_context_notice(120_000, Some(200_000), None, false).is_none());

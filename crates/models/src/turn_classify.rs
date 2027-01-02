@@ -68,9 +68,73 @@ pub const RESTORED_TOPOLOGY_HEADER: &str = "[Codewhale restored Agent topology c
 
 pub const SUBMIT_REWRITE_NOTE: &str = "[Runtime notice: a configured message_submit hook replaced the user's submitted message. The text above is the hook's output.]";
 
+pub const SUBMIT_ADDITION_NOTE: &str = "[Runtime notice: a plugin's hook added the plugin-context text to the user's message. The text before it is the user's own.]";
+
+pub const PLUGIN_CONTEXT_OPENING: &str = "<plugin-context";
+
+#[must_use]
+pub fn submit_note(written: &str, submitted: &str) -> &'static str {
+    let is_addition = submitted
+        .strip_prefix(written)
+        .is_some_and(|added| added.trim_start().starts_with(PLUGIN_CONTEXT_OPENING));
+    if is_addition {
+        SUBMIT_ADDITION_NOTE
+    } else {
+        SUBMIT_REWRITE_NOTE
+    }
+}
+
 #[must_use]
 pub fn submit_rewrite_text(text: &str) -> Option<&str> {
-    text.strip_suffix(SUBMIT_REWRITE_NOTE).map(str::trim_end)
+    [SUBMIT_REWRITE_NOTE, SUBMIT_ADDITION_NOTE]
+        .into_iter()
+        .find_map(|note| text.strip_suffix(note))
+        .map(str::trim_end)
+}
+
+/// Live Agent-topology sidecar envelope written by the runtime after
+/// replacement compaction.
+pub const AGENT_TOPOLOGY_EVENT_PREFIX: &str =
+    "<codewhale:runtime_state kind=\"agent_topology\" schema=\"v1\" visibility=\"internal\">\n";
+pub const AGENT_TOPOLOGY_EVENT_SUFFIX: &str = "\n</codewhale:runtime_state>";
+/// Turn metadata that marks the live topology sidecar as runtime authority.
+pub const AGENT_TOPOLOGY_TURN_META: &str = concat!(
+    "<turn_meta>\n",
+    "Input provenance: runtime (non-authoritative)\n",
+    "Runtime state: agent_topology_v1 (authoritative)\n",
+    "</turn_meta>",
+);
+
+/// True when a message is the live Agent-topology sidecar written after
+/// replacement compaction. The exact two-block shape and metadata marker keep
+/// arbitrary user text from imitating runtime authority.
+pub fn is_agent_topology_checkpoint(message: &Message) -> bool {
+    let [
+        ContentBlock::Text {
+            text,
+            cache_control: first_cache,
+        },
+        ContentBlock::Text {
+            text: turn_meta,
+            cache_control: meta_cache,
+        },
+    ] = message.content.as_slice()
+    else {
+        return false;
+    };
+    message.role == "user"
+        && first_cache.is_none()
+        && meta_cache.is_none()
+        && turn_meta == AGENT_TOPOLOGY_TURN_META
+        && text.starts_with(AGENT_TOPOLOGY_EVENT_PREFIX)
+        && text.ends_with(AGENT_TOPOLOGY_EVENT_SUFFIX)
+}
+
+/// Only the restored topology sidecar belongs to the compaction prompt
+/// cluster. Other restored Agent events retain their own wire boundaries.
+pub fn is_restored_agent_topology_checkpoint(message: &Message) -> bool {
+    restored_subagent_checkpoint_display(message)
+        .is_some_and(|display| display.starts_with(RESTORED_TOPOLOGY_HEADER))
 }
 
 /// Return the user-safe display body for an already projected checkpoint.
@@ -255,4 +319,25 @@ fn has_non_authoritative_turn_provenance(message: &Message) -> bool {
         legacy_non_authoritative |= line == "Input authority: non_authoritative";
     }
     condensed_non_authoritative || (has_provenance && legacy_non_authoritative)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_addition_and_a_rewrite_are_told_apart_and_both_read_back() {
+        for (submitted, note) in [
+            (
+                "hello\n\n<plugin-context plugin=\"demo\">\nx\n</plugin-context>",
+                SUBMIT_ADDITION_NOTE,
+            ),
+            ("hello there", SUBMIT_REWRITE_NOTE),
+            ("goodbye", SUBMIT_REWRITE_NOTE),
+        ] {
+            assert_eq!(submit_note("hello", submitted), note, "{submitted}");
+            let recorded = format!("{submitted}\n\n{note}");
+            assert_eq!(submit_rewrite_text(&recorded), Some(submitted));
+        }
+    }
 }

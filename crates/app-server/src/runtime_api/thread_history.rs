@@ -380,10 +380,6 @@ async fn import_into_owner(
         )
         .map_err(anyhow::Error::msg)?;
         session.write_receipt = publication_source;
-        session.metadata.publication_id = session
-            .write_receipt
-            .as_ref()
-            .and_then(|receipt| receipt.publication_id());
         session.metadata.id = operation.receipt.session_id.clone();
         session.system_prompt.clone_from(&thread.system_prompt);
         session.session_role.clone_from(&thread.session_role);
@@ -423,10 +419,6 @@ async fn import_into_owner(
                 })
                 .await?,
             );
-            observed.metadata.publication_id = observed
-                .write_receipt
-                .as_ref()
-                .and_then(|receipt| receipt.publication_id());
             ensure!(
                 observed.metadata.id == operation.receipt.session_id,
                 "canonical target session changed before source merge"
@@ -473,9 +465,7 @@ async fn import_into_owner(
             serde_json::to_writer(&mut bound, &observed)?;
             session = observed;
         }
-        session.schema_version = session
-            .schema_version
-            .max(codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION);
+        session.prepare_history_publication()?;
         let document_digest = saved_document_digest(&session)?;
         let prepare_runtime = Arc::clone(&runtime);
         let prepared_operation = operation.clone();
@@ -857,13 +847,17 @@ pub(super) async fn mutate_thread_history_as(
     request: CanonicalThreadMutationRequest,
 ) -> Result<Json<CanonicalThreadReceipt>, ApiError> {
     let automations = admit_history_resume(&state, &authority, &request).await?;
+    let runtime_threads = Arc::clone(&state.runtime_threads);
+    let sessions_dir = state.sessions_dir.clone();
+    let config_path = state.config_path.clone();
+    let config_profile = state.config_profile.clone();
     tokio::spawn(async move {
         let _automations = automations;
         mutate_thread_history_in_runtime(
-            &state.runtime_threads,
-            &state.sessions_dir,
-            state.config_path.as_deref(),
-            state.config_profile.as_deref(),
+            &runtime_threads,
+            &sessions_dir,
+            config_path.as_deref(),
+            config_profile.as_deref(),
             request,
         )
         .await
@@ -1340,7 +1334,7 @@ async fn mutate_in_owner(
                 session,
                 expected_document_digest,
             } => {
-                let mut proposed: SavedSession = serde_json::from_value(session.clone())?;
+                let mut proposed: SavedSession = serde::Deserialize::deserialize(session)?;
                 ensure!(
                     serde_json::to_value(&proposed)? == *session,
                     "saved history contains unsupported fields; source retained"
@@ -1381,7 +1375,7 @@ async fn mutate_in_owner(
                 })
                 .await?;
                 ensure!(
-                    saved_document_digest(&proposed)? == saved_document_digest(&observed)?,
+                    saved_document_digest(&proposed)? == *expected_document_digest,
                     "proposed history differs from protected saved document"
                 );
                 source_goal = goal;
@@ -1708,7 +1702,7 @@ async fn mutate_in_owner(
         create.child_posture.clone_from(&thread.child_posture);
         create.whale_id.clone_from(&thread.whale_id);
         create.allow_shell = Some(thread.allow_shell);
-        create.trust_mode = Some(thread.trust_mode);
+        create.trust_mode = Some(false);
         create.auto_approve = Some(thread.auto_approve);
         create.system_prompt = thread.system_prompt.clone();
     }
@@ -1807,7 +1801,6 @@ async fn mutate_in_owner(
         Some(source) => source.session_role.clone(),
         None => session.session_role.or_else(|| thread.session_role.clone()),
     };
-    session.metadata.publication_id = publication_source.publication_id();
     session.write_receipt = Some(publication_source);
     session.metadata.id = operation.receipt.session_id.clone();
     if !is_resume {
@@ -1826,9 +1819,7 @@ async fn mutate_in_owner(
             .ok_or_else(|| anyhow!("canonical thread has no provider identity"))?,
         thread.model_provider_id.as_deref(),
     );
-    session.schema_version = session
-        .schema_version
-        .max(codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION);
+    session.prepare_history_publication()?;
     let document_digest = saved_document_digest(&session)?;
     let prepare_runtime = Arc::clone(&runtime);
     let operation = history_owner_work(move || {
@@ -1858,6 +1849,7 @@ async fn mutate_in_owner(
             .map(|id| manager.reserve_session_for_external_write(id))
             .transpose()?;
         let target_lease = manager.reserve_session_for_external_write(&target_id)?;
+        let mut checked_target = None;
         if let (Some(id), Some(digest)) = (source_id.as_ref(), source_disk_digest.as_ref()) {
             let observed =
                 manager.load_session_snapshot_bounded(id, MAX_CANONICAL_HISTORY_BYTES)?;
@@ -1869,6 +1861,7 @@ async fn mutate_in_owner(
                 saved_document_digest(&observed)? == *digest,
                 "source full document changed before publication"
             );
+            checked_target = (id == &target_id).then_some(observed);
         }
         if source_id.as_ref() != Some(&target_id) {
             let previous_goal = manager.load_session_goal(&target_id)?;
@@ -1878,7 +1871,10 @@ async fn mutate_in_owner(
                 "reserved target has a conflicting local goal sidecar; source retained"
             );
         }
-        match manager.load_session_snapshot_bounded(&target_id, MAX_CANONICAL_HISTORY_BYTES) {
+        match checked_target.map_or_else(
+            || manager.load_session_snapshot_bounded(&target_id, MAX_CANONICAL_HISTORY_BYTES),
+            Ok,
+        ) {
             Ok(observed) if source_id.as_ref() != Some(&target_id) => {
                 verification_runtime
                     .verify_prepared_history_publication(&verification_operation, &observed)?;
@@ -2335,9 +2331,13 @@ async fn decode_history_overrides(
     if wire.is_empty() {
         return Ok(None);
     }
-    Ok(Some(serde_json::from_value(serde_json::Value::Object(
-        wire,
-    ))?))
+    let update: codewhale_engine::runtime_threads::manager::UpdateThreadRequest =
+        serde_json::from_value(serde_json::Value::Object(wire))?;
+    anyhow::ensure!(
+        update.trust_mode != Some(true),
+        "Machine access needs owner confirmation through the file-scope route"
+    );
+    Ok(Some(update))
 }
 
 fn apply_history_create_overrides(
@@ -2427,6 +2427,11 @@ mod graph_tests {
                     .is_err()
             );
         }
+        assert!(
+            decode_history_overrides(&serde_json::json!({"trust_mode":true}), &config, &workspace)
+                .await
+                .is_err()
+        );
         for policy in ["full-access", "never"] {
             let update = decode_history_overrides(
                 &serde_json::json!({"approval_policy":policy}),

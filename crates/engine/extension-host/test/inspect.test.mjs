@@ -68,6 +68,9 @@ test('every curated method is defined on the class that serves it', () => {
     mcp: ['shims/mcp.ts', 'McpShim'], shellHooks: ['shims/shell-hooks.ts', 'ShellHooks'], remote: ['dsh/remote.ts', 'RemoteService'],
     sessions: ['dsh/session-prompt.ts', 'SessionsService'], userQuestions: ['root.ts', 'UserQuestionsShim'],
     subagents: ['dsh/agents.ts', 'SubagentsShim'], systemPrompt: ['dsh/session-prompt.ts', 'SystemPromptService'],
+    workingDirectory: ['dsh/execution.ts', 'WorkingDirectoryService'], sandboxPolicy: ['dsh/execution.ts', 'SandboxPolicyService'],
+    mcpManager: ['dsh/mcp-manager.ts', 'McpManagerService'],
+    fs: ['dsh/execution.ts', 'FsService'], subprocess: ['dsh/execution.ts', 'SubprocessService'],
     workspace: ['dsh/workspace.ts', 'WorkspaceService'], llm: ['dsh/llm.ts', 'LlmService'],
     credentials: ['dsh/network.ts', 'CredentialsService'], settings: ['dsh/settings.ts', 'SettingsService'],
     pluginManager: ['dsh/catalog.ts', 'PluginManagerService'], deepseekAccount: ['dsh/catalog.ts', 'DeepSeekAccountService'],
@@ -108,7 +111,7 @@ test('every curated method is defined on the class that serves it', () => {
 
 test('the catalog states the contracts the host actually enforces', () => {
   const agentsSource = text(src('dsh/agents.ts'))
-  const personaName = text(src('dsh/dsh-message-compat.js')).match(/PERSONA_PREFIX_SECTION = "([^"]+)"/)[1]
+  const personaName = text(join(here, '..', 'dist', 'codewhale-extension-host.mjs')).match(/PERSONA_PREFIX_SECTION = "([^"]+)"/)[1]
   const section = catalog.host.services.find((s) => s.key === 'systemPrompt').methods[0]
   assert.ok(section.signature.includes(`name: '${personaName}'`))
   assert.ok(section.signature.includes("getSectionOrder('DEPLOYMENT_PERSONA_PREFIX')"))
@@ -125,17 +128,21 @@ test('an output that is not JSON is refused as DSH refuses it', async () => {
   await assert.rejects(bad.query('host', 'Tool', 'listTools', undefined, {}), /returned a non-JSON value/)
 })
 
-test('every slot and its seat equal the Engine seat table', () => {
-  const block = seatSource.slice(seatSource.indexOf('const DSH_SEAT_TABLE'), seatSource.indexOf('];', seatSource.indexOf('const DSH_SEAT_TABLE')))
-  const names = [...block.matchAll(/\(\s*"([^"]+)",\s*DshSeat::/g)].map((m) => m[1])
-  assert.equal(names.length, 41)
-  assert.deepEqual(catalog.client.slots.map((s) => s.slot), names)
-  const unsupported = [...block.matchAll(/\(\s*"([^"]+)",\s*DshSeat::Unsupported/g)].map((m) => m[1])
-  assert.deepEqual(catalog.client.slots.filter((s) => !s.supported).map((s) => s.slot), unsupported)
+test('every slot and its seat equal the slot table the Engine serves from', () => {
+  const table = JSON.parse(text(join(here, '..', '..', '..', 'plugins', 'assets', 'dsh-slots.json')))
+  for (const entry of catalog.client.slots) {
+    const slot = table.slots[entry.slot]
+    assert.equal(entry.supported, slot.decision === 'seat')
+    assert.equal(entry.seat, entry.supported ? slot.seat : null)
+    for (const key of ['reason', 'kind', 'scope', 'replaceRisk', 'earlier', 'external']) assert.equal(entry[key], slot[key], entry.slot)
+  }
+  assert.equal(catalog.client.slots.length, Object.keys(table.slots).length)
+  for (const seat of catalog.client.seats) assert.deepEqual(seat.surfaces, table.renderers[seat.seat].surfaces)
   const seats = [...seatSource.slice(seatSource.indexOf('const PLUGIN_UI_SEATS'), seatSource.indexOf('];', seatSource.indexOf('const PLUGIN_UI_SEATS'))).matchAll(/"([^"]+)"/g)].map((m) => m[1])
   for (const slot of catalog.client.slots.filter((s) => s.supported)) assert.ok(slot.seat === 'customize.plugins.detail' || seats.includes(slot.seat), slot.slot)
   assert.equal(catalog.client.seats.length, 6)
-  assert.deepEqual(parseSeatTable(seatSource.replace(/\n/g, '\r\n')), parseSeatTable(seatSource))
+  assert.deepEqual(parseSeatTable(seatSource.replace(/\n/g, '\r\n'), table), parseSeatTable(seatSource, table))
+  assert.throws(() => parseSeatTable(seatSource, { slots: { main: { decision: 'seat', seat: 'nowhere' } } }), /which is not a seat/)
 })
 
 test('the refused events equal the list in root.ts', () => {
@@ -148,11 +155,11 @@ test('the refused events equal the list in root.ts', () => {
 
 test('the Service provider answers a directory, one contract, and refuses a name the host lacks', async () => {
   const directory = await ask('host', 'Service', 'listService')
-  assert.equal(directory.services.length, 40)
-  assert.ok(!directory.services.some((s) => s.key === 'fs'))
+  assert.equal(directory.services.length, 45)
+  assert.ok(directory.services.some((s) => s.key === 'fs' && s.availability === 'review-grant'))
   const one = await ask('host', 'Service', 'listService', { service: 'prompt' })
   assert.equal(one.service.methods[0].name, 'registerSection')
-  await assert.rejects(ask('host', 'Service', 'listService', { service: 'fs' }), /not provided by this host/)
+  await assert.rejects(ask('host', 'Service', 'listService', { service: 'approval' }), /not provided by this host/)
 })
 
 test('the Event provider separates supported from refused', async () => {
@@ -202,7 +209,7 @@ test('Slots says no client is connected in a terminal and marks no slot drawn', 
   const out = await ask('client', 'Slots', 'listSubTree')
   assert.equal(out.client.connected, false)
   assert.match(out.client.message, /No client is connected/)
-  assert.equal(out.trees.length, 41)
+  assert.equal(out.trees.length, catalog.client.slots.length)
   assert.ok(out.trees.every((s) => s.drawn === false))
   assert.deepEqual((await ask('client', 'Slots', 'listSubTree', { root: 'conversation.composer.dock' })).selected.seat, 'conversation.composer.dock')
   assert.equal((await ask('client', 'Slots', 'listSubTree', { root: 'nope' })).requestedRoot.available, false)
@@ -212,7 +219,15 @@ test('Slots marks only the drawn seats when a client is connected', async () => 
   const connected = createCordisInspect({ client: () => ({ connected: true }) })
   const out = await connected.query('client', 'Slots', 'listSubTree')
   const drawn = out.trees.filter((s) => s.drawn).map((s) => s.name)
-  assert.deepEqual(drawn, ['plugins.bundle.config', 'plugins.row.config', 'plugins.tab', 'plugins.detail.section', 'plugins.item', 'plugins.detail.actions', 'plugins.detail.badge', 'settings.section', 'settings.section.icon', 'settings.plugin.item', 'settings.general.item', 'settings.plugins.tab', 'web-ui.plugin.item'])
+  assert.deepEqual(drawn, [])
+  assert.equal(out.seats.length, 6)
+  assert.ok(out.seats.every((s) => !s.drawn && s.surfaces.includes('desktop') && s.surfaces.includes('web')))
+  const menu = out.trees.find((s) => s.name === 'contextMenu.icon')
+  assert.equal(menu.kind, 'keyed')
+  assert.equal(menu.scope, 'root')
+  assert.equal(menu.supported, false)
+  const schedule = out.trees.find((s) => s.name === 'sidebar.schedule')
+  assert.ok(schedule.external && !schedule.drawn && !schedule.supported)
   const all = createCordisInspect({ client: () => ({ connected: true, drawnSeats: ['conversation.composer.dock'] }) })
   const composer = (await all.query('client', 'Slots', 'listSubTree')).trees.filter((s) => s.drawn).map((s) => s.name)
   assert.ok(composer.includes('conversation.input.dock') && !composer.includes('plugins.tab'))

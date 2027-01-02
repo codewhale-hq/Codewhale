@@ -88,11 +88,41 @@ pub fn enter_agents(app: &mut App) -> bool {
     true
 }
 
+impl RailPanel {
+    pub(crate) fn from_alt_shortcut(key: &KeyEvent) -> Option<Self> {
+        if !key.modifiers.contains(KeyModifiers::ALT)
+            || key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            return None;
+        }
+        match key.code {
+            KeyCode::Char('!') => Some(Self::Tasks),
+            KeyCode::Char('@') => Some(Self::Agents),
+            KeyCode::Char('#') => Some(Self::Context),
+            KeyCode::Char('$' | '%') => Some(Self::Files),
+            _ => None,
+        }
+    }
+}
+
 /// Handle the work surface's focused keyboard contract. `Alt+W` enters the
 /// surface from the composer; Esc returns ownership to the composer (or clears
 /// a local stop arm / open detail first). Plain printable input always returns
 /// ownership to the composer instead of becoming a hidden panel shortcut.
 pub fn handle_key(app: &mut App, key: KeyEvent) -> Option<Option<SidebarRowAction>> {
+    if super::bar::key(app, key) {
+        return Some(None);
+    }
+    if super::bar_visible(app)
+        && app.work_surface.explicit_view
+        && !app.work_surface.focused
+        && key.code == KeyCode::Esc
+        && app.input.is_empty()
+        && !app.is_loading
+    {
+        super::interaction::dismiss_dock(app);
+        return Some(None);
+    }
     // A starved, mini-window-hidden, or explicitly disabled rail owns no
     // cells, so it cannot own keyboard focus. `collapse_strip` normally
     // clears this at layout time; this guard also closes the pre-redraw race.
@@ -108,6 +138,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Option<Option<SidebarRowActio
         return Some(None);
     }
     if app.focus() == crate::tui::shell_key_routing::Focus::TerminalPanel {
+        if crate::tui::ui::hotbar_slot_from_key(app, &key).is_some()
+            || RailPanel::from_alt_shortcut(&key).is_some()
+        {
+            return None;
+        }
         return super::terminal::handle_key(app, key).then_some(None);
     }
     if app.work_surface.focused {
@@ -235,11 +270,17 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Option<Option<SidebarRowActio
 }
 
 pub fn handle_mouse(app: &mut App, mouse: MouseEvent) -> MouseOutcome {
+    if super::bar::mouse(app, mouse) {
+        return MouseOutcome {
+            consumed: true,
+            action: None,
+        };
+    }
     let Some(area) = app.work_surface.last_area else {
         return MouseOutcome::default();
     };
     let placement = app.work_surface.effective_placement;
-    let framed = area.width >= 4 && area.height >= 3;
+    let framed = !super::bar_visible(app) && area.width >= 4 && area.height >= 3;
     let on_grip = app
         .work_surface
         .dock_drag
@@ -563,7 +604,9 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent) -> MouseOutcome {
         };
         mouse.column > area.x && mouse.column < right_bound
     } else {
-        true
+        !super::bar_visible(app)
+            || app.work_surface.total_rows <= app.work_surface.visible_rows
+            || mouse.column < area.right().saturating_sub(1)
     };
 
     match mouse.kind {

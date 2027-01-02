@@ -419,6 +419,7 @@ enum AtomicWriteScope {
     /// every caller of `write_atomic` gets.
     Single,
     /// Leave both to the caller. Used only by [`write_atomic_batch`].
+    #[cfg(windows)]
     Batch,
 }
 
@@ -432,10 +433,13 @@ enum AtomicWriteScope {
 /// minutes of work that buys nothing (measured before the throttle: 22 ms per
 /// item write, 34 s for one fork's clone).
 ///
-/// The batch goes through the same throttled sweep once per directory, writes
-/// every file with the same atomic replace and per-file data sync, and fsyncs
-/// each directory once at the end. Per-file durability is unchanged; only the
-/// per-file directory work is hoisted out of the loop.
+/// The batch goes through the same throttled sweep once per directory, stages
+/// each Unix group under temporary names, makes the staged data durable, and only
+/// then renames it into place and fsyncs each directory once. No file takes its
+/// final name before its contents are on stable storage. On Apple platforms one
+/// full device flush covers a staged group, because each `F_FULLFSYNC` drains
+/// the whole drive cache rather than one file. A failure while staging a group
+/// leaves its names unchanged. Windows still replaces files sequentially.
 ///
 /// Ordering is still the caller's job: a batch that publishes a graph of
 /// records must write its commit record last, as the single-write callers do.
@@ -451,6 +455,7 @@ pub fn write_atomic_batch(files: &[(PathBuf, Vec<u8>)]) -> std::io::Result<()> {
     for parent in &parents {
         sweep_owned_dir_if_due(parent);
     }
+    #[cfg(windows)]
     for (path, contents) in files {
         write_atomic_scoped(
             path,
@@ -459,10 +464,74 @@ pub fn write_atomic_batch(files: &[(PathBuf, Vec<u8>)]) -> std::io::Result<()> {
             AtomicWriteScope::Batch,
         )?;
     }
+    #[cfg(not(windows))]
+    for group in files.chunks(ATOMIC_BATCH_GROUP) {
+        write_atomic_group(group)?;
+    }
     for parent in &parents {
         sync_directory(parent);
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) const ATOMIC_BATCH_GROUP: usize = 32;
+
+#[cfg(not(windows))]
+fn write_atomic_group(files: &[(PathBuf, Vec<u8>)]) -> std::io::Result<()> {
+    let mut staged = Vec::with_capacity(files.len());
+    for (path, contents) in files {
+        let parent = path.parent().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("path has no parent directory: {}", path.display()),
+            )
+        })?;
+        let mut tmp = tempfile::Builder::new().tempfile_in(parent)?;
+        std::io::Write::write_all(&mut tmp, contents)?;
+        staged.push((path, parent, tmp));
+    }
+    for (index, (_, parent, tmp)) in staged.iter().enumerate() {
+        let flush_device = staged
+            .get(index + 1)
+            .is_none_or(|(_, next_parent, _)| next_parent != parent);
+        sync_staged_file(tmp.as_file(), flush_device)?;
+    }
+    for (path, _, tmp) in staged {
+        tmp.persist(path)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(not(windows), target_vendor = "apple"))]
+pub(crate) fn sync_staged_file(file: &fs::File, flush_device: bool) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    if flush_device {
+        #[cfg(test)]
+        TEST_DEVICE_FLUSHES.set(TEST_DEVICE_FLUSHES.get() + 1);
+        return file.sync_all();
+    }
+    loop {
+        // SAFETY: the descriptor is borrowed from an open file for this call.
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(all(not(windows), not(target_vendor = "apple")))]
+pub(crate) fn sync_staged_file(file: &fs::File, _flush_device: bool) -> std::io::Result<()> {
+    file.sync_all()
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+thread_local! {
+    static TEST_DEVICE_FLUSHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The file name Windows will create for `path`. The native rename used by
@@ -908,6 +977,7 @@ fn write_panic_dump(
     let crash_dir = codewhale_config::codewhale_home()
         .map_err(std::io::Error::other)?
         .join("crashes");
+    let message = codewhale_config::ephemeral_sessions::panic_text_for_disk(message);
     write_panic_dump_to(&crash_dir, name, location, message)
 }
 
@@ -1040,9 +1110,9 @@ pub use codewhale_protocol::display::display_path_with_home;
 
 /// Estimate the total character count across message content blocks.
 #[must_use]
-pub fn estimate_message_chars(messages: &[Message]) -> usize {
+pub fn estimate_message_chars(messages: &[impl AsRef<Message>]) -> usize {
     let mut total = 0;
-    for msg in messages {
+    for msg in messages.iter().map(AsRef::as_ref) {
         for block in &msg.content {
             match block {
                 ContentBlock::Text { text, .. } => total += text.len(),
@@ -1232,6 +1302,46 @@ mod atomic_write_tests {
             .filter(|name| super::is_stray_atomic_write_temp_name(name))
             .collect();
         assert!(leftovers.is_empty(), "stray temp files: {leftovers:?}");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn write_atomic_batch_failure_changes_no_name_in_its_group() {
+        let tmp = tempdir().expect("tempdir");
+        let existing = tmp.path().join("existing.json");
+        fs::write(&existing, b"old").expect("write old");
+        let files = vec![
+            (existing.clone(), b"new".to_vec()),
+            (tmp.path().join("fresh.json"), b"new".to_vec()),
+            (tmp.path().join("missing/child.json"), b"new".to_vec()),
+        ];
+
+        super::write_atomic_batch(&files).expect_err("a missing directory fails the batch");
+
+        assert_eq!(fs::read(&existing).expect("read existing"), b"old");
+        let names: Vec<_> = fs::read_dir(tmp.path())
+            .expect("read dir")
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(names, ["existing.json"]);
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn write_atomic_batch_flushes_the_device_once_per_group() {
+        let tmp = tempdir().expect("tempdir");
+        let files: Vec<_> = (0..super::ATOMIC_BATCH_GROUP * 2 + 1)
+            .map(|index| (tmp.path().join(format!("{index}.json")), vec![b'x'; 512]))
+            .collect();
+        super::TEST_DEVICE_FLUSHES.set(0);
+
+        super::write_atomic_batch(&files).expect("batch write");
+
+        assert_eq!(super::TEST_DEVICE_FLUSHES.get(), 3);
+        for (path, contents) in &files {
+            assert_eq!(fs::read(path).expect("read back"), *contents);
+        }
     }
 
     #[test]

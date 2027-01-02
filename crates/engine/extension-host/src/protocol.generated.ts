@@ -34,7 +34,7 @@ export const ErrorCode = {
 
 export type Direction = 'core_to_host' | 'host_to_core'
 
-export const DSH_SERVICES = ['workspace', 'llm', 'network', 'settings', 'catalog', 'terminal', 'remote', 'attachments', 'plugins'] as const
+export const DSH_SERVICES = ['workspace', 'llm', 'network', 'settings', 'catalog', 'terminal', 'remote', 'attachments', 'fs', 'subprocess', 'plugins'] as const
 export type DshService = typeof DSH_SERVICES[number]
 
 /** Every method either side may send, and the trust tiers it is allowed on; nothing else is admitted. */
@@ -355,7 +355,7 @@ export interface ActivateParams {
   bundled_first_party?: boolean
 }
 
-export type ActivateResult = { status: 'ok'; tools: string[]; commands?: string[] } | { status: 'failed'; diagnostic: string }
+export type ActivateResult = { status: 'ok'; tools: string[]; commands?: string[]; inactive?: InactivePart[] } | { status: 'failed'; diagnostic: string }
 
 export interface CancelParams {
   id: number
@@ -481,6 +481,11 @@ export interface HostLimits {
 }
 
 export type HostTier = 'builtin' | 'plugin'
+
+export interface InactivePart {
+  part: string
+  reason: string
+}
 
 export interface InitializeParams {
   protocol: number

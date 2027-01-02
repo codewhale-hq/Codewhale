@@ -12,6 +12,31 @@ pub const MAX_SSE_FRAME_BYTES: usize = 8 * 1024 * 1024;
 /// before any transcript-level spillover applies.
 pub const MAX_MCP_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
+pub(super) fn response_result<'a>(
+    response: &'a serde_json::Value,
+    method: &str,
+    suppress_server_details: bool,
+) -> anyhow::Result<Option<&'a serde_json::Value>> {
+    if let Some(error) = response.get("error") {
+        if suppress_server_details {
+            anyhow::bail!(
+                "Reviewed plugin MCP server returned an error in '{method}' (server details suppressed to protect environment-backed credentials)"
+            );
+        }
+        anyhow::bail!("MCP error in '{method}': {error}");
+    }
+    if let Some(result_type) = response
+        .get("result")
+        .and_then(|result| result.get("resultType"))
+        && result_type != "complete"
+    {
+        anyhow::bail!(
+            "MCP '{method}' requires an unsupported result flow; the request was not replayed"
+        );
+    }
+    Ok(response.get("result"))
+}
+
 pub fn is_mcp_stale_session_body(body: &str) -> bool {
     let body = body.to_ascii_lowercase();
     body.contains("session") && (body.contains("expired") || body.contains("invalid"))

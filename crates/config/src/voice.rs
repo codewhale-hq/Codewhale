@@ -18,6 +18,7 @@ pub enum AsrBackend {
     Deepseek,
     XiaomiMimo,
     Groq,
+    LocalTiny,
     LocalWhisper,
 }
 
@@ -34,6 +35,8 @@ pub struct VoiceConfig {
     pub tts_voice: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asr_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 impl VoiceConfig {
@@ -73,6 +76,7 @@ impl VoiceConfig {
             } else {
                 self.asr_model.or(base.asr_model)
             },
+            language: self.language.or(base.language),
         }
     }
 }
@@ -88,6 +92,7 @@ mod tests {
             tts_voice: Some("Samantha".into()),
             asr: Some(AsrBackend::Groq),
             asr_model: Some("whisper-large-v3".into()),
+            language: Some("es".into()),
             ..Default::default()
         };
         let profile = VoiceConfig {
@@ -109,6 +114,7 @@ mod tests {
         assert_eq!(layered.tts_voice, None);
         assert_eq!(layered.asr, Some(AsrBackend::LocalWhisper));
         assert_eq!(layered.asr_model, None);
+        assert_eq!(layered.language.as_deref(), Some("es"));
         assert_eq!(VoiceConfig::default().selected_tts(), TtsBackend::Auto);
     }
 }

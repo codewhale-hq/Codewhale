@@ -21,13 +21,34 @@ impl StallRecords {
         Self(dir)
     }
 
-    fn assert_compaction_timeout(&self, id: &str, turn_id: Option<&str>) {
-        let entries = fs::read_dir(&self.0)
-            .expect("timeout wrote a stall record")
-            .collect::<std::io::Result<Vec<_>>>()
-            .unwrap();
-        assert_eq!(entries.len(), 1);
-        let body = fs::read_to_string(entries[0].path()).unwrap();
+    async fn assert_compaction_timeout(&self, id: &str, turn_id: Option<&str>) {
+        let dir = self.0.clone();
+        let body = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                match fs::read_dir(&dir) {
+                    Ok(entries) => {
+                        let entries = entries.collect::<std::io::Result<Vec<_>>>().unwrap();
+                        if let Some(entry) = entries.first() {
+                            assert_eq!(entries.len(), 1);
+                            let body = fs::read_to_string(entry.path()).unwrap();
+                            if body.contains("\nPhase bound: ") && body.ends_with('\n') {
+                                break body;
+                            }
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => panic!("cannot read stall records: {error}"),
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "missing complete stall record in {dir:?}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+        .await
+        .unwrap();
         assert!(
             body.contains("Kind: turn-stall\nSource: engine\n"),
             "{body}"
@@ -191,7 +212,7 @@ async fn auto_compaction_deadline_stops_turn_waiting_for_provider_permit() {
     let events = drain(&handle).await;
     let (id, message) = failure_receipt(&events, true);
     assert_eq!(error.as_deref(), Some(message));
-    records.assert_compaction_timeout(id, Some(&turn.id));
+    records.assert_compaction_timeout(id, Some(&turn.id)).await;
     assert_eq!(provider.active_provider_requests(), 1);
     assert!(
         server
@@ -265,7 +286,7 @@ async fn auto_compaction_deadline_releases_lifecycle_before_stalled_audit() {
     assert!(engine.session.compaction_summary_prompt.is_none());
     let (id, message) = failure_receipt(&events, true);
     assert_eq!(error, message);
-    records.assert_compaction_timeout(id, Some(&turn.id));
+    records.assert_compaction_timeout(id, Some(&turn.id)).await;
 
     release_audit
         .send(())
@@ -329,7 +350,7 @@ async fn auto_compaction_deadline_covers_topology_capture_after_the_summary() {
     );
     let events = drain(&handle).await;
     let (id, _) = failure_receipt(&events, true);
-    records.assert_compaction_timeout(id, Some(&turn.id));
+    records.assert_compaction_timeout(id, Some(&turn.id)).await;
     drop(topology_guard);
 }
 
@@ -357,7 +378,17 @@ async fn auto_compaction_deadline_restores_preparing_on_success_and_error() {
         assert_preparing(&handle.turn_heartbeat);
         let events = drain(&handle).await;
         if successful {
-            assert!(matches!(result, AutoCompactionStep::Proceed), "{events:?}");
+            let AutoCompactionStep::Proceed(pressure) = result else {
+                panic!("{events:?}")
+            };
+            assert_eq!(
+                pressure,
+                turn.input_pressure(
+                    &engine.session.messages,
+                    engine.session.system_prompt.as_ref(),
+                    engine.session.latest_parent_input_tokens,
+                )
+            );
             assert!(engine.session.compaction_summary_prompt.is_some());
             let completed = events
                 .iter()
@@ -561,7 +592,7 @@ async fn manual_compaction_settles_while_the_todo_list_is_locked() {
             assert!(!records.0.exists());
         } else {
             assert_eq!(failure_receipt(&events, false).0, id);
-            records.assert_compaction_timeout(id, None);
+            records.assert_compaction_timeout(id, None).await;
         }
         assert_eq!(engine.session.messages.as_slice(), before.as_slice());
     }
@@ -600,7 +631,7 @@ async fn manual_compaction_deadline_fails_the_operation_without_replacing_histor
         tokio::time::timeout(Duration::from_secs(1), run)
             .await
             .expect("manual compaction must settle while checkpoint is blocked");
-        records.assert_compaction_timeout(id, None);
+        records.assert_compaction_timeout(id, None).await;
     }
     assert_eq!(engine.session.messages.as_slice(), before.as_slice());
     assert!(engine.session.compaction_summary_prompt.is_none());
@@ -682,7 +713,17 @@ async fn auto_compaction_keeps_a_slow_retry_that_outlasts_one_limit() {
         .run_auto_compaction(&client, None, &mut turn, &mut suppressed)
         .await;
     let events = drain(&handle).await;
-    assert!(matches!(result, AutoCompactionStep::Proceed), "{events:?}");
+    let AutoCompactionStep::Proceed(pressure) = result else {
+        panic!("{events:?}")
+    };
+    assert_eq!(
+        pressure,
+        turn.input_pressure(
+            &engine.session.messages,
+            engine.session.system_prompt.as_ref(),
+            engine.session.latest_parent_input_tokens,
+        )
+    );
     assert!(started.elapsed() > COMPACTION_PROGRESS_LIMIT);
     assert_eq!(client.0.call_count(), 2);
     assert!(engine.session.compaction_summary_prompt.is_some());
@@ -734,10 +775,40 @@ async fn automatic_compaction_settles_while_the_todo_list_is_locked() {
         }
         let events = drain(&handle).await;
         let (id, _) = failure_receipt(&events, true);
-        records.assert_compaction_timeout(id, Some(&turn.id));
+        records.assert_compaction_timeout(id, Some(&turn.id)).await;
         fs::remove_dir_all(&records.0).unwrap();
         assert_eq!(client.call_count(), 0);
         assert_eq!(engine.session.messages.as_slice(), before.as_slice());
         drop(todo_guard);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn automatic_threshold_keeps_the_one_shot_path_even_when_folding_is_enabled() {
+    let _env = lock_test_env();
+    let workspace = tempdir().unwrap();
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", workspace.path());
+    let (mut engine, _handle) = Engine::new(
+        deterministic_engine_config(workspace.path()),
+        &offline_route("http://127.0.0.1:1/v1"),
+    );
+    seed_compactable_history(&mut engine);
+    engine.config.compaction.strategy = crate::compaction::fold::CompactionStrategy::Fold;
+    engine.config.compaction.effective_context_window = Some(50_000);
+    engine.config.compaction.fold.recent_workspace_tokens = 10_000;
+    engine.config.compaction.fold.growth_tokens = 10_000;
+    let client = MockLlmClient::new(vec![]);
+    push_usable_summary(&client);
+    let mut turn = TurnContext::new(1);
+    let mut suppressed = false;
+    let step = engine
+        .run_auto_compaction(&client, None, &mut turn, &mut suppressed)
+        .await;
+    assert!(matches!(step, AutoCompactionStep::Proceed(_)));
+    let summary = engine.session.compaction_summary_prompt.as_ref().unwrap();
+    assert!(
+        !crate::compaction::summary_prompt_text(summary)
+            .contains(crate::compaction::fold::FOLD_BLOCK_PROVENANCE_PREFIX)
+    );
+    assert_eq!(client.call_count(), 1);
 }

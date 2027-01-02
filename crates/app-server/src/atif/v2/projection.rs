@@ -10,7 +10,6 @@ use codewhale_models::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct Redactor {
@@ -180,19 +179,16 @@ impl ResponseContent {
 }
 
 impl Recorder {
-    pub(super) fn session_updated(&mut self, messages: &Arc<Vec<Message>>, at: &str) {
-        let previous = std::mem::replace(&mut self.history, Arc::clone(messages));
-        if !self.turn_started
-            || !self.active_compactions.is_empty()
-            || Arc::ptr_eq(&previous, messages)
-        {
+    pub(super) fn session_updated(
+        &mut self,
+        messages: &codewhale_runtime::prompt_zones::AppendLog,
+        at: &str,
+    ) {
+        let previous = std::mem::replace(&mut self.history, messages.clone());
+        if !self.turn_started || !self.active_compactions.is_empty() || previous.ptr_eq(messages) {
             return;
         }
-        let common = previous
-            .iter()
-            .zip(messages.iter())
-            .take_while(|(a, b)| a == b)
-            .count();
+        let common = previous.shared_prefix_len(messages);
         if common < previous.len() {
             return;
         }

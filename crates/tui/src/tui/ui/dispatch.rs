@@ -86,6 +86,7 @@ pub(crate) fn echo_queued_user_turn(app: &mut App, message: &mut QueuedMessage) 
     if message.history_echoed {
         return;
     }
+    app.flush_active_cell();
     app.add_message(HistoryCell::User {
         content: message.authored_text().to_string(),
     });
@@ -114,13 +115,17 @@ pub(crate) fn paint_user_turn_cell(
         app.bump_history_cell(idx);
         idx
     } else {
+        app.flush_active_cell();
         app.add_message(HistoryCell::User { content });
         app.history.len().saturating_sub(1)
     };
-    if message.submit_rewrite.is_some() {
+    if let Some(rewrite) = &message.submit_rewrite {
+        let note =
+            codewhale_models::turn_classify::submit_note(&rewrite.original, &message.display);
         app.add_message(HistoryCell::System {
             content: format!(
-                "{SUBMIT_REWRITE_NOTICE} The model received this instead of your message:\n{}",
+                "{} The model received this instead of your message:\n{}",
+                submit_change_notice(note),
                 message.display
             ),
         });
@@ -130,13 +135,21 @@ pub(crate) fn paint_user_turn_cell(
 
 pub(crate) const SUBMIT_REWRITE_NOTICE: &str = "A message_submit hook replaced your message.";
 
-pub(crate) fn frame_submit_rewrite(message: &QueuedMessage, content: String) -> String {
-    if message.submit_rewrite.is_none() {
-        return content;
+pub(crate) fn submit_change_notice(content: &str) -> &'static str {
+    if content.ends_with(codewhale_models::turn_classify::SUBMIT_ADDITION_NOTE) {
+        "A plugin's hook added text to your message."
+    } else {
+        SUBMIT_REWRITE_NOTICE
     }
+}
+
+pub(crate) fn frame_submit_rewrite(message: &QueuedMessage, content: String) -> String {
+    let Some(rewrite) = &message.submit_rewrite else {
+        return content;
+    };
     format!(
         "{content}\n\n{}",
-        codewhale_models::turn_classify::SUBMIT_REWRITE_NOTE
+        codewhale_models::turn_classify::submit_note(&rewrite.original, &message.display)
     )
 }
 
@@ -207,19 +220,20 @@ pub(crate) fn replace_matching_assistant_text(
     original_text: &str,
     translated_text: String,
 ) -> bool {
-    for message in app.api_messages_mut().iter_mut().rev() {
+    for index in (0..app.api_messages.len()).rev() {
+        let message = &app.api_messages[index];
         if message.role != "assistant"
             && message.role != codewhale_models::INTERRUPTED_ASSISTANT_ROLE
         {
             continue;
         }
-        for block in &mut message.content {
-            if let ContentBlock::Text { text, .. } = block
-                && text == original_text
-            {
-                *text = translated_text;
-                return true;
-            }
+        if let Some(i) = message.content.iter().position(
+            |block| matches!(block, ContentBlock::Text { text, .. } if text == original_text),
+        ) && let Some(message) = app.api_messages_mut().get_mut(index)
+            && let ContentBlock::Text { text, .. } = &mut message.content[i]
+        {
+            *text = translated_text;
+            return true;
         }
     }
     false
@@ -411,7 +425,11 @@ pub(crate) fn release_dropped_mission(app: &mut App, dropped: Option<u64>) {
 
 pub(crate) fn refresh_fleet_board_view(app: &mut App) {
     if let Some(view) = app.view_stack.top_fleet_missions_mut() {
-        view.sync_live_board(app.fleet_board.clone(), app.fleet_coordination_mode);
+        view.sync_live_board(
+            app.fleet_board.clone(),
+            app.fleet_coordination_mode,
+            app.current_session_id.as_deref(),
+        );
     }
 }
 
@@ -647,7 +665,8 @@ pub(crate) fn take_next_queued_message(app: &mut App) -> Option<(QueuedMessage, 
 
 pub(crate) fn take_relay_follow_up(app: &mut App) -> Option<QueuedMessage> {
     if !app.queued_messages.front()?.waiting_for_relay
-        || app.remote_control.status() != codewhale_app_server::remote_control::Status::Connected
+        || (app.remote_control.status() != codewhale_app_server::remote_control::Status::Connected
+            && !app.remote_control.has_left_conversation())
         || app.remote_control.has_active_run()
         || app.is_loading
         || app.dispatch_in_flight
@@ -1104,6 +1123,15 @@ pub(crate) fn prepare_user_dispatch(
     message: QueuedMessage,
 ) -> Result<UserDispatchPrepare> {
     anyhow::ensure!(!app.redaction_gate, "{INITIAL_PROMPT_DEFERRED_STATUS}");
+    model_list::refresh_startup_recommendation(app, config);
+    anyhow::ensure!(
+        app.auto_model
+            || !app.model.trim().is_empty()
+            || app.external_agent.is_some()
+            || app.cloud_thread.is_some(),
+        "{} /model",
+        app.tr(MessageId::ModelPickerTitle),
+    );
     let _ = app.maybe_nudge_plugin_for_prompt(&message.display);
 
     // Plan paused-command changes without touching App or the engine pause

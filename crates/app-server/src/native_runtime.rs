@@ -404,6 +404,27 @@ where
         let endpoint =
             crate::runtime_api::store_selected_control_socket(None, &params.expected_data_dir)
                 .await?;
+        #[cfg(unix)]
+        let endpoint = {
+            let mut endpoints = vec![endpoint.clone()];
+            endpoints.extend(
+                crate::runtime_api::host_admission::alternate_owner_endpoints(
+                    endpoint.clone(),
+                    params.expected_data_dir.clone(),
+                )
+                .await?,
+            );
+            crate::daemon_client::locate_store_owners(
+                params.config_path.clone(),
+                params.expected_data_dir.clone(),
+                endpoints,
+            )
+            .await?
+            .owners
+            .into_iter()
+            .find(|owner| owner.pid == params.expected_pid)
+            .map_or(endpoint, |owner| owner.socket_path)
+        };
         #[cfg(windows)]
         let endpoint = codewhale_runtime::runtime_control::owner_work(|| {
             crate::daemon_socket::default_socket_path().map_err(Into::into)

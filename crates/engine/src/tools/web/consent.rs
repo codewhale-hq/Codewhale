@@ -61,6 +61,7 @@ pub struct SessionSearch {
     pub implied: bool,
     pub can_ask: bool,
     pub held: bool,
+    pub approved_images: Option<SearchProvider>,
     pub pinned: Option<PinnedSearch>,
 }
 
@@ -218,6 +219,14 @@ pub fn planned_search_refusal(
     context: &ToolContext,
 ) -> Option<&'static str> {
     if !is_web_search_call(tool_name, input) {
+        return None;
+    }
+    let permit = &context.third_party_search;
+    if tool_name == "web.run"
+        && searches_only_images(input)
+        && permit.session().approved_images.is_some()
+        && permit.get() != ThirdPartySearch::Declined
+    {
         return None;
     }
     let chosen = with_chosen_search(context);

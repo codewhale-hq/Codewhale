@@ -5,8 +5,7 @@ use codewhale_engine::core::ops::{Op, TurnSpec};
 use codewhale_engine::runtime_threads::RuntimeEventRecord;
 use codewhale_engine::runtime_threads::manager::install_mock_engine;
 use codewhale_engine::test_support::{EnvVarGuard, lock_test_env};
-use codewhale_models::Role;
-use codewhale_models::Usage;
+use codewhale_models::{Role, Usage};
 use futures_util::StreamExt;
 use std::fs;
 use std::path::Path;
@@ -15,6 +14,9 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio::time::sleep;
 use uuid::Uuid;
 
+mod account_connectors;
+mod artifact_root;
+use artifact_root::test_artifact_root;
 mod authority;
 mod catalog_parity;
 mod chatgpt;
@@ -28,17 +30,23 @@ mod external_agent_options;
 #[cfg(unix)]
 mod external_agent_quota;
 mod fleet_mail;
+mod fleet_selected_models;
 mod fleet_stream;
 mod fleet_worker_expectation;
 mod goal_token_budget;
 mod headless_catalog;
+mod image_search_config;
 #[cfg(any(unix, windows))]
 mod mcp_account_switch;
+mod mcp_catalog;
 mod member_operations;
 mod native_runtime;
 #[cfg(unix)]
 mod owner_bootstrap;
 mod patch_undo_batch;
+mod quiet_hours;
+mod thread_search;
+mod web_search_config;
 use patch_undo_batch::span_receipt;
 mod plugin_audit;
 mod plugin_expectation;
@@ -53,6 +61,8 @@ mod remote_pairing;
 mod runtime_store_convergence;
 mod session_key_revisions;
 mod session_roles;
+mod sse_frames;
+use sse_frames::{parse_sse_frame, read_first_sse_frame};
 mod targets;
 mod workspace_instructions;
 
@@ -465,6 +475,7 @@ fn saved_session_with_blocks(blocks: Vec<codewhale_models::ContentBlock>) -> Sav
         schema_version: 1,
         metadata: SessionMetadata {
             publication_id: None,
+            revision: None,
             native_mutation_observation: None,
 
             id: "session-1".to_string(),
@@ -504,6 +515,7 @@ fn saved_session_with_blocks(blocks: Vec<codewhale_models::ContentBlock>) -> Sav
         fleet_coordination_mode: false,
         last_auto_route: None,
         turn_outcomes: Vec::new(),
+        context_depths: Vec::new(),
         delegated_writes: std::collections::BTreeMap::new(),
         agent_preset: None,
         session_role: None,
@@ -1207,7 +1219,7 @@ async fn spawn_test_server_with_root_token_and_mobile(
     .await
 }
 
-async fn spawn_test_server_with_root_token_mobile_workspace(
+pub(super) async fn spawn_test_server_with_root_token_mobile_workspace(
     root: PathBuf,
     sessions_dir: PathBuf,
     runtime_token: Option<String>,
@@ -1619,7 +1631,7 @@ async fn build_test_server(
     if let Some(manager) = overrides.lsp_manager {
         let _ = workspace_scope.lsp.set(manager);
     }
-    let state = RuntimeApiState {
+    let state = RuntimeApiState(Arc::new(RuntimeApiContext {
         config,
         workspace,
         plugin_discovery: overrides
@@ -1660,7 +1672,7 @@ async fn build_test_server(
         remote_computer: Default::default(),
         compat_stream_test_hook: overrides.compat_stream_test_hook,
         automation_admission_test_hook: Default::default(),
-    };
+    }));
     if let Some(sender) = overrides.state_handle {
         let _ = sender.send(state.clone());
     }
@@ -1760,27 +1772,6 @@ async fn spawn_test_server_with_config_path_and_profile(
     .await
 }
 
-async fn read_first_sse_frame(resp: reqwest::Response) -> Result<String> {
-    let mut stream = resp.bytes_stream();
-    let mut buf = Vec::new();
-    loop {
-        let next = tokio::time::timeout(ci_scaled(Duration::from_secs(2)), stream.next())
-            .await
-            .context("timed out waiting for SSE frame")?
-            .context("SSE stream ended unexpectedly")??;
-        buf.extend_from_slice(&next);
-
-        let text = String::from_utf8_lossy(&buf);
-        if let Some(idx) = text.find("\n\n").or_else(|| text.find("\r\n\r\n")) {
-            return Ok(text[..idx].to_string());
-        }
-
-        if buf.len() > 64 * 1024 {
-            bail!("SSE frame exceeded 64KB without delimiter");
-        }
-    }
-}
-
 fn take_complete_sse_frame(buffer: &mut Vec<u8>) -> Result<Option<String>> {
     let text = String::from_utf8_lossy(buffer);
     let lf = text.find("\n\n").map(|index| (index, 2));
@@ -1876,26 +1867,6 @@ fn write_fake_fleet_binary(root: &Path, marker: &Path) -> Result<PathBuf> {
         );
     }
     Ok(binary)
-}
-
-fn parse_sse_frame(frame: &str) -> Result<(String, serde_json::Value)> {
-    let mut event_name: Option<String> = None;
-    let mut data_lines = Vec::new();
-    for line in frame.lines() {
-        if let Some(rest) = line.strip_prefix("event:") {
-            event_name = Some(rest.trim().to_string());
-        } else if let Some(rest) = line.strip_prefix("data:") {
-            data_lines.push(rest.trim_start().to_string());
-        }
-    }
-    let event_name = event_name.context("missing SSE event field")?;
-    let payload = if data_lines.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_str(&data_lines.join("\n"))
-            .with_context(|| format!("invalid SSE data payload: {}", data_lines.join("\n")))?
-    };
-    Ok((event_name, payload))
 }
 
 async fn poll_thread_detail(
@@ -3413,18 +3384,15 @@ async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
         objective: Some("Inspect fleet status through Runtime API".to_string()),
         instructions: "Stay running for inspection.".to_string(),
         worker: Some(codewhale_protocol::fleet::FleetTaskWorkerProfile {
-            provider: None,
             agent_profile: None,
-            expected_revision: None,
             role: Some("reviewer".to_string()),
             loadout: None,
             model_class: None,
             model: None,
-            external_agent: None,
-            external_agent_transport: None,
             tool_profile: Some("read-only".to_string()),
             tools: vec!["rg".to_string()],
             capabilities: vec!["fleet".to_string()],
+            ..Default::default()
         }),
         workspace: None,
         input_files: Vec::new(),
@@ -9828,12 +9796,17 @@ async fn restore_routes_refuse_an_active_turn_in_the_workspace() -> Result<()> {
     let file = workspace.join("a.txt");
     fs::write(&file, "live")?;
     let client = codewhale_release::tls::reqwest_client();
-    client
-        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
-        .json(&json!({ "trust_mode": true }))
-        .send()
-        .await?
-        .error_for_status()?;
+    runtime_threads
+        .update_thread_with_shell_policy(
+            &thread_id,
+            UpdateThreadRequest {
+                trust_mode: Some(true),
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .await?;
     let _harness = install_mock_engine(&runtime_threads, &thread_id).await;
     runtime_threads
         .set_active_turn_for_test(&thread_id, Some("turn_live"))
@@ -10589,7 +10562,7 @@ async fn patch_thread_accepts_extended_field_set() -> Result<()> {
         .patch(format!("http://{addr}/v1/threads/{thread_id}"))
         .json(&json!({
             "allow_shell": true,
-            "trust_mode": true,
+            "trust_mode": false,
             "auto_approve": true,
             "model": "deepseek-v4-pro",
             "mode": "yolo",
@@ -10603,7 +10576,7 @@ async fn patch_thread_accepts_extended_field_set() -> Result<()> {
         .await?;
 
     assert_eq!(patched["allow_shell"], true);
-    assert_eq!(patched["trust_mode"], true);
+    assert_eq!(patched["trust_mode"], false);
     assert_eq!(patched["auto_approve"], true);
     assert_eq!(patched["model"], "deepseek-v4-pro");
     assert_eq!(patched["mode"], "agent");
@@ -14359,120 +14332,32 @@ async fn set_config_with_config_path_writes_to_specified_file() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-#[allow(clippy::await_holding_lock)]
-async fn get_config_search_provider_reports_runtime_source() -> Result<()> {
-    let _lock = lock_test_env();
-    let _code = EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
-    let _legacy = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
-    let _tavily = EnvVarGuard::remove("TAVILY_API_KEY");
-
-    let root = std::env::temp_dir().join(format!("codewhale-search-source-{}", Uuid::new_v4()));
-    fs::create_dir_all(&root)?;
-    let config_file = root.join("config.toml");
-    fs::write(&config_file, "[search]\napi_key = \"tvly-autodetected\"\n")?;
-
-    let Some((addr, _runtime_threads, handle)) =
-        spawn_test_server_with_config_path(config_file).await?
-    else {
-        return Ok(());
-    };
-    let client = codewhale_release::tls::reqwest_client();
-    let body: serde_json::Value = client
-        .get(format!("http://{addr}/v1/config"))
-        .send()
-        .await
-        .expect("GET /v1/config should not fail at transport level")
-        .json()
-        .await
-        .expect("GET /v1/config should be JSON");
-    handle.abort();
-
-    assert_eq!(body["search_provider"], "tavily", "body: {body}");
-    assert_eq!(
-        body["search_provider_source"], "tavily key",
-        "GET must publish the same source token doctor prints: {body}"
-    );
-    assert!(
-        body.get("missing_key").is_none(),
-        "missing-key is stdout-only: {body}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-#[allow(clippy::await_holding_lock)]
-async fn set_config_search_provider_persist_skips_firecrawl_default_round_trip() -> Result<()> {
-    let _lock = lock_test_env();
-    let _code = EnvVarGuard::remove("CODEWHALE_SEARCH_PROVIDER");
-    let _legacy = EnvVarGuard::remove("DEEPSEEK_SEARCH_PROVIDER");
-    let _tavily = EnvVarGuard::remove("TAVILY_API_KEY");
-
-    let root = std::env::temp_dir().join(format!("codewhale-search-persist-{}", Uuid::new_v4()));
-    fs::create_dir_all(&root)?;
-    let config_file = root.join("config.toml");
-    fs::write(&config_file, "# initial\n")?;
-
-    let Some((addr, _runtime_threads, handle)) =
-        spawn_test_server_with_config_path(config_file.clone()).await?
-    else {
-        return Ok(());
-    };
-    let client = codewhale_release::tls::reqwest_client();
-
-    // GET returns `firecrawl`; saving it back must NOT write a pin, because
-    // `provider = "firecrawl"` would flip source Default -> Config and then
-    // block a later Tavily key.
-    let (status, body) =
-        post_set_config(&client, &addr, "search_provider", "firecrawl", true).await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(body["persisted"], false, "body: {body}");
-    let contents = fs::read_to_string(&config_file)?;
-    assert!(
-        !contents.contains("provider"),
-        "round-tripping the resolved default must not pin it: {contents}"
-    );
-
-    // An explicit *change* still persists.
-    let (status, body) = post_set_config(&client, &addr, "search_provider", "bocha", true).await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(body["persisted"], true, "body: {body}");
-    let contents = fs::read_to_string(&config_file)?;
-    assert!(
-        contents.contains("provider = \"bocha\""),
-        "an explicit provider change must persist: {contents}"
-    );
-
-    handle.abort();
-    Ok(())
-}
-
-const SEARCH_CONSENT_ENV: [&str; 6] = [
+const SEARCH_CONSENT_ENV: [&str; 18] = [
+    "EXA_API_KEY",
+    "TINYFISH_API_KEY",
+    "SPECSTREAM_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "METASO_API_KEY",
+    "BAIDU_SEARCH_API_KEY",
+    "VOLCENGINE_API_KEY",
+    "VOLCENGINE_ARK_API_KEY",
+    "ARK_API_KEY",
+    "SOFYA_API_KEY",
+    "SEARCHAPI_API_KEY",
     "CODEWHALE_SEARCH_PROVIDER",
     "DEEPSEEK_SEARCH_PROVIDER",
     "CODEWHALE_SEARCH_API_KEY",
     "TAVILY_API_KEY",
     "FIRECRAWL_API_KEY",
     "SERPLY_API_KEY",
+    "SERPAPI_API_KEY",
 ];
-
-async fn get_config_json(client: &reqwest::Client, addr: &SocketAddr) -> Value {
-    client
-        .get(format!("http://{addr}/v1/config"))
-        .send()
-        .await
-        .expect("GET /v1/config should not fail at transport level")
-        .json()
-        .await
-        .expect("GET /v1/config should be JSON")
-}
 
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Result<()> {
     let _lock = lock_test_env();
     let _env: Vec<EnvVarGuard> = SEARCH_CONSENT_ENV.map(EnvVarGuard::remove).into();
-
     let root = std::env::temp_dir().join(format!("codewhale-search-consent-{}", Uuid::new_v4()));
     fs::create_dir_all(&root)?;
     let config_file = root.join("config.toml");
@@ -14484,7 +14369,7 @@ async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Resu
     };
     let client = codewhale_release::tls::reqwest_client();
 
-    let body = get_config_json(&client, &addr).await;
+    let body = get_config(&client, &addr).await;
     assert_eq!(body["search_third_party"], "ask", "{body}");
     assert_eq!(body["search_third_party_source"], "default", "{body}");
     let ids: Vec<&str> = body["search_providers"]
@@ -14493,7 +14378,18 @@ async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Resu
         .iter()
         .filter_map(|option| option["id"].as_str())
         .collect();
-    assert_eq!(ids, ["any", "firecrawl", "duckduckgo", "bing"], "{body}");
+    assert_eq!(
+        ids,
+        [
+            "any",
+            "firecrawl",
+            "duckduckgo",
+            "bing",
+            "exa",
+            "baidu_html"
+        ],
+        "{body}"
+    );
     assert_eq!(body["search_providers"][0]["keyless"], true, "{body}");
 
     let (status, body) = post_set_config(&client, &addr, "search_third_party", "off", true).await;
@@ -14501,7 +14397,7 @@ async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Resu
     assert_eq!(body["persisted"], true, "{body}");
     assert_eq!(body["requires_reload"], false, "{body}");
     assert!(fs::read_to_string(&config_file)?.contains("third_party = \"off\""));
-    let body = get_config_json(&client, &addr).await;
+    let body = get_config(&client, &addr).await;
     assert_eq!(body["search_third_party"], "off", "{body}");
     assert_eq!(body["search_third_party_source"], "config", "{body}");
 
@@ -14517,17 +14413,17 @@ async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Resu
 
     let (status, body) = post_set_config(&client, &addr, "search_third_party", "ask", true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(!fs::read_to_string(&config_file)?.contains("third_party"));
-    let body = get_config_json(&client, &addr).await;
+    assert!(fs::read_to_string(&config_file)?.contains("third_party = \"ask\""));
+    let body = get_config(&client, &addr).await;
     assert_eq!(body["search_third_party"], "ask", "{body}");
-    assert_eq!(body["search_third_party_source"], "default", "{body}");
+    assert_eq!(body["search_third_party_source"], "config", "{body}");
 
     let (status, body) = post_set_config(&client, &addr, "search_provider", "bing", true).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
-    let body = get_config_json(&client, &addr).await;
-    assert_eq!(body["search_third_party"], "on", "{body}");
-    assert_eq!(body["search_third_party_source"], "implied", "{body}");
+    let body = get_config(&client, &addr).await;
+    assert_eq!(body["search_third_party"], "ask", "{body}");
+    assert_eq!(body["search_third_party_source"], "config", "{body}");
     assert_eq!(body["search_provider"], "bing", "{body}");
     assert_eq!(body["search_provider_source"], "config", "{body}");
     let (status, body) =
@@ -14540,7 +14436,7 @@ async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Resu
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["persisted"], true, "{body}");
     assert!(!fs::read_to_string(&config_file)?.contains("provider"));
-    let body = get_config_json(&client, &addr).await;
+    let body = get_config(&client, &addr).await;
     assert_eq!(body["search_third_party"], "ask", "{body}");
 
     handle.abort();
@@ -14575,7 +14471,7 @@ async fn consent_answer_pins_only_an_offered_provider_on_a_consent_approval() ->
         "third_party_search": {
             "version": 1,
             "selected": "any",
-            "providers": [{"id": "any", "label": "Any", "keyless": true}]
+            "providers": [{"id": "any", "label": "Any", "keyless": true}, {"id":"bing","label":"Bing","keyless":true}]
         }
     });
 
@@ -14647,7 +14543,7 @@ async fn consent_answer_pins_only_an_offered_provider_on_a_consent_approval() ->
     .await?;
     assert_eq!(resp.status(), StatusCode::OK);
     tokio::time::timeout(ci_scaled(Duration::from_secs(1)), any_rx).await??;
-    assert!(fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
+    assert!(!fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
 
     let (deny_id, deny_rx) = runtime_threads.register_pending_search_consent_approval_for_test(
         "test-thread",
@@ -14691,7 +14587,10 @@ async fn refused_consent_answers_persist_no_provider_pin() -> Result<()> {
         "third_party_search": {
             "version": 1,
             "selected": "any",
-            "providers": [{"id": "any", "label": "Any", "keyless": true}]
+            "providers": [
+                {"id": "any", "label": "Any", "keyless": true},
+                {"id": "bing", "label": "Bing", "keyless": true}
+            ]
         }
     });
 
@@ -14770,7 +14669,7 @@ async fn a_consent_answer_dropped_after_its_pin_still_settles() -> Result<()> {
         .runtime_threads
         .register_pending_search_consent_approval_for_test(
             "test-thread",
-            json!({"action": "search", "query": "rust"}),
+            json!({"action": "search", "query": "rust", "third_party_search":{"providers":[{"id":"any"},{"id":"bing"}]}}),
             false,
         );
 
@@ -14848,6 +14747,18 @@ async fn set_config_search_provider_persist_skips_tavily_autodetect() -> Result<
         !contents.contains("provider"),
         "GET -> POST round-trip must not pin autodetect: {contents}"
     );
+
+    let explicit: Value = client
+        .post(format!("http://{addr}/v1/config"))
+        .json(&json!({"key":"search_provider","value":"tavily","pin":true,"persist":true}))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(explicit["persisted"], true);
+    let saved = get_config(&client, &addr).await;
+    assert_eq!(saved["saved_search_provider"], "tavily");
+    assert_eq!(saved["search_third_party"], "ask");
 
     handle.abort();
     Ok(())
@@ -15550,6 +15461,8 @@ fn provider_model_catalog_paginates_all_six_hundred_rows_without_truncation() {
     let models = (0..600)
         .rev()
         .map(|index| ProviderModelEntry {
+            model_family: None,
+            release_date: None,
             model_type: None,
             capabilities: None,
             route: None,
@@ -15610,6 +15523,8 @@ fn provider_model_catalog_applies_filter_before_cursor_and_rejects_cross_scope_r
     let models = ["Alpha-One", "alpha-two", "beta"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_family: None,
+            release_date: None,
             model_type: None,
             capabilities: None,
             route: None,
@@ -15672,6 +15587,8 @@ fn provider_model_cursor_rejects_catalog_change_between_pages() {
     let models = ["bravo", "charlie"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_family: None,
+            release_date: None,
             model_type: None,
             capabilities: None,
             route: None,
@@ -15699,6 +15616,8 @@ fn provider_model_cursor_rejects_catalog_change_between_pages() {
     let cursor = first.next_cursor.expect("second page remains");
     let mut changed = models.clone();
     changed.push(ProviderModelEntry {
+        model_family: None,
+        release_date: None,
         model_type: None,
         capabilities: None,
         route: None,
@@ -15750,6 +15669,8 @@ fn provider_model_cursor_round_trips_multibyte_filter_at_the_allowed_limit() {
     let models = ["a", "b"]
         .into_iter()
         .map(|suffix| ProviderModelEntry {
+            model_family: None,
+            release_date: None,
             model_type: None,
             capabilities: None,
             route: None,
@@ -16645,20 +16566,9 @@ model = "local-model"
         );
         assert_eq!(custom["credentialState"], expected_state);
 
-        // An allow-list, not a snapshot: a new field here has to be argued for
-        // in this test before it can reach the wire. `credentialSource` and
-        // `credentialWritable` (#6179) are admissible because they are a
-        // *class* and a boolean — the source is one of four fixed enum
-        // spellings and can never interpolate a value, a path, or an
-        // environment variable name. `credentialWritableReason` is
-        // `skip_serializing_if = Option::is_none`, so it is absent for every
-        // writable route and is asserted separately below when present.
-        // `browserConnect` is the same kind of fact as `credentialWritable`: a
-        // boolean that says the route has a sign-in flow the client can drive.
-        // `billingRoutes` is `skip_serializing_if = Option::is_none` and holds
-        // only closed built-in billing-surface ids plus a boolean selection
-        // marker — never endpoint URLs, env-var names, or credentials.
-        // `modelListRefresh` is one of three fixed spellings.
+        // The allow-list admits credential classes and closed billing route ids,
+        // never endpoint URLs, env-var names, paths, or credentials. Model
+        // preferences carry only a selection mode and optional model or family.
         let allowed_fields: std::collections::BTreeSet<_> = [
             "billingRoutes",
             "browserConnect",
@@ -16670,8 +16580,12 @@ model = "local-model"
             "display_name",
             "has_model_catalog",
             "id",
+            "legacy_model",
             "modelListRefresh",
+            "model_preference",
             "model_provider_id",
+            "recommended_model",
+            "resolved_model",
         ]
         .into_iter()
         .collect();
@@ -16688,6 +16602,11 @@ model = "local-model"
                 actual_fields.is_subset(&allowed_fields),
                 "provider catalog must remain a non-secret projection: {actual_fields:?}"
             );
+            for field in ["legacy_model", "recommended_model", "resolved_model"] {
+                assert!(object[field].is_null() || object[field].is_string());
+            }
+            let _: Option<codewhale_account_cli::settings_sync::PortablePreference> =
+                serde_json::from_value(object["model_preference"].clone())?;
             let refresh = object["modelListRefresh"].as_str();
             assert!(matches!(refresh, Some("automatic" | "on_open" | "manual")));
             // The source is a closed vocabulary. If it ever stops being one,
@@ -22488,85 +22407,6 @@ async fn api_config_reports_local_default_availability_without_blocking_config_r
 }
 
 #[tokio::test]
-async fn native_notification_settings_use_the_shared_profile_leaf_writer_and_reload() -> Result<()>
-{
-    let _env = lock_test_env();
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("config.toml");
-    let original = r#"# retained owner comment
-[notifications]
-quiet = true
-sound = "off"
-[profiles.desktop.notifications]
-quiet = false # selected owner
-sound = "off"
-[profiles.other.notifications]
-quiet = true
-[future_plugin]
-keep = "untouched"
-"#;
-    fs::write(&path, original)?;
-    let (addr, _, handle) =
-        spawn_test_server_with_config_path_and_profile(path.clone(), "desktop".into())
-            .await?
-            .expect("loopback Runtime must be available");
-    let client = codewhale_release::tls::reqwest_client();
-    let reload = || client.post(format!("http://{addr}/v1/config/reload"));
-    assert_eq!(reload().send().await?.status(), StatusCode::OK);
-    let before = get_config(&client, &addr).await;
-    assert_eq!(before["notifications"].as_object().unwrap().len(), 19);
-    assert_eq!(before["notifications"]["quiet"], "false");
-    for persist in [false, true] {
-        for (key, value) in [
-            ("notifications.quiet", "maybe"),
-            ("notifications.typo", "true"),
-            ("notifications.threshold_secs", "-1"),
-            ("notifications.method", "macos"),
-        ] {
-            let (status, _) = post_set_config(&client, &addr, key, value, persist).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{key}");
-        }
-    }
-    assert_eq!(fs::read_to_string(&path)?, original);
-    let (status, dry) =
-        post_set_config(&client, &addr, "notifications.threshold", "0", false).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(dry["key"], "notifications.threshold_secs");
-    assert_eq!(dry["persisted"], false);
-    assert_eq!(fs::read_to_string(&path)?, original);
-    let (status, saved) = post_set_config(&client, &addr, "notifications.quiet", "on", true).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(saved["value"], "true");
-    assert_eq!(saved["persisted"], true);
-    assert_eq!(saved["requires_reload"], true);
-    assert_eq!(
-        get_config(&client, &addr).await["notifications"]["quiet"],
-        "false",
-        "persist is not apply"
-    );
-    let text = fs::read_to_string(&path)?;
-    assert!(text.contains("# retained owner comment") && text.contains("# selected owner"));
-    let doc: toml::Value = toml::from_str(&text)?;
-    assert_eq!(doc["notifications"]["quiet"].as_bool(), Some(true));
-    assert_eq!(
-        doc["profiles"]["desktop"]["notifications"]["quiet"].as_bool(),
-        Some(true)
-    );
-    assert_eq!(
-        doc["profiles"]["other"]["notifications"]["quiet"].as_bool(),
-        Some(true)
-    );
-    assert_eq!(doc["future_plugin"]["keep"].as_str(), Some("untouched"));
-    assert_eq!(reload().send().await?.status(), StatusCode::OK);
-    assert_eq!(
-        get_config(&client, &addr).await["notifications"]["quiet"],
-        "true"
-    );
-    handle.abort();
-    Ok(())
-}
-
-#[tokio::test]
 async fn native_notification_preparation_authenticates_current_events_and_reuses_live_gates()
 -> Result<()> {
     let _env = lock_test_env();
@@ -23255,6 +23095,8 @@ fn runtime_image_named_catalog_cursor_binds_identity_endpoint_and_catalog() -> R
     let models = ["one", "two"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_family: None,
+            release_date: None,
             model_type: None,
             capabilities: None,
             route: None,
@@ -24117,30 +23959,6 @@ async fn session_artifacts_list_and_bounded_read() -> Result<()> {
 
     handle.abort();
     Ok(())
-}
-
-/// Restores the process-wide test artifact root on drop.
-struct TestArtifactRoot {
-    previous: Option<PathBuf>,
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-impl Drop for TestArtifactRoot {
-    fn drop(&mut self) {
-        codewhale_runtime::artifacts::set_test_artifact_sessions_root(self.previous.take());
-    }
-}
-
-fn test_artifact_root(root: &Path) -> TestArtifactRoot {
-    let guard = codewhale_runtime::artifacts::TEST_ARTIFACT_SESSIONS_GUARD
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    TestArtifactRoot {
-        previous: codewhale_runtime::artifacts::set_test_artifact_sessions_root(Some(
-            root.to_path_buf(),
-        )),
-        _guard: guard,
-    }
 }
 
 /// The documented file ref id: `file_` plus 32 hex of SHA-256(path).
@@ -28960,7 +28778,7 @@ mod thread_snapshot_ownership {
                     "model": "deepseek-v4-pro",
                     "mode": "agent",
                     "workspace": self.workspace,
-                    "trust_mode": true,
+                    "trust_mode": false,
                     "auto_approve": true,
                 }))
                 .send()
@@ -29848,7 +29666,7 @@ mod thread_snapshot_ownership {
                 "model": "deepseek-v4-pro",
                 "mode": "agent",
                 "workspace": fx.workspace,
-                "trust_mode": true,
+                "trust_mode": false,
                 "auto_approve": true,
                 "allow_shell": true,
             }))
@@ -30781,42 +30599,35 @@ async fn runtime_api_owner_composers_record_person_messages_while_mobile_device_
         .await?;
     assert_eq!(smuggled.status(), StatusCode::BAD_REQUEST);
 
-    let wait_turn_done = |turn_id: String| {
-        let client = client.clone();
-        let token = token.clone();
-        let origin = origin.clone();
-        let thread_id = thread_id.clone();
-        async move {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut events = runtime_threads.subscribe_events();
+    let mut wait_turn_done = async |turn_id: String| -> Result<String> {
+        tokio::time::timeout(ci_scaled(Duration::from_secs(15)), async {
             loop {
-                let detail: Value = client
-                    .get(format!("{origin}/v1/threads/{thread_id}"))
-                    .bearer_auth(&token)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
-                let status = detail["turns"]
-                    .as_array()
-                    .and_then(|turns| turns.iter().find(|turn| turn["id"] == turn_id))
-                    .and_then(|turn| turn.get("status"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                if matches!(
-                    status.as_str(),
-                    "completed" | "failed" | "interrupted" | "canceled"
-                ) {
-                    return Ok::<String, anyhow::Error>(status);
+                let event = events.recv().await?;
+                if event.thread_id == thread_id
+                    && event.turn_id.as_deref() == Some(turn_id.as_str())
+                    && event.event == "turn.completed"
+                {
+                    break Ok::<_, anyhow::Error>(());
                 }
-                anyhow::ensure!(
-                    tokio::time::Instant::now() < deadline,
-                    "timed out waiting for turn {turn_id}"
-                );
-                sleep(Duration::from_millis(20)).await;
             }
-        }
+        })
+        .await
+        .with_context(|| format!("no completion event for turn {turn_id}"))??;
+        let detail: Value = client
+            .get(format!("{origin}/v1/threads/{thread_id}"))
+            .bearer_auth(&token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        detail["turns"]
+            .as_array()
+            .and_then(|turns| turns.iter().find(|turn| turn["id"] == turn_id))
+            .and_then(|turn| turn["status"].as_str())
+            .map(str::to_owned)
+            .with_context(|| format!("turn {turn_id} missing after completion"))
     };
 
     let non_owner_requests = vec![
@@ -32090,6 +31901,8 @@ fn exact_inventory_query_keeps_wire_case_and_snapshot_cursor() {
     let rows = ["aaaSame", "Same", "same", "wire-id"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_family: None,
+            release_date: None,
             model_type: None,
             capabilities: None,
             route: None,

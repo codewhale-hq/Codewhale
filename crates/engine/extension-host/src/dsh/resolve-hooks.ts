@@ -1,16 +1,15 @@
 /**
- * Module resolution for plugin code: one Cordis, one schemastery, one cosmokit.
+ * Module resolution for plugin code.
  *
- * DSH packages import these by bare specifier, as peers or (for schemastery,
- * sometimes) as plain dependencies. Two copies of Cordis break `instanceof`,
- * symbols and services, so every import of these specifiers — however the
- * package declared it, and ignoring any copy under the package's own
- * `node_modules` — resolves to the single instance bundled into this host.
+ * DSH packages import Cordis and the DSH libraries by bare specifier, as peers
+ * or as plain dependencies. Two copies of Cordis break `instanceof`, symbols
+ * and services, so every specifier in `HOST_MODULES` (`modules.ts`) resolves to
+ * the one instance bundled into this host, however the package declared it and
+ * ignoring any copy under the package's own `node_modules`.
  *
- * `@deepseek-ai/dsh-tools` resolves to the definition-side compat module, and
- * `@deepseek-ai/dsh-commands/brand` (the `CommandDefinitionId` constructor DSH
- * command plugins import) to its two identity functions. Any other `@deepseek-ai/dsh-*` package fails the import loudly: the host
- * does not provide it, and a silent partial load would be worse.
+ * Any other `@deepseek-ai/dsh-*` or `@deepseek-ai/cordis-*` package is loaded
+ * only when the plugin carries it: its files are in the reviewed closure the
+ * importing file belongs to. Otherwise the import fails and names the package.
  *
  * Node: `module.registerHooks`. Bun has no `registerHooks` (a named import of
  * it fails at link time, so it is read off the namespace). Bun gets the same
@@ -24,27 +23,11 @@ import {readFileSync} from 'node:fs'
 import { canonicalPath, insideKey, pathKey, unlinkedKeyMatches } from './canonical-path.ts'
 import { RUNTIME } from '../runtime.ts'
 import { prepareBunSource, REVIEWED_IMPORT } from './bun-closure.ts'
-import * as dshMessageCompat from './dsh-message-compat.js'
-import {
-  dshAgentModule,
-  dshAppBootModule,
-  dshAtomicWriteModule,
-  dshCredentialsModule,
-  dshHomePathsModule,
-  dshSessionSurfaceModule,
-  dshSettingsModule,
-  dshSkillModule,
-  dshSubagentModule,
-  dshTypertProtocolModule,
-  dshWorkspaceModule,
-} from './dsh-shims.ts'
-import compatibility from './compatibility.json' with { type: 'json' }
-
 const SCHEME = 'codewhale-host:'
 const REGISTRY_KEY = Symbol.for('codewhale.extension-host.modules')
 
-/** Specifier → singleton key. */
-const SINGLETONS: Readonly<Record<string, string>> = compatibility.module_singletons
+type HostModules = Readonly<Record<string, Record<string, unknown>>>
+const hostModules = (): HostModules => (globalThis as any)[REGISTRY_KEY] ?? {}
 
 export class UnsupportedPeerError extends Error {
   constructor(readonly specifier: string) {
@@ -58,23 +41,23 @@ function packageName(specifier: string): string {
   return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
 }
 
-/** Map a bare specifier to a singleton key, `null` for "not ours", or throw for an unsupported DSH peer. */
-export function classifySpecifier(specifier: string): string | null {
-  if (specifier.startsWith('.') || specifier.startsWith('/') || specifier.includes(':')) return null
-  if (Object.hasOwn(SINGLETONS, specifier)) return SINGLETONS[specifier]
+/**
+ * `true` when the host answers this bare specifier, `false` when the plugin's own files or Node do, and a throw for a
+ * DSH package that neither has. `carried` says whether the importing file's reviewed closure holds a package.
+ */
+export function isHostModule(specifier: string, carried: (name: string) => boolean = () => false): boolean {
+  if (specifier.startsWith('.') || specifier.startsWith('/') || specifier.includes(':')) return false
+  if (Object.hasOwn(hostModules(), specifier)) return true
   const name = packageName(specifier)
-  if (Object.hasOwn(SINGLETONS, name)) {
-    if (specifier !== name) throw new UnsupportedPeerError(specifier)
-    return SINGLETONS[name]
-  }
-  if (name.startsWith('@deepseek-ai/dsh-') || name.startsWith('@deepseek-ai/cordis-')) {
-    throw new UnsupportedPeerError(name)
-  }
-  return null
+  if (carried(name)) return false
+  if (Object.hasOwn(hostModules(), name)) throw new UnsupportedPeerError(specifier)
+  if (name.startsWith('@deepseek-ai/dsh-') || name.startsWith('@deepseek-ai/cordis-')) throw new UnsupportedPeerError(name)
+  return false
 }
 
-function virtualSource(key: string, namespace: Record<string, unknown>): string {
-  const lines = [`const ns = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY.description)})][${JSON.stringify(key)}];`]
+function virtualSource(specifier: string): string {
+  const namespace = hostModules()[specifier]
+  const lines = [`const ns = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY.description)})][${JSON.stringify(specifier)}];`]
   for (const name of Object.keys(namespace)) {
     if (name === 'default') continue
     if (!/^[A-Za-z_$][\w$]*$/.test(name)) continue
@@ -85,8 +68,8 @@ function virtualSource(key: string, namespace: Record<string, unknown>): string 
 }
 
 /**
- * A path inside a `node_modules` copy of a package the host owns or refuses:
- * the singletons and every `@deepseek-ai/dsh-*` / `@deepseek-ai/cordis-*` peer.
+ * A path inside a `node_modules` copy of a DSH or Cordis package. Bun loads
+ * one only from a reviewed closure, and never one the host answers for.
  */
 const PEER_PATH =
   /[\\/]node_modules[\\/]((?:@deepseek-ai[\\/](?:dsh-[^\\/]+|cordis(?:-[^\\/]+)?|schemastery|cosmokit))|cosmokit)[\\/]/
@@ -100,7 +83,7 @@ export function explainImportError(error: unknown): unknown {
   const match = error instanceof Error ? /Cannot find package '([^']+)'/.exec(error.message) : null
   if (!match) return error
   try {
-    classifySpecifier(match[1])
+    isHostModule(match[1])
   } catch (unsupported) {
     return unsupported
   }
@@ -110,14 +93,14 @@ export function explainImportError(error: unknown): unknown {
 /**
  * Bun 1.4: runtime `onResolve` is not called for bare package names, only for
  * some subpaths. So:
- * 1. `build.module` serves each singleton by its exact name.
- * 2. `onResolve` applies `classifySpecifier` to every bare specifier Bun does
+ * 1. `build.module` serves each host module by its exact name.
+ * 2. `onResolve` applies `isHostModule` to every bare specifier Bun does
  *    pass it, which catches subpaths such as `@deepseek-ai/cordis/lib/x`.
- * 3. `onLoad` refuses any file under a `node_modules` copy of a peer. A second
- *    Cordis, or a dsh peer that a plugin ships itself, never loads.
+ * 3. `onLoad` refuses a file under a `node_modules` copy of a DSH package
+ *    unless a reviewed closure carries it and the host does not answer for it.
  *    `explainImportError` covers peers that are not installed at all.
  */
-function installBunResolver(modules: Record<string, Record<string, unknown>>) {
+function installBunResolver(modules: HostModules) {
   const bun = (globalThis as any).Bun
   Object.defineProperty(globalThis,REVIEWED_IMPORT,{value:async(specifier:unknown,caller:string,options?:unknown)=>{
     if(typeof specifier==='symbol')throw new TypeError('composition import specifier cannot be a symbol')
@@ -125,25 +108,22 @@ function installBunResolver(modules: Record<string, Record<string, unknown>>) {
     const closure=closureAt(caller)
     if(!closure)throw new Error('composition module closure is no longer admitted')
     const target=checkedBunSpecifier(name,closure.receipt,caller,false)
-    const singleton=classifySpecifier(target)
-    if(singleton!==null)return modules[singleton]
+    if(Object.hasOwn(modules,target))return modules[target]
     return import(target,options as any)
   },writable:false,configurable:false})
   bun.plugin({
     name: 'codewhale-host-modules',
     setup(build: any) {
-      for (const [specifier, key] of Object.entries(SINGLETONS)) {
-        if (key in modules) build.module(specifier, () => ({ exports: modules[key], loader: 'object' }))
-      }
-      build.onResolve({ filter: /^[^./]/ }, (args: { path: string }) => {
-        const key = classifySpecifier(args.path)
-        if (key !== null && !(key in modules)) throw new UnsupportedPeerError(args.path)
+      for (const specifier of Object.keys(modules)) build.module(specifier, () => ({ exports: modules[specifier], loader: 'object' }))
+      build.onResolve({ filter: /^[^./]/ }, (args: { path: string, importer?: string }) => {
+        isHostModule(args.path, carriedBy(args.importer && isAbsolute(args.importer) ? pathToFileURL(args.importer).href : undefined))
         return undefined
       })
       build.onLoad({ filter: new RegExp(`${PEER_PATH.source}|\\.(?:mjs|js|cjs|mts|cts|ts|tsx|jsx|json)$`) }, (args: { path: string }) => {
         const match = PEER_PATH.exec(args.path)
-        if(match)throw new UnsupportedPeerError(match[1].replaceAll('\\', '/'))
         const closure=closureAt(pathToFileURL(args.path).href)
+        const peer=match?.[1].replaceAll('\\', '/')
+        if(peer!==undefined && (!closure || hostOnlyPackage(peer)))throw new UnsupportedPeerError(peer)
         if(!closure) {
           const extension=args.path.split('.').at(-1)
           if(extension==='json')return {contents:`export default JSON.parse(${JSON.stringify(readFileSync(args.path,'utf8'))});`,loader:'js'}
@@ -167,12 +147,28 @@ function installBunResolver(modules: Record<string, Record<string, unknown>>) {
   })
 }
 
-function checkedBunSpecifier(specifier:string,closure:ReviewedClosure,caller:string,require:boolean):string {
-  const key=classifySpecifier(specifier)
-  if(key!==null) {
-    if(!(key in (globalThis as any)[REGISTRY_KEY]))throw new UnsupportedPeerError(specifier)
-    return specifier
+const IDENTITY_PACKAGES=new Set(['@deepseek-ai/cordis','@deepseek-ai/cosmokit','@deepseek-ai/schemastery','cosmokit','@deepseek-ai/cordis-plugin-loader','@deepseek-ai/cordis-plugin-include','@deepseek-ai/cordis-plugin-group','@deepseek-ai/cordis-plugin-timer','@deepseek-ai/dsh-error'])
+/** Packages whose identity every plugin must share: no carried copy of any of their files is ever loaded. */
+function hostOnlyPackage(name:string):boolean {return IDENTITY_PACKAGES.has(name)}
+
+/** Whether the closure the importing file belongs to holds a package, looking upward from that file as Node does. */
+function carriedBy(parentURL:string|undefined):(name:string)=>boolean {
+  const caller=closureAt(parentURL)
+  if(!caller)return ()=>false
+  return name=>{
+    if(hostOnlyPackage(name))return false
+    let directory=caller.path
+    while(directory!=='') {
+      const cut=directory.lastIndexOf('/')
+      directory=cut<0?'':directory.slice(0,cut)
+      if(`${directory===''?'':`${directory}/`}node_modules/${name}/package.json` in caller.receipt.files)return true
+    }
+    return false
   }
+}
+
+function checkedBunSpecifier(specifier:string,closure:ReviewedClosure,caller:string,require:boolean):string {
+  if(isHostModule(specifier,carriedBy(caller)))return specifier
   if(nodeModule.isBuiltin(specifier))return specifier.startsWith('node:')?specifier:`node:${specifier}`
   const callerPath=fileURLToPath(caller)
   const file=(specifier.startsWith('file:') || specifier.startsWith('.') || isAbsolute(specifier))
@@ -263,69 +259,19 @@ function closureAt(url:string|undefined) {
 
 let installed = false
 
-/**
- * Install the hooks once, publishing `modules` (key → module namespace) as the
- * singletons plugin code will see.
- */
-function withDefaultDshModules(modules: Record<string, Record<string, unknown>>): Record<string, Record<string, unknown>> {
-  const llmDefaults: Record<string, unknown> = {
-    createUserMessage: dshMessageCompat.createUserMessage,
-    createAssistantMessage: dshMessageCompat.createAssistantMessage,
-    createSystemMessage: dshMessageCompat.createSystemMessage,
-    createToolResultMessage: dshMessageCompat.createToolResultMessage,
-    freezeMessage: dshMessageCompat.freezeMessage,
-    contentHasImage: dshMessageCompat.contentHasImage,
-    ReasoningEffortId: dshMessageCompat.ReasoningEffortId,
-    MessageId: dshMessageCompat.MessageId,
-    ToolCallId: dshMessageCompat.ToolCallId,
-    isAgentLoopRequest: dshMessageCompat.isAgentLoopRequest,
-    resolveRetryPolicy: dshMessageCompat.resolveRetryPolicy,
-    boundContextSummary: dshMessageCompat.boundContextSummary,
-    BlockAssembler: dshMessageCompat.BlockAssembler,
-    LlmAdapter: dshMessageCompat.LlmAdapter,
-    LlmError: dshMessageCompat.LlmError,
-    HarnessError: dshMessageCompat.HarnessError,
-  }
-  const sessionDefaults: Record<string, unknown> = {
-    SessionId: dshMessageCompat.SessionId,
-    SESSION_FORMAT_VERSION: dshMessageCompat.SESSION_FORMAT_VERSION,
-    KNOWN_SESSION_EVENT_TYPES: dshMessageCompat.KNOWN_SESSION_EVENT_TYPES,
-    deriveEventMessage: dshMessageCompat.deriveEventMessage,
-  }
-  return {
-    'dsh-error': { HarnessError: dshMessageCompat.HarnessError },
-    'dsh-credentials': dshCredentialsModule as unknown as Record<string, unknown>,
-    'dsh-settings': dshSettingsModule as unknown as Record<string, unknown>,
-    'dsh-home-paths': dshHomePathsModule as unknown as Record<string, unknown>,
-    'dsh-atomic-write': dshAtomicWriteModule as unknown as Record<string, unknown>,
-    'dsh-skill': dshSkillModule as unknown as Record<string, unknown>,
-    'dsh-typert-protocol': dshTypertProtocolModule as unknown as Record<string, unknown>,
-    'dsh-workspace': dshWorkspaceModule as unknown as Record<string, unknown>,
-    'dsh-session-surface': dshSessionSurfaceModule as unknown as Record<string, unknown>,
-    'dsh-subagent': dshSubagentModule as unknown as Record<string, unknown>,
-    'dsh-agent': dshAgentModule as unknown as Record<string, unknown>,
-    'dsh-app-boot': dshAppBootModule as unknown as Record<string, unknown>,
-    ...modules,
-    'dsh-llm-values': { ...llmDefaults, ...(modules['dsh-llm-values'] ?? {}) },
-    'dsh-session-values': { ...sessionDefaults, ...(modules['dsh-session-values'] ?? {}) },
-  }
-}
-
-export function installResolveHooks(modules: Record<string, Record<string, unknown>>) {
+/** Install the hooks once, publishing `modules` (specifier → namespace) as the modules plugin code shares. */
+export function installResolveHooks(modules: HostModules) {
   if (installed) return
   installed = true
-  const merged = withDefaultDshModules(modules)
-  ;(globalThis as any)[REGISTRY_KEY] = merged
+  Object.defineProperty(globalThis, REGISTRY_KEY, { value: modules, writable: false, enumerable: false, configurable: false })
   if (RUNTIME.name === 'bun') {
-    installBunResolver(merged)
+    installBunResolver(modules)
     return
   }
   nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
-      const key = classifySpecifier(specifier)
-      if (key !== null) {
-        if (!(key in merged)) throw new UnsupportedPeerError(specifier)
-        return { url: `${SCHEME}${key}`, format: 'module', shortCircuit: true }
+      if (isHostModule(specifier, carriedBy(context.parentURL))) {
+        return { url: `${SCHEME}${encodeURIComponent(specifier)}`, format: 'module', shortCircuit: true }
       }
       const caller=closureAt(context.parentURL)
       const bare=!nodeModule.isBuiltin(specifier) && !specifier.startsWith('.') && !specifier.startsWith('/') && !specifier.startsWith('file:')
@@ -342,8 +288,7 @@ export function installResolveHooks(modules: Record<string, Record<string, unkno
     },
     load(url, context, nextLoad) {
       if (url.startsWith(SCHEME)) {
-        const key = url.slice(SCHEME.length)
-        return { format: 'module', source: virtualSource(key, merged[key]), shortCircuit: true }
+        return { format: 'module', source: virtualSource(decodeURIComponent(url.slice(SCHEME.length))), shortCircuit: true }
       }
       const result=nextLoad(url, context)
       const closure=closureAt(url)

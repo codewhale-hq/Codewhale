@@ -165,6 +165,12 @@ pub(super) fn render_bundle_detail(
     if let Some(note) = detail.process_note.as_deref() {
         let _ = write!(output, "\nProcess: {note}");
     }
+    if !detail.hooks.is_empty() {
+        output.push_str("\nHooks:");
+        for hook in &detail.hooks {
+            let _ = write!(output, "\n  - {}", escape_review_text(hook, context));
+        }
+    }
     if !detail.host_services.is_empty() {
         output.push_str("\nHost services:");
         for service in &detail.host_services {
@@ -260,8 +266,13 @@ fn render_permissions(detail: &PluginDetail, context: ReviewTextContext) -> Stri
         "none".to_string()
     } else {
         format!(
-            "{} local child process(es) with host-user filesystem/network authority; MCP tool approvals still apply",
-            detail.stdio_mcp_servers
+            "{} local child process(es) with {}; MCP tool approvals still apply",
+            detail.stdio_mcp_servers,
+            if detail.stdio_contained {
+                "network access inside the OS sandbox, writing only in the project and the plugin's own data"
+            } else {
+                "host-user filesystem/network authority"
+            }
         )
     };
     format!(
@@ -277,12 +288,16 @@ fn render_mcp_inventory(detail: &PluginDetail, context: ReviewTextContext) -> St
     detail
         .mcp_servers
         .iter()
-        .map(|server| render_mcp_server(server, context))
+        .map(|server| render_mcp_server(server, detail.stdio_contained, context))
         .collect::<Vec<_>>()
         .join("; ")
 }
 
-fn render_mcp_server(server: &PluginMcpServerDetail, context: ReviewTextContext) -> String {
+fn render_mcp_server(
+    server: &PluginMcpServerDetail,
+    is_contained: bool,
+    context: ReviewTextContext,
+) -> String {
     let enabled = if server.enabled {
         "configured-on"
     } else {
@@ -292,15 +307,16 @@ fn render_mcp_server(server: &PluginMcpServerDetail, context: ReviewTextContext)
         let mut env_provenance = server
             .env
             .iter()
-            .map(|(destination, source)| {
-                let source = source
+            .map(|(destination, value)| {
+                let source = value
                     .strip_prefix("${")
                     .and_then(|source| source.strip_suffix('}'))
-                    .unwrap_or("invalid");
+                    .filter(|source| !source.contains(['$', ':']));
                 format!(
-                    "{} <- {}",
+                    "{} {} {}",
                     escape_review_text(destination, context),
-                    escape_review_text(source, context)
+                    if source.is_some() { "<-" } else { "=" },
+                    escape_review_text(source.unwrap_or(value), context)
                 )
             })
             .collect::<Vec<_>>();
@@ -312,7 +328,7 @@ fn render_mcp_server(server: &PluginMcpServerDetail, context: ReviewTextContext)
             .unwrap_or_else(|| "plugin-root".to_string());
         let argv = render_review_argv(&server.argv, context);
         format!(
-            "{}: transport=stdio command={} argv=[{}] cwd={cwd} env=[{}] timeouts={} required={} enabled_tools=[{}] disabled_tools=[{}] host-user-filesystem/network-authority {enabled}",
+            "{}: transport=stdio command={} argv=[{}] cwd={cwd} env=[{}] timeouts={} required={} enabled_tools=[{}] disabled_tools=[{}] {} {enabled}",
             escape_review_text(&server.name, context),
             escape_review_text(command, context),
             argv.join(", "),
@@ -325,24 +341,40 @@ fn render_mcp_server(server: &PluginMcpServerDetail, context: ReviewTextContext)
             server.required,
             render_review_values(&server.enabled_tools, context),
             render_review_values(&server.disabled_tools, context),
+            if is_contained {
+                "os-sandbox/network-access"
+            } else {
+                "host-user-filesystem/network-authority"
+            },
         )
     } else if let Some(url) = server.url.as_deref() {
         let endpoint = reqwest::Url::parse(url)
             .ok()
             .map(|url| escape_review_text(url.as_str(), context))
             .unwrap_or_else(|| "invalid-url".to_string());
-        let mut env_headers = server
-            .env_headers
-            .iter()
-            .map(|(header, source)| {
-                format!(
-                    "{} <- {}",
-                    escape_review_text(header, context),
-                    escape_review_text(source, context)
-                )
-            })
-            .collect::<Vec<_>>();
-        env_headers.sort_unstable();
+        let render_headers = |headers: &[(String, String)], relation: &str| {
+            let mut headers = headers
+                .iter()
+                .map(|(header, value)| {
+                    format!(
+                        "{} {relation} {}",
+                        escape_review_text(header, context),
+                        escape_review_text(value, context)
+                    )
+                })
+                .collect::<Vec<_>>();
+            headers.sort_unstable();
+            if headers.is_empty() {
+                "none".to_string()
+            } else {
+                headers.join(", ")
+            }
+        };
+        let fixed_headers = if server.headers.is_empty() {
+            String::new()
+        } else {
+            format!(" headers=[{}]", render_headers(&server.headers, "="))
+        };
         let bearer = server
             .bearer_token_env_var
             .as_deref()
@@ -350,15 +382,11 @@ fn render_mcp_server(server: &PluginMcpServerDetail, context: ReviewTextContext)
             .unwrap_or_else(|| "none".to_string());
         let transport = transport_label(&server.transport);
         format!(
-            "{}: transport={} endpoint={} redirects=same-origin-only env_headers=[{}] bearer_env={} oauth=disabled timeouts={} required={} enabled_tools=[{}] disabled_tools=[{}] {enabled}",
+            "{}: transport={} endpoint={} redirects=same-origin-only{fixed_headers} env_headers=[{}] bearer_env={} oauth=disabled timeouts={} required={} enabled_tools=[{}] disabled_tools=[{}] {enabled}",
             escape_review_text(&server.name, context),
             escape_review_text(transport, context),
             endpoint,
-            if env_headers.is_empty() {
-                "none".to_string()
-            } else {
-                env_headers.join(", ")
-            },
+            render_headers(&server.env_headers, "<-"),
             bearer,
             render_mcp_timeouts(server),
             server.required,

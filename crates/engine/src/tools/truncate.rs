@@ -94,6 +94,10 @@ pub fn spillover_root() -> Option<PathBuf> {
         return Some(root);
     }
 
+    match codewhale_config::ephemeral_sessions::redirected(SPILLOVER_DIR_NAME) {
+        Ok(None) => {}
+        redirected => return redirected.ok().flatten(),
+    }
     let home = codewhale_paths::codewhale_home()
         .ok()
         .flatten()

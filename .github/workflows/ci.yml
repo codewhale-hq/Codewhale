@@ -542,6 +542,13 @@ jobs:
             -A clippy::uninlined_format_args \
             -A clippy::too_many_arguments \
             -A clippy::unnecessary_map_or
+      - name: Lint opt-in terminal suites
+        run: |
+          cargo clippy -p codewhale-terminal-acceptance --test fast --test extended --locked -- \
+            -D warnings \
+            -A clippy::uninlined_format_args \
+            -A clippy::too_many_arguments \
+            -A clippy::unnecessary_map_or
       - name: sccache stats
         if: steps.sccache.outcome == 'success'
         continue-on-error: true
@@ -588,9 +595,10 @@ jobs:
           bash scripts/ci/ratchet-gate.sh --name persistence-backlog
           --update "python3 scripts/check-persistence-backlog-budget.py --update"
           -- python3 scripts/check-persistence-backlog-budget.py
-      - name: Report docs findings (warn-only)
-        continue-on-error: true
-        run: sh scripts/docs/run-checks.sh
+      - name: Check documentation links and workspace crate index
+        run: |
+          python3 -B scripts/docs/test_check_links.py
+          sh scripts/docs/run-checks.sh --strict --orphans
 
   msrv:
     # The workspace must build on its minimum supported toolchain. A lint

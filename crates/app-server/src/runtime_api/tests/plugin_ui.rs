@@ -1169,13 +1169,21 @@ async fn plugin_settings_round_trip_conflicts_and_security_boundaries() -> Resul
     .await?;
     let _ = send_json_ok(client.post(format!("{base}/{name}/enable")), "enable").await?;
 
-    // 3b. While `no_settings` is also active in the cohort, `settings` is withheld (403).
-    let withheld = client.get(format!("{base}/{name}/settings")).send().await?;
-    assert_eq!(withheld.status(), StatusCode::FORBIDDEN);
-    let withheld_body: serde_json::Value = withheld.json().await?;
-    assert_eq!(withheld_body["error"]["code"], "plugin_settings_withheld");
+    // 3b. Each plugin has its own process, so an active plugin without the
+    // grant neither switches `settings` off for this one nor gains it itself.
+    let beside_peer = client.get(format!("{base}/{name}/settings")).send().await?;
+    assert_eq!(beside_peer.status(), StatusCode::OK);
+    let still_denied = client
+        .get(format!("{base}/{no_settings_name}/settings"))
+        .send()
+        .await?;
+    assert_eq!(still_denied.status(), StatusCode::FORBIDDEN);
+    let still_denied_body: serde_json::Value = still_denied.json().await?;
+    assert_eq!(
+        still_denied_body["error"]["code"],
+        "plugin_settings_not_granted"
+    );
 
-    // Disable `no_settings` so the cohort holds the `settings` grant cleanly.
     let _ = send_json_ok(
         client.post(format!("{base}/{no_settings_name}/disable")),
         "disable no_settings",

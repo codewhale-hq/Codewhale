@@ -6,7 +6,8 @@ use std::time::SystemTime;
 use sha2::{Digest, Sha256};
 
 use super::agent_plugin::resolve_manifest_path;
-use super::manifest::{PluginManifest, ValidatedManifest};
+use super::import::{Folder, ImportNote, ImportNoteKind, fill_staged_text, mentions_folder};
+use super::manifest::{PluginManifest, ValidatedManifest, bundle_file_digest};
 use super::registry::PluginRegistry;
 use super::types::{
     LoadedPlugin, PluginDiagnostic, PluginOrigin, PluginScope, PluginSkillSnapshot,
@@ -359,8 +360,20 @@ fn load_plugin(
         })
         .collect::<Vec<_>>();
 
-    let (skill_snapshots, skill_diagnostics) = parse_skill_snapshots(&validated)?;
-    diagnostics.extend(skill_diagnostics);
+    let (skill_snapshots, skill_notes) = parse_skill_snapshots(&validated)?;
+    let import_notes = validated
+        .import_notes
+        .iter()
+        .cloned()
+        .chain(skill_notes)
+        .collect::<Vec<_>>();
+    diagnostics.extend(import_notes.iter().map(|note| {
+        PluginDiagnostic::warning(
+            note.code(),
+            note.message(),
+            Some(manifest_path.to_path_buf()),
+        )
+    }));
 
     let unsupported = validated.inventory.unsupported_labels();
     if !unsupported.is_empty() {
@@ -450,6 +463,11 @@ fn load_plugin(
         review_history: Vec::new(),
         install_nonce,
         skill_snapshots,
+        imported_hooks: validated.imported_hooks,
+        reviewed_hooks: validated.reviewed_hooks,
+        settings: validated.settings,
+        import_notes,
+        is_foreign: validated.is_foreign,
         diagnostics,
     })
 }
@@ -489,7 +507,7 @@ pub(crate) fn read_install_nonce(root: &Path) -> Result<Option<String>, String> 
 
 fn parse_skill_snapshots(
     validated: &ValidatedManifest,
-) -> Result<(Vec<PluginSkillSnapshot>, Vec<PluginDiagnostic>), String> {
+) -> Result<(Vec<PluginSkillSnapshot>, Vec<ImportNote>), String> {
     parse_skill_snapshots_for_roots(validated, &validated.components.skills, false)
 }
 
@@ -500,9 +518,10 @@ fn parse_skill_snapshots_for_roots(
     validated: &ValidatedManifest,
     roots: &[PathBuf],
     bounded_native: bool,
-) -> Result<(Vec<PluginSkillSnapshot>, Vec<PluginDiagnostic>), String> {
-    let mut diagnostics = Vec::new();
-    let mut skill_snapshots = Vec::new();
+) -> Result<(Vec<PluginSkillSnapshot>, Vec<ImportNote>), String> {
+    let mut notes = Vec::new();
+    let mut skill_snapshots = Vec::<PluginSkillSnapshot>::new();
+    let mut parsed_paths = BTreeSet::new();
     let mut parsed_files = 0usize;
     let mut parsed_bytes = 0usize;
     for root in roots {
@@ -518,8 +537,7 @@ fn parse_skill_snapshots_for_roots(
                 };
                 let components: Vec<_> = relative.components().collect();
                 path.file_name().is_some_and(|name| name == "SKILL.md")
-                    && components.len() >= 2
-                    && components.len() - 2
+                    && components.len().saturating_sub(2)
                         <= codewhale_skill_install::skill_parse::MAX_DISCOVERY_DEPTH
                     && components[..components.len() - 1].iter().all(|component| {
                         !component
@@ -535,6 +553,12 @@ fn parse_skill_snapshots_for_roots(
                 .cmp(&b.components().count())
                 .then_with(|| a.cmp(b))
         });
+        let is_root_skill = |path: &Path| path.parent() == Some(root_relative);
+        if !root_relative.as_os_str().is_empty()
+            && candidates.iter().any(|(path, _)| !is_root_skill(path))
+        {
+            candidates.retain(|(path, _)| !is_root_skill(path));
+        }
         let mut claimed = BTreeSet::<PathBuf>::new();
         for (relative, expected_hash) in candidates {
             let directory = relative.parent().expect("SKILL.md has a parent");
@@ -544,40 +568,70 @@ fn parse_skill_snapshots_for_roots(
             // Even an invalid parent Skill claims its package, so nested
             // examples cannot become independent instructions.
             claimed.insert(directory.to_path_buf());
+            if !parsed_paths.insert(relative.clone()) {
+                continue;
+            }
             if bounded_native && parsed_files >= crate::discovery::MAX_SKILLS_PER_OWNER {
                 return Err("skill root exceeds the bounded candidate count".to_string());
             }
             parsed_files += 1;
             let path = validated.canonical_root.join(relative);
-            let bytes = read_skill_bytes(&validated.canonical_root, &path)?;
+            let mut leave_out = |reason: &str| {
+                notes.push(ImportNote::new(
+                    ImportNoteKind::LeftOut,
+                    &format!("skill `{}`", relative.display()),
+                    reason,
+                ));
+            };
+            let bytes = match read_skill_bytes(&validated.canonical_root, &path) {
+                Ok(bytes) => bytes,
+                Err(reason) => {
+                    leave_out(&reason);
+                    continue;
+                }
+            };
             parsed_bytes = parsed_bytes.saturating_add(bytes.len());
             if bounded_native && parsed_bytes > crate::discovery::MAX_BYTES_PER_OWNER {
                 return Err("skill root exceeds the bounded instruction byte limit".to_string());
             }
-            let actual_hash = hash_skill_bytes(&bytes);
+            let actual_hash = bundle_file_digest(&bytes);
             if &actual_hash != expected_hash {
                 return Err("plugin Skill changed between review hashing and parsing".to_string());
             }
-            let content = std::str::from_utf8(&bytes)
-                .map_err(|_| "plugin Skill must be valid UTF-8".to_string())?;
-            let (skill, warnings) =
-                match codewhale_skill_install::skill_parse::parse_verified_content(&path, content) {
+            let Ok(content) = std::str::from_utf8(&bytes) else {
+                leave_out("it is not UTF-8 text");
+                continue;
+            };
+            let folder_name = directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(&validated.manifest.plugin.name);
+            let (skill, mut warnings) =
+                match codewhale_skill_install::skill_parse::parse_packaged_content(
+                    &Path::new(folder_name).join("SKILL.md"),
+                    content,
+                    folder_name,
+                ) {
                     Ok(parsed) => parsed,
                     Err(reason) => {
-                        diagnostics.push(PluginDiagnostic::warning(
-                            "skill-invalid",
-                            reason,
-                            Some(path),
-                        ));
+                        leave_out(&reason);
                         continue;
                     }
                 };
-            for warning in warnings {
-                diagnostics.push(PluginDiagnostic::warning(
-                    "skill-invalid",
-                    warning,
-                    Some(path.clone()),
+            if let Some(existing) = skill_snapshots
+                .iter()
+                .find(|existing| existing.name == skill.name)
+            {
+                let existing = existing
+                    .path
+                    .strip_prefix(&validated.canonical_root)
+                    .unwrap_or(&existing.path);
+                leave_out(&format!(
+                    "`{}` already uses its name, `{}`",
+                    existing.display(),
+                    skill.name
                 ));
+                continue;
             }
             let receipt_path = directory.join("agents/openai.yaml");
             let mut invocation = skill.invocation;
@@ -586,7 +640,7 @@ fn parse_skill_snapshots_for_roots(
                 let policy_path = validated.canonical_root.join(receipt_path);
                 let policy =
                     read_skill_bytes(&validated.canonical_root, &policy_path).and_then(|bytes| {
-                        if hash_skill_bytes(&bytes) != *expected_policy_hash {
+                        if bundle_file_digest(&bytes) != *expected_policy_hash {
                             return Err("plugin Skill policy changed after review".to_string());
                         }
                         if bytes.len() > 16 * 1024 {
@@ -604,14 +658,23 @@ fn parse_skill_snapshots_for_roots(
                         dependencies = metadata.dependencies;
                     }
                     Err(error) => {
-                        diagnostics.push(PluginDiagnostic::warning(
-                            "skill-invalid",
-                            error,
-                            Some(policy_path),
-                        ));
+                        warnings.push(format!("its agents/openai.yaml was not used: {error}"));
                         invocation = invocation.restrict_implicit();
                     }
                 }
+            }
+            if mentions_folder(&skill.body, Folder::Data) {
+                warnings.push(
+                    "its text names the plugin's data folder, which Codewhale does not fill in there"
+                        .to_string(),
+                );
+            }
+            if !warnings.is_empty() {
+                notes.push(ImportNote::new(
+                    ImportNoteKind::Notice,
+                    &format!("skill `{}`", skill.name),
+                    &warnings.join("; "),
+                ));
             }
             skill_snapshots.push(PluginSkillSnapshot {
                 name: skill.name,
@@ -633,16 +696,7 @@ fn parse_skill_snapshots_for_roots(
             .cmp(&right.name)
             .then_with(|| left.path.cmp(&right.path))
     });
-    let mut seen_skills = BTreeSet::new();
-    for skill in &skill_snapshots {
-        if !seen_skills.insert(skill.name.clone()) {
-            return Err(format!(
-                "plugin `{}` declares duplicate skill name `{}`",
-                validated.manifest.plugin.name, skill.name
-            ));
-        }
-    }
-    Ok((skill_snapshots, diagnostics))
+    Ok((skill_snapshots, notes))
 }
 
 fn read_skill_bytes(root: &Path, path: &Path) -> Result<Vec<u8>, String> {
@@ -657,17 +711,6 @@ fn read_skill_bytes(root: &Path, path: &Path) -> Result<Vec<u8>, String> {
         return Err("plugin Skill exceeds the one-megabyte parse limit".to_string());
     }
     Ok(bytes)
-}
-
-fn hash_skill_bytes(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"codewhale-plugin-file-bytes-v1\0");
-    hasher.update(bytes);
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 pub fn load_staged_skill_snapshots(
@@ -722,16 +765,19 @@ fn load_staged_skill_snapshots_with_roots(
     {
         return Err("staged plugin Skill snapshot no longer matches reviewed content".to_string());
     }
-    let (snapshots, diagnostics) = match roots {
-        Some(roots) => parse_skill_snapshots_for_roots(&validated, roots, true)?,
-        None => parse_skill_snapshots(&validated)?,
+    let mut snapshots = match roots {
+        Some(roots) => {
+            let (snapshots, notes) = parse_skill_snapshots_for_roots(&validated, roots, true)?;
+            if let Some(note) = notes.iter().find(|note| note.is_left_out()) {
+                return Err(format!(
+                    "staged plugin Skill snapshot is invalid: {}",
+                    note.message()
+                ));
+            }
+            snapshots
+        }
+        None => parse_skill_snapshots(&validated)?.0,
     };
-    if let Some(diagnostic) = diagnostics.first() {
-        return Err(format!(
-            "staged plugin Skill snapshot is invalid: {}",
-            diagnostic.message
-        ));
-    }
     // Parsing is explicitly bound to the first validation's file inventory;
     // a final whole-bundle pass also rejects additions/removals/config drift
     // that occurred during directory traversal.
@@ -743,6 +789,9 @@ fn load_staged_skill_snapshots_with_roots(
         return Err("staged plugin changed while its Skill snapshots were parsed".to_string());
     }
     super::registry::verify_finalized_stage_root(staged_root, Some(&finalized))?;
+    for skill in &mut snapshots {
+        skill.body = fill_staged_text(&skill.body, staged_root, skill.path.parent());
+    }
     Ok(snapshots)
 }
 

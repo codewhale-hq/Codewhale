@@ -8,6 +8,8 @@ use crate::llm_client::mock::{MockLlmClient, canned};
 use crate::tools::spec::{ApprovalRequirement, ToolCapability, ToolSpec};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod recovery_steps;
+
 const WRITE_TOOL: &str = "fixture_write";
 
 /// A mutating tool that needs no approval, so a call that is admitted runs.
@@ -47,11 +49,13 @@ fn write_surface(
     test_tool_surface(engine, registry, tools, AppMode::Agent)
 }
 
+type StreamScript = dyn Fn(usize) -> anyhow::Result<Vec<anyhow::Result<StreamEvent>>> + Send + Sync;
+
 /// Streams a scripted response per call, `Err` items included, which the
 /// queue-driven mock cannot express.
 struct ScriptedStreamClient {
     calls: AtomicUsize,
-    script: fn(usize) -> Vec<anyhow::Result<StreamEvent>>,
+    script: Box<StreamScript>,
 }
 
 #[async_trait::async_trait]
@@ -73,7 +77,7 @@ impl crate::core::model_client::ModelClient for ScriptedStreamClient {
         _request: codewhale_models::MessageRequest,
     ) -> anyhow::Result<crate::llm_client::StreamEventBox> {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(Box::pin(futures_util::stream::iter((self.script)(call))))
+        Ok(Box::pin(futures_util::stream::iter((self.script)(call)?)))
     }
     async fn health_check(&self) -> anyhow::Result<bool> {
         Ok(true)
@@ -169,16 +173,17 @@ async fn terminal_stream_error_after_a_complete_tool_call_never_reaches_the_hand
 }
 
 #[tokio::test]
-async fn exhausted_stream_resume_never_executes_the_failed_batch() {
-    // C02-05, retry path: every attempt streams a complete call and then
-    // drops. Each resume discards its batch; the last, unretried attempt is
-    // refused at admission instead of executing.
+async fn partial_text_followed_by_tool_call_retries_within_its_limit_and_never_executes_after_drop()
+{
     fn tool_then_drop(_call: usize) -> Vec<anyhow::Result<StreamEvent>> {
         vec![
             Ok(canned::message_start("tool-then-drop")),
-            Ok(canned::tool_use_block_start(0, "call-write", WRITE_TOOL)),
-            Ok(canned::tool_input_delta(0, "{}")),
+            Ok(canned::text_block_start(0)),
+            Ok(canned::text_delta(0, "Preparing the write")),
             Ok(canned::block_stop(0)),
+            Ok(canned::tool_use_block_start(1, "call-write", WRITE_TOOL)),
+            Ok(canned::tool_input_delta(1, "{}")),
+            Ok(canned::block_stop(1)),
             Err(anyhow::anyhow!(
                 "Stream read error: error decoding response body"
             )),
@@ -187,7 +192,7 @@ async fn exhausted_stream_resume_never_executes_the_failed_batch() {
     let workspace = tempdir().unwrap();
     let client = Arc::new(ScriptedStreamClient {
         calls: AtomicUsize::new(0),
-        script: tool_then_drop,
+        script: Box::new(|call| Ok(tool_then_drop(call))),
     });
     let (mut engine, _handle) = Engine::new_with_model_client(
         EngineConfig {
@@ -209,7 +214,7 @@ async fn exhausted_stream_resume_never_executes_the_failed_batch() {
         0,
         "no attempt's batch may run"
     );
-    assert_eq!(client.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(client.calls.load(Ordering::SeqCst), 3);
     assert_eq!(status, TurnOutcomeStatus::Failed);
     assert!(
         error

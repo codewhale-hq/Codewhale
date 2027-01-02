@@ -13,6 +13,7 @@ use ratatui::buffer::{Buffer, CellDiffOption};
 /// Context window percentage for the metrics line's reading — the same
 /// snapshot the posture bar's ≥80% microcopy reads, so the two can never
 /// disagree.
+#[cfg(test)]
 pub(crate) fn info_context_percent(app: &App) -> u8 {
     crate::tui::phase_strip::context_percent_from_app(app)
 }
@@ -87,22 +88,30 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     let tier = crate::tui::underwater::ShellTier::for_chrome_width(width);
     let quiet = app.chrome_density == codewhale_runtime::settings::ChromeDensity::Quiet;
     let shows = |item: StatusItem| {
-        app.status_items.contains(&item)
-            && (item == StatusItem::Model || app.cloud_thread.is_none())
+        !(crate::tui::work_surface::bar_visible(app)
+            && matches!(
+                item,
+                StatusItem::Model | StatusItem::ContextPercent | StatusItem::Cost
+            ))
+            && app.status_items.contains(&item)
+            && (app.cloud_thread.is_none() || item == StatusItem::Model)
             && (!quiet
                 || match item {
                     StatusItem::Model | StatusItem::ContextPercent => true,
-                    StatusItem::Cost => width >= 72,
+                    StatusItem::Cost | StatusItem::Workspace => width >= 72,
                     StatusItem::Ttft | StatusItem::OutputRate | StatusItem::SessionMetrics => {
                         width >= 90 && app.turn_started_at.is_some()
                     }
                     _ => false,
                 })
     };
-    let pct = info_context_percent(app);
+    let reading = crate::tui::context_meter::ContextReading::from_app(app);
+    let pct = reading.map_or(0, |reading| reading.percent);
     let context_label = app.tr(MessageId::InfoLineContext);
     let context_value = format_context_percent_with_drop(
-        pct,
+        &reading
+            .filter(|_| pct > 0)
+            .map_or_else(|| "0%".to_string(), |reading| reading.short()),
         app.context_drop_notice,
         crate::tui::color_compat::ascii_safe_enabled(),
     );
@@ -115,7 +124,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     // lead the row: identity of place before identity of route. The branch
     // chip degrades to absent outside a repository rather than printing a
     // permanent dash.
-    if shows(StatusItem::Workspace) {
+    if shows(StatusItem::Workspace) && !app.launch.visible {
         let name = crate::tui::workspace_context::status_workspace_name(
             &app.workspace,
             app.workspace_is_linked_worktree,
@@ -156,7 +165,16 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     // configured the segment says so and waits.
     // Off the row when the user says so: `/model`, the picker and the launch
     // header all still name the route.
-    if shows(StatusItem::Model) {
+    if let Some(thread) = app.cloud_thread.as_deref() {
+        if let Some(model) = thread.model().filter(|_| shows(StatusItem::Model)) {
+            segments.push(InfoSegment::new(
+                InfoSegmentId::Model,
+                "",
+                codewhale_runtime::safe_label::sanitize_persisted_route_label(model),
+                ChromeInk::MetadataValue,
+            ));
+        }
+    } else if shows(StatusItem::Model) {
         let (_, model) = app.effective_route_identity_display();
         // A keyless first run carries a default model id but nothing can
         // answer it: the chip says "not connected", matching the launch
@@ -178,7 +196,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
                     text: crate::tui::phase_strip::bare_model_reading(
                         model,
                         width,
-                        shows_context.then_some((context_label.as_ref(), pct)),
+                        shows_context.then_some((context_label.as_ref(), context_value.as_str())),
                     ),
                 }]
             });
@@ -189,9 +207,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
         }
     }
 
-    // The context reading: painted here and nowhere else, from 1% up, so the
-    // number is seen climbing (#5950). At the 80% cap the whole reading turns
-    // to the attention token.
+    // The metrics line owns the reading when the bar is hidden (#5950).
     if shows_context {
         segments.push(InfoSegment::new(
             InfoSegmentId::Context,
@@ -384,6 +400,7 @@ struct InfoLineInteractionHitboxes {
     /// always adjacent and `/model` owns both.
     model: Option<Rect>,
     update: Option<Rect>,
+    folder: Option<Rect>,
 }
 
 /// Split the route segment's rect back into its fields.
@@ -439,12 +456,17 @@ fn render_info_row(
         app.viewport.last_infoline_hitboxes.clear();
         return InfoLineInteractionHitboxes::default();
     }
-    // The two bottom rows share the composer's one-cell inset. Paint the
-    // full band before insetting so hover/click geometry uses the same area.
+    // The row shares the message box's inset. Paint the full band before
+    // insetting so hover/click geometry uses the same area.
     Block::default()
         .style(Style::default().bg(app.ui_theme.header_bg))
         .render(area, f.buffer_mut());
-    let area = area.inner(ratatui::layout::Margin::new(u16::from(area.width >= 8), 0));
+    let inset = match area.width {
+        0..=7 => 0,
+        8..=60 => 1,
+        _ => 2,
+    };
+    let area = area.inner(ratatui::layout::Margin::new(inset, 0));
     let mut segments = info_segments(app, area.width);
     if identity_only {
         segments.retain(|segment| {
@@ -464,7 +486,10 @@ fn render_info_row(
             .find(|hb| {
                 matches!(
                     hb.id,
-                    InfoSegmentId::Model | InfoSegmentId::Context | InfoSegmentId::Update
+                    InfoSegmentId::Model
+                        | InfoSegmentId::Context
+                        | InfoSegmentId::Update
+                        | InfoSegmentId::Workspace
                 ) && hb.area.x <= mx
                     && mx < hb.area.right()
                     && hb.area.y == my
@@ -522,6 +547,10 @@ fn render_info_row(
             .iter()
             .find(|hitbox| hitbox.id == InfoSegmentId::Update)
             .map(|hitbox| hitbox.area),
+        folder: hitboxes
+            .iter()
+            .find(|hitbox| hitbox.id == InfoSegmentId::Workspace)
+            .map(|hitbox| hitbox.area),
     };
     // Keep the row's quiet background under the widget itself.
     let buf = f.buffer_mut();
@@ -539,6 +568,7 @@ fn render_info_row(
             route_area.is_some_and(|route| route.x <= x && x < route.right() && route.y == y)
         })
         && app.motion_policy().should_request_animation_frames()
+        && !app.shore.away
         && matches!(
             crate::tui::underwater::ShellPhase::from_app(app),
             crate::tui::underwater::ShellPhase::Working
@@ -751,6 +781,19 @@ fn register_info_interaction_targets(app: &mut App, hitboxes: InfoLineInteractio
                 keyboard_action: None,
                 mouse_action: Some(crate::tui::tideline::InteractionAction::OpenUpdate),
                 inspect_detail: crate::tui::tideline::InspectDetail::Update,
+            });
+    }
+
+    if let Some(hitbox) = hitboxes.folder {
+        app.viewport
+            .interaction_targets
+            .register(crate::tui::tideline::InteractionTarget {
+                id: crate::tui::tideline::InteractionTargetId::FOOTER_FOLDER,
+                area: hitbox,
+                focus: crate::tui::tideline::InteractionFocus::Direct,
+                keyboard_action: None,
+                mouse_action: Some(crate::tui::tideline::InteractionAction::OpenFolderPicker),
+                inspect_detail: crate::tui::tideline::InspectDetail::Folder,
             });
     }
 
@@ -1081,6 +1124,7 @@ pub(crate) fn build_preview_request_inputs(
 }
 
 pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
+    let search = app.search_config(config);
     let identity = app
         .provider_identity
         .as_ref()
@@ -1106,7 +1150,10 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
         trust_mode: app.trust_mode,
         extra_trusted_paths: config.extra_trusted_paths.clone(),
         mcp_config_path: config.mcp_config_path(),
-        mcp_auth_context: app.runtime_services.tui_mcp_auth(&app.workspace, config),
+        mcp_auth_context: codewhale_engine::mcp::McpAuthContext::for_workspace(
+            config,
+            &app.workspace,
+        ),
         mcp_oauth_callback_port: config.mcp_oauth_callback_port,
         mcp_oauth_callback_url: config.mcp_oauth_callback_url.clone(),
         skills_dir: app.skills_dir.clone(),
@@ -1223,12 +1270,13 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
             codewhale_runtime::active_workshop::install_active_workshop(config.workshop.as_ref());
             config.workshop.clone()
         },
-        search_provider: config.search_provider(),
-        search_api_key: config.active_search_key().map(str::to_owned),
-        search_base_url: config.search.as_ref().and_then(|s| s.base_url.clone()),
-        search_native: config.search_native(),
-        search_third_party: config.search.as_ref().and_then(|search| search.third_party),
-        search_consent_implied: config.search_consent_implied(),
+        search_provider: search.search_provider(),
+        search_api_key: search.active_search_key().map(str::to_owned),
+        search_base_url: search.search.as_ref().and_then(|s| s.base_url.clone()),
+        search_native: search.search_native(),
+        search_third_party: search.search.as_ref().and_then(|search| search.third_party),
+        search_consent_implied: app.search_override(config).is_none()
+            && search.search_consent_implied(),
         tools_always_load: config.tools_always_load(),
         user_input_limits: codewhale_engine::tools::user_input::UserInputLimits::from_config(
             config,
@@ -1418,8 +1466,10 @@ pub(crate) fn build_session_snapshot(
         session.metadata.runtime_store = Some(binding);
     }
     if !session.metadata.title_is_custom
-        && session.metadata.title == codewhale_engine::session_manager::DEFAULT_SESSION_TITLE
-        && computed_title != codewhale_engine::session_manager::DEFAULT_SESSION_TITLE
+        && codewhale_engine::session_title::title_should_refine(
+            &session.metadata.title,
+            &computed_title,
+        )
     {
         session.metadata.title = computed_title;
     }
@@ -1443,6 +1493,7 @@ pub(crate) fn build_session_snapshot(
         .filter(|((owner, _), _)| owner == &session.metadata.id)
         .map(|((_, seq), paths)| (*seq, paths.iter().cloned().collect()))
         .collect();
+    session.context_depths = crate::tui::shore::depths::saved(app, &session.metadata.id);
     session.work_state = work_state;
     session.last_auto_route = app.auto_route_for_persistence();
     session.window_title.clone_from(&app.window_title);
@@ -1752,6 +1803,8 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     // `/config mini_window.keep_*`). The message stream takes the rest.
     let mini = crate::tui::window_control::pinned();
     let mini_cfg = app.mini_window.clone();
+    let foot_holds_posture = !pet_main && (!mini || mini_cfg.keep_input);
+    crate::tui::shore::tick(app, size.as_size(), !foot_holds_posture);
     // The info line owns the shell's last row as exactly one row (spec §5b:
     // `Constraint::Length(1)`). It used to be the header; the founder moved
     // it to the bottom (SHELL-DESIGN-20260901 §2.0) so scrolling up reads as
@@ -1773,16 +1826,10 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     } else {
         info_row_height_for(size.height)
     };
-    // The merged Tideline footer is the single bottom row (spec §3: slots
-    // 6+8 collapsed; §5b `Constraint::Length(1)`): phase·cost·posture on the
-    // left, depth·keys on the right. It hides with the rest of the footer
-    // chrome in mini mode, never with the composer.
-    // `tui.posture_bar = "hidden"` likewise (#5950).
-    let footer_height = if pet_main {
-        crate::tui::phase_strip::height()
-    } else if (mini && !mini_cfg.keep_footer)
-        || app.posture_bar == codewhale_runtime::config::ChromeRowPreset::Hidden
-    {
+    let posture_hidden = !pet_main
+        && ((mini && !mini_cfg.keep_footer)
+            || app.posture_bar == codewhale_runtime::config::ChromeRowPreset::Hidden);
+    let footer_height = if foot_holds_posture || posture_hidden {
         0
     } else {
         crate::tui::phase_strip::height()
@@ -1795,40 +1842,44 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
         app.mention_menu_selected = mention_menu_entries.len().saturating_sub(1);
     }
     let rail_budget = rail_row_budget(app, shell_area.width, shell_area.height, idle_empty);
-    let top_work_strip_height = if pet_main {
-        crate::tui::work_surface::collapse_strip(app);
-        0
-    } else if mini && !mini_cfg.keep_todo {
-        // Mini mode hides the strip; when the side rail is also hidden (the
-        // default), drop the work-surface interaction state so stale
-        // hitboxes from the pre-pin layout cannot swallow transcript clicks
-        // or trigger phantom strip actions (review M1). A visible rail/strip
-        // refreshes that state during its own render.
-        if !mini_cfg.keep_sidebar {
-            crate::tui::work_surface::collapse_strip(app);
-        }
+    let panel_fills_window = size.height < 16
+        && !app.view_stack.is_empty()
+        && app.view_stack.top_docked_height(shell_area.width) == 0;
+    let hide_bar = pet_main
+        || panel_fills_window
+        || (mini
+            && if app.work_surface.placement.is_strip() {
+                !mini_cfg.keep_todo
+            } else {
+                !mini_cfg.keep_sidebar
+            });
+    let look = crate::tui::ocean::frame_look(crate::tui::ocean::frame_theme(app));
+    let initial =
+        crate::tui::work_surface::prepare_bar(app, shell_area, hide_bar, rail_budget, look.theme);
+    if !pet_main && look.sea.is_some() {
+        look.begin(size, f.buffer_mut());
+    }
+    // At the 40×12 floor keep actionable Home rows and queued drafts in
+    // view. The bar already carries the route. Preserve update notices.
+    let info_height = if crate::tui::work_surface::bar_visible(app)
+        && ((((idle_empty && app.launch.visible) || !app.queued_messages.is_empty())
+            && size.height < 16
+            && app.update_available.is_none())
+            || info_segments(app, shell_area.width).is_empty())
+    {
         0
     } else {
-        crate::tui::work_surface::height(app, shell_area.width, shell_area.height, rail_budget)
+        info_height
     };
-
-    // Nothing paints above the stage any more, so the body is the whole
-    // shell area. The old two-pass split existed only to pin a header to row
-    // zero against ratatui's Flex defaults (#1834); with no header there is
-    // nothing to pin.
-    let body_area = shell_area;
-
-    let body_height = body_area.height;
-    let density_rows = crate::tui::widgets::composer_max_height(app.composer_density);
-    let composer_max_height = body_height
-        .saturating_sub(
-            MIN_CHAT_HEIGHT
-                .saturating_add(footer_height)
-                .saturating_add(info_height)
-                .saturating_add(top_work_strip_height),
-        )
-        .max(MIN_COMPOSER_HEIGHT)
-        .min((body_height / 2).max(density_rows));
+    let rows = crate::tui::small_window::share(
+        app,
+        (!pet_main && !mini).then_some(size.height),
+        initial.content.as_size(),
+        footer_height,
+        info_height,
+        (&slash_menu_entries, &mention_menu_entries),
+    );
+    let (composer_max_height, info_height) = (rows.composer, rows.info);
     let composer_height = if !pet_main && mini && !mini_cfg.keep_input {
         0
     } else {
@@ -1838,8 +1889,11 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             &slash_menu_entries,
             &mention_menu_entries,
         );
-        composer_widget.desired_height(shell_area.width)
+        composer_widget.desired_height(initial.content.width)
     };
+    let bar_layout = crate::tui::work_surface::paint_bar(f, app, initial);
+    let body_area = bar_layout.content;
+    let body_height = body_area.height;
 
     // Pending-input preview (queued / steered messages). Empty when nothing's
     // queued, so zero height when idle. Phase 2 of #85 — solves the
@@ -1849,7 +1903,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     let desired_preview_height = if !pet_main && mini {
         0
     } else {
-        pending_preview.desired_height(shell_area.width)
+        pending_preview.desired_height(body_area.width)
     };
 
     // The background-work chip (#5286) that used to pin a row above the
@@ -1858,7 +1912,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     // and the composer that is not a queued draft or an expanded panel.
 
     // The workbar (#4121): one row per workflow run, directly under the
-    // posture bar, so live progress sits beside the controls that act on it
+    // message box, so live progress sits beside the controls that act on it
     // and never between the transcript and the composer. Zero rows when no
     // run is showing.
     let desired_workbar_height = if pet_main || mini {
@@ -1872,9 +1926,16 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
         app.plugin_cta_row_height()
     };
     let approval_height = app.view_stack.top_docked_height(body_area.width);
+    // A queued message needs both the next-draft row and its controls.
+    // On a short screen let it borrow one transcript row so its count
+    // remains visible even after the transient submit notice goes away.
+    let chat_floor = if size.height < 16 && !pending_preview.queued_messages.is_empty() {
+        MIN_CHAT_HEIGHT.saturating_sub(1)
+    } else {
+        MIN_CHAT_HEIGHT
+    };
     let auxiliary_budget = body_height.saturating_sub(
-        top_work_strip_height
-            .saturating_add(MIN_CHAT_HEIGHT)
+        chat_floor
             .saturating_add(composer_height)
             .saturating_add(footer_height)
             .saturating_add(info_height)
@@ -1898,7 +1959,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             app,
             &attached_images,
         )
-        .map(|widget| widget.desired_height(shell_area.width))
+        .map(|widget| widget.desired_height(body_area.width))
         .unwrap_or(0)
     };
     let attachment_preview_height = desired_attachment_preview_height
@@ -1915,64 +1976,55 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             .saturating_sub(preview_height),
     );
 
-    // Two pinned rows bracket the composer from below (SHELL-DESIGN-20260901
-    // §2.0 item 3, §2.3b): the posture bar — permission · mode · live counts
-    // · the one hint that applies now, with the remote-control state or a
-    // live notice pinned right — then the metrics line — model · ctx · cost
-    // · ttft · tok/s · ↓ tokens, with the help hint pinned right. Both rows
-    // are reserved in every phase, so a turn moving between idle, thinking,
-    // tool use, approval, completion, failure, and cancellation rewrites
-    // text inside fixed rows — the composer is never displaced.
-    // The work surface (roster, to-do) lives BELOW those two rows by default
-    // and only when it has content — scrolling up is intentional history —
-    // while `top` placement keeps the strip above the transcript. The strip
-    // owns a slot at each end and only one has height, so every other slot
-    // keeps its index in both placements (the stage and preview are
-    // addressed by position below).
-    // Bottom never falls back (only side rails do), so the configured
-    // placement is the effective one here.
-    let strip_below =
-        app.work_surface.placement == crate::tui::work_surface::WorkSurfacePlacement::Bottom;
-    let (strip_above_height, strip_below_height) = if strip_below {
-        (0, top_work_strip_height)
-    } else {
-        (top_work_strip_height, 0)
-    };
     let body_chunks = Layout::default()
         .direction(Direction::Vertical)
         .flex(ratatui::layout::Flex::Start)
         .constraints([
-            Constraint::Length(strip_above_height), // Tasks + To-do above transcript (`top`)
-            Constraint::Min(1),                     // Chat area
-            Constraint::Length(preview_height),     // Pending input preview (0 if empty)
+            Constraint::Min(rows.chat),                    // Chat area
+            Constraint::Length(preview_height),            // Pending input preview (0 if empty)
             Constraint::Length(attachment_preview_height), // Image thumbnail (0 if none)
-            Constraint::Length(plugin_cta_height),  // Live plugin CTA (0 unless matched)
+            Constraint::Length(plugin_cta_height),         // Live plugin CTA (0 unless matched)
             Constraint::Length(approval_height),
-            Constraint::Length(composer_height),    // Composer
-            Constraint::Length(footer_height),      // Posture bar
-            Constraint::Length(workbar_height),     // Workbar: one row per workflow run
-            Constraint::Length(info_height),        // Metrics line
-            Constraint::Length(strip_below_height), // Roster + To-do under the chrome (`bottom`)
+            Constraint::Length(composer_height), // Composer
+            Constraint::Length(footer_height),   // Posture bar
+            Constraint::Length(workbar_height),  // Workbar: one row per workflow run
+            Constraint::Length(info_height),     // Metrics line
         ])
         .split(body_area);
-    let strip_slot = if strip_below { 10 } else { 0 };
-    let preview_slot = 2;
-    let attachment_preview_slot = 3;
-    let plugin_cta_slot = 4;
-    let approval_slot = 5;
-    let composer_slot = 6;
-    let footer_slot = 7;
-    let workbar_slot = 8;
-    let info_slot = 9;
+    let preview_slot = 1;
+    let attachment_preview_slot = 2;
+    let plugin_cta_slot = 3;
+    let approval_slot = 4;
+    let composer_area = body_chunks[5];
+    let water = crate::tui::composer_chrome::water(app, composer_area);
+    let room = bar_layout.room();
+    let ledge = water
+        .pool
+        .y
+        .saturating_sub(u16::from(!water.shore.is_empty()));
+    app.shore.view = Some(codewhale_ratatui::PierView::new(
+        room,
+        room.bottom().saturating_sub(ledge),
+    ));
+    let footer_slot = 6;
+    let workbar_slot = 7;
+    let info_slot = 8;
 
+    let floats = approval_height > 0 && !water.shore.is_empty();
     if approval_height > 0 {
         let dock_area = body_chunks[approval_slot];
+        let bottom = if floats {
+            water.pool.y
+        } else {
+            dock_area.bottom()
+        };
         let dock_canvas = Rect::new(
             dock_area.x,
             body_area.y,
             dock_area.width,
-            dock_area.bottom().saturating_sub(body_area.y),
-        );
+            bottom.saturating_sub(body_area.y),
+        )
+        .intersection(size);
         app.view_stack.set_approval_dock_canvas(Some(dock_canvas));
     } else {
         app.view_stack.set_approval_dock_canvas(None);
@@ -1981,40 +2033,23 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
         app.view_stack.top_kind(),
         Some(ModalKind::Approval | ModalKind::UserInput)
     ) {
-        app.viewport.last_prompt_area = app.view_stack.top_occupied_region(size);
+        app.viewport.last_prompt_area = app.view_stack.top_occupied_region(body_area);
     }
+    let raised = app
+        .viewport
+        .last_prompt_area
+        .filter(|_| floats)
+        .map(|request| crate::tui::composer_chrome::shore_over(water.shore, request, body_area));
     // Bottom prompts cover part of the ordinary chat slot. Resolve scrolling
     // against the rows that remain visible, or End leaves the newest content
     // underneath the prompt and PageUp counts rows the user cannot see.
-    let mut visible_chat_area = body_chunks[1];
-    if let Some(prompt) = app.viewport.last_prompt_area {
+    let mut visible_chat_area = body_chunks[0];
+    if let Some(prompt) = raised.or(app.viewport.last_prompt_area) {
         visible_chat_area.height = visible_chat_area
             .height
             .min(prompt.y.saturating_sub(visible_chat_area.y));
     }
-    let (work_chat_area, side_work_area) = if pet_main || (mini && !mini_cfg.keep_sidebar) {
-        // Mini mode without the side rail: the transcript takes the whole
-        // chat row. split_chat is skipped so the rail never reserves columns.
-        (visible_chat_area, None)
-    } else {
-        crate::tui::work_surface::split_chat(
-            app,
-            visible_chat_area,
-            rail_min_chat_width(idle_empty),
-        )
-    };
-
-    if top_work_strip_height > 0 {
-        crate::tui::work_surface::render(f, body_chunks[strip_slot], app);
-    } else if let Some(work_area) = side_work_area {
-        crate::tui::work_surface::render(f, work_area, app);
-    }
-
-    // Render the transcript and optional file-tree sidecar. The underwater
-    // default deliberately has no legacy right sidebar: Tasks and To-do own
-    // the strip above, Fleet owns `/fleet`, and dense context owns its
-    // inspector. Keeping the sidebar here was the architectural reason the
-    // rejected build still read as the old TUI under a gradient.
+    let work_chat_area = visible_chat_area;
     let shell_ocean;
     {
         // Defensive backstop (#400): fill the entire body area with ink
@@ -2072,7 +2107,9 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             let parked_scroll_delta = app.viewport.pending_scroll_delta;
             app.viewport.pending_scroll_delta = 0;
             {
-                let chat_widget = ChatWidget::new(app, chat_area).with_ocean_viewport(size);
+                let chat_widget = ChatWidget::new(app, chat_area)
+                    .with_ocean_viewport(size)
+                    .with_frame_sea();
                 shell_ocean = chat_widget.ocean_column();
             }
             app.viewport.pending_scroll_delta = parked_scroll_delta;
@@ -2098,10 +2135,14 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
                     .mark_reveal_started_at
                     .get_or_insert_with(std::time::Instant::now);
             }
-            let chat_widget = ChatWidget::new(app, chat_area).with_ocean_viewport(size);
+            let chat_widget = ChatWidget::new(app, chat_area)
+                .with_ocean_viewport(size)
+                .with_frame_sea();
             shell_ocean = chat_widget.ocean_column();
             let buf = f.buffer_mut();
             chat_widget.render(chat_area, buf);
+            let said = u16::try_from(app.viewport.last_transcript_total).unwrap_or(u16::MAX);
+            app.shore.view = app.shore.view.map(|view| view.said(said));
         }
         // The launch card's rows are clickable where they painted. The row
         // offsets come from the same builder that produced the lines, so a
@@ -2156,20 +2197,28 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             &slash_menu_entries,
             &mention_menu_entries,
         );
-        composer_widget.render_plan(body_chunks[composer_slot], f.buffer_mut())
+        composer_widget.render_plan(composer_area, f.buffer_mut())
     };
     let cursor_pos = composer_plan.cursor.map(|pos| (pos.x, pos.y));
-    app.viewport.last_composer_area = Some(body_chunks[composer_slot]);
-    app.view_stack
-        .set_composer_top(Some(body_chunks[composer_slot].y));
+    crate::tui::shore::register(app, water.shore);
+    let paints_pool = look.sea.is_some() && crate::tui::composer_chrome::paints_water(app);
+    app.shore.pool = paints_pool.then_some(water.pool);
+    app.viewport.last_composer_area = Some(composer_area);
+    app.view_stack.set_composer_top(Some(composer_area.y));
     app.viewport.last_composer_content = Some(composer_plan.geometry.inner);
     app.viewport.last_composer_scroll_offset = composer_plan.scroll_offset;
     app.viewport.last_composer_top_padding = composer_plan.top_padding;
-    // The posture bar is the first row under the composer: permission chip
-    // (never sheds), mode, live counts, the one hint that applies now, with
-    // the remote-control state or a live notice pinned right.
-    if footer_height > 0 {
-        let area = body_chunks[footer_slot];
+    if let Some(rect) = crate::tui::composer_chrome::permission_rect(app, composer_area) {
+        crate::tui::composer_chrome::register_permission(app, rect);
+    }
+    let posture_area = if footer_height > 0 {
+        Some(body_chunks[footer_slot])
+    } else if posture_hidden {
+        None
+    } else {
+        crate::tui::composer_chrome::foot_rest(app, composer_area)
+    };
+    if let Some(area) = posture_area {
         let mut facts = crate::tui::phase_strip::tideline_footer_from_app(app, area.width);
         if pet_main {
             // The pet header owns phase and notices. This row retains the
@@ -2181,11 +2230,15 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
                 facts.hint = None;
             }
         }
-        let working_glow = if matches!(
-            crate::tui::underwater::ShellPhase::from_app(app),
-            crate::tui::underwater::ShellPhase::Working
-                | crate::tui::underwater::ShellPhase::Verifying
-        ) {
+        if footer_height == 0 {
+            facts.settle_in_foot(app);
+        }
+        let working_glow = if facts.turn_clock.is_some()
+            && matches!(
+                crate::tui::underwater::ShellPhase::from_app(app),
+                crate::tui::underwater::ShellPhase::Working
+                    | crate::tui::underwater::ShellPhase::Verifying
+            ) {
             app.viewport
                 .ocean_caps
                 .zip(app.turn_started_at)
@@ -2195,7 +2248,7 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
                         started.elapsed(),
                         codewhale_ratatui::MotionMode::from_settings(
                             app.low_motion,
-                            app.fancy_animations,
+                            app.fancy_animations && !app.shore.away,
                         ),
                     )
                 })
@@ -2216,11 +2269,15 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             && matches!(app.ui_theme.footer_bg, ratatui::style::Color::Rgb(..))
             && matches!(app.ui_theme.text_body, ratatui::style::Color::Rgb(..));
         let buf = f.buffer_mut();
-        Block::default()
-            .style(Style::default().bg(app.ui_theme.footer_bg))
-            .render(area, buf);
-        let count_rects = crate::tui::phase_strip::render_tideline_footer(area, buf, &footer);
-        register_footer_count_targets(app, &facts, &count_rects);
+        if footer_height > 0 {
+            Block::default()
+                .style(Style::default().bg(app.ui_theme.footer_bg))
+                .render(area, buf);
+        }
+        if footer_height > 0 || facts.make_room(area, buf) {
+            let count_rects = crate::tui::phase_strip::render_tideline_footer(area, buf, &footer);
+            register_footer_count_targets(app, &facts, &count_rects);
+        }
     }
 
     if workbar_height > 0 {
@@ -2241,89 +2298,13 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
     }
     register_info_interaction_targets(app, info_interactions);
 
-    // The underwater shell is one water column, not a stack of independently
-    // shaded panels. Continue the transcript's absolute-row ramp through each
-    // ordinary shell surface after its foreground has rendered. Semantic
-    // backgrounds remain exact through different-ground guards and the
-    // frame-derived explicit styled-surface mask, including aliased colors.
-    if let Some(column) = shell_ocean {
-        app.viewport
-            .ocean_semantic_surfaces
-            .push(body_chunks[composer_slot]);
-        // The working canvas may keep a small responsive gutter, but the water
-        // does not stop at that content edge. One full-frame `surface_bg` pass
-        // paints the cleared terminal floor and every ordinary surface band
-        // so wide layouts read as one ocean rather than a blue card floating
-        // between black banks. `paint_matching` leaves every semantic widget
-        // background untouched.
-        column.paint_matching_native(
-            size,
-            f.buffer_mut(),
-            app.ui_theme.surface_bg,
-            &app.ui_theme,
-            &app.viewport.ocean_semantic_surfaces,
-        );
-        if plugin_cta_height > 0 {
-            column.paint_matching_native(
-                body_chunks[plugin_cta_slot],
-                f.buffer_mut(),
-                app.ui_theme.composer_bg,
-                &app.ui_theme,
-                &app.viewport.ocean_semantic_surfaces,
-            );
-        }
-        if footer_height > 0 {
-            column.paint_matching_native(
-                body_chunks[footer_slot],
-                f.buffer_mut(),
-                app.ui_theme.footer_bg,
-                &app.ui_theme,
-                &app.viewport.ocean_semantic_surfaces,
-            );
-        }
-        if workbar_height > 0 {
-            column.paint_matching_native(
-                body_chunks[workbar_slot],
-                f.buffer_mut(),
-                app.ui_theme.footer_bg,
-                &app.ui_theme,
-                &app.viewport.ocean_semantic_surfaces,
-            );
-        }
-        if info_height > 0 {
-            column.paint_matching_native(
-                body_chunks[info_slot],
-                f.buffer_mut(),
-                app.ui_theme.header_bg,
-                &app.ui_theme,
-                &app.viewport.ocean_semantic_surfaces,
-            );
-        }
-        if top_work_strip_height > 0 {
-            column.paint_matching_native(
-                body_chunks[strip_slot],
-                f.buffer_mut(),
-                app.ui_theme.composer_bg,
-                &app.ui_theme,
-                &app.viewport.ocean_semantic_surfaces,
-            );
-        } else if let Some(work_area) = side_work_area {
-            column.paint_matching_native(
-                work_area,
-                f.buffer_mut(),
-                app.ui_theme.composer_bg,
-                &app.ui_theme,
-                &app.viewport.ocean_semantic_surfaces,
-            );
-        }
-    }
     register_clickable_chrome_for_hover(app);
     crate::tui::hover_layer::apply_resolved_effects(
         f.buffer_mut(),
         app.effective_low_motion_for_status(),
         &app.ui_theme,
     );
-    crate::tui::work_surface::render_dock_preview(f, shell_area, app);
+    let tip = crate::tui::work_surface::paint_bar_overlay(f, app);
     if !app.view_stack.is_empty() {
         // The live transcript overlay snapshots the app's history + active
         // cell on each render so streaming mutations propagate. Other views
@@ -2339,14 +2320,34 @@ pub(super) fn render_shell(f: &mut Frame, app: &mut App, _: &Config) -> Option<(
             shell_ocean,
             app.viewport.ocean_caps,
         );
-        app.view_stack.render(size, buf);
-        // Any view on the stack owns the keyboard and paints over the
-        // composer, and no view draws its own text caret, so the composer's
-        // caret must not surface through the modal (#6545).
-        return None;
+        if let Some(raised) = raised {
+            crate::tui::shore::raise(app, raised, buf);
+        }
+        app.view_stack.render(body_area, buf);
+        if raised.is_some()
+            && let Some(region) = app.view_stack.top_occupied_region(body_area)
+        {
+            crate::tui::shore::soak(region, water.pool, buf);
+        }
     }
-
-    cursor_pos
+    if !pet_main {
+        crate::tui::shore::refresh_reading(app);
+        crate::tui::ocean::settle_grounds(app, &look, f.buffer_mut());
+    }
+    if !pet_main {
+        let light = crate::tui::work_surface::frame_light(app, size, bar_layout, tip);
+        let yours = crate::tui::shore::yours::open(app, &look, f.buffer_mut());
+        crate::tui::ocean::finish(app, &look, light, f.buffer_mut());
+        if let Some(yours) = yours {
+            yours.lift(&look, f.buffer_mut());
+        }
+        crate::tui::shore::illuminate(app, &look, water, cursor_pos, f.buffer_mut());
+    }
+    if app.view_stack.is_empty() {
+        cursor_pos
+    } else {
+        None
+    }
 }
 
 /// Hide the real terminal caret before ratatui applies a frame diff.
@@ -2427,7 +2428,9 @@ pub(super) fn draw_frame_with_repaint<W: Write>(
         terminal.clear()?;
     }
     let previous_links = terminal.backend_mut().take_previous_frame_links();
+    let graphics = terminal.backend().graphics_frame();
     terminal.draw(|frame| {
+        let _graphics = graphics.enter();
         render(frame);
         if repaint == FrameRepaint::Recapture {
             for cell in &mut frame.buffer_mut().content {
@@ -2454,6 +2457,7 @@ pub(crate) fn draw_app_frame_inner(
     config: &Config,
     repaint: FrameRepaint,
 ) -> Result<()> {
+    let _whole_frame = io::stdout().lock();
     terminal.backend_mut().set_palette_mode(app.ui_theme.mode);
     terminal.backend_mut().set_theme(app.theme_id, app.ui_theme);
     app.viewport.ocean_caps = Some(terminal.backend().native_ocean_caps());
@@ -2491,7 +2495,9 @@ pub(crate) fn draw_app_frame_inner(
         })?;
         finish_frame_cursor(terminal, cursor_pos)?;
         if cursor_pos.is_none()
-            && let Some(anchor) = app.view_stack.cursor_anchor(frame_area)
+            && let Some(anchor) = app
+                .view_stack
+                .cursor_anchor(crate::tui::work_surface::modal_room(app, frame_area))
         {
             terminal.set_cursor_position(anchor)?;
         }
@@ -2550,26 +2556,6 @@ pub(crate) fn find_user_cell_index_from_tail(app: &App, depth: usize) -> Option<
     None
 }
 
-/// Truncate `text` to at most `max_chars` characters, cutting at the last
-/// natural phrase boundary (`.`, `,`, `:`, `;`, `—`, `-`, or whitespace)
-/// so words are never split. Appends `…` only when text was actually cut.
-pub(crate) fn short_title_truncate(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    // Find the boundary as a character index. `str::rfind` returns a byte
-    // offset, which mis-counts multi-byte UTF-8 text when fed back into
-    // `chars().take()`, so operate on `Vec<char>` instead.
-    let candidate: Vec<char> = text.chars().take(max_chars).collect();
-    let boundary = candidate
-        .iter()
-        .rposition(|&c| matches!(c, '.' | ',' | ':' | ';' | '—' | '-'))
-        .or_else(|| candidate.iter().rposition(|&c| c == ' '))
-        .unwrap_or(max_chars.min(candidate.len()).saturating_sub(1));
-    let cut: String = text.chars().take(boundary.max(1)).collect();
-    format!("{cut}…")
-}
-
 pub(crate) fn compact_user_context_display(content: &str) -> String {
     content
         .split("\n\n---\n\nLocal context from @mentions:")
@@ -2607,7 +2593,7 @@ fn format_compact_token_drop(tokens: u64) -> String {
 }
 
 fn format_context_percent_with_drop(
-    pct: u8,
+    reading: &str,
     drop_notice: Option<(u64, std::time::Instant)>,
     ascii_safe: bool,
 ) -> String {
@@ -2617,11 +2603,11 @@ fn format_context_percent_with_drop(
     {
         let compact = format_compact_token_drop(dropped);
         if ascii_safe {
-            return format!("{pct}% -{compact}");
+            return format!("{reading} -{compact}");
         }
-        return format!("{pct}% ↓{compact}");
+        return format!("{reading} ↓{compact}");
     }
-    format!("{pct}%")
+    reading.to_owned()
 }
 
 pub(crate) fn estimated_context_tokens(app: &App) -> Option<i64> {
@@ -2651,8 +2637,11 @@ pub(crate) fn estimated_context_tokens(app: &App) -> Option<i64> {
         cache.message_tokens[last] = estimate_tokens(&app.api_messages[last..=last]);
     }
     let message_tokens = cache.message_tokens.iter().copied().sum::<usize>();
-    let system_tokens =
-        estimate_input_tokens_conservative(&[], app.system_prompt.as_ref()).saturating_sub(48);
+    let system_tokens = estimate_input_tokens_conservative(
+        &[] as &[codewhale_models::Message],
+        app.system_prompt.as_ref(),
+    )
+    .saturating_sub(48);
     let estimated = message_tokens
         .saturating_add(system_tokens)
         .saturating_add(message_count.saturating_mul(12))
@@ -2722,7 +2711,7 @@ mod tests {
 
     use super::{
         drain_text_block, estimate_output_tokens_from_text, register_info_interaction_targets,
-        render_info_row, short_title_truncate,
+        render_info_row,
     };
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -2770,7 +2759,6 @@ mod tests {
     #[test]
     fn issue_7142_reroot_cause_survives_empty_snapshot_and_attributes_transitions() {
         use codewhale_models::{ContentBlock, Message, Role};
-        use std::sync::Arc;
 
         let msg = |text: &str| Message {
             role: Role::User,
@@ -2794,7 +2782,9 @@ mod tests {
         );
         assert_eq!(app.window_reroot_cause, None);
 
-        app.set_api_messages(Arc::new(Vec::new()));
+        app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+            Vec::new(),
+        ));
         assert_eq!(app.window_reroot_cause, Some("engine_projection_empty"));
         let before = app.session_journal.entries.len();
         let rebranch = app
@@ -2836,7 +2826,9 @@ mod tests {
         app.api_messages_mut().clear();
         app.session_journal.leaf_id = None;
         app.window_reroot_cause = None;
-        app.set_api_messages(Arc::new(vec![msg("fourth")]));
+        app.set_api_messages(codewhale_runtime::prompt_zones::AppendLog::from_messages(
+            vec![msg("fourth")],
+        ));
         assert_eq!(
             app.window_reroot_cause,
             Some("engine_projection_no_active_path")
@@ -2918,12 +2910,12 @@ mod tests {
         );
         app.launch.visible = false;
         app.composer_border = true;
-        let area = ratatui::layout::Rect::new(0, 20, 80, 4);
+        let area = ratatui::layout::Rect::new(0, 19, 80, 5);
+        app.input = "ship it".to_string();
         app.viewport.last_composer_area = Some(area);
-        app.viewport.last_composer_content = Some(ratatui::layout::Rect::new(1, 21, 73, 2));
-        let submit = codewhale_ratatui::native_composer_geometry(area, true, false)
-            .submit
-            .expect("enclosed composer submit");
+        app.viewport.last_composer_content = Some(ratatui::layout::Rect::new(2, 20, 76, 1));
+        let submit =
+            crate::tui::widgets::active_composer_submit_rect(&app, area).expect("live submit");
 
         // Empty draft: the click path refuses, so the pointer must not promise.
         app.input.clear();
@@ -3056,41 +3048,6 @@ mod tests {
         );
     }
 
-    /// "Where did the github info go?" — the workspace segment names the
-    /// repository when `origin` resolves to a forge slug, and only falls back
-    /// to the folder basename when it does not. The basename rides along as
-    /// the segment's shorter form so a long slug never costs the row a whole
-    /// fact.
-    #[test]
-    fn truncates_at_ascii_word_boundary() {
-        assert_eq!(short_title_truncate("hello world foo", 10), "hello…");
-    }
-
-    #[test]
-    fn truncates_non_ascii_titles_by_char_count_not_bytes() {
-        // `str::rfind` returns a byte offset; using it as a char count used to
-        // cut past the limit and mid-word on multi-byte input.
-        assert_eq!(
-            short_title_truncate("你好 world and more", 10),
-            "你好 world…"
-        );
-    }
-
-    #[test]
-    fn truncates_at_punctuation_boundary() {
-        assert_eq!(short_title_truncate("hello, world", 8), "hello…");
-    }
-
-    #[test]
-    fn truncates_mid_word_when_no_boundary_exists() {
-        assert_eq!(short_title_truncate("abcdefghij", 5), "abcd…");
-    }
-
-    #[test]
-    fn leaves_short_titles_untouched() {
-        assert_eq!(short_title_truncate("short", 10), "short");
-    }
-
     // ── #5950: the bottom chrome is the user's to compose ─────────────
 
     use crate::tui::app::App;
@@ -3109,13 +3066,14 @@ mod tests {
         // A keyless test config would paint "not connected" (U3); these
         // readings are about a connected route.
         app.onboarding_needs_api_key = false;
-        app.api_messages = std::sync::Arc::new(vec![Message {
-            role: codewhale_models::Role::User,
-            content: vec![ContentBlock::Text {
-                text: "context ".repeat(400),
-                cache_control: None,
-            }],
-        }]);
+        app.api_messages =
+            codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![Message {
+                role: codewhale_models::Role::User,
+                content: vec![ContentBlock::Text {
+                    text: "context ".repeat(400),
+                    cache_control: None,
+                }],
+            }]);
         let (used, _, _) =
             super::context_usage_snapshot(&app).expect("a conversation has a context reading");
         let window = (used as f64 * 100.0 / f64::from(pct)).round().max(1.0);
@@ -3197,7 +3155,7 @@ mod tests {
                 .into_iter()
                 .find(|segment| segment.id == InfoSegmentId::Context)
                 .unwrap_or_else(|| panic!("{pct}%: the context reading must be on the row"));
-            assert_eq!(segment.value, format!("{pct}%"));
+            assert_eq!(segment.value, format!("~{pct}%"));
             assert_eq!(
                 segment.ink,
                 codewhale_palette::ChromeInk::Info,
@@ -3208,7 +3166,7 @@ mod tests {
             for width in [40u16, 80, 160] {
                 let row = metrics_row(&app, width);
                 assert!(
-                    row.contains(&format!("context {pct}%")),
+                    row.contains(&format!("context ~{pct}%")),
                     "{pct}% at {width} columns: {row:?}"
                 );
             }
@@ -3226,7 +3184,7 @@ mod tests {
         for width in [40, 45] {
             let row = metrics_row(&app, width);
             assert!(
-                row.contains("/model") && row.contains("context 84%"),
+                row.contains("/model") && row.contains("context ~84%"),
                 "{row}"
             );
         }
@@ -3263,7 +3221,7 @@ mod tests {
 
         let mut app = app_with_context_percent(10);
         assert!(
-            metrics_row(&app, 160).contains("context 10%"),
+            metrics_row(&app, 160).contains("context ~10%"),
             "the reading starts on the row"
         );
 
@@ -3442,7 +3400,7 @@ mod tests {
             "a route change invents nothing: {row:?}"
         );
         assert!(
-            row.contains("context 10%"),
+            row.contains("context ~10%"),
             "and nothing else moves: {row:?}"
         );
 
@@ -3504,6 +3462,9 @@ mod tests {
         let mut app = app_with_context_percent(60);
         app.ui_locale = codewhale_localization::Locale::En;
         app.status_items = StatusItem::default_footer();
+        if !app.status_items.contains(&StatusItem::Workspace) {
+            app.status_items.push(StatusItem::Workspace);
+        }
         app.metrics_line = codewhale_runtime::config::ChromeRowPreset::Compact;
         app.session_metrics
             .record_model_call(120, 4_800, Some(1_000), Some(5_000));
@@ -3748,7 +3709,7 @@ mod tests {
             .find(|segment| segment.id == InfoSegmentId::GitBranch)
             .unwrap();
         assert_eq!(linked.value, "detached:abc1234 (wt)");
-        assert!(!StatusItem::default_footer().contains(&StatusItem::Workspace));
+        assert!(StatusItem::default_footer().contains(&StatusItem::Workspace));
         assert!(!StatusItem::default_footer().contains(&StatusItem::GitBranch));
 
         // Off means off.
@@ -3757,6 +3718,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod depth_tests;
 #[cfg(test)]
 mod one_owner_tests;
 
@@ -4008,11 +3971,11 @@ mod pet_main_tests {
     fn context_drop_notice_formats_unicode_ascii_and_expires_after_ttl() {
         let now = std::time::Instant::now();
         assert_eq!(
-            format_context_percent_with_drop(42, Some((18_400, now)), false),
+            format_context_percent_with_drop("42%", Some((18_400, now)), false),
             "42% ↓18k"
         );
         assert_eq!(
-            format_context_percent_with_drop(42, Some((18_400, now)), true),
+            format_context_percent_with_drop("42%", Some((18_400, now)), true),
             "42% -18k"
         );
         let expired = now
@@ -4020,7 +3983,7 @@ mod pet_main_tests {
             .unwrap_or(now);
         if expired != now {
             assert_eq!(
-                format_context_percent_with_drop(42, Some((18_400, expired)), false),
+                format_context_percent_with_drop("42%", Some((18_400, expired)), false),
                 "42%"
             );
         }

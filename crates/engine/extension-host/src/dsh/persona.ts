@@ -25,7 +25,7 @@ SOFTWARE.
  * 66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db. Core retains its prompt and
  * runtime context. Prefix/suffix become exact entry-scoped contributions. */
 import { normalizePromptSection, validatePromptTemplate, MAX_PROMPT_SECTION_BYTES } from '../shims/prompt.ts'
-import { ownerStorage } from '../root.ts'
+import { ownerStorage } from '../owner-storage.ts'
 
 export const PERSONA = '@deepseek-ai/dsh-persona'
 export interface PersonaConfig { prefix: string; suffix: string }

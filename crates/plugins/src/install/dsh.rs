@@ -16,6 +16,8 @@ use serde::Serialize;
 use serde_json::{Value as Json, json};
 
 pub mod presets;
+mod window;
+pub(crate) use window::{match_supported_dsh_range, window};
 
 pub const CONVERTER_VERSION: &str = "0.10.1";
 const MAX_FILES: usize = 16_384;
@@ -486,6 +488,7 @@ fn utf8(content: Vec<u8>) -> Result<String> {
         .map_err(|_| anyhow::Error::msg("Configuration and skill entrypoints must be UTF-8."))
 }
 
+use super::npm_deps::NpmDependency;
 use codewhale_skill_install::install::sha256_hex;
 
 /// Relative path spellings a package may use for its own files.
@@ -557,6 +560,7 @@ pub struct DshConversion {
     pub requires_native: bool,
     pub native_rows: Vec<String>,
     pub client_closures: Vec<DshClientClosure>,
+    pub npm_dependencies: Vec<NpmDependency>,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -619,42 +623,6 @@ fn codewhale_os_name(node_platform: &str) -> &'static str {
         "win32" => "windows",
         _ => "linux",
     }
-}
-
-fn target_dsh_version() -> Result<semver::Version> {
-    let receipt: Json = serde_json::from_slice(crate::activation::DSH_COMPATIBILITY)
-        .map_err(|_| anyhow::Error::msg("The pinned DSH compatibility receipt is unreadable."))?;
-    let version = receipt
-        .get("target_dsh_version")
-        .and_then(Json::as_str)
-        .ok_or_else(|| {
-            anyhow::Error::msg("The pinned DSH compatibility receipt lacks `target_dsh_version`.")
-        })?;
-    semver::Version::parse(version).map_err(|_| {
-        anyhow::Error::msg(
-            "The pinned DSH compatibility receipt has an invalid `target_dsh_version`.",
-        )
-    })
-}
-
-pub(crate) fn supported_dsh_versions() -> Result<Vec<semver::Version>> {
-    let primary = target_dsh_version()?;
-    let mut versions = vec![primary];
-    for extra in [
-        "0.2.1-rc.5",
-        "0.2.2-rc.1",
-        "0.2.2-rc.2",
-        "0.2.2-rc.3",
-        "0.2.2-rc.4",
-        "0.2.2-rc.5",
-    ] {
-        if let Ok(parsed) = semver::Version::parse(extra)
-            && !versions.contains(&parsed)
-        {
-            versions.push(parsed);
-        }
-    }
-    Ok(versions)
 }
 
 #[derive(Clone, Copy)]
@@ -1008,20 +976,6 @@ fn parse_npm_range(range: &str) -> Result<Vec<Vec<SemverBound>>, String> {
     Ok(clauses)
 }
 
-pub(crate) fn match_supported_dsh_range(range: &str) -> Result<Option<semver::Version>, String> {
-    let clauses = parse_npm_range(range)?;
-    let supported = supported_dsh_versions().map_err(|e| e.to_string())?;
-    for candidate in supported {
-        if clauses
-            .iter()
-            .any(|bounds| bounds.iter().all(|bound| bound.matches(&candidate)))
-        {
-            return Ok(Some(candidate));
-        }
-    }
-    Ok(None)
-}
-
 struct AdmittedCompatibility {
     dsh_range: Option<String>,
     matched_dsh_version: Option<semver::Version>,
@@ -1029,8 +983,9 @@ struct AdmittedCompatibility {
 }
 
 fn admit_host_compatibility(manifest: &Value) -> Result<AdmittedCompatibility> {
-    let target = target_dsh_version()?;
-    let (dsh_range, matched_dsh_version) = match manifest.get("engines") {
+    let window = window()?;
+    let host = window.describe();
+    let (dsh_range, mut matched_dsh_version) = match manifest.get("engines") {
         Some(Value::Map(_)) => {
             if let Some(declared) = manifest
                 .get("engines")
@@ -1045,7 +1000,7 @@ fn admit_host_compatibility(manifest: &Value) -> Result<AdmittedCompatibility> {
                     Ok(Some(matched)) => (Some(range), Some(matched)),
                     Ok(None) => {
                         return refuse(format!(
-                            "incompatible-version: this bundle requires DSH `{}`, but this Codewhale host targets DSH {target} (0.2.1-rc.5 / 0.2.2-rc.1..rc.5); import a bundle built for that host or update the host.",
+                            "incompatible-version: this bundle requires DSH `{}`, but this Codewhale host targets {host}; import a bundle built for that host or update the host.",
                             refusal_text(range)
                         ));
                     }
@@ -1070,6 +1025,7 @@ fn admit_host_compatibility(manifest: &Value) -> Result<AdmittedCompatibility> {
     if dsh_range.is_none() {
         match manifest.get("peerDependencies") {
             Some(Value::Map(peers)) => {
+                let mut ranges = Vec::new();
                 for (pkg, spec_val) in peers {
                     if pkg != "@deepseek-ai/dsh" && !pkg.starts_with("@deepseek-ai/dsh-") {
                         continue;
@@ -1091,10 +1047,10 @@ fn admit_host_compatibility(manifest: &Value) -> Result<AdmittedCompatibility> {
                         raw_spec
                     };
                     match match_supported_dsh_range(check_range) {
-                        Ok(Some(_)) => {}
+                        Ok(Some(_)) => ranges.push(check_range),
                         Ok(None) => {
                             return refuse(format!(
-                                "incompatible-version: `peerDependencies.{}` requires DSH `{}`, but this Codewhale host targets DSH {target} (0.2.1-rc.5 / 0.2.2-rc.1..rc.5); import a bundle built for that host or update the host.",
+                                "incompatible-version: `peerDependencies.{}` requires DSH `{}`, but this Codewhale host targets {host}; import a bundle built for that host or update the host.",
                                 refusal_text(pkg),
                                 refusal_text(raw_spec)
                             ));
@@ -1107,6 +1063,9 @@ fn admit_host_compatibility(manifest: &Value) -> Result<AdmittedCompatibility> {
                             ));
                         }
                     }
+                }
+                if !ranges.is_empty() {
+                    matched_dsh_version = window.newest_for_all(&ranges);
                 }
             }
             Some(Value::Null) | None => {}
@@ -1570,12 +1529,15 @@ pub fn load_bundle(package: &Package) -> Result<LoadedBundle> {
             bytes,
         });
     }
-    let composition = json!({"version":1,"layers":raw_layers,"modules":[],"files":{}});
+    let mut composition = json!({"version":1,"layers":raw_layers,"modules":[],"files":{}});
     let mut review_input = composition.clone();
+    if let Some(version) = &admitted.matched_dsh_version {
+        composition["dsh_version"] = json!(version.to_string());
+    }
     let target = if let Some(range) = dsh_range {
         let target = match admitted.matched_dsh_version {
             Some(matched) => matched,
-            None => target_dsh_version()?,
+            None => window()?.target.clone(),
         };
         review_input["compatibility"] = json!({"range":range,"version":target.to_string()});
         Some(target)
@@ -3230,9 +3192,9 @@ pub(crate) fn asked_host_services(
     crate::host_services::services_for_injects(injects.iter().map(String::as_str), table)
 }
 
-/// Closed relative modules and exact contained ESM package exports. Missing
-/// foreign rows remain manual ports for a portable-only import; a live Native
-/// graph refuses unresolved rows and never uses an ambient Node parent-walk.
+/// Closed relative modules and exact contained ESM package exports, never an
+/// ambient Node parent-walk. A row without an admitted module is a manual port;
+/// a live Native graph lists it as absent.
 fn native_composition_files(
     package: &Package,
     entries: &[Value],
@@ -3247,9 +3209,8 @@ fn native_composition_files(
     if names.is_empty() && !ui {
         return Ok(names);
     }
-    // Portable-only import keeps absent foreign rows visible as manual ports.
-    // Once one real Native closure is present, every row must be admitted:
-    // refusing a mixed partial graph is stronger than silently pruning it.
+    // An absent row stays visible as a manual port. When other rows have code,
+    // the composition names the absent ones and mounts without them.
     let mut paths = BTreeMap::new();
     let mut unresolved = Vec::new();
     for name in &names {
@@ -3260,7 +3221,7 @@ fn native_composition_files(
             Ok(path) if crate::runtime::native_entry_problem(&path, path.is_file()).is_none() => {
                 paths.insert(name.clone(), path);
             }
-            _ => unresolved.push(name),
+            _ => unresolved.push(name.clone()),
         }
     }
     let native_graph = !paths.is_empty()
@@ -3272,11 +3233,19 @@ fn native_composition_files(
     if !native_graph && !ui {
         return Ok(Vec::new());
     }
-    if native_graph && !unresolved.is_empty() {
-        return refuse(format!(
-            "Native composition contains an unsupported or missing row with no exact admitted module ({}); no partial graph was installed.",
-            refusal_list(unresolved.iter().map(|name| refusal_text(name)))
-        ));
+    if native_graph {
+        for name in &unresolved {
+            client_outcomes.push(DshOutcome {
+                row: None,
+                package: Some(refusal_text(name)),
+                kind: "native".into(),
+                outcome: "skipped".into(),
+                reason: ABSENT_ROW.into(),
+                layer: None,
+                patch: None,
+            });
+        }
+        document["absent"] = json!(unresolved);
     }
     let mut files = serde_json::Map::new();
     walk_files(&package.root, |path, is_dir| {
@@ -3420,12 +3389,9 @@ fn native_composition_files(
     }
     let mut selected = Vec::new();
     for name in &names {
-        if name == presets::AGENT_PRESETS || host_hook_bridge(name) {
+        let Some(path) = paths.get(name) else {
             continue;
-        }
-        let path = paths
-            .get(name)
-            .ok_or_else(|| anyhow::Error::msg("Native module lost its admitted path"))?;
+        };
         let relative = relative_slash(path, &package.root);
         let digest = files
             .get(&relative)
@@ -3436,6 +3402,7 @@ fn native_composition_files(
     document["files"] = json!(files);
     if selected.is_empty() && presets::has_roster(entries) {
         presets::prepare(package, &document, output)?;
+        names.retain(|name| !unresolved.contains(name));
         return Ok(names);
     }
     output.add(
@@ -3443,6 +3410,7 @@ fn native_composition_files(
         format!("{}\n", serde_json::to_string_pretty(&document)?).into_bytes(),
     )?;
     output.add("native/index.mjs".into(),b"import { mountReviewedComposition } from '@codewhale/dsh-composition';\nimport spec from './composition.json' with { type: 'json' };\nexport async function apply(ctx) { await mountReviewedComposition(ctx, new URL('../source/', import.meta.url).href, spec); }\n".to_vec())?;
+    names.retain(|name| !unresolved.contains(name));
     Ok(names)
 }
 
@@ -3928,10 +3896,11 @@ pub fn convert_package_with_network(
         requires_native,
         native_rows,
         client_closures,
+        npm_dependencies: fetched_npm,
     };
     output_files.add(
         "CONVERSION.md".into(),
-        conversion_markdown(&conversion, !fetched_npm.is_empty()).into_bytes(),
+        conversion_markdown(&conversion, !conversion.npm_dependencies.is_empty()).into_bytes(),
     )?;
     let mut counts = json!({
         "skills": conversion.skills.len(),
@@ -3961,6 +3930,7 @@ pub fn convert_package_with_network(
         "requires_native": conversion.requires_native,
         "outcomes": conversion.outcomes,
         "client_closures": conversion.client_closures,
+        "npm_dependencies": conversion.npm_dependencies,
         "diagnostics": conversion.diagnostics,
         "required_manual_ports": conversion.outcomes.iter().filter(|o| o.needs_manual_port()).collect::<Vec<_>>(),
     });
@@ -3989,16 +3959,18 @@ pub fn convert_package_with_network(
     Ok(conversion)
 }
 
+const ABSENT_ROW: &str = "neither this package nor its npm dependencies hold code this host can load for the row; the rest of the composition runs without it";
+
 const MAX_FETCHED_NPM_NAMES: usize = 40;
 
-pub(super) fn fetched_npm_note(fetched: &[String]) -> Option<String> {
+pub(super) fn fetched_npm_note(fetched: &[NpmDependency]) -> Option<String> {
     if fetched.is_empty() {
         return None;
     }
     let shown = fetched
         .iter()
         .take(MAX_FETCHED_NPM_NAMES)
-        .map(String::as_str)
+        .map(|package| format!("{}@{}", package.name, package.version))
         .collect::<Vec<_>>()
         .join(", ");
     let more = fetched.len().saturating_sub(MAX_FETCHED_NPM_NAMES);
@@ -4208,26 +4180,6 @@ pub fn try_is_dsh_package(path: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn supported_dsh_versions_accepts_022_rc2_through_rc5() {
-        for range in [
-            "0.2.2-rc.2",
-            "0.2.2-rc.3",
-            "0.2.2-rc.4",
-            "0.2.2-rc.5",
-            ">=0.2.2-rc.2 <0.2.3",
-            "^0.2.2-rc.5",
-        ] {
-            let matched = match_supported_dsh_range(range).expect("valid semver range");
-            assert!(matched.is_some(), "expected {range} to match");
-        }
-        assert!(
-            match_supported_dsh_range("^0.2.3-alpha.1")
-                .expect("valid semver range")
-                .is_none()
-        );
-    }
 
     #[test]
     fn wsl_platform_is_recognized_and_admitted_only_on_wsl_hosts() {

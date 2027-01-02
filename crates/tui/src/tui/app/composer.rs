@@ -10,6 +10,9 @@
 
 use super::*;
 
+mod edit_undo;
+pub(super) use edit_undo::EditUndo;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposerHistorySearch {
     pre_search_input: String,
@@ -495,6 +498,7 @@ impl ComposerState {
     /// survives to Enter means the line still starts with `/` and must be
     /// dispatched as a command, never re-read as a prose prompt.
     pub(crate) fn resync_command_line_claim(&mut self) {
+        self.preferred_column = None;
         self.line_began_with_slash &= self.input.trim_start().starts_with('/');
     }
 
@@ -577,26 +581,13 @@ impl ComposerState {
         self.vim_enabled && self.vim_mode == VimMode::Normal
     }
 
-    pub fn stash_current_input_for_recovery(&mut self) {
-        // Before stashing, expand any truncated paste so the saved draft
-        // contains the full text, not the truncated preview (#3263).
-        self.auto_expand_oversized_paste();
-        let draft = self.input.clone();
-        if draft.trim().is_empty() {
-            self.clear_undo_buffer = None;
-            return;
-        }
-        self.clear_undo_buffer = Some(draft.clone());
-        self.remember_draft_for_recovery(draft);
-    }
-
-    pub(crate) fn stash_typed_draft_before_restore(&mut self) {
-        if !self.input.trim().is_empty() {
-            self.stash_current_input_for_recovery();
+    pub(crate) fn leave_history_recall(&mut self) {
+        if self.history_index.is_some() {
+            self.restore_history_draft();
         }
     }
 
-    fn remember_draft_for_recovery(&mut self, draft: String) {
+    pub(crate) fn remember_draft_for_recovery(&mut self, draft: String) {
         if draft.trim().is_empty() {
             return;
         }
@@ -709,9 +700,43 @@ impl ComposerState {
         self.history_index = None;
         self.history_navigation_draft = None;
     }
+
+    fn restore_history_draft(&mut self) -> bool {
+        self.history_index = None;
+        let Some(draft) = self.history_navigation_draft.take() else {
+            return false;
+        };
+        self.input = draft.input;
+        self.resync_command_line_claim();
+        self.cursor_position = draft.cursor.min(char_count(&self.input));
+        self.selection_anchor = None;
+        self.selected_attachment_index = None;
+        self.slash_menu_hidden = false;
+        self.paste_burst.clear_after_explicit_paste();
+        true
+    }
 }
 
 impl App {
+    pub fn stash_current_input_for_recovery(&mut self) {
+        // Before stashing, expand any truncated paste so the saved draft
+        // contains the full text, not the truncated preview (#3263).
+        self.auto_expand_oversized_paste();
+        let draft = self.input.clone();
+        if draft.trim().is_empty() {
+            self.set_cleared_draft(None);
+            return;
+        }
+        self.set_cleared_draft(Some(draft.clone()));
+        self.remember_draft_for_recovery(draft);
+    }
+
+    pub(crate) fn stash_typed_draft_before_restore(&mut self) {
+        if !self.input.trim().is_empty() {
+            self.stash_current_input_for_recovery();
+        }
+    }
+
     pub fn insert_str(&mut self, text: &str) {
         self.insert_str_with_raw_mouse_recovery(text, true);
     }
@@ -720,6 +745,10 @@ impl App {
         if text.is_empty() {
             return;
         }
+        self.record_replacement(|app| app.insert_str_inner(text, recover_raw_mouse));
+    }
+
+    fn insert_str_inner(&mut self, text: &str, recover_raw_mouse: bool) {
         // Any edit detaches a recalled history entry (mirrors insert_char):
         // without this a paste typed while navigating stays on a stale index
         // and the next Up/Down silently discards the pasted text.
@@ -777,9 +806,11 @@ impl App {
         let Some(paths) = codewhale_engine::image_attach::pasted_image_paths(text) else {
             return false;
         };
-        for path in &paths {
-            self.insert_media_attachment("image", path, None);
-        }
+        self.record_replacement(|app| {
+            for path in &paths {
+                app.insert_media_attachment("image", path, None);
+            }
+        });
         self.show_input_hint(match paths.as_slice() {
             [path] => format!("Attached image: {}", path.display()),
             paths => format!("Attached {} images", paths.len()),
@@ -830,7 +861,7 @@ impl App {
             .map_or(count.saturating_sub(1), |index| index.saturating_sub(1));
         self.selected_attachment_index = Some(next);
         self.cursor_position = 0;
-        self.show_input_hint("Attachment selected - Backspace/Delete removes it");
+        self.show_draft_hint("Attachment selected - Backspace/Delete removes it");
         self.needs_redraw = true;
         true
     }
@@ -842,10 +873,10 @@ impl App {
         };
         if index + 1 < count {
             self.selected_attachment_index = Some(index + 1);
-            self.show_input_hint("Attachment selected - Backspace/Delete removes it");
+            self.show_draft_hint("Attachment selected - Backspace/Delete removes it");
         } else {
             self.selected_attachment_index = None;
-            self.show_input_hint("Composer focused");
+            self.show_draft_hint("Composer focused");
         }
         self.needs_redraw = true;
         true
@@ -853,7 +884,7 @@ impl App {
 
     pub fn clear_composer_attachment_selection(&mut self) -> bool {
         if self.selected_attachment_index.take().is_some() {
-            self.show_input_hint("Composer focused");
+            self.show_draft_hint("Composer focused");
             self.needs_redraw = true;
             true
         } else {
@@ -870,6 +901,7 @@ impl App {
             self.selected_attachment_index = None;
             return false;
         };
+        self.edit_undo.forget();
         self.clear_input_history_navigation();
         let reference = references[index].clone();
         let cursor_byte = byte_index_at_char(&self.input, self.cursor_position);
@@ -944,6 +976,10 @@ impl App {
     }
 
     pub fn insert_char(&mut self, c: char) {
+        self.record_replacement(|app| app.insert_char_inner(c));
+    }
+
+    fn insert_char_inner(&mut self, c: char) {
         self.acknowledge_sticky_on_composer_activity();
         self.clear_input_history_navigation();
         self.auto_expand_oversized_paste();
@@ -970,6 +1006,10 @@ impl App {
     }
 
     pub fn delete_char(&mut self) {
+        self.record_edit(Self::delete_char_inner);
+    }
+
+    fn delete_char_inner(&mut self) {
         self.clear_input_history_navigation();
         self.auto_expand_oversized_paste();
         if self.delete_selection() {
@@ -996,6 +1036,10 @@ impl App {
     }
 
     pub fn delete_char_forward(&mut self) {
+        self.record_edit(Self::delete_char_forward_inner);
+    }
+
+    fn delete_char_forward_inner(&mut self) {
         self.clear_input_history_navigation();
         self.auto_expand_oversized_paste();
         if self.delete_selection() {
@@ -1022,6 +1066,10 @@ impl App {
 
     /// Delete the word before the cursor.
     pub fn delete_word_backward(&mut self) {
+        self.record_edit(Self::delete_word_backward_inner);
+    }
+
+    fn delete_word_backward_inner(&mut self) {
         self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         if self.delete_selection() {
@@ -1068,6 +1116,10 @@ impl App {
 
     /// Delete from the cursor to the start of the line.
     pub fn delete_to_start_of_line(&mut self) {
+        self.record_edit(Self::delete_to_start_of_line_inner);
+    }
+
+    fn delete_to_start_of_line_inner(&mut self) {
         self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         if self.delete_selection() {
@@ -1098,6 +1150,10 @@ impl App {
 
     /// Delete the word after the cursor.
     pub fn delete_word_forward(&mut self) {
+        self.record_edit(Self::delete_word_forward_inner);
+    }
+
+    fn delete_word_forward_inner(&mut self) {
         self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         if self.delete_selection() {
@@ -1147,6 +1203,10 @@ impl App {
     ///
     /// Returns `true` when bytes were moved into the kill buffer.
     pub fn kill_to_end_of_line(&mut self) -> bool {
+        self.record_edit(Self::kill_to_end_of_line_inner)
+    }
+
+    fn kill_to_end_of_line_inner(&mut self) -> bool {
         self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         if let Some((start, end)) = self.selection_range() {
@@ -1202,6 +1262,10 @@ impl App {
         if self.kill_buffer.is_empty() {
             return false;
         }
+        self.record_replacement(Self::yank_inner)
+    }
+
+    fn yank_inner(&mut self) -> bool {
         self.auto_expand_oversized_paste();
         self.delete_selection();
         self.clear_input_history_navigation();
@@ -1225,12 +1289,14 @@ impl App {
     }
 
     pub fn move_cursor_left(&mut self) {
+        self.preferred_column = None;
         let cursor = self.cursor_position.min(char_count(&self.input));
         self.cursor_position = prev_grapheme_boundary(&self.input, cursor);
         self.needs_redraw = true;
     }
 
     pub fn move_cursor_right(&mut self) {
+        self.preferred_column = None;
         let total = char_count(&self.input);
         if self.cursor_position < total {
             self.cursor_position = next_grapheme_boundary(&self.input, self.cursor_position);
@@ -1239,11 +1305,13 @@ impl App {
     }
 
     pub fn move_cursor_start(&mut self) {
+        self.preferred_column = None;
         self.cursor_position = 0;
         self.needs_redraw = true;
     }
 
     pub fn move_cursor_end(&mut self) {
+        self.preferred_column = None;
         self.cursor_position = char_count(&self.input);
         self.needs_redraw = true;
     }
@@ -1251,6 +1319,7 @@ impl App {
     /// In a multiline composer, jump to the start of the current line.
     /// On single-line input this is equivalent to `move_cursor_start`.
     pub fn move_cursor_line_start(&mut self) {
+        self.preferred_column = None;
         let byte_pos = byte_index_at_char(&self.input, self.cursor_position);
         let before = &self.input[..byte_pos];
         if let Some(last_nl_byte) = before.rfind('\n') {
@@ -1266,6 +1335,7 @@ impl App {
     /// (just before the next `\n` or at the end of input).
     /// On single-line input this is equivalent to `move_cursor_end`.
     pub fn move_cursor_line_end(&mut self) {
+        self.preferred_column = None;
         let search_start = byte_index_at_char(&self.input, self.cursor_position);
         if let Some(offset) = self.input[search_start..].find('\n') {
             self.cursor_position = char_count(&self.input[..search_start + offset]);
@@ -1278,6 +1348,7 @@ impl App {
     /// Move forward one word. Skips over the current word then any trailing
     /// whitespace to land on the first character of the next word.
     pub fn move_cursor_word_forward(&mut self) {
+        self.preferred_column = None;
         let text = self.input.clone();
         let total = char_count(&text);
         let mut pos = self.cursor_position;
@@ -1309,6 +1380,7 @@ impl App {
     /// Move backward one word. Skips leading whitespace then the preceding
     /// word to land on its first character.
     pub fn move_cursor_word_backward(&mut self) {
+        self.preferred_column = None;
         let text = self.input.clone();
         let mut pos = self.cursor_position;
         if pos == 0 {
@@ -1359,6 +1431,10 @@ impl App {
     /// Backspace), the outgoing text is stashed exactly like `Ctrl+U` so the
     /// destruction is recoverable with `Ctrl+Z` / the draft history.
     pub fn delete_selection(&mut self) -> bool {
+        self.record_edit(Self::delete_selection_inner)
+    }
+
+    fn delete_selection_inner(&mut self) -> bool {
         self.auto_expand_oversized_paste();
         let Some((start, end)) = self.selection_range() else {
             self.selection_anchor = None;
@@ -1367,7 +1443,7 @@ impl App {
         if start == 0 && end == char_count(&self.input) {
             let draft = self.input.clone();
             if !draft.trim().is_empty() {
-                self.clear_undo_buffer = Some(draft.clone());
+                self.set_cleared_draft(Some(draft.clone()));
                 self.remember_draft_for_recovery(draft);
             }
         }
@@ -1388,6 +1464,7 @@ impl App {
     // === Vim composer mode helpers ===
     /// Move the cursor to the start of the current logical line (vim `0`).
     pub fn vim_move_line_start(&mut self) {
+        self.preferred_column = None;
         let text = self.input.clone();
         let cursor_byte = byte_index_at_char(&text, self.cursor_position);
         // Walk backward until we find a newline or the start of the string.
@@ -1399,6 +1476,7 @@ impl App {
     /// Move the cursor onto the last character of the current logical line
     /// (vim `$`).
     pub fn vim_move_line_end(&mut self) {
+        self.preferred_column = None;
         self.move_cursor_line_end();
         self.vim_step_off_line_end();
     }
@@ -1432,6 +1510,10 @@ impl App {
 
     /// Delete the character under the cursor (vim `x`).
     pub fn vim_delete_char_under_cursor(&mut self) {
+        self.record_edit(Self::vim_delete_char_under_cursor_inner);
+    }
+
+    fn vim_delete_char_under_cursor_inner(&mut self) {
         self.clear_input_history_navigation();
         self.auto_expand_oversized_paste();
         let total = char_count(&self.input);
@@ -1453,6 +1535,10 @@ impl App {
 
     /// Delete the entire current logical line (vim `dd`).
     pub fn vim_delete_line(&mut self) {
+        self.record_edit(Self::vim_delete_line_inner);
+    }
+
+    fn vim_delete_line_inner(&mut self) {
         self.auto_expand_oversized_paste();
         self.clear_input_history_navigation();
         let text = self.input.clone();
@@ -1489,6 +1575,7 @@ impl App {
 
     /// Enter insert mode after the cursor (vim `a`).
     pub fn vim_enter_append(&mut self) {
+        self.preferred_column = None;
         let total = char_count(&self.input);
         if self.cursor_position < total
             && !self.input[byte_index_at_char(&self.input, self.cursor_position)..]
@@ -1511,6 +1598,7 @@ impl App {
 
     /// Return to Normal mode from Insert (vim `Esc`).
     pub fn vim_enter_normal(&mut self) {
+        self.preferred_column = None;
         self.vim_mode = VimMode::Normal;
         self.vim_pending_d = false;
         // In Normal mode the cursor sits on a character, not after the last
@@ -1574,6 +1662,7 @@ impl App {
     }
 
     pub fn clear_input(&mut self) {
+        self.edit_undo.forget();
         self.clear_input_history_navigation();
         self.input.clear();
         self.resync_command_line_claim();
@@ -1685,7 +1774,7 @@ impl App {
             self.resync_command_line_claim();
             self.cursor_position = char_count(&self.input);
             self.history_index = None;
-            self.show_input_hint("History match inserted into composer");
+            self.show_draft_hint("History match inserted into composer");
             self.needs_redraw = true;
             true
         } else {
@@ -1806,6 +1895,7 @@ impl App {
         crate::composer_history::push_history_entry(&mut self.input_history, &input);
         if self.max_input_history == 0 {
             self.input_history.clear();
+            self.prediction.forget_history();
         } else if self.input_history.len() > self.max_input_history {
             let excess = self.input_history.len() - self.max_input_history;
             self.input_history.drain(0..excess);
@@ -1815,9 +1905,12 @@ impl App {
         // limit of zero saves nothing (U01-m2).
         if self.max_input_history > 0 {
             crate::composer_history::append_history(&input);
+            let workspace = self.workspace.clone();
+            self.prediction.remember(&workspace, &input);
         }
         self.history_index = None;
         self.history_navigation_draft = None;
+        self.prediction.clear();
         self.clear_input();
         // Collapse recent-only Work chrome on the next accepted turn (#4688).
         self.work_surface.note_user_turn_or_new_operation();
@@ -1910,10 +2003,11 @@ impl App {
         if !self.input.is_empty() {
             return false;
         }
-        let Some(saved) = self.clear_undo_buffer.take().filter(|s| !s.is_empty()) else {
+        let Some(saved) = self.take_cleared_draft() else {
             return false;
         };
 
+        self.edit_undo.forget();
         self.input = saved;
         self.resync_command_line_claim();
         self.cursor_position = char_count(&self.input);
@@ -1923,7 +2017,6 @@ impl App {
         self.slash_menu_selected = 0;
         self.slash_menu_hidden = false;
         self.needs_redraw = true;
-        self.clear_undo_buffer = None;
         true
     }
 
@@ -2166,22 +2259,17 @@ impl App {
                     self.slash_menu_hidden = false;
                     self.paste_burst.clear_after_explicit_paste();
                 } else {
-                    self.history_index = None;
-                    if let Some(draft) = self.history_navigation_draft.take() {
-                        self.input = draft.input;
-                        self.resync_command_line_claim();
-                        self.cursor_position = draft.cursor.min(char_count(&self.input));
-                        self.selection_anchor = None;
-                        self.selected_attachment_index = None;
-                        self.slash_menu_hidden = false;
-                        self.paste_burst.clear_after_explicit_paste();
-                        self.needs_redraw = true;
-                    } else {
-                        self.clear_input();
-                    }
+                    self.leave_history();
                 }
             }
         }
+    }
+
+    pub(crate) fn leave_history(&mut self) {
+        if !self.restore_history_draft() {
+            self.clear_input();
+        }
+        self.needs_redraw = true;
     }
 }
 

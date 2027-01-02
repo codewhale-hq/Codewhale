@@ -42,6 +42,8 @@ mod hooks;
 mod model_reference;
 mod model_setup;
 mod plugin_labels;
+mod registry_errors;
+mod repo_slug;
 mod workflow;
 use core_navigation::{NavigationAdapter, VoiceInputAdapter};
 use fleet_lane::{FleetAdapter, LaneAdapter};
@@ -50,6 +52,8 @@ pub(crate) use plugin_labels::{
     localized_plugin_approver, localized_plugin_description, localized_plugin_turned_on_by,
     plugin_review_pages,
 };
+use registry_errors::format_registry_error;
+use repo_slug::normalize_repo_slug;
 pub(in crate::commands) mod config_policy;
 #[cfg(test)]
 mod config_policy_baseline;
@@ -131,6 +135,29 @@ pub(crate) const PENDING_GROUPS: &[&str] = &[];
 // ---------------------------------------------------------------------------
 // Boundary-value mappings (D8)
 // ---------------------------------------------------------------------------
+
+pub(crate) fn prepare_fresh_session(
+    app: &App,
+    agent_preset: Option<String>,
+) -> Result<SessionNewReceipt, String> {
+    app.work_state_snapshot().map_err(|_| {
+        "Could not start a new session because Work state is busy; retry in a moment.".to_string()
+    })?;
+    let new_id = uuid::Uuid::new_v4().to_string();
+    let mode = to_command_mode(app.mode);
+    Ok(SessionNewReceipt {
+        truncated_id: codewhale_engine::session_manager::truncate_id(&new_id).to_string(),
+        sync: SessionSyncPayload {
+            session_id: Some(new_id),
+            messages: Vec::new(),
+            system_prompt: None,
+            model: app.model.clone(),
+            workspace: app.workspace.clone(),
+            mode,
+            agent_preset,
+        },
+    })
+}
 
 /// Map the TUI operating mode onto the portable command boundary value.
 pub(crate) fn to_command_mode(mode: AppMode) -> CommandMode {
@@ -253,6 +280,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_plugin_detail_description" => MessageId::CmdPluginDetailDescription,
         "cmd_preview_request_description" => MessageId::CmdPreviewRequestDescription,
         "cmd_profile_description" => MessageId::CmdProfileDescription,
+        "cmd_search_provider_description" => MessageId::CmdSearchProviderDescription,
         "cmd_provider_description" => MessageId::CmdProviderDescription,
         "cmd_purge_description" => MessageId::CmdPurgeDescription,
         "cmd_queue_description" => MessageId::CmdQueueDescription,
@@ -449,19 +477,19 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         app.session_context_references = session.context_references.clone();
         let restore_workspace = app.workspace.clone();
         let restore_locale = app.ui_locale;
-        let restored_cells: Vec<_> = session
-            .messages
-            .iter()
-            .flat_map(|message| {
+        let mut message_ends = Vec::with_capacity(session.messages.len());
+        for message in &session.messages {
+            app.extend_history(
                 crate::tui::history::history_cells_from_message_in_workspace(
                     message,
                     &session.messages,
                     &restore_workspace,
                     restore_locale,
-                )
-            })
-            .collect();
-        app.extend_history(restored_cells);
+                ),
+            );
+            message_ends.push(app.history.len());
+        }
+        crate::tui::shore::depths::restore(&mut app, &session.context_depths, &message_ends);
         app.scroll_to_bottom();
         Ok(SessionBranchOutcome {
             leaf_display,
@@ -924,24 +952,7 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
             }
         }
 
-        app.work_state_snapshot().map_err(|_| {
-            "Could not start a new session because Work state is busy; retry in a moment."
-                .to_string()
-        })?;
-        let new_id = uuid::Uuid::new_v4().to_string();
-        let mode = to_command_mode(app.mode);
-        Ok(SessionNewReceipt {
-            truncated_id: codewhale_engine::session_manager::truncate_id(&new_id).to_string(),
-            sync: SessionSyncPayload {
-                session_id: Some(new_id),
-                messages: Vec::new(),
-                system_prompt: None,
-                model: app.model.clone(),
-                workspace: app.workspace.clone(),
-                mode,
-                agent_preset,
-            },
-        })
+        prepare_fresh_session(&app, agent_preset)
     }
 
     fn load_session(&mut self, path: &str) -> Result<PathBuf, String> {
@@ -967,27 +978,16 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
         let mut app = self.host.app.borrow_mut();
         // Materialize the picker inputs before mutating the view stack so the
         // `RefCell` borrow of `App` is not simultaneously mutable and shared.
-        let workspace = app.workspace.clone();
-        let ui_locale = app.ui_locale;
-        let current_id = app.current_session_id.clone();
-        match preselected {
-            Some(session_id) => {
-                app.view_stack.push(
-                    crate::tui::session_picker::SessionPickerView::new_selecting(
-                        &workspace,
-                        ui_locale,
-                        &session_id,
-                    )
-                    .with_current_session(current_id.as_deref()),
-                );
-            }
-            None => {
-                app.view_stack.push(
-                    crate::tui::session_picker::SessionPickerView::new(&workspace, ui_locale)
-                        .with_current_session(current_id.as_deref()),
-                );
-            }
-        }
+        let picker = match preselected {
+            Some(session_id) => crate::tui::session_picker::SessionPickerView::new_selecting(
+                &app.workspace,
+                app.ui_locale,
+                &session_id,
+            )
+            .with_live_session(&app),
+            None => crate::tui::session_picker::SessionPickerView::for_app(&app),
+        };
+        app.view_stack.push(picker);
     }
 
     fn set_archived(
@@ -1123,102 +1123,6 @@ fn valid_branch_name(branch: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-fn normalize_repo_slug(origin: &str) -> Option<String> {
-    let origin = origin.trim();
-    if origin.is_empty()
-        || origin.len() > MAX_GIT_VALUE_BYTES
-        || origin.chars().any(char::is_control)
-    {
-        return None;
-    }
-
-    let (host, path) = if starts_with_ascii_case(origin, "https://") {
-        split_url_origin(&origin["https://".len()..], UrlScheme::Https)?
-    } else if starts_with_ascii_case(origin, "ssh://") {
-        split_url_origin(&origin["ssh://".len()..], UrlScheme::Ssh)?
-    } else {
-        split_scp_origin(origin)?
-    };
-    if !matches!(
-        host.to_ascii_lowercase().as_str(),
-        "github.com" | "cnb.cool"
-    ) {
-        return None;
-    }
-    normalize_repo_path(path)
-}
-
-#[derive(Debug, Clone, Copy)]
-enum UrlScheme {
-    Https,
-    Ssh,
-}
-
-fn starts_with_ascii_case(value: &str, prefix: &str) -> bool {
-    value
-        .get(..prefix.len())
-        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(prefix))
-}
-
-fn split_url_origin(origin: &str, scheme: UrlScheme) -> Option<(&str, &str)> {
-    let (authority, path) = origin.split_once('/')?;
-    if authority.is_empty() || path.is_empty() {
-        return None;
-    }
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = match host_port.rsplit_once(':') {
-        Some((host, port))
-            if !host.is_empty()
-                && !port.is_empty()
-                && port.bytes().all(|byte| byte.is_ascii_digit())
-                && (matches!(scheme, UrlScheme::Ssh) || port == "443") =>
-        {
-            host
-        }
-        Some(_) => return None,
-        None => host_port,
-    };
-    (!host.is_empty()).then_some((host, path))
-}
-
-fn split_scp_origin(origin: &str) -> Option<(&str, &str)> {
-    let (authority, path) = origin.split_once(':')?;
-    let (_, host) = authority.rsplit_once('@')?;
-    if host.is_empty() || path.is_empty() {
-        return None;
-    }
-    Some((host, path))
-}
-
-fn normalize_repo_path(path: &str) -> Option<String> {
-    if path.chars().any(|ch| matches!(ch, '?' | '#' | '\\')) {
-        return None;
-    }
-    let path = path.trim_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    let mut parts = path.split('/');
-    let namespace = parts.next()?;
-    let repository = parts.next()?;
-    if parts.next().is_some()
-        || !valid_repo_component(namespace)
-        || !valid_repo_component(repository)
-    {
-        return None;
-    }
-    Some(format!("{namespace}/{repository}"))
-}
-
-fn valid_repo_component(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 255
-        && !matches!(value, "." | "..")
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-}
-
 // ---------------------------------------------------------------------------
 // Session control adapter (FEAT-024 D4/D5)
 //
@@ -1286,9 +1190,7 @@ impl CommandSessionControlContext for SessionControlAdapter<'_> {
 
     fn open_resume_picker(&mut self) {
         let mut app = self.host.app.borrow_mut();
-        let picker =
-            crate::tui::session_picker::SessionPickerView::new(&app.workspace, app.ui_locale)
-                .with_current_session(app.current_session_id.as_deref());
+        let picker = crate::tui::session_picker::SessionPickerView::for_app(&app);
         app.view_stack.push(picker);
     }
 
@@ -1727,7 +1629,8 @@ fn probe_resume_source(raw: &str, workspace: &Path) -> Result<ResumeProbe, Strin
                 .sessions_dir()
                 .join(format!("{}.json", sess.metadata.id));
             Ok(ResumeProbe::Session {
-                load_path: path.exists().then_some(path),
+                load_path: codewhale_engine::session_manager::document_exists(&path)
+                    .then_some(path),
                 truncated_id: codewhale_engine::session_manager::truncate_id(&sess.metadata.id)
                     .to_string(),
                 title: sess.metadata.title,
@@ -1809,7 +1712,7 @@ pub(crate) fn import_session_container(
         app.ui_locale,
         &new_id,
     )
-    .with_current_session(app.current_session_id.as_deref());
+    .with_live_session(app);
     app.view_stack.push(picker);
     Ok(ResumeImportReceipt {
         truncated_id: codewhale_engine::session_manager::truncate_id(&new_id).to_string(),
@@ -2308,7 +2211,7 @@ impl CommandSessionContext for SessionAdapter<'_> {
     }
 
     fn api_messages(&self) -> Vec<Message> {
-        self.host.app.borrow().api_messages.as_ref().clone()
+        self.host.app.borrow().api_messages.to_messages()
     }
 
     fn add_message(&mut self, message: Message) {
@@ -2802,7 +2705,14 @@ fn key_to_utility_message_id(key: &str) -> Option<MessageId> {
         "mcp_recommended_unknown_id" => MessageId::McpRecommendedUnknownId,
         "mcp_recommendations_heading" => MessageId::McpRecommendationsHeading,
         "mcp_recommendations_safety" => MessageId::McpRecommendationsSafety,
-        "mcp_recommendation_github" => MessageId::McpRecommendationGithub,
+        "mcp_catalog_heading" => MessageId::McpCatalogHeading,
+        "mcp_catalog_shown" => MessageId::McpCatalogShown,
+        "mcp_catalog_no_match" => MessageId::McpCatalogNoMatch,
+        "mcp_catalog_no_sign_in" => MessageId::McpCatalogNoSignIn,
+        "mcp_catalog_sign_in" => MessageId::McpCatalogSignIn,
+        "mcp_catalog_token" => MessageId::McpCatalogToken,
+        "mcp_catalog_checked" => MessageId::McpCatalogChecked,
+        "mcp_catalog_not_checked" => MessageId::McpCatalogNotChecked,
         "mcp_recommendation_chrome" => MessageId::McpRecommendationChrome,
         "mcp_recommendation_playwright" => MessageId::McpRecommendationPlaywright,
         "mcp_recommendation_container_use" => MessageId::McpRecommendationContainerUse,
@@ -3257,18 +3167,22 @@ where
 pub(crate) const MAX_LOAD_SESSION_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(crate) fn read_session_file_capped(path: &Path) -> Result<String, String> {
+    use codewhale_engine::session_manager::{cold_document_id, open_document};
     use std::io::Read as _;
-    let len = std::fs::metadata(path)
-        .map_err(|err| err.to_string())?
-        .len();
-    if len > MAX_LOAD_SESSION_BYTES {
-        return Err(format!(
-            "session file is {len} bytes, over the {MAX_LOAD_SESSION_BYTES}-byte load limit"
-        ));
-    }
+    let source: Box<dyn std::io::Read> = match std::fs::metadata(path) {
+        Ok(metadata) if cold_document_id(path).is_none() => {
+            let len = metadata.len();
+            if len > MAX_LOAD_SESSION_BYTES {
+                return Err(format!(
+                    "session file is {len} bytes, over the {MAX_LOAD_SESSION_BYTES}-byte load limit"
+                ));
+            }
+            Box::new(std::fs::File::open(path).map_err(|err| err.to_string())?)
+        }
+        _ => Box::new(open_document(path).map_err(|err| err.to_string())?),
+    };
     let mut raw = String::new();
-    std::fs::File::open(path)
-        .map_err(|err| err.to_string())?
+    source
         .take(MAX_LOAD_SESSION_BYTES + 1)
         .read_to_string(&mut raw)
         .map_err(|err| err.to_string())?;
@@ -3368,62 +3282,6 @@ fn sync_registry_to_cache(cache_dir: Option<PathBuf>) -> Result<SkillSyncOutcome
         }
         Err(err) => Err(format_registry_error("Sync failed", &err)),
     }
-}
-
-/// Inspect an anyhow chain and surface a one-line hint pointing at the most
-/// common cause of a registry fetch failure (DNS, refused, TLS, HTTP status,
-/// timeout). Mirrors `groups/skills/skills.rs::registry_fetch_error_hint`.
-fn registry_fetch_error_hint(err: &anyhow::Error) -> Option<&'static str> {
-    let msg = format!("{err:#}").to_lowercase();
-    if msg.contains("dns")
-        || msg.contains("name resolution")
-        || msg.contains("getaddrinfo")
-        || msg.contains("nodename nor servname")
-    {
-        Some(
-            "Hint: DNS lookup failed. Check internet/DNS connectivity, or override the registry URL in [skills] of ~/.codewhale/config.toml.",
-        )
-    } else if msg.contains("connection refused")
-        || msg.contains("connection reset")
-        || msg.contains("connection aborted")
-    {
-        Some(
-            "Hint: connection refused/reset. The registry host may be unreachable from this network (corporate proxy, firewall, offline).",
-        )
-    } else if msg.contains("tls")
-        || msg.contains("certificate")
-        || msg.contains("ssl")
-        || msg.contains("handshake")
-    {
-        Some(
-            "Hint: TLS handshake failed. The system trust store may be missing the registry's CA, or a TLS-intercepting proxy is rewriting the certificate.",
-        )
-    } else if msg.contains(" 404") || msg.contains("not found") {
-        Some(
-            "Hint: registry URL returned 404. Verify the registry URL in [skills] of ~/.codewhale/config.toml.",
-        )
-    } else if msg.contains(" 401") || msg.contains(" 403") || msg.contains("forbidden") {
-        Some(
-            "Hint: registry returned an auth error. The registry may require credentials or have been moved.",
-        )
-    } else if msg.contains(" 429") || msg.contains("rate limit") || msg.contains("too many") {
-        Some("Hint: rate-limited by the registry. Try again in a moment.")
-    } else if msg.contains("timed out") || msg.contains("timeout") {
-        Some("Hint: request timed out. Network may be slow or the registry host may be down.")
-    } else {
-        None
-    }
-}
-
-/// Append the actionable hint to a registry fetch error. Mirrors
-/// `groups/skills/skills.rs::format_registry_error`.
-fn format_registry_error(prefix: &str, err: &anyhow::Error) -> String {
-    let mut out = format!("{prefix}: {err:#}");
-    if let Some(hint) = registry_fetch_error_hint(err) {
-        out.push_str("\n\n");
-        out.push_str(hint);
-    }
-    out
 }
 
 /// Discover the enabled visible skills for the current App state.
@@ -4191,27 +4049,24 @@ fn portable_mcp_server(
     } else {
         PluginMcpTransport::Invalid
     };
-    let mut env = server
-        .env
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect::<Vec<_>>();
-    env.sort_unstable();
-    let mut env_headers = server
-        .env_headers
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect::<Vec<_>>();
-    env_headers.sort_unstable();
+    let sorted = |entries: &std::collections::HashMap<String, String>| {
+        let mut entries = entries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>();
+        entries.sort_unstable();
+        entries
+    };
     PluginMcpServerDetail {
         name: name.to_string(),
         transport,
         command: server.command.clone(),
         argv: server.args.clone(),
         cwd: server.cwd.clone(),
-        env,
+        env: sorted(&server.env),
         url: server.url.clone(),
-        env_headers,
+        headers: sorted(&server.headers),
+        env_headers: sorted(&server.env_headers),
         bearer_token_env_var: server.bearer_token_env_var.clone(),
         connect_timeout_secs: server.connect_timeout,
         execute_timeout_secs: server.execute_timeout,
@@ -4293,15 +4148,10 @@ pub(crate) fn portable_detail(
             .into_iter()
             .map(|line| {
                 let can_use = line.offered && plugin.host_services.contains(&line.service);
-                let withheld_by = if can_use {
-                    line.withheld_by.into_iter().map(|peer| peer.name).collect()
-                } else {
-                    Vec::new()
-                };
                 PluginHostServiceDetail {
                     service: format!("{} ({})", line.service.name(), line.service.label()),
                     can_use,
-                    withheld_by,
+                    withheld_by: Vec::new(),
                 }
             })
             .collect(),
@@ -4358,6 +4208,15 @@ pub(crate) fn portable_detail(
             .into_iter()
             .map(str::to_string)
             .collect(),
+        left_out_parts: plugin
+            .left_out_parts()
+            .map(|note| note.part.clone())
+            .collect(),
+        hooks: plugin
+            .reviewed_hooks
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         supported_labels: plugin
             .inventory
             .supported_labels()
@@ -4374,9 +4233,15 @@ pub(crate) fn portable_detail(
         filesystem_roots: plugin.inventory.filesystem_roots.clone(),
         network_hosts: plugin.inventory.network_hosts.clone(),
         stdio_mcp_servers: plugin.inventory.stdio_mcp_servers,
+        stdio_contained: codewhale_engine::plugin_sandbox::contains_connectors(plugin),
         lifecycle_mutation: plugin.inventory.lifecycle_mutation,
         mcp_servers,
-        diagnostics: plugin.diagnostics.iter().map(portable_diagnostic).collect(),
+        diagnostics: plugin
+            .diagnostics
+            .iter()
+            .chain(&codewhale_engine::plugin_sandbox::notes(plugin))
+            .map(portable_diagnostic)
+            .collect(),
     }
 }
 
@@ -5405,11 +5270,19 @@ impl CommandPluginContext for PluginAdapter<'_> {
                 .to_string()
         })?;
         let raw_path = path.to_string_lossy();
-        let loaded = codewhale_plugins::marketplace::document::load_catalog_document(
-            name,
-            &app.workspace,
-            &raw_path,
-        )?;
+        let loaded = if codewhale_plugins::marketplace::remote::is_remote(&raw_path) {
+            let (network, _, _) = installer_settings()?;
+            run_async(codewhale_plugins::marketplace::remote::fetch(
+                name, &raw_path, &network,
+            ))
+            .map_err(|err| err.to_string())?
+        } else {
+            codewhale_plugins::marketplace::document::load_catalog_document(
+                name,
+                &app.workspace,
+                &raw_path,
+            )?
+        };
         let candidate_count = loaded.candidate_count;
         let warning_count = loaded.warning_count;
         let portable_catalog =
@@ -6582,23 +6455,19 @@ mod tests {
             "expected replacement text, got {unknown}"
         );
 
-        // mcp_recommendation_github needs {endpoint}, {login_command}, {add_command}.
-        let github = presentation
+        // mcp_catalog_heading needs {show_command}, {add_command}.
+        let heading = presentation
             .translate(
-                "mcp_recommendation_github",
+                "mcp_catalog_heading",
                 &[
-                    ("endpoint", "https://api.githubcopilot.com/mcp/"),
-                    ("login_command", "/mcp login github"),
-                    ("add_command", "/mcp add recommended github"),
+                    ("show_command", "/mcp recommendations <id>"),
+                    ("add_command", "/mcp add recommended <id>"),
                 ],
             )
-            .expect("github recommendation key");
+            .expect("catalog heading key");
+        assert!(heading.contains("/mcp add recommended <id>"), "{heading}");
         assert!(
-            github.contains("https://api.githubcopilot.com/mcp/"),
-            "{github}"
-        );
-        assert!(
-            !github.contains("{endpoint}"),
+            !heading.contains("{add_command}"),
             "placeholder must be replaced"
         );
     }
@@ -6620,11 +6489,7 @@ mod tests {
         );
 
         // Missing required replacement.
-        assert!(
-            presentation
-                .translate("mcp_recommendation_github", &[])
-                .is_err()
-        );
+        assert!(presentation.translate("mcp_catalog_heading", &[]).is_err());
         // Extra replacement not present in the template.
         assert!(
             presentation
@@ -6635,12 +6500,11 @@ mod tests {
         assert!(
             presentation
                 .translate(
-                    "mcp_recommendation_github",
+                    "mcp_catalog_heading",
                     &[
-                        ("endpoint", "a"),
-                        ("endpoint", "b"),
-                        ("login_command", "c"),
-                        ("add_command", "d"),
+                        ("show_command", "a"),
+                        ("show_command", "b"),
+                        ("add_command", "c"),
                     ],
                 )
                 .is_err()
@@ -8491,7 +8355,10 @@ mod tests {
         let mut app = control_test_app(&tmpdir);
         app.current_session_id = Some("midturn-1".to_string());
         app.capture_session_fixture_source();
-        app.api_messages = std::sync::Arc::new(vec![user_message("first turn still streaming")]);
+        app.api_messages =
+            codewhale_runtime::prompt_zones::AppendLog::from_messages(vec![user_message(
+                "first turn still streaming",
+            )]);
 
         let receipt = {
             let mut bundle = app.command_contexts();

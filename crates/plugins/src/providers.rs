@@ -342,13 +342,16 @@ pub fn verify_provider_binding(
 
 // This exhaustive pattern deliberately has no `..`: adding a provider field
 // must revisit this boundary instead of silently allowing a new route override.
-fn model_preference(entry: &ProviderConfig) -> Option<&str> {
+fn model_preference(entry: &ProviderConfig) -> bool {
+    use codewhale_config::ModelPolicy;
     match entry {
         ProviderConfig {
             vendor: None,
             api_key: None,
             base_url: None,
-            model: Some(model),
+            model,
+            model_policy,
+            model_family,
             context_window: None,
             model_context_windows: None,
             literal_auto: None,
@@ -369,8 +372,17 @@ fn model_preference(entry: &ProviderConfig) -> Option<&str> {
             plugin_authority: None,
             api_key_env: None,
             responses_profile: None,
-        } if !model.trim().is_empty() && !model.chars().any(char::is_control) => Some(model),
-        _ => None,
+        } => {
+            let valid =
+                |value: &String| !value.trim().is_empty() && !value.chars().any(char::is_control);
+            match (model_policy, model_family, model) {
+                (None | Some(ModelPolicy::Pinned), None, Some(id)) => valid(id),
+                (Some(ModelPolicy::Recommended), None, None) => true,
+                (Some(ModelPolicy::LatestFamily), Some(family), None) => valid(family),
+                _ => false,
+            }
+        }
+        _ => false,
     }
 }
 
@@ -403,26 +415,26 @@ pub fn apply_providers(config: &mut Config, registry: &PluginRegistry) -> anyhow
             if additions.contains_key(name) {
                 anyhow::bail!("plugin provider `{name}` collides with another plugin provider");
             }
-            let mut declaration = declaration.clone();
-            if let Some(existing) = config
+            let existing = config
                 .providers
                 .as_ref()
-                .and_then(|providers| providers.custom.get(name))
-            {
-                declaration.model = Some(
-                    model_preference(existing)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "plugin provider `{name}` collides with a configured provider route"
-                            )
-                        })?
-                        .to_owned(),
-                );
+                .and_then(|providers| providers.custom.get(name));
+            if existing.is_some_and(|entry| !model_preference(entry)) {
+                anyhow::bail!("plugin provider `{name}` collides with a configured provider route");
             }
-            additions.insert(name.clone(), (declaration, authority.clone()));
+            let policy = existing.and_then(|entry| entry.model_policy);
+            let family = existing.and_then(|entry| entry.model_family.clone());
+            let mut declaration = declaration.clone();
+            if let Some(model) = existing.and_then(|entry| entry.model.clone()) {
+                declaration.model = Some(model);
+            }
+            additions.insert(
+                name.clone(),
+                (declaration, authority.clone(), policy, family),
+            );
         }
     }
-    for (name, (declaration, authority)) in additions {
+    for (name, (declaration, authority, model_policy, model_family)) in additions {
         config
             .providers
             .get_or_insert_with(Default::default)
@@ -432,6 +444,8 @@ pub fn apply_providers(config: &mut Config, registry: &PluginRegistry) -> anyhow
                 ProviderConfig {
                     base_url: Some(declaration.base_url.clone()),
                     model: declaration.model,
+                    model_policy,
+                    model_family,
                     kind: Some("openai-compatible".into()),
                     auth_mode: Some("oauth".into()),
                     oauth: Some(declaration.oauth),

@@ -34,6 +34,8 @@ pub struct StoredMarketplaceCatalog {
     pub added_at: String,
     /// Absolute path the catalog document was read from.
     pub source_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed: Option<super::remote::SignedIndex>,
     pub catalog: MarketplaceCatalog,
 }
 
@@ -191,6 +193,23 @@ impl MarketplaceStore {
                     id.as_str(),
                     id.as_str()
                 ));
+            }
+            for existing in state
+                .catalogs
+                .values()
+                .filter(|e| e.source_path == entry.source_path)
+            {
+                if let Some(previous) = &existing.signed {
+                    let next = entry
+                        .signed
+                        .as_ref()
+                        .ok_or("A signed marketplace must stay signed")?;
+                    if next.sequence < previous.sequence
+                        || (next.sequence == previous.sequence && next.digest != previous.digest)
+                    {
+                        return Err("Refusing an older or conflicting marketplace release".into());
+                    }
+                }
             }
             let duplicates: Vec<String> = state
                 .catalogs
@@ -380,6 +399,7 @@ fn first_party_catalog() -> Result<StoredMarketplaceCatalog, String> {
         candidate.provenance = catalog.provenance.clone();
     }
     Ok(StoredMarketplaceCatalog {
+        signed: None,
         added_at: String::new(),
         source_path: source,
         catalog,

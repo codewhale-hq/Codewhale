@@ -153,21 +153,85 @@ fn check_label(check: &FleetScorerSpec) -> String {
     }
 }
 
-fn file_list(receipt: &FleetReceipt) -> Vec<String> {
-    if receipt.attempt.is_some()
-        && let Some(outcome) = receipt.outcome.as_ref()
-    {
-        return outcome
-            .changed_files
-            .iter()
-            .take(100)
-            .map(|path| safe(path))
-            .filter(|path| !path.is_empty())
-            .collect();
+struct ReviewPage {
+    values: Vec<String>,
+    total: usize,
+    next: Option<usize>,
+}
+
+impl ReviewPage {
+    fn new<T>(
+        entries: &[T],
+        query: &FleetReview,
+        size: usize,
+        label: impl Fn(&T) -> String,
+    ) -> Self {
+        let page = query.page.map_or(1, std::num::NonZeroUsize::get);
+        let offset = (page - 1).saturating_mul(size);
+        let total = entries.len();
+        let values = entries.iter().skip(offset).take(size).map(label).collect();
+        Self {
+            values,
+            total,
+            next: (offset.saturating_add(size) < total).then_some(page.saturating_add(1)),
+        }
     }
-    codewhale_engine::fleet::control::result_filename(receipt)
-        .into_iter()
-        .collect()
+
+    fn counts(&self, key: &str) -> String {
+        let mut text = format!(
+            "  {key}_total={} · {key}_omitted={}",
+            self.total,
+            self.total - self.values.len()
+        );
+        if let Some(next) = self.next {
+            text.push_str(&format!(" · --page {next}"));
+        }
+        text
+    }
+
+    fn append_json(page: Option<Self>, row: &mut serde_json::Value, key: &str) {
+        use serde_json::json;
+        if let Some(page) = page {
+            row[format!("{key}_total")] = json!(page.total);
+            row[format!("{key}_omitted")] = json!(page.total - page.values.len());
+            row[format!("{key}_next_page")] = json!(page.next);
+            row[key] = json!(page.values);
+        } else {
+            row[key] = if key == "changed_files" {
+                json!([])
+            } else {
+                serde_json::Value::Null
+            };
+            row[format!("{key}_total")] = serde_json::Value::Null;
+            row[format!("{key}_omitted")] = serde_json::Value::Null;
+            row[format!("{key}_next_page")] = serde_json::Value::Null;
+        }
+    }
+}
+
+fn changed_files(receipt: Option<&FleetReceipt>, query: &FleetReview) -> Option<ReviewPage> {
+    let outcome = receipt.filter(|r| r.attempt.is_some())?.outcome.as_ref()?;
+    Some(ReviewPage::new(&outcome.changed_files, query, 100, |f| {
+        safe(f)
+    }))
+}
+
+fn writable_paths(task: &FleetTaskSpec, query: &FleetReview) -> Option<ReviewPage> {
+    Some(ReviewPage::new(
+        &task.workspace.as_ref()?.writable_paths,
+        query,
+        16,
+        |p| path_text(p),
+    ))
+}
+
+fn tools(task: &FleetTaskSpec, result: &TaskResult<'_>, query: &FleetReview) -> Option<ReviewPage> {
+    let tools = result
+        .receipt
+        .and_then(|r| r.effective_permissions.as_ref())
+        .map(|p| &p.tools)
+        .or_else(|| task.worker.as_ref().map(|w| &w.tools))?;
+    Some(ReviewPage::new(tools, query, 32, |t| safe(t)))
 }
 
 struct TaskResult<'a> {
@@ -219,18 +283,25 @@ fn task_result<'a>(
 }
 
 impl TaskResult<'_> {
-    fn summary(&self, task: &FleetTaskSpec, locale: Locale) -> String {
+    fn summary(&self, task: &FleetTaskSpec, locale: Locale, preview: bool) -> String {
         let mut summary = format!("{} · {}", safe(&task.name), tr(locale, self.completion));
         if self.completion == MessageId::FleetResultFinished {
             summary.push_str(&format!(" · {}", tr(locale, self.verification)));
         }
         if let Some(receipt) = self.receipt {
-            let files = file_list(receipt);
-            if let Some(first) = files.first() {
-                summary.push_str(&format!(" · {first}"));
-                if files.len() > 1 {
-                    summary.push_str(&format!(" +{}", files.len() - 1));
+            if let Some(outcome) = receipt
+                .outcome
+                .as_ref()
+                .filter(|_| receipt.attempt.is_some())
+            {
+                if preview && let Some(first) = outcome.changed_files.first() {
+                    summary.push_str(&format!(" · {}", safe(first)));
+                    if outcome.changed_files.len() > 1 {
+                        summary.push_str(&format!(" +{}", outcome.changed_files.len() - 1));
+                    }
                 }
+            } else if let Some(file) = codewhale_engine::fleet::control::result_filename(receipt) {
+                summary.push_str(&format!(" · {file}"));
             }
         }
         if self.attempt > 0 {
@@ -295,7 +366,7 @@ pub(crate) fn task_rows(
         }
         rows.push(TaskRow {
             id: task.id.clone(),
-            text: result.summary(task, locale),
+            text: result.summary(task, locale, true),
             session: result.receipt.and_then(|r| {
                 Some((
                     r.attempt?,
@@ -365,16 +436,16 @@ fn diff_text(receipt: Option<&FleetReceipt>) -> (Option<String>, bool) {
     (Some(text), clipped)
 }
 
-fn task_details(task: &FleetTaskSpec, result: &TaskResult<'_>, locale: Locale) -> Vec<String> {
+fn task_details(
+    task: &FleetTaskSpec,
+    result: &TaskResult<'_>,
+    locale: Locale,
+    query: &FleetReview,
+) -> Vec<String> {
     let mut lines = vec![format!("  task_id · {}", safe(&task.id))];
-    if let Some(scope) = &task.workspace {
-        let mut paths: Vec<_> = scope
-            .writable_paths
-            .iter()
-            .take(16)
-            .map(|p| path_text(p))
-            .collect();
-        if let Some(root) = &scope.root {
+    if let Some(page) = writable_paths(task, query) {
+        let mut paths = page.values.clone();
+        if let Some(root) = task.workspace.as_ref().and_then(|w| w.root.as_ref()) {
             paths.insert(0, path_text(root));
         }
         if !paths.is_empty() {
@@ -384,23 +455,17 @@ fn task_details(task: &FleetTaskSpec, result: &TaskResult<'_>, locale: Locale) -
                 paths.join(", ")
             ));
         }
+        lines.push(page.counts("writable_paths"));
     }
-    let tools = result
-        .receipt
-        .and_then(|r| r.effective_permissions.as_ref())
-        .map(|p| &p.tools)
-        .or_else(|| task.worker.as_ref().map(|p| &p.tools));
-    if let Some(names) = tools.filter(|names| !names.is_empty()) {
-        lines.push(format!(
-            "  {} · {}",
-            tr(locale, MessageId::FleetReviewTools),
-            names
-                .iter()
-                .take(32)
-                .map(|t| safe(t))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+    if let Some(page) = tools(task, result, query) {
+        if !page.values.is_empty() {
+            lines.push(format!(
+                "  {} · {}",
+                tr(locale, MessageId::FleetReviewTools),
+                page.values.join(", ")
+            ));
+        }
+        lines.push(page.counts("tools"));
     }
     if let Some(budget) = &task.budget {
         let mut limits = Vec::new();
@@ -448,6 +513,59 @@ fn task_details(task: &FleetTaskSpec, result: &TaskResult<'_>, locale: Locale) -
         }
     }
     lines
+}
+
+pub(crate) fn comparison(run: &FleetRun) -> bool {
+    run.labels.get("comparison_base").is_some_and(|base| {
+        matches!(base.len(), 40 | 64) && base.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+pub(crate) fn comparison_delivered(
+    state: &FleetLedgerState,
+    run: &FleetRun,
+    expected: usize,
+) -> bool {
+    comparison(run)
+        && expected >= 2
+        && run.task_specs.len() == expected
+        && run.task_specs.iter().all(|task| {
+            state
+                .task_result(&run.id, &task.id)
+                .and_then(|receipt| comparison_answer(state, receipt))
+                .is_some()
+        })
+}
+
+fn comparison_answer(state: &FleetLedgerState, receipt: &FleetReceipt) -> Option<String> {
+    if receipt.failure_kind.is_some()
+        || receipt.completion() != FleetCompletion::Finished
+        || receipt.verification() == FleetVerification::Failed
+    {
+        return None;
+    }
+    let key = format!(
+        "{}:{}:{}",
+        receipt.worker_id, receipt.run_id.0, receipt.task_id
+    );
+    let event = state.latest_events.get(&key)?;
+    if event.run_id != receipt.run_id
+        || event.task_id != receipt.task_id
+        || event.worker_id != receipt.worker_id
+        || Some(event.seq) != receipt.terminal_seq
+    {
+        return None;
+    }
+    let codewhale_protocol::fleet::FleetWorkerEventPayload::Completed {
+        summary: Some(summary),
+        ..
+    } = &event.payload
+    else {
+        return None;
+    };
+    let answer = codewhale_sanitize::redact::redact_secrets(summary);
+    let text = codewhale_lane::control::sanitize_label(&answer, 4096);
+    (!text.trim().is_empty()).then_some(text)
 }
 
 pub(crate) fn render(
@@ -509,15 +627,20 @@ pub(crate) fn render(
         .iter()
         .filter(|task| query.task.as_ref().is_none_or(|id| id == &task.id))
     {
-        if text.len() >= REVIEW_LIMIT {
-            text.push_str(&format!("\n… · --task {}", safe(&task.id)));
-            break;
-        }
+        let before = text.len();
         seen = true;
         let result = task_result(state, run, task);
-        text.push_str(&format!("\n\n{}", result.summary(task, locale)));
-        if let Some(receipt) = result.receipt {
-            for file in file_list(receipt).into_iter().skip(1) {
+        text.push_str(&format!("\n\n{}", result.summary(task, locale, false)));
+        let answer = result
+            .receipt
+            .filter(|_| query.details && comparison(run))
+            .and_then(|receipt| comparison_answer(state, receipt));
+        if let Some(answer) = &answer {
+            text.push_str(&format!("\n  {answer}"));
+        }
+        if let Some(page) = changed_files(result.receipt, query) {
+            text.push_str(&format!("\n{}", page.counts("changed_files")));
+            for file in page.values {
                 text.push_str(&format!("\n  {file}"));
             }
         }
@@ -529,10 +652,11 @@ pub(crate) fn render(
                     check_label(scorer)
                 ));
             }
-            if let Some(notes) = result
-                .receipt
-                .and_then(|r| r.score.as_ref())
-                .and_then(|s| s.notes.as_deref())
+            if (answer.is_none() || task.scorer.is_some())
+                && let Some(notes) = result
+                    .receipt
+                    .and_then(|r| r.score.as_ref())
+                    .and_then(|s| s.notes.as_deref())
             {
                 text.push_str(&format!("\n  {}", safe(notes)));
             }
@@ -557,7 +681,7 @@ pub(crate) fn render(
         }
         if query.details {
             text.push('\n');
-            text.push_str(&task_details(task, &result, locale).join("\n"));
+            text.push_str(&task_details(task, &result, locale, query).join("\n"));
         }
         if query.kind == FleetReviewKind::Changes {
             text.push('\n');
@@ -568,6 +692,11 @@ pub(crate) fn render(
             if clipped {
                 text.push_str(&format!("\n{}", tr(locale, MessageId::FleetResultClipped)));
             }
+        }
+        if text.len() > REVIEW_LIMIT - 2048 {
+            text.truncate(before);
+            text.push_str(&format!("\n… · --task {}", safe(&task.id)));
+            break;
         }
     }
     ensure!(
@@ -694,9 +823,9 @@ fn report_json(
                 "attempt":result.attempt,
                 "completion":completion,
                 "verification":receipt.map_or(FleetVerification::Unchecked,FleetReceipt::verification),
-                "changed_files":outcome.map(|o|o.changed_files.iter().take(100).map(|f|safe(f)).collect::<Vec<_>>()).unwrap_or_default(),
                 "last_error":outcome.and_then(|o|o.last_error.as_deref()).map(safe),
             });
+            ReviewPage::append_json(changed_files(receipt, query), &mut row, "changed_files");
             if query.kind == FleetReviewKind::Changes {
                 let (diff, clipped) = diff_text(receipt);
                 row["diff"] = json!(diff);
@@ -719,20 +848,8 @@ fn report_json(
                 );
                 row["worker_id"] = json!(receipt.map(|r| safe(&r.worker_id)));
                 row["limits"] = json!(task.budget);
-                row["writable_paths"] = json!(task.workspace.as_ref().map(|w| {
-                    w.writable_paths
-                        .iter()
-                        .take(16)
-                        .map(|p| path_text(p))
-                        .collect::<Vec<_>>()
-                }));
-                row["tools"] = json!(
-                    receipt
-                        .and_then(|r| r.effective_permissions.as_ref())
-                        .map(|p| &p.tools)
-                        .or_else(|| task.worker.as_ref().map(|w| &w.tools))
-                        .map(|ts| ts.iter().take(32).map(|t| safe(t)).collect::<Vec<_>>())
-                );
+                ReviewPage::append_json(writable_paths(task, query), &mut row, "writable_paths");
+                ReviewPage::append_json(tools(task, &result, query), &mut row, "tools");
             }
             bytes += serde_json::to_vec(&row)?.len();
             ensure!(
@@ -750,7 +867,13 @@ fn report_json(
         );
         report["tasks"] = serde_json::Value::Array(tasks);
     }
-    Ok(serde_json::to_string(&report)?)
+    let encoded = serde_json::to_string(&report)?;
+    ensure!(
+        encoded.len() <= REVIEW_LIMIT,
+        "{} · --task <id>",
+        tr(locale, MessageId::FleetResultClipped)
+    );
+    Ok(encoded)
 }
 
 fn resolve<'a>(
@@ -827,7 +950,7 @@ pub(crate) async fn snapshot(
         } else {
             render(&state, run, &query, locale)?
         };
-        if query.kind == FleetReviewKind::Select {
+        if query.kind == FleetReviewKind::Select && !comparison(run) {
             select(&workspace, &run.id.0)?;
         }
         Ok(Report {
@@ -1067,12 +1190,128 @@ mod tests {
             .receipts
             .insert("fleet-1234abcd:layout".into(), receipt);
         let query = FleetReview {
+            page: None,
             kind: FleetReviewKind::Changes,
             run_id: Some(run.id.0.clone()),
             task: None,
             details: false,
         };
         (run, state, query)
+    }
+
+    #[test]
+    fn comparison_only_includes_the_answer_from_the_receipted_attempt() {
+        let (mut run, mut state, mut review) = data();
+        run.labels.insert("comparison_base".into(), "a".repeat(40));
+        review.details = true;
+        review.kind = FleetReviewKind::Select;
+        let receipt = state.receipts.get_mut("fleet-1234abcd:layout").unwrap();
+        receipt.terminal_seq = Some(7);
+        let key = "worker-2:fleet-1234abcd:layout";
+        state.latest_events.insert(
+            key.into(),
+            codewhale_protocol::fleet::FleetWorkerEvent {
+                seq: 7,
+                run_id: run.id.clone(),
+                worker_id: "worker-2".into(),
+                task_id: "layout".into(),
+                timestamp: "now".into(),
+                payload: codewhale_protocol::fleet::FleetWorkerEventPayload::Completed {
+                    exit_code: Some(0),
+                    summary: Some("My answer".into()),
+                },
+                extra: Default::default(),
+            },
+        );
+        assert!(
+            render(&state, &run, &review, Locale::En)
+                .unwrap()
+                .contains("My answer")
+        );
+        state.latest_events.get_mut(key).unwrap().seq = 6;
+        assert!(
+            !render(&state, &run, &review, Locale::En)
+                .unwrap()
+                .contains("My answer")
+        );
+    }
+
+    #[test]
+    fn fleet_review_pages_each_evidence_list_and_reports_omissions() {
+        for (files, paths, tools) in [
+            (101usize, 16usize, 32usize),
+            (100, 17, 32),
+            (100, 16, 33),
+            (101, 17, 33),
+            (0, 0, 0),
+        ] {
+            let (mut run, mut state, mut query) = data();
+            query.details = true;
+            let task = &mut run.task_specs[0];
+            task.workspace.as_mut().unwrap().writable_paths = (0..paths)
+                .map(|i| PathBuf::from(format!("path-{i}")))
+                .collect();
+            task.worker.as_mut().unwrap().tools = (0..tools).map(|i| format!("tool-{i}")).collect();
+            state
+                .receipts
+                .values_mut()
+                .next()
+                .unwrap()
+                .outcome
+                .as_mut()
+                .unwrap()
+                .changed_files = (0..files).map(|i| format!("file-{i}")).collect();
+            for page in [1, 2] {
+                query.page = std::num::NonZeroUsize::new(page);
+                let text = render(&state, &run, &query, Locale::En).unwrap();
+                let report: Value =
+                    serde_json::from_str(&report_json(&state, &run, &query, Locale::En).unwrap())
+                        .unwrap();
+                let row = &report["tasks"][0];
+                for (key, stem, count, size) in [
+                    ("changed_files", "file", files, 100usize),
+                    ("writable_paths", "path", paths, 16),
+                    ("tools", "tool", tools, 32),
+                ] {
+                    let expected: Vec<_> = ((page - 1) * size..count.min(page * size))
+                        .map(|i| format!("{stem}-{i}"))
+                        .collect();
+                    assert_eq!(row[key], json!(expected));
+                    assert_eq!(row[format!("{key}_total")], count);
+                    assert_eq!(row[format!("{key}_omitted")], count - expected.len());
+                    assert_eq!(
+                        row[format!("{key}_next_page")],
+                        json!((page * size < count).then_some(page + 1))
+                    );
+                    assert!(text.contains(&format!(
+                        "{key}_total={count} · {key}_omitted={}",
+                        count - expected.len()
+                    )));
+                    if count > size {
+                        assert_eq!(text.contains(&format!("{stem}-{size}")), page == 2);
+                        assert_eq!(text.contains("--page 2"), page == 1);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fleet_review_missing_evidence_is_not_an_empty_list() {
+        let (mut run, mut state, mut query) = data();
+        query.details = true;
+        run.task_specs[0].workspace = None;
+        run.task_specs[0].worker = None;
+        state.receipts.clear();
+        let report: Value =
+            serde_json::from_str(&report_json(&state, &run, &query, Locale::En).unwrap()).unwrap();
+        let row = &report["tasks"][0];
+        for key in ["changed_files", "writable_paths", "tools"] {
+            assert_eq!(row.get(format!("{key}_total")), Some(&Value::Null));
+        }
+        assert_eq!(row["changed_files"], json!([]));
+        assert!(row["tools"].is_null());
+        assert!(row["writable_paths"].is_null());
     }
 
     #[test]

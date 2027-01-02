@@ -33,7 +33,62 @@ host is a `[providers.<name>]` table with a base URL, a model, and a key env
 and a key" path for exactly this. Where available, offerings come from live
 `GET /v1/models` plus the Codewhale catalog (#5350, #6289).
 
+### Model preferences for new conversations
+
+Open `/model`, highlight a model and press Shift+D (Alt+D during a search).
+The picker shows the saved choice and the model it resolves to on this computer.
+Use the arrows and Enter to save a preference. Enter in the regular list still
+changes just the current conversation. Resuming a session keeps its model.
+
+- **Recommended — model** follows the provider default. For ChatGPT this follows
+  the connected account’s roster. Other providers stay on their default until
+  their own listing drops it, then use the newest listed model of that family.
+  If that family has no listed model, Codewhale asks you to choose another one.
+  This is the initial choice for new connections.
+- **Follow family updates** moves to newer versions within the highlighted
+  family. If the family is unavailable, choose another family or model.
+- **Use this exact model** keeps that model until you change it.
+
+A check mark shows the saved choice. The line under the list names the provider
+that serves the model, the maker and whether the provider currently lists it.
+When you switch provider and remember it, a saved recommendation stays automatic.
+
+You can also inspect or change the startup provider and its preference from
+the command line. These commands use the local catalog without sending a prompt.
+
+```sh
+codewhale models --provider openai-codex --preference show --json
+codewhale models --provider openai-codex --preference recommended
+codewhale models --provider anthropic --preference latest_family --family sonnet
+codewhale models --provider deepseek --preference pinned --pin deepseek-v4-pro
+```
+
+The corresponding provider tables in `config.toml` store the choice.
+
+```toml
+[providers.openai_codex]
+model_policy = "recommended"
+
+[providers.anthropic]
+model_policy = "latest_family"
+model_family = "sonnet"
+
+[providers.deepseek]
+model_policy = "pinned"
+model = "deepseek-v4-pro"
+```
+
+An older saved model stays in place until you choose how to follow releases.
+An offline preview uses the local cache. Account access can change before the
+next refresh. Run `codewhale models --update` to refresh connected catalogs.
+A Codewhale account is optional. With [settings sync](ACCOUNT.md#settings-sync)
+enabled, each device resolves shared preferences against its own catalog.
+
 ### Connecting from the terminal model picker
+
+On first connection, choose **ChatGPT / Codex** or **xAI / Grok** to see
+sign-in options. **Show more providers** opens the searchable catalog.
+Choose **Other agents** for an installed command-line agent.
 
 In `/provider`, type a provider name and press Enter to browse its models.
 Ctrl+U switches directly to a connected provider. When adding a key, type
@@ -81,6 +136,7 @@ against the vendor's own docs before trusting any value here:
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`, `deepseek-v4-flash`, `gemini-4-neon` | `WORLDROUTER_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-4.5`; `trustedrouter/auto` (router) | `TRUSTEDROUTER_API_KEY` |
 | Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`, `z-ai/glm-5.4`, `deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
+| Inference.net | `https://api.inference.net/v1` | `deepseek-v4.1-flash-1017`, `glm-5.3`, `moonshotai/kimi-k3.1-pro` | `INFERENCE_API_KEY` |
 
 **Bundled provider criteria:** Built-in rows in `provider_descriptors.json` are
 reserved for established operators with reliable APIs, public documentation,
@@ -204,6 +260,15 @@ request across models. The authority is the public
 `TRUSTEDROUTER_API_KEY`; a successful public listing does not verify the key.
 Create the key at [trustedrouter.com](https://trustedrouter.com/console/api-keys).
 Docs: <https://trustedrouter.com/docs>.
+
+Inference.net (`inference-net`, aliases `inferencenet`, `inference_net`) is an
+OpenAI-compatible endpoint serving hosted open-weight and multi-lab models such
+as `deepseek-v4.1-flash-1017` (default), `glm-5.3`, and
+`moonshotai/kimi-k3.1-pro`. The authority is the public
+`GET https://api.inference.net/v1/models`. Inference requires
+`INFERENCE_API_KEY`; a successful public listing does not verify the key.
+Create the key at [inference.net/dashboard](https://inference.net/dashboard).
+Docs: <https://inference.net/docs>.
 
 Prime Intellect Inference (`prime`, aliases `prime-intellect`, `pinference`) is
 an OpenAI-compatible serverless and gateway endpoint serving Prime-hosted models
@@ -512,6 +577,13 @@ provider-specific model env var, top-level `default_text_model`, or
 provider-specific base URL env var, or `[providers.<table>].base_url`. Set auth
 with `codewhale auth set --provider <id>`, `[providers.<table>].api_key`, or
 the listed provider env vars.
+
+An HTTP connection closing by itself does not complete a streamed answer.
+Once an answer starts, invalid JSON in a data event interrupts the stream
+even if a completion event follows. Anthropic Messages, Gemini Generate
+Content and Responses profiles with `skip_with_diagnostic` can skip malformed
+data before the first content block. Strict ChatGPT Responses requires valid
+events from the start.
 
 | Provider ID | TOML table | Wire protocol | Auth env vars |
 | --- | --- | --- | --- |
@@ -1005,8 +1077,10 @@ replaces the previous Codewhale sign-in after the new grant passes validation.
   Successful login reports the account when known and whether it replaced
   an earlier sign-in, in the TUI's selected language. No token is printed.
 - **Open the ChatGPT account menu.** Run `/connect openai-codex` or highlight
-  ChatGPT in the provider list and press `Alt+R`. If you are signed out, press
-  Enter to sign in. Otherwise, use the arrow keys or `1`–`4` and press Enter.
+  ChatGPT in `/provider` and press Enter or double-click the row. If you are
+  signed out, press Enter to sign in. Otherwise, use the arrow keys or
+  `1`–`4` and press Enter, or double-click an option. Type to filter the list, or press `/` first for mixed-case searches. `Alt+R` opens account choices even while filtering.
+  Press `?` for the other shortcuts.
   The first option opens the model picker for the current account.
 - **Switch accounts or workspaces.** Select option `2` or run `/auth chatgpt`
   in Codewhale to start a fresh browser sign-in. If the browser shows the
@@ -1657,9 +1731,11 @@ router at `https://router.huggingface.co/v1`. Configure auth with
 with `HUGGINGFACE_BASE_URL` first, or `HF_BASE_URL` as a fallback; configure the
 model with `HUGGINGFACE_MODEL` first, or `HF_MODEL` as a fallback.
 
-This route does not imply Hub browsing, model-card metadata, dataset access,
-Jobs, uploads, or export. Those remain explicit Model Lab work items so
-provider auth and artifact movement stay separate.
+The route sends inference requests. Its credentials do not authorize Hub
+browsing, dataset access, Jobs, uploads or exports in Codewhale. Choose the
+provider explicitly. Keep local traces, datasets and checkpoints private
+unless you choose an export destination. Before sharing an evaluation,
+remove secrets and record its model, route, tool policy and inputs.
 
 ### When a Local Model Prints Tool JSON
 

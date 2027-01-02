@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::fs;
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
@@ -281,6 +281,8 @@ impl GrepFilesTool {
                 let mut total_matches = 0;
                 let mut truncated = false;
                 let mut unreadable_files = 0usize;
+                let mut oversized_files = 0usize;
+                let mut non_text_files = 0usize;
 
                 let skipped_dirs = visit_files(
                     &search_path,
@@ -301,7 +303,7 @@ impl GrepFilesTool {
                         }
                         check_cancelled(cancel_token)?;
 
-                        let file = match crate::tools::file::open_verified_search_file(
+                        let mut file = match crate::tools::file::open_verified_search_file(
                             file_path,
                             &boundary,
                             follow_symlinks,
@@ -317,6 +319,11 @@ impl GrepFilesTool {
                             .metadata()
                             .is_ok_and(|metadata| metadata.len() > MAX_FILE_SIZE)
                         {
+                            if starts_like_binary(&mut file) {
+                                non_text_files += 1;
+                            } else {
+                                oversized_files += 1;
+                            }
                             return Ok(WalkControl::Continue);
                         }
 
@@ -348,7 +355,10 @@ impl GrepFilesTool {
                                         matches,
                                         overflowed,
                                     } => (matches, overflowed),
-                                    FileScan::NotText => return Ok(WalkControl::Continue),
+                                    FileScan::NotText => {
+                                        non_text_files += 1;
+                                        return Ok(WalkControl::Continue);
+                                    }
                                     FileScan::Unreadable => {
                                         unreadable_files += 1;
                                         return Ok(WalkControl::Continue);
@@ -372,7 +382,10 @@ impl GrepFilesTool {
                                     &timed_out,
                                 )? {
                                     FileCountScan::Scanned(count) => count > 0,
-                                    FileCountScan::NotText => return Ok(WalkControl::Continue),
+                                    FileCountScan::NotText => {
+                                        non_text_files += 1;
+                                        return Ok(WalkControl::Continue);
+                                    }
                                     FileCountScan::Unreadable => {
                                         unreadable_files += 1;
                                         return Ok(WalkControl::Continue);
@@ -392,7 +405,10 @@ impl GrepFilesTool {
                                     &timed_out,
                                 )? {
                                     FileCountScan::Scanned(count) => count,
-                                    FileCountScan::NotText => return Ok(WalkControl::Continue),
+                                    FileCountScan::NotText => {
+                                        non_text_files += 1;
+                                        return Ok(WalkControl::Continue);
+                                    }
                                     FileCountScan::Unreadable => {
                                         unreadable_files += 1;
                                         return Ok(WalkControl::Continue);
@@ -459,6 +475,24 @@ impl GrepFilesTool {
                 if unreadable > 0 {
                     output["unreadable_paths_skipped"] = json!(unreadable);
                 }
+                let named_non_text = non_text_files > 0 && search_path.is_file();
+                if oversized_files + non_text_files + unreadable > 0 {
+                    output["skipped"] = json!({
+                        "over_10_mib": oversized_files,
+                        "not_utf8": non_text_files,
+                        "unreadable": unreadable,
+                    });
+                }
+                if oversized_files + unreadable > 0 || named_non_text {
+                    output["partial"] = json!(true);
+                    output["coverage"] = json!(if oversized_files > 0 {
+                        "Incomplete search. Files larger than 10 MiB were skipped. Use read with offset and limit to inspect a large text file, or search it with a separately approved shell command."
+                    } else if named_non_text {
+                        "Incomplete search. This file is not UTF-8 text, so it was not searched."
+                    } else {
+                        "Incomplete search. Some paths were unreadable."
+                    });
+                }
                 Ok(match stopped_after.get() {
                     Some(elapsed) => mark_partial(output, elapsed),
                     None => output,
@@ -467,9 +501,15 @@ impl GrepFilesTool {
         )
         .await?;
 
-        let metadata = result
-            .get("stopped_after_secs")
-            .map(|seconds| json!({ "partial": true, "stopped_after_secs": seconds }));
+        let metadata = (result["partial"] == true).then(|| {
+            let mut metadata = json!({"partial":true});
+            for key in ["stopped_after_secs", "skipped", "coverage"] {
+                if let Some(value) = result.get(key) {
+                    metadata[key] = value.clone();
+                }
+            }
+            metadata
+        });
         let result =
             ToolResult::json(&result).map_err(|e| ToolError::execution_failed(e.to_string()))?;
         Ok(match metadata {
@@ -599,6 +639,13 @@ fn grep_match_to_json(item: &GrepMatch, context_lines: usize) -> Value {
     } else {
         json!(item)
     }
+}
+
+fn starts_like_binary(file: &mut fs::File) -> bool {
+    let mut head = Vec::new();
+    file.take(8192)
+        .read_to_end(&mut head)
+        .is_ok_and(|_| head.contains(&0))
 }
 
 enum FileCountScan {

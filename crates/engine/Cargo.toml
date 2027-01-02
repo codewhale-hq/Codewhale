@@ -29,8 +29,7 @@ exclude = [
   "extension-host/package-lock.json",
   "extension-host/scripts/**",
   "extension-host/src/**/*.ts",
-  "extension-host/src/dsh/dsh-tools-compat.js",
-  "extension-host/dist/agent-presets.mjs",
+  "extension-host/src/dsh/no-native-internals.js",
   "extension-host/dist/avatars.mjs",
   "extension-host/dist/builtin-modules.json",
   "extension-host/dist/protocol.mjs",
@@ -65,7 +64,7 @@ test-support = [
     "dep:wiremock",
 ]
 long-running-tests = []
-test-thread-scoped-state = []
+test-thread-scoped-state = ["codewhale-runtime/test-thread-scoped-state"]
 
 [lib]
 name = "codewhale_engine"
@@ -76,40 +75,40 @@ doctest = false
 rusqlite.workspace = true
 agent-client-protocol.workspace = true
 http = "1.5"
-codewhale-account-cli = { path = "../account-cli", version = "0.10.6" }
-codewhale-app-server-protocol = { path = "../app-server-protocol", version = "0.10.6" }
-codewhale-sanitize = { path = "../sanitize", version = "0.10.6" }
+codewhale-account-cli = { path = "../account-cli", version = "0.10.7" }
+codewhale-app-server-protocol = { path = "../app-server-protocol", version = "0.10.7" }
+codewhale-sanitize = { path = "../sanitize", version = "0.10.7" }
 anyhow.workspace = true
-codewhale-agent-contract = { path = "../agent-contract", version = "0.10.6" }
-codewhale-config = { path = "../config", version = "0.10.6" }
-codewhale-command-contract = { path = "../command-contract", version = "0.10.6" }
-codewhale-commands = { path = "../commands", version = "0.10.6" }
-codewhale-core = { path = "../core", version = "0.10.6" }
-codewhale-execpolicy = { path = "../execpolicy", version = "0.10.6" }
-codewhale-lane = { path = "../lane", version = "0.10.6" }
-codewhale-mcp = { path = "../mcp", version = "0.10.6" }
-codewhale-models = { path = "../models", version = "0.10.6" }
-codewhale-net = { path = "../net", version = "0.10.6" }
-codewhale-notify = { path = "../notify", version = "0.10.6" }
-codewhale-paths = { path = "../paths", version = "0.10.6" }
-codewhale-protocol = { path = "../protocol", version = "0.10.6" }
-codewhale-release = { path = "../release", version = "0.10.6" }
-codewhale-runtime = { path = "../runtime", version = "0.10.6" }
-codewhale-sandbox = { path = "../sandbox", version = "0.10.6" }
-codewhale-secrets = { path = "../secrets", version = "0.10.6" }
-codewhale-telemetry = { path = "../telemetry", version = "0.10.6" }
-codewhale-dependencies = { path = "../dependencies", version = "0.10.6" }
-codewhale-lsp = { path = "../lsp", version = "0.10.6" }
-codewhale-repl = { path = "../repl", version = "0.10.6" }
-codewhale-snapshot = { path = "../snapshot", version = "0.10.6" }
-codewhale-plugins = { path = "../plugins", version = "0.10.6" }
-codewhale-skill-install = { path = "../skill-install", version = "0.10.6" }
-codewhale-skills = { path = "../skills", version = "0.10.6" }
-codewhale-util = { path = "../util", version = "0.10.6" }
-codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.6" }
-codewhale-tools = { path = "../tools", version = "0.10.6" }
-codewhale-workflow = { path = "../workflow", version = "0.10.6" }
-codewhale-workflow-py = { path = "../workflow-py", version = "0.10.6" }
+codewhale-agent-contract = { path = "../agent-contract", version = "0.10.7" }
+codewhale-config = { path = "../config", version = "0.10.7" }
+codewhale-command-contract = { path = "../command-contract", version = "0.10.7" }
+codewhale-commands = { path = "../commands", version = "0.10.7" }
+codewhale-core = { path = "../core", version = "0.10.7" }
+codewhale-execpolicy = { path = "../execpolicy", version = "0.10.7" }
+codewhale-lane = { path = "../lane", version = "0.10.7" }
+codewhale-mcp = { path = "../mcp", version = "0.10.7" }
+codewhale-models = { path = "../models", version = "0.10.7" }
+codewhale-net = { path = "../net", version = "0.10.7" }
+codewhale-notify = { path = "../notify", version = "0.10.7" }
+codewhale-paths = { path = "../paths", version = "0.10.7" }
+codewhale-protocol = { path = "../protocol", version = "0.10.7" }
+codewhale-release = { path = "../release", version = "0.10.7" }
+codewhale-runtime = { path = "../runtime", version = "0.10.7" }
+codewhale-sandbox = { path = "../sandbox", version = "0.10.7" }
+codewhale-secrets = { path = "../secrets", version = "0.10.7" }
+codewhale-telemetry = { path = "../telemetry", version = "0.10.7" }
+codewhale-dependencies = { path = "../dependencies", version = "0.10.7" }
+codewhale-lsp = { path = "../lsp", version = "0.10.7" }
+codewhale-repl = { path = "../repl", version = "0.10.7" }
+codewhale-snapshot = { path = "../snapshot", version = "0.10.7" }
+codewhale-plugins = { path = "../plugins", version = "0.10.7" }
+codewhale-skill-install = { path = "../skill-install", version = "0.10.7" }
+codewhale-skills = { path = "../skills", version = "0.10.7" }
+codewhale-util = { path = "../util", version = "0.10.7" }
+codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.7" }
+codewhale-tools = { path = "../tools", version = "0.10.7" }
+codewhale-workflow = { path = "../workflow", version = "0.10.7" }
+codewhale-workflow-py = { path = "../workflow-py", version = "0.10.7" }
 async-stream = "0.3.6"
 async-trait.workspace = true
 base64 = "0.23.1"
@@ -141,6 +140,7 @@ tokio.workspace = true
 tokio-util = { version = "0.7.16", features = ["io"] }
 unicode-width = "0.2"
 unicode-normalization = "0.1"
+unicode-segmentation = "1.12"
 urlencoding = "2.1"
 # Structcopy uses the URL parser directly so its portable closure needs no HTTP client.
 url = "2.5"
@@ -172,40 +172,40 @@ liblzma = { version = "0.4", features = ["static"] }
 sha2.workspace = true
 # Reuse the locked cryptographic implementation for exact-call user decisions.
 ring = "0.17"
-codewhale-localization = { path = "../localization", version = "0.10.6" }
+codewhale-localization = { path = "../localization", version = "0.10.7" }
 codewhale-ratatui = { path = "../../vendor/codewhale-ratatui", version = "0.2.2" }
 shell-words = "1.1.1"
 
 wiremock = { version = "0.6", optional = true }
 
 [build-dependencies]
-codewhale-build-support = { path = "../build-support", version = "0.10.6" }
+codewhale-build-support = { path = "../build-support", version = "0.10.7" }
 
 [dev-dependencies]
-codewhale-memory = { path = "../memory", version = "0.10.6" }
+codewhale-memory = { path = "../memory", version = "0.10.7" }
 tracing-subscriber.workspace = true
 agent-client-protocol-schema.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-codewhale-app-server-protocol = { path = "../app-server-protocol", version = "0.10.6", features = ["schema"] }
-codewhale-skills = { path = "../skills", version = "0.10.6", features = ["test-support"] }
-codewhale-dependencies = { path = "../dependencies", version = "0.10.6", features = ["test-support"] }
-codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.6", features = ["test-support"] }
-codewhale-lsp = { path = "../lsp", version = "0.10.6", features = ["test-support"] }
-codewhale-snapshot = { path = "../snapshot", version = "0.10.6", features = ["test-support"] }
-codewhale-config = { path = "../config", version = "0.10.6", features = ["schema", "test-support"] }
-codewhale-agent-contract = { path = "../agent-contract", version = "0.10.6", features = [
+codewhale-app-server-protocol = { path = "../app-server-protocol", version = "0.10.7", features = ["schema"] }
+codewhale-skills = { path = "../skills", version = "0.10.7", features = ["test-support"] }
+codewhale-dependencies = { path = "../dependencies", version = "0.10.7", features = ["test-support"] }
+codewhale-error-taxonomy = { path = "../error-taxonomy", version = "0.10.7", features = ["test-support"] }
+codewhale-lsp = { path = "../lsp", version = "0.10.7", features = ["test-support"] }
+codewhale-snapshot = { path = "../snapshot", version = "0.10.7", features = ["test-support"] }
+codewhale-config = { path = "../config", version = "0.10.7", features = ["schema", "test-support"] }
+codewhale-agent-contract = { path = "../agent-contract", version = "0.10.7", features = [
     "test-support",
 ] }
-codewhale-runtime = { path = "../runtime", version = "0.10.6", features = [
+codewhale-runtime = { path = "../runtime", version = "0.10.7", features = [
     "test-support",
     "test-thread-scoped-state",
 ] }
-codewhale-sandbox = { path = "../sandbox", version = "0.10.6", features = ["test-support"] }
-codewhale-repl = { path = "../repl", version = "0.10.6", features = ["test-support"] }
-codewhale-plugins = { path = "../plugins", version = "0.10.6", features = ["test-support"] }
-codewhale-skill-install = { path = "../skill-install", version = "0.10.6", features = ["test-support"] }
-codewhale-util = { path = "../util", version = "0.10.6", features = ["test-support"] }
-codewhale-models = { path = "../models", version = "0.10.6", features = [
+codewhale-sandbox = { path = "../sandbox", version = "0.10.7", features = ["test-support"] }
+codewhale-repl = { path = "../repl", version = "0.10.7", features = ["test-support"] }
+codewhale-plugins = { path = "../plugins", version = "0.10.7", features = ["test-support"] }
+codewhale-skill-install = { path = "../skill-install", version = "0.10.7", features = ["test-support"] }
+codewhale-util = { path = "../util", version = "0.10.7", features = ["test-support"] }
+codewhale-models = { path = "../models", version = "0.10.7", features = [
     "test-support",
 ] }
 wiremock = "0.6"
@@ -218,6 +218,9 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Wdk_Storage_FileSystem", "Win32_System_IO", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_System_WindowsProgramming"] }
 
+
+[target.'cfg(not(target_arch = "arm"))'.dependencies]
+codewhale-tinyasr = { path = "../../vendor/tinyasr", version = "0.10.7" }
 
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
 portable-pty = "0.9"

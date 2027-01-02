@@ -814,6 +814,25 @@ impl StartupDefaultFailures {
     }
 }
 
+pub(crate) fn save_route(
+    selected: Option<&std::path::Path>,
+    locale: codewhale_localization::Locale,
+    identity: &codewhale_runtime::config::ProviderIdentity,
+    model: &str,
+    automatic: bool,
+) -> anyhow::Result<String> {
+    use codewhale_localization::{MessageId, tr};
+    let path = codewhale_engine::model_preference::preference_path(selected)?;
+    let followed =
+        codewhale_engine::model_preference::persist_live_route(&path, identity, model, automatic)?;
+    Ok(if let Some(now) = followed {
+        tr(locale, MessageId::ModelPreferenceSaved).replace("{model}", &now)
+    } else {
+        tr(locale, MessageId::RouteSaveRememberedDefault)
+            .replace("{route}", &format!("{}/{model}", identity.key))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

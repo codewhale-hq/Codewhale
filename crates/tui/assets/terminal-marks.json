@@ -1,0 +1,128 @@
+{
+  "arcee": {
+    "id": "arcee",
+    "variant": "single",
+    "source": "https://www.arcee.ai/icon.svg?icon.30yqx692bo7ga.svg",
+    "sourceSha256": "3f17225aa38d55d978598ea14e141c700068d26731942c4e38f188a9aea012e5",
+    "pngSha256": "1442d0bd5af19adbc9dd77ba8513234da97b262772e1592c980d243bfdc0ed01"
+  },
+  "cerebras": {
+    "id": "cerebras",
+    "variant": "single",
+    "source": "https://cdn.sanity.io/files/e4qjo92p/production/047798c0db861ade2a18320e534c00f05883a180.zip (zip sha256 `caf4ce29dc66931605eaa9600459435efc3e587b6af2dfc7f3b54b1f6670ce5e`, file 'Cerebras C logo.svg'), linked from https://www.cerebras.ai/company/press-kit. Fetched 2026-11-13.",
+    "sourceSha256": "5cd1e17dee4a2e135cbbe270776414e5e43babaea4715beb8c05f466c7a9c3f2",
+    "pngSha256": "6ef05d3c377804ff7186726707e2dced7947cc4d200da6dec8356dc9155c586c"
+  },
+  "deepseek-dark": {
+    "id": "deepseek",
+    "variant": "dark",
+    "source": "https://api-docs.deepseek.com/img/logo-mark-dark.svg (for dark bg), as above.",
+    "sourceSha256": "357e144b8f2a169a0edb8eb4ef6472c9a6d4b5b8aa945561a61b09bed133e38d",
+    "pngSha256": "f34c11e323afee56ed08048d63a80f0129694faa07f66bb32c4c406ac6848bda"
+  },
+  "deepseek-light": {
+    "id": "deepseek",
+    "variant": "light",
+    "source": "https://api-docs.deepseek.com/img/logo-mark-light.svg (fill #3c3c43, for light bg) and https://api-docs.deepseek.com/img/logo-mark-dark.svg (fill #dfdfd6, for dark bg), the light and dark logos in the header of https://api-docs.deepseek.com/. DeepSeek has no brand page; the same site's /img/favicon.svg (blue, #4D6BFE) was not used.",
+    "sourceSha256": "4c9f37448a6d4133476d16e7aa3db699360d16d84118317586520c5aa77b46b5",
+    "pngSha256": "e72584afbb265c2926bb0a63dfe982618190254dc86ebd0bb0cd3362d699502a"
+  },
+  "fireworks": {
+    "id": "fireworks",
+    "variant": "single",
+    "source": "https://fireworks.ai/icon.svg, the icon the homepage https://fireworks.ai/ declares. Fireworks publishes no brand page. Fetched 2026-11-13.",
+    "sourceSha256": "d88cab178a47518c6739e33b68bc4ab3670533268e64906aafa6f2c252b1ce03",
+    "pngSha256": "44d2239f5111152aa7cf680ca60a68b9274c9ee4d22708afc9c892c884819091"
+  },
+  "github-dark": {
+    "id": "github",
+    "variant": "dark",
+    "source": "https://brand.github.com/GitHub_Logos.zip (files 'GitHub Logos/SVG/GitHub_Invertocat_Black.svg' and 'GitHub Logos/SVG/GitHub_Invertocat_White.svg'), linked as 'Download the logo files' from https://brand.github.com/foundations/logo",
+    "sourceSha256": "ccd84c89b1056345608fc3489357f8acc7397e49a3cdc2d418b6c8016911d47b",
+    "pngSha256": "76caa718c2036046fe6bd754af09a195235ee4e850f956c08796cf1605faf435"
+  },
+  "github-light": {
+    "id": "github",
+    "variant": "light",
+    "source": "https://brand.github.com/GitHub_Logos.zip (files 'GitHub Logos/SVG/GitHub_Invertocat_Black.svg' and 'GitHub Logos/SVG/GitHub_Invertocat_White.svg'), linked as 'Download the logo files' from https://brand.github.com/foundations/logo",
+    "sourceSha256": "693d7abe6f899646cc2e96856723b45e95f71885a54910b2749f6decdf7e1ee1",
+    "pngSha256": "5010d1c3b0dd963c5ca0d83780522d3140f7cfa41c05ddf2d61aff461ec5dd4f"
+  },
+  "groq": {
+    "id": "groq",
+    "variant": "single",
+    "source": "https://groq.com/favicon.svg",
+    "sourceSha256": "62f86752be058119931605a9b068496dc931ccb3d8210614ea373f11fdeef6a1",
+    "pngSha256": "f71eef51a85d24b2e7f48d0551d02dac1d146b2522afccae73ba2068fa9de71c"
+  },
+  "lmstudio": {
+    "id": "lmstudio",
+    "variant": "single",
+    "source": "https://lmstudio.ai/assets/marketing/brand/download/logos/lm-studio-icon-color.svg (App icon, Color; linked from https://lmstudio.ai/brand)",
+    "sourceSha256": "18950f44a1ba87eb6de782ed6c7691de21c1bfebf0000c7c896240aed104ffef",
+    "pngSha256": "2116e463802c7db127c7b8f34ba736e0d28bd684368f2b2bbb9f3e4d8458ab71"
+  },
+  "minimax": {
+    "id": "minimax",
+    "variant": "single",
+    "source": "https://www.minimax.io/favicon.ico",
+    "sourceSha256": "43ce4c9b9e627b391a116cd5da09e4c062d9c4e3d585509c65a4a3d16f386256",
+    "pngSha256": "bff4c457efe865baf35581f15f949b2534bb55eab5bf34f92f4c45983381e500"
+  },
+  "mistral": {
+    "id": "mistral",
+    "variant": "single",
+    "source": "https://mistral.ai/favicon.ico",
+    "sourceSha256": "320ccbbf53158067d4c84637dbfe52de7616d3c181c91198fae75eb1bc5f0c71",
+    "pngSha256": "d86c682405d9aec39e06078e3e793d9e8ecb6d10a1d0a2c64c4fea8c905f5ae6"
+  },
+  "novita": {
+    "id": "novita",
+    "variant": "single",
+    "source": "https://novita.ai/logo/logo_small.svg, served by Novita's own site. Black mark, shown on a white tile. Fetched 2026-11-13.",
+    "sourceSha256": "21f50cd74ca927d57102f255f234791d8f8008837362a9b32c5f32688f01df06",
+    "pngSha256": "9b7866b41860d950919d0433a6efc6defebfdfc25b89c6345697f00c273d106a"
+  },
+  "orcarouter": {
+    "id": "orcarouter",
+    "variant": "single",
+    "source": "https://www.orcarouter.ai/orca-logo-classic.png, 535x533 RGBA, retrieved 2026-10-28 (same file as ../provider-marks/orcarouter.png).",
+    "sourceSha256": "96ed7062ed766e27bb6002f2831d6b54ec87f2371d4c4ab3bab27823a0b0fb07",
+    "pngSha256": "96ed7062ed766e27bb6002f2831d6b54ec87f2371d4c4ab3bab27823a0b0fb07"
+  },
+  "qwen": {
+    "id": "qwen",
+    "variant": "single",
+    "source": "https://qwen.ai/favicon.ico",
+    "sourceSha256": "a4f6d6a61279420641a637ec7bf77769057fd0da4057e67e954650c4e337d452",
+    "pngSha256": "cd9390bc4209c319121d111f3a1f535b3c7dd909b8f860d41acc9744138d58df"
+  },
+  "stepfun": {
+    "id": "stepfun",
+    "variant": "single",
+    "source": "https://www.stepfun.com/step_favicon.svg, declared as `<link rel=\"icon\" type=\"image/svg+xml\">` on https://www.stepfun.com/. Black mark, shown on a white tile. Fetched 2026-11-13.",
+    "sourceSha256": "155d5901d2974785f178e186f3a461e80d4406b1907c6ae4d27936f6e301cfa1",
+    "pngSha256": "5c6185b31d668fb6ae3d1a6f960ffff02414deb29dadf7fb8b4fec8d73589f33"
+  },
+  "together": {
+    "id": "together",
+    "variant": "single",
+    "source": "https://cdn.prod.website-files.com/69654e88dce9154b5f1206dd/69a6dad66e8b98c718262888_together-ai-logo-suite.zip (zip sha256 `c3ff68b77c54a34777003398edb24a36106214d469ff7ef6dccca30f59b21f8f`, file 'Together AI Logo Suite/Primary File/TogetherAI_Favicon.svg', byte-identical to 'SVG/Color+Black/TogetherAI_Logo_021026_Logo.svg'), linked from https://www.together.ai/brand. Fetched 2026-11-13.",
+    "sourceSha256": "edf757b7bc10f86da65ba32ee2d02193cf952414aeb7bbbb69daaf9c2c927f80",
+    "pngSha256": "6d347a1f2a6219543374e74868b8f632554834f89518dfaf4ac320211a844cf3"
+  },
+  "xiaomi-mimo": {
+    "id": "xiaomi-mimo",
+    "variant": "single",
+    "source": "https://cdn.cnbj1.fds.api.mi-img.com/aife/mimo-blog-fe/doc_build/mimo.ico",
+    "sourceSha256": "fc3c0ff6c811da899f3a2f42f36944b7fcc0cb0a57e4ceba32770e5e9a88a2e5",
+    "pngSha256": "9a92ee7a11533c88d8fdf8ba8716e4eb9806f13adb7ecbbcb73ddc74c5ca11d6"
+  },
+  "zai": {
+    "id": "zai",
+    "variant": "single",
+    "source": "https://z-cdn.chatglm.cn/z-ai/static/logo.svg, the logo the homepage https://z.ai/ loads. Its only url() references are its own gradients. Fetched 2026-11-13.",
+    "sourceSha256": "07a45e8e35b0b631ed2c68cd1cb041f9721b1ceeb0bd0e34f1459b0304a741c7",
+    "pngSha256": "37661fa72dd33660af45085df1991a1a142a08f9c9036b0971b246784a697470"
+  }
+}

@@ -28,12 +28,13 @@ use super::{
 };
 use crate::tui::app::App;
 use crate::tui::views::rounded::{
-    render_hairline, render_rounded_surface_themed, resolved_surface_bg,
+    render_hairline, render_rounded_surface_themed, resolved_surface_bg, typing_hints,
 };
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
 
+mod account;
 mod computer_use;
 mod marketplace;
 mod plugins;
@@ -959,7 +960,7 @@ fn mcp_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                 .map(|server| skipped_mcp_item(server, locale)),
         );
     }
-    let groups = if items.is_empty() && configured.is_some() {
+    let mut groups = if items.is_empty() && configured.is_some() {
         vec![ExtensionGroup {
             id: "mcp-start".into(),
             label: tr(locale, MessageId::ExtensionsMcpEmpty).into_owned(),
@@ -969,11 +970,7 @@ fn mcp_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                 label: tr(locale, MessageId::ExtensionsMcpBrowse).into_owned(),
                 description: tr(locale, MessageId::McpRecommendationsHeading).into_owned(),
                 state: tr(locale, MessageId::ExtensionsStateAvailable).into_owned(),
-                detail: localize(
-                    locale,
-                    MessageId::McpRecommendationsSafety,
-                    &[("restart_command", "/mcp restart")],
-                ),
+                detail: tr(locale, MessageId::McpRecommendationsSafety).into_owned(),
                 action: Some(ExtensionAction::Command {
                     label: tr(locale, MessageId::AutomationActionInspect).into_owned(),
                     command: "/mcp recommendations".into(),
@@ -987,6 +984,7 @@ fn mcp_model(app: &App, locale: Locale) -> ExtensionsTabModel {
     } else {
         mcp_groups(locale, items)
     };
+    groups.push(account::account_group(app, locale));
     ExtensionsTabModel {
         groups,
         problem: (configured.is_none() && app.mcp_configured_count > total).then(|| {
@@ -2252,6 +2250,17 @@ impl ModalView for ExtensionsView {
             let mut kept = ranks.iter().map(|rank| *rank != shed);
             hints.retain(|_| kept.next().unwrap_or(true));
             ranks.retain(|rank| *rank != shed);
+        }
+        if self.focus == ExtensionsFocus::Search {
+            hints = typing_hints(
+                self.locale,
+                MessageId::AgentViewHintDone,
+                if self.query.is_empty() {
+                    MessageId::PickerActionCancel
+                } else {
+                    MessageId::PickerActionClearSearch
+                },
+            );
         }
         render_modal_footer(rows[4], buf, &hints);
         *self.hits.borrow_mut() = hits;

@@ -201,6 +201,11 @@ pub struct CommandConfigAuditReport {
 /// outside this contract is a host bug.
 pub const EFFECT_REPLY_TEMPLATES: &[(&str, &[&str])] = &[
     ("config_command_invalid_value", &["key", "value", "choices"]),
+    ("config_notification_quiet_hours_active", &["start", "end"]),
+    (
+        "config_notification_quiet_hours_scheduled",
+        &["start", "end"],
+    ),
     ("config_notification_updated", &["key", "value", "scope"]),
     ("config_notifications_set_hint", &[]),
     ("config_prompt_suggestion_updated", &["value", "scope"]),
@@ -430,6 +435,8 @@ pub struct CommandSubagentRuntimeConfig {
 /// Search provider carried by `ConfigAction::SearchProviderChanged`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandSearchProvider {
+    Exa,
+    ExaApi,
     Bing,
     DuckDuckGo,
     Firecrawl,
@@ -446,6 +453,7 @@ pub enum CommandSearchProvider {
     SearchApi,
     SpecStream,
     TinyFish,
+    SerpApi,
 }
 
 /// Operator-notification delivery method.
@@ -496,6 +504,12 @@ pub enum CommandNotificationEvent {
     ModelNotify,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandQuietHours {
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+
 /// One validated notification edit, mirroring `NotificationConfigUpdate`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandNotificationUpdate {
@@ -503,6 +517,7 @@ pub enum CommandNotificationUpdate {
     ThresholdSecs(u64),
     IncludeSummary(bool),
     Quiet(bool),
+    QuietHours(Option<CommandQuietHours>),
     Sound(Option<CommandCompletionSound>),
     Condition(CommandNotificationCondition),
     CompletionSound(CommandCompletionSound),

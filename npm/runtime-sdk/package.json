@@ -1,6 +1,6 @@
 {
   "name": "@codewhale/runtime-sdk",
-  "version": "0.10.6",
+  "version": "0.10.7",
   "description": "JavaScript helpers for Codewhale Runtime Fleet operations, thread events and dynamic-tool results.",
   "license": "MIT",
   "type": "module",
@@ -10,7 +10,12 @@
     ".": {
       "types": "./index.d.ts",
       "default": "./index.js"
-    }
+    },
+    "./plugin": {
+      "types": "./plugin.d.ts",
+      "default": "./plugin.js"
+    },
+    "./plugin-eval.schema.json": "./plugin-eval.schema.json"
   },
   "files": [
     "codewhale-notices",
@@ -18,11 +23,14 @@
     "index.d.ts",
     "README.md",
     "package.json",
-    "generated"
+    "generated",
+    "plugin.js",
+    "plugin.d.ts",
+    "plugin-eval.schema.json"
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs && node --check index.js && npm run test:types",
-    "test:types": "tsc --noEmit --strict --target ES2022 --module NodeNext test/thread-events.types.ts test/runtime-wire.types.ts",
+    "test:types": "tsc --noEmit --strict --target ES2022 --module NodeNext test/thread-events.types.ts test/runtime-wire.types.ts test/plugin.types.ts",
     "test:wire-types:exact": "tsc --noEmit --strict --exactOptionalPropertyTypes --target ES2022 --module NodeNext test/runtime-wire.types.ts"
   },
   "devDependencies": {

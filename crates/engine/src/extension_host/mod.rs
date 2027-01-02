@@ -22,7 +22,7 @@
 //! changes the session's authority are refused, and shell and network calls
 //! force a prompt.
 //!
-//! Engines: the manager and its one host are process-wide, but each engine
+//! Engines: the manager and its hosts are process-wide, but each engine
 //! holds its own [`HostAttachment`] carrying the plugin snapshot of its
 //! workspace. Reconcile activates the union of what every attached snapshot
 //! desires and revokes only owners no attachment desires. Each snapshot is
@@ -64,8 +64,8 @@
 //!   (`supervisor::HostProcess::call`). Cancellation is a request: a plugin
 //!   that ignores its abort signal keeps running in the host until the host
 //!   is torn down, though the core has already failed the call.
-//! * One host per engine process and trust tier ([`tier`]): the plugin tier
-//!   hosts reviewed third-party plugins, the builtin tier (tier 0) is for
+//! * One host per plugin in the plugin tier, and one for the builtin tier
+//!   ([`tier`], [`plugin_hosts`]): the builtin tier (tier 0) is for
 //!   Codewhale's own host code and starts only for a row of
 //!   [`tier::BUILTIN_MODULES`]. The MCP SDK backend starts its pinned module
 //!   only when explicitly selected; plugin attachment does not start it.
@@ -98,9 +98,8 @@
 //!   native-code entry point a newer runtime adds is not covered until it is
 //!   added there. A process a plugin starts is outside that policy and runs
 //!   under the same verified OS sandbox required for Native admission.
-//! * The owner token is a bug/staleness guard, not a boundary between
-//!   plugins that share the process: one plugin can alter another's
-//!   behaviour, which the approval card discloses.
+//! * The owner token is a bug/staleness guard. The boundary between plugins is
+//!   the process: a host is refused any owner but the one it was started for.
 //! * Extension tool names that any name-keyed approval table special-cases
 //!   are refused (`registry::core_special_case`), so an extension tool never
 //!   shares an approval key, summary or category with a built-in.
@@ -150,7 +149,9 @@ mod hooks;
 mod host_port;
 pub mod mcp;
 pub mod native_mcp;
+pub mod native_report;
 pub mod plugin_config;
+mod plugin_hosts;
 pub mod prompt;
 pub mod protocol;
 pub mod registry;
@@ -186,6 +187,7 @@ use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+pub use self::plugin_hosts::render_status;
 use self::protocol::{
     ActivateParams, ActivateResult, CoreRequest, DeactivateParams, DeactivateResult, RegisterKind,
     RegisterResult,
@@ -501,12 +503,16 @@ enum HostSlot {
 
 impl HostSlot {
     fn status(&self) -> HostStatus {
+        if let Self::Ready(host) | Self::Unresponsive(host) = self
+            && let Some(reason) = host.retirement_reason()
+        {
+            return HostStatus::Restarting {
+                reason: reason.to_string(),
+            };
+        }
         match self {
             Self::Idle => HostStatus::Idle,
             Self::Starting => HostStatus::Starting,
-            Self::Ready(host) if host.is_retiring() => HostStatus::Restarting {
-                reason: DIRTY_RESTART_REASON.to_string(),
-            },
             // The exit watcher reports the exit a moment later.
             Self::Ready(host) | Self::Unresponsive(host) if host.has_exited() => {
                 HostStatus::Restarting {
@@ -598,7 +604,7 @@ struct AttachmentState {
     route_authority: Option<Arc<PluginAuthority>>,
     plugins: Arc<PluginRegistry>,
     desired: BTreeMap<String, String>,
-    selected_hosts: BTreeSet<Option<PathBuf>>,
+    selected_hosts: BTreeSet<HostCohort>,
     selection: codewhale_plugins::composition_scope::CompositionSelection,
     revision: u64,
     selection_cancel: CancellationToken,
@@ -612,7 +618,7 @@ struct AttachmentState {
 ///
 /// 1. `sync_lock` (async; the only lock held across an await, and it only
 ///    serializes reconciliation);
-/// 2. `agent_cohorts` and `pending_migrations` (cohort discovery and migration coordination);
+/// 2. `plugin_hosts` and `pending_migrations` (cohort discovery and migration coordination);
 /// 3. one cohort's `host` slot, then that same cohort's `supervision`;
 /// 4. `registry`.
 ///
@@ -643,12 +649,12 @@ pub struct ManagerShared {
     creator_users: AtomicU64,
     mcp_broker: mcp::Broker,
     mcp_users: AtomicU64,
-    /// Tier 1: reviewed third-party plugins.
-    plugin: Arc<TierRuntime>,
     /// Tier 0: Codewhale's own host code. Starts only for a built-in module.
     builtin: Arc<TierRuntime>,
-    agent_cohorts: Mutex<BTreeMap<PathBuf, Arc<TierRuntime>>>,
-    agent_host_generation: AtomicU64,
+    /// Tier 1: one process for each plugin that is on.
+    plugin_hosts: Mutex<BTreeMap<HostCohort, Arc<TierRuntime>>>,
+    plugin_host_generation: AtomicU64,
+    plugin_spawn_attempts: AtomicU64,
     pending_migrations: Mutex<BTreeMap<String, HostCohort>>,
     sync_lock: tokio::sync::Mutex<()>,
     /// Bound native root parsing independently of reconciliation (activation
@@ -751,59 +757,6 @@ pub fn planned_sandbox(
 impl ManagerShared {
     pub fn engine_handle(&self) -> Result<tokio::runtime::Handle, String> {
         self.engine_handle.get().cloned().ok_or_else(|| "enabled execution requires the Engine scheduler; no new runtime or legacy fallback is allowed".to_string())
-    }
-
-    fn cohort_runtime(&self, cohort: &HostCohort) -> Option<Arc<TierRuntime>> {
-        match cohort {
-            HostCohort::Builtin => Some(Arc::clone(&self.builtin)),
-            HostCohort::Plugin(PluginCohort::Reviewed) => Some(Arc::clone(&self.plugin)),
-            HostCohort::Plugin(PluginCohort::Agent { .. }) => {
-                let path = cohort.agent_project_path()?;
-                self.agent_cohorts
-                    .lock()
-                    .expect("agent cohorts lock")
-                    .get(&path)
-                    .cloned()
-            }
-        }
-    }
-
-    fn get_or_create_cohort_runtime(&self, cohort: &HostCohort) -> Arc<TierRuntime> {
-        match cohort {
-            HostCohort::Builtin => Arc::clone(&self.builtin),
-            HostCohort::Plugin(PluginCohort::Reviewed) => Arc::clone(&self.plugin),
-            HostCohort::Plugin(PluginCohort::Agent { .. }) => {
-                let path = cohort
-                    .agent_project_path()
-                    .unwrap_or_else(|| PathBuf::from(""));
-                self.agent_cohorts
-                    .lock()
-                    .expect("agent cohorts lock")
-                    .entry(path)
-                    .or_insert_with(|| Arc::new(TierRuntime::new()))
-                    .clone()
-            }
-        }
-    }
-
-    fn all_runtimes(&self) -> Vec<Arc<TierRuntime>> {
-        let mut runtimes = vec![Arc::clone(&self.builtin), Arc::clone(&self.plugin)];
-        runtimes.extend(
-            self.agent_cohorts
-                .lock()
-                .expect("agent cohorts lock")
-                .values()
-                .cloned(),
-        );
-        runtimes
-    }
-
-    /// The supervision state of `tier`'s host.
-    fn tier_runtime(&self, tier: HostTier) -> Arc<TierRuntime> {
-        match tier {
-            HostTier::Plugin => Arc::clone(&self.plugin),
-            HostTier::Builtin => Arc::clone(&self.builtin),
-        }
     }
 
     async fn deactivate_owner(&self, host: &Arc<HostProcess>, owner: &OwnerRef) {
@@ -1351,12 +1304,19 @@ impl HostEvents for Events {
     }
 
     fn unregister(&self, params: &protocol::UnregisterParams) {
-        if let Some(shared) = self.shared.upgrade() {
-            shared
-                .registry
-                .lock()
-                .expect("registry lock")
-                .unregister(&params.owner, params.handle);
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
+            return;
+        };
+        let _slot = runtime.host.lock().expect("host lock");
+        if runtime.host_generation.load(Ordering::SeqCst) != self.generation {
+            return;
+        }
+        let mut registry = shared.registry.lock().expect("registry lock");
+        if registry.cohort_of(&params.owner).as_ref() == Some(&self.cohort) {
+            registry.unregister(&params.owner, params.handle);
         }
     }
 
@@ -1371,13 +1331,13 @@ impl HostEvents for Events {
         if runtime.host_generation.load(Ordering::SeqCst) != self.generation {
             return;
         }
-        if !shared
-            .registry
-            .lock()
-            .expect("registry lock")
-            .mark_failed(&params.owner, OwnerState::Faulted(params.error.clone()))
         {
-            return;
+            let mut registry = shared.registry.lock().expect("registry lock");
+            if registry.cohort_of(&params.owner).as_ref() != Some(&self.cohort)
+                || !registry.mark_failed(&params.owner, OwnerState::Faulted(params.error.clone()))
+            {
+                return;
+            }
         }
         if let HostSlot::Ready(host) | HostSlot::Unresponsive(host) = &*slot {
             host.revoke_calls_of(&params.owner.plugin_id);
@@ -1411,11 +1371,7 @@ impl HostEvents for Events {
             return;
         };
         let retry = {
-            let mut agent_cohorts_guard = if self.cohort.agent_project_path().is_some() {
-                Some(shared.agent_cohorts.lock().expect("agent cohorts lock"))
-            } else {
-                None
-            };
+            let mut plugin_hosts = shared.plugin_hosts.lock().expect("plugin hosts lock");
             let mut slot = runtime.host.lock().expect("host lock");
             if runtime.host_generation.load(Ordering::SeqCst) != host_generation
                 || !matches!(&*slot, HostSlot::Ready(_) | HostSlot::Unresponsive(_))
@@ -1430,11 +1386,7 @@ impl HostEvents for Events {
 
             if !had_active_owners && reason == NO_DESIRED_OWNERS_REASON {
                 *slot = HostSlot::Idle;
-                if let Some(path) = self.cohort.agent_project_path()
-                    && let Some(ref mut cohorts) = agent_cohorts_guard
-                {
-                    cohorts.remove(&path);
-                }
+                plugin_hosts.remove(&self.cohort);
                 None
             } else {
                 let mut supervision = runtime.supervision.lock().expect("supervision lock");
@@ -1475,7 +1427,7 @@ impl HostEvents for Events {
             .lock()
             .expect("pending migrations lock")
             .is_empty();
-        if has_pending && self.cohort.agent_project_path().is_some() {
+        if has_pending && self.cohort.is_agent() {
             ExtensionHostManager::reconcile_shared_in_background(&shared);
         }
     }
@@ -1602,20 +1554,20 @@ fn restart_dirty_host_when_idle(
         return false;
     }
     let mut supervision = runtime.supervision.lock().expect("supervision lock");
-    let unload = match &host.cohort {
-        HostCohort::Plugin(PluginCohort::Reviewed) => shared
+    let unload = match host.cohort.plugin_cohort() {
+        Some(PluginCohort::Reviewed) => shared
             .registry
             .lock()
             .expect("registry lock")
             .host_services_await_restart(&host.cohort),
-        HostCohort::Plugin(PluginCohort::Agent { .. }) => {
+        Some(PluginCohort::Agent { .. }) => {
             let registry = shared.registry.lock().expect("registry lock");
             registry.cohort_departed(&host.cohort)
                 && registry
                     .owners()
                     .any(|entry| entry.loaded_in_cohort(&host.cohort))
         }
-        HostCohort::Builtin => false,
+        None => false,
     };
     if !(supervision.dirty_restart_pending || unload)
         || !host.terminate_if_idle(DIRTY_RESTART_REASON)
@@ -1776,10 +1728,10 @@ impl ExtensionHostManager {
                 creator_users: AtomicU64::new(0),
                 mcp_broker: mcp::Broker::default(),
                 mcp_users: AtomicU64::new(0),
-                plugin: Arc::new(TierRuntime::new()),
                 builtin: Arc::new(TierRuntime::new()),
-                agent_cohorts: Mutex::new(BTreeMap::new()),
-                agent_host_generation: AtomicU64::new(0),
+                plugin_hosts: Mutex::new(BTreeMap::new()),
+                plugin_host_generation: AtomicU64::new(0),
+                plugin_spawn_attempts: AtomicU64::new(0),
                 pending_migrations: Mutex::new(BTreeMap::new()),
                 sync_lock: tokio::sync::Mutex::new(()),
                 skill_admission: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -1803,17 +1755,6 @@ impl ExtensionHostManager {
         self.tier_status(HostTier::Plugin)
     }
 
-    /// The state of `tier`'s host.
-    #[must_use]
-    fn tier_status(&self, tier: HostTier) -> HostStatus {
-        self.shared
-            .tier_runtime(tier)
-            .host
-            .lock()
-            .expect("host lock")
-            .status()
-    }
-
     /// The pinned runtime's one-line summary, once a host on it has completed
     /// the handshake.
     #[must_use]
@@ -1825,27 +1766,6 @@ impl ExtensionHostManager {
             .pinned
             .as_ref()
             .map(|(_, summary)| summary.clone())
-    }
-
-    /// How many times this manager has tried to start a host process, both
-    /// tiers together.
-    #[must_use]
-    pub fn spawn_attempts(&self) -> u64 {
-        self.shared
-            .all_runtimes()
-            .iter()
-            .map(|r| r.spawn_attempts.load(Ordering::SeqCst))
-            .sum()
-    }
-
-    /// How many times this manager has tried to start `tier`'s host.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn tier_spawn_attempts(&self, tier: HostTier) -> u64 {
-        self.shared
-            .tier_runtime(tier)
-            .spawn_attempts
-            .load(Ordering::SeqCst)
     }
 
     #[must_use]
@@ -1867,23 +1787,11 @@ impl ExtensionHostManager {
         &self,
         authority: &PluginAuthority,
     ) -> (&'static str, Option<String>) {
-        let registry = self.shared.registry.lock().expect("registry lock");
-        let entry = match registry.route_owner(authority) {
-            Ok(entry) => entry,
-            Err(state) => return (state, None),
-        };
-        match entry.map(|entry| &entry.state) {
-            Some(OwnerState::Active) => ("active", None),
-            Some(OwnerState::Activating) => ("activating", None),
-            Some(OwnerState::Failed(reason)) => {
-                ("failed", Some(bounded_diagnostic(reason.clone())))
-            }
-            Some(OwnerState::Faulted(reason)) => {
-                ("faulted", Some(bounded_diagnostic(reason.clone())))
-            }
-            Some(OwnerState::Revoked) => ("revoked", None),
-            None => ("not_started", None),
-        }
+        self.shared
+            .registry
+            .lock()
+            .expect("registry lock")
+            .native_service_status(authority)
     }
 
     /// Recent retained diagnostics for exactly this plugin, not a persistent
@@ -1944,7 +1852,7 @@ impl ExtensionHostManager {
             return None;
         }
         Some(OwnerReport {
-            cohort,
+            cohort: cohort.map(|cohort: HostCohort| cohort.class()),
             state,
             tools,
             diagnostics,
@@ -2082,28 +1990,6 @@ impl ExtensionHostManager {
     pub fn retry(&self) {
         self.retry_cohort(&HostCohort::reviewed());
         self.retry_cohort(&HostCohort::Builtin);
-    }
-
-    pub fn retry_cohort(&self, cohort: &HostCohort) {
-        if let Some(runtime) = self.shared.cohort_runtime(cohort) {
-            let mut slot = runtime.host.lock().expect("host lock");
-            let mut supervision = runtime.supervision.lock().expect("supervision lock");
-            supervision.crashes.clear();
-            supervision.launch_failed = false;
-            supervision.retry_ticket += 1;
-            if matches!(
-                &*slot,
-                HostSlot::Failed { .. } | HostSlot::Restarting { .. }
-            ) {
-                *slot = HostSlot::Idle;
-            }
-        }
-        self.shared
-            .registry
-            .lock()
-            .expect("registry lock")
-            .forget_inactive_for_cohort(cohort);
-        self.shared.reconcile_settled.notify_waiters();
     }
 
     fn retry_launch_on_attach(&self) {
@@ -2254,19 +2140,13 @@ impl ExtensionHostManager {
             reconcile_res?;
             return Ok(None);
         };
-        let target_cohort = plugins
-            .get(pid)
-            .map(|plugin| {
-                if matches!(
-                    plugin.approved_by,
-                    Some(codewhale_plugins::host_services::PluginApprover::Agent(_))
-                ) {
-                    HostCohort::agent(plugins.workspace())
-                } else {
-                    HostCohort::reviewed()
-                }
-            })
-            .unwrap_or_else(HostCohort::reviewed);
+        let target_cohort = plugins.get(pid).map(|plugin| {
+            HostCohort::owner(
+                codewhale_plugins::host_services::cohort_of(plugin.approved_by.as_ref()),
+                pid,
+                plugin.name(),
+            )
+        });
         loop {
             let settled = self.shared.reconcile_settled.notified();
             tokio::pin!(settled);
@@ -2286,7 +2166,7 @@ impl ExtensionHostManager {
                 } else {
                     let (slot_status, restarting_in_flight) = self
                         .shared
-                        .cohort_runtime(&target_cohort)
+                        .cohort_runtime_of(target_cohort.as_ref())
                         .map(|rt| {
                             let slot = rt.host.lock().expect("host lock");
                             let status = slot.status();
@@ -2454,25 +2334,24 @@ impl ExtensionHostManager {
                         plugin.active()
                             && plugin.inventory.native > 0
                             && !plugin.outside_reach
-                            && entry.cohort == expected_cohort
+                            && entry.cohort.class() == expected_cohort
                             && plugin.content_hash == auth.content_hash
                             && plugin.capability_hash == auth.capability_hash
                             && plugin.state_generation == auth.state_generation
                             && plugins_state_path.is_some_and(|sp| sp == auth.state_path)
                     });
-                    let promote_to_reviewed =
-                        matches!(entry.cohort, HostCohort::Plugin(PluginCohort::Agent { .. }))
-                            && current.is_some_and(|plugin| {
-                                let expected_cohort = HostCohort::from_plugin_cohort(
-                                    codewhale_plugins::host_services::cohort_of(
-                                        plugin.approved_by.as_ref(),
-                                    ),
-                                );
-                                plugin.active()
-                                    && plugin.inventory.native > 0
-                                    && !plugin.outside_reach
-                                    && expected_cohort == HostCohort::reviewed()
-                            });
+                    let promote_to_reviewed = entry.cohort.is_agent()
+                        && current.is_some_and(|plugin| {
+                            let expected_cohort = HostCohort::from_plugin_cohort(
+                                codewhale_plugins::host_services::cohort_of(
+                                    plugin.approved_by.as_ref(),
+                                ),
+                            );
+                            plugin.active()
+                                && plugin.inventory.native > 0
+                                && !plugin.outside_reach
+                                && expected_cohort == HostCohort::reviewed()
+                        });
                     (!matches_current).then(|| {
                         (
                             entry.owner.plugin_id.clone(),
@@ -2858,8 +2737,8 @@ impl ExtensionHostManager {
                 });
                 if !keep {
                     if let Some(want) = desired.get(plugin_id)
-                        && matches!(cohort, HostCohort::Plugin(PluginCohort::Agent { .. }))
-                        && want.cohort == HostCohort::reviewed()
+                        && cohort.is_agent()
+                        && want.cohort.is_reviewed()
                     {
                         shared
                             .pending_migrations
@@ -2898,7 +2777,10 @@ impl ExtensionHostManager {
             }
         }
 
-        if let Some(reviewed_owners) = to_activate.get_mut(&HostCohort::reviewed()) {
+        for (_, reviewed_owners) in to_activate
+            .iter_mut()
+            .filter(|(cohort, _)| cohort.is_reviewed())
+        {
             let mut remaining = Vec::new();
             for (plugin_id, want) in std::mem::take(reviewed_owners) {
                 let from_cohort = {
@@ -2911,7 +2793,11 @@ impl ExtensionHostManager {
                     if from.is_some() {
                         from
                     } else if let Ok(home) = host_root(&shared.options) {
-                        let candidate_cohort = HostCohort::agent(&want.authority.workspace);
+                        let candidate_cohort = HostCohort::owner(
+                            PluginCohort::agent(&want.authority.workspace),
+                            &plugin_id,
+                            &want.plugin_name,
+                        );
                         let candidate_dir = supervisor::owner_data_dir(
                             &home,
                             &candidate_cohort,
@@ -3165,8 +3051,9 @@ impl ExtensionHostManager {
                                 let d = dest_dir.clone();
                                 let s = source_dir.clone();
                                 let shared_c = Arc::clone(shared);
+                                let cohort = want.cohort.clone();
                                 tokio::task::spawn_blocking(move || {
-                                    if let Ok(host) = shared_c.ready_host(&HostCohort::reviewed())
+                                    if let Ok(host) = shared_c.ready_host(&cohort)
                                         && let Err(err) = host.grant_data_dir(&d)
                                     {
                                         if let Err(rollback_err) = std::fs::rename(&d, &s) {
@@ -3210,105 +3097,8 @@ impl ExtensionHostManager {
             *reviewed_owners = remaining;
         }
 
-        let plugins = async {
-            let mut last_err = None;
-            for (cohort, owners) in to_activate {
-                if owners.is_empty() {
-                    continue;
-                }
-                let host = match self.ensure_host(&cohort, policy).await {
-                    Ok(host) => host,
-                    Err(error) => {
-                        shared.diagnostic(format!(
-                            "{}: failed to ensure host: {error}",
-                            cohort.host_label()
-                        ));
-                        last_err = Some(error);
-                        continue;
-                    }
-                };
-                if let Some(runtime) = shared.cohort_runtime(&cohort) {
-                    let generation = runtime.host_generation.load(Ordering::SeqCst);
-                    let needs_fresh_module_cache = {
-                        let imported = runtime
-                            .imported_entries
-                            .lock()
-                            .expect("imported entries lock");
-                        imported.0 == generation
-                            && owners.iter().any(|(_, want)| {
-                                want.entries.iter().any(|(path, sha256)| {
-                                    imported
-                                        .1
-                                        .get(path)
-                                        .is_some_and(|prev_sha| prev_sha != sha256)
-                                })
-                            })
-                    };
-                    if needs_fresh_module_cache {
-                        let mut supervision = runtime.supervision.lock().expect("supervision lock");
-                        supervision.planned_restart = Some(generation);
-                        if !host.terminate_if_idle(DIRTY_RESTART_REASON) {
-                            supervision.planned_restart = None;
-                            supervision.dirty_restart_pending = true;
-                        }
-                        drop(supervision);
-                        continue;
-                    }
-                }
-                for (plugin_id, want) in owners {
-                    if host.has_exited() {
-                        break;
-                    }
-                    let content_hash = want.authority.content_hash.clone();
-                    self.activate_owner(
-                        &host,
-                        Activation {
-                            cohort: cohort.clone(),
-                            owner_id: plugin_id,
-                            name: want.plugin_name,
-                            authority: Some(want.authority),
-                            content_hash,
-                            entries: want.entries,
-                            host_services: want.host_services,
-                        },
-                    )
-                    .await;
-                }
-            }
-            match last_err {
-                Some(err) => Err(err),
-                None => Ok(()),
-            }
-        }
-        .await;
-
-        let mut cohorts_to_drop = Vec::new();
-        {
-            let agent_cohorts = shared.agent_cohorts.lock().expect("agent cohorts lock");
-            for (workspace, runtime) in agent_cohorts.iter() {
-                let has_owner = desired
-                    .values()
-                    .any(|d| d.cohort.agent_project_path().as_ref() == Some(workspace));
-                if !has_owner {
-                    let slot = runtime.host.lock().expect("host lock");
-                    match &*slot {
-                        HostSlot::Ready(host) | HostSlot::Unresponsive(host) => {
-                            host.terminate(NO_DESIRED_OWNERS_REASON.into());
-                        }
-                        HostSlot::Idle | HostSlot::Failed { .. } => {
-                            cohorts_to_drop.push(workspace.clone());
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        if !cohorts_to_drop.is_empty() {
-            let mut agent_cohorts = shared.agent_cohorts.lock().expect("agent cohorts lock");
-            for workspace in cohorts_to_drop {
-                agent_cohorts.remove(&workspace);
-            }
-        }
+        let plugins = self.activate_plugins(to_activate, policy).await;
+        shared.retire_undesired_hosts(|cohort| desired.values().any(|want| want.cohort == *cohort));
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Ok(());
         }
@@ -3767,11 +3557,13 @@ impl ExtensionHostManager {
                         .map_err(|error| format!("malformed activation answer: {error}"))
                 })
                 .and_then(|result| match result {
-                    ActivateResult::Ok { tools, commands } => Ok((tools, commands)),
+                    ActivateResult::Ok {
+                        tools, inactive, ..
+                    } => Ok((tools, inactive)),
                     ActivateResult::Failed { diagnostic } => Err(diagnostic),
                 });
             match outcome {
-                Ok((names, _slash)) => {
+                Ok((names, inactive)) => {
                     if want.tier() == HostTier::Builtin
                         && want.owner_id == "host:creator"
                         && let Some(module) = shared
@@ -3789,12 +3581,17 @@ impl ExtensionHostManager {
                         break;
                     }
                     tools.extend(names);
+                    for part in &inactive {
+                        let (name, reason) = (&part.part, &part.reason);
+                        shared.plugin_diagnostic(
+                            plugin_id,
+                            format!("part `{name}` is not running: {reason}"),
+                        );
+                    }
+                    let mut registry = shared.registry.lock().expect("registry lock");
+                    registry.note_inactive(&owner, inactive);
                     if let Some(scope) = &scope {
-                        shared
-                            .registry
-                            .lock()
-                            .expect("registry lock")
-                            .mark_scope_active(&owner, scope);
+                        registry.mark_scope_active(&owner, scope);
                     }
                 }
                 Err(reason) => {
@@ -3937,6 +3734,9 @@ impl ExtensionHostManager {
         cohort: &HostCohort,
         policy: bool,
     ) -> Result<Arc<HostProcess>, String> {
+        if matches!(cohort, HostCohort::Plugin(_)) {
+            return Err("a plugin process must belong to exactly one plugin".into());
+        }
         let shared = &self.shared;
         let runtime = shared.get_or_create_cohort_runtime(cohort);
         let tier = cohort.tier();
@@ -3958,12 +3758,7 @@ impl ExtensionHostManager {
             supervision.dirty_teardowns.clear();
             supervision.dirty_restart_pending = false;
             supervision.planned_restart = None;
-            let next_gen = match cohort {
-                HostCohort::Plugin(PluginCohort::Agent { .. }) => {
-                    shared.agent_host_generation.fetch_add(1, Ordering::SeqCst) + 1
-                }
-                _ => runtime.host_generation.fetch_add(1, Ordering::SeqCst) + 1,
-            };
+            let next_gen = shared.next_host_generation(cohort, &runtime);
             runtime.host_generation.store(next_gen, Ordering::SeqCst);
             *runtime
                 .imported_entries
@@ -3999,13 +3794,17 @@ impl ExtensionHostManager {
         // rest of the session. An explicit `bun` or `node` never falls back.
         let spawned = loop {
             runtime.spawn_attempts.fetch_add(1, Ordering::SeqCst);
+            if tier == HostTier::Plugin {
+                shared.plugin_spawn_attempts.fetch_add(1, Ordering::SeqCst);
+            }
             let options = shared.options.clone();
-            let snapshot_state_paths: Vec<_> = if tier == HostTier::Plugin {
+            let snapshot_state_paths: Vec<_> = if let HostCohort::Owner { plugin_id, .. } = cohort {
                 shared
                     .attachments
                     .lock()
                     .expect("attachments lock")
                     .values()
+                    .filter(|state| state.plugins.get(plugin_id).is_some())
                     .filter_map(|state| state.plugins.state_path().map(Path::to_path_buf))
                     .collect()
             } else {
@@ -4068,12 +3867,7 @@ impl ExtensionHostManager {
                 {
                     break Err(format!("{label} startup was superseded"));
                 }
-                let next_gen = match cohort {
-                    HostCohort::Plugin(PluginCohort::Agent { .. }) => {
-                        shared.agent_host_generation.fetch_add(1, Ordering::SeqCst) + 1
-                    }
-                    _ => runtime.host_generation.fetch_add(1, Ordering::SeqCst) + 1,
-                };
+                let next_gen = shared.next_host_generation(cohort, &runtime);
                 runtime.host_generation.store(next_gen, Ordering::SeqCst);
                 next_gen
             };
@@ -4176,169 +3970,6 @@ impl ExtensionHostManager {
             }
         }
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn host_requests_started(&self) -> Option<u64> {
-        self.shared
-            .ready_host(&HostCohort::reviewed())
-            .ok()
-            .map(|host| host.requests_started())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn host_pid(&self) -> Option<u32> {
-        self.shared
-            .ready_host(&HostCohort::reviewed())
-            .ok()
-            .and_then(|host| host.pid)
-    }
-}
-
-/// Human-readable host section for `/plugin`.
-pub fn render_status(manager: &ExtensionHostManager) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::from("Plugin host (experimental): ");
-    let status = manager.status();
-    match status.clone() {
-        HostStatus::Ready {
-            pid,
-            runtime,
-            runtime_version,
-            sandbox,
-            memory: _,
-        } => {
-            let _ = write!(
-                out,
-                "running · pid {} · {runtime} {runtime_version} · {sandbox}",
-                pid.map_or_else(|| "?".to_string(), |pid| pid.to_string()),
-            );
-        }
-        HostStatus::Failed { stderr_tail, .. } => {
-            let _ = write!(out, "{status}");
-            let tail = stderr_tail.trim();
-            if !tail.is_empty() {
-                let start = tail
-                    .char_indices()
-                    .rev()
-                    .nth(599)
-                    .map_or(0, |(index, _)| index);
-                let _ = write!(out, "\n  stderr: {}", &tail[start..]);
-            }
-        }
-        down => {
-            let _ = write!(out, "{down}");
-        }
-    }
-    for (workspace, runtime) in manager
-        .shared
-        .agent_cohorts
-        .lock()
-        .expect("agent cohorts lock")
-        .iter()
-    {
-        let slot = runtime.host.lock().expect("host lock");
-        match &*slot {
-            HostSlot::Ready(host) if !host.has_exited() && !host.is_retiring() => {
-                let _ = write!(
-                    out,
-                    "\n  agent host ({}): running · pid {} · {} {} · {}",
-                    workspace.display(),
-                    host.pid
-                        .map_or_else(|| "?".to_string(), |pid| pid.to_string()),
-                    host.runtime.kind.name(),
-                    host.runtime_version.get().map_or("?", String::as_str),
-                    host.sandbox.label()
-                );
-            }
-            HostSlot::Idle => {}
-            other => {
-                let status = other.status();
-                let _ = write!(out, "\n  agent host ({}): {status}", workspace.display());
-            }
-        }
-    }
-    if let Some(summary) = manager.runtime_summary() {
-        let _ = write!(out, "\n  runtime: {summary}");
-        // How the running host's cap is enforced, as its handshake settled
-        // it; with no host running there is nothing enforced to describe.
-        if let HostStatus::Ready { memory, .. } = &status {
-            let cap = manager.shared.options.supervision.memory_cap;
-            let _ = write!(out, " · {}", memory.describe(cap));
-        }
-    }
-    let _ = write!(
-        out,
-        "\n  spawn attempts: {} · engines attached: {}",
-        manager.spawn_attempts(),
-        manager.attached_engines()
-    );
-    // The built-in host is shown only once something has started it (nothing
-    // does yet); the lists and the shared-process count below are the plugin
-    // host's.
-    match manager.tier_status(HostTier::Builtin) {
-        HostStatus::Idle => {}
-        HostStatus::Ready {
-            pid,
-            runtime,
-            runtime_version,
-            sandbox,
-            memory: _,
-        } => {
-            let _ = write!(
-                out,
-                "\n  built-in host (tier 0): running · pid {} · {runtime} {runtime_version} · {sandbox}",
-                pid.map_or_else(|| "?".to_string(), |pid| pid.to_string()),
-            );
-        }
-        other => {
-            let _ = write!(out, "\n  built-in host (tier 0): {other}");
-        }
-    }
-    let (tools, commands, reviewed_owners) = {
-        let registry = manager.shared.registry.lock().expect("registry lock");
-        let reviewed_owners = registry
-            .owners()
-            .filter(|entry| {
-                entry.cohort == HostCohort::reviewed() && entry.state == OwnerState::Active
-            })
-            .count();
-        let tools: Vec<_> = registry
-            .live_tools()
-            .into_iter()
-            .filter(|tool| tool.cohort == HostCohort::reviewed())
-            .collect();
-        let commands: Vec<_> = registry
-            .live_commands()
-            .into_iter()
-            .filter(|command| command.cohort == HostCohort::reviewed())
-            .collect();
-        (tools, commands, reviewed_owners)
-    };
-    if reviewed_owners > 1 {
-        let _ = write!(
-            out,
-            "\n  {reviewed_owners} plugins share this one host process and can alter each other's behaviour"
-        );
-    }
-    for tool in tools {
-        let _ = write!(
-            out,
-            "\n  tool {} (extension:{}; needs approval, which your approval mode or a session grant for this exact call of this plugin build may give)",
-            tool.name, tool.plugin_name
-        );
-    }
-    for command in commands {
-        let _ = write!(
-            out,
-            "\n  command /{} (extension:{}; runs only when you invoke it)",
-            command.name, command.plugin_name
-        );
-    }
-    let diagnostics = manager.diagnostics();
-    for diagnostic in diagnostics.iter().rev().take(5).rev() {
-        let _ = write!(out, "\n  · {diagnostic}");
-    }
-    out
 }
 
 /// A plugin was enabled, disabled, trusted, revoked or removed: refresh the
@@ -4453,6 +4084,7 @@ pub fn status_report() -> String {
 }
 
 pub struct OwnerReport {
+    /// The approval class it runs under, not its own process.
     pub cohort: Option<HostCohort>,
     pub state: Option<OwnerState>,
     pub tools: Vec<String>,
@@ -4593,7 +4225,7 @@ fn desired_owners_from(
                     desired.insert(
                         plugin_id.clone(),
                         DesiredOwner {
-                            cohort: HostCohort::from_plugin_cohort(cohort),
+                            cohort: HostCohort::owner(cohort, &plugin_id, &source.plugin_name),
                             plugin_name: source.plugin_name.clone(),
                             authority: source.authority.clone(),
                             entries: Vec::new(),
@@ -4696,8 +4328,7 @@ impl DesiredScan {
                 .iter()
                 .filter_map(|(id, hash)| {
                     let want = self.owners.get(id)?;
-                    (&want.authority.content_hash == hash)
-                        .then(|| want.cohort.agent_workspace().map(PathBuf::from))
+                    (&want.authority.content_hash == hash).then(|| want.cohort.clone())
                 })
                 .collect();
             state.desired = desired;
@@ -5083,16 +4714,9 @@ impl HostAttachment {
             };
             state.selected_hosts.clone()
         };
-        hosts.into_iter().any(|path| {
-            let runtime = match path {
-                None => Arc::clone(&shared.plugin),
-                Some(path) => {
-                    let agents = shared.agent_cohorts.lock().expect("agent cohorts lock");
-                    let Some(runtime) = agents.get(&path) else {
-                        return false;
-                    };
-                    Arc::clone(runtime)
-                }
+        hosts.into_iter().any(|cohort| {
+            let Some(runtime) = shared.cohort_runtime(&cohort) else {
+                return false;
             };
             let slot = runtime.host.lock().expect("host lock");
             let supervision = runtime.supervision.lock().expect("supervision lock");
@@ -5226,14 +4850,19 @@ impl ManagerShared {
         if let Some(granted) = dsh_broker::test_grants() {
             return granted.contains(&service);
         }
-        let (_cohort, authorities) = {
+        let authorities = {
             let registry = self.registry.lock().expect("registry lock");
             if !dsh_broker::granted(&registry, owner, service) {
                 return false;
             }
-            let cohort = registry.cohort_of(owner).unwrap_or(HostCohort::reviewed());
-            (cohort.clone(), registry.cohort_authorities(&cohort))
+            let Some(cohort) = registry.cohort_of(owner) else {
+                return false;
+            };
+            registry.cohort_authorities(&cohort)
         };
+        if authorities.is_empty() {
+            return false;
+        }
         let Some(wanted) = codewhale_plugins::host_services::HostService::parse(service.name())
         else {
             return false;
@@ -5426,7 +5055,7 @@ pub fn install_ports() {
     host_port::install();
 }
 
-/// The manager for this engine process (one host per process and tier).
+/// The manager for this engine process.
 #[must_use]
 pub fn manager() -> Arc<ExtensionHostManager> {
     install_ports();

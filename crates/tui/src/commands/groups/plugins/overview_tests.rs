@@ -708,13 +708,120 @@ fn a_recommended_connector_is_shown_before_it_is_added() {
         );
     }
     let list = crate::commands::execute_with_config("/mcp recommendations", &mut app, &config);
-    assert!(list.action.is_none());
+    assert_eq!(
+        list.action,
+        Some(AppAction::Mcp(McpUiAction::RefreshCatalog)),
+        "looking may only read a newer list"
+    );
     assert!(
         list.message
             .is_some_and(|text| text.contains("/mcp add recommended playwright"))
+    );
+
+    let held = codewhale_engine::mcp::connector_catalog::held();
+    let limited = held
+        .catalog
+        .connections
+        .iter()
+        .max_by_key(|connection| connection.enabled_tools.len())
+        .expect("a bundled service");
+    let shown = crate::commands::execute_with_config(
+        &format!("/mcp recommendations {}", limited.id),
+        &mut app,
+        &config,
+    );
+    let Some(AppAction::OpenCommandReview {
+        title,
+        content,
+        details: None,
+        command,
+    }) = shown.action
+    else {
+        panic!("a service opens for review: {:?}", shown.message);
+    };
+    assert_eq!(title, limited.name);
+    let parts = [&limited.summary, &limited.url];
+    for part in parts.into_iter().chain(limited.enabled_tools.first()) {
+        assert!(content.contains(part), "{part}\n{content}");
+    }
+    let added = crate::commands::execute_with_config(&command, &mut app, &config);
+    assert_eq!(
+        added.action,
+        Some(AppAction::Mcp(McpUiAction::AddCatalog {
+            connection: Box::new(limited.clone())
+        }))
+    );
+    let moved = crate::commands::execute_with_config(
+        &format!(
+            "/mcp add recommended {} https://mcp.old.example/mcp",
+            limited.id
+        ),
+        &mut app,
+        &config,
+    );
+    assert!(
+        matches!(moved.action, Some(AppAction::OpenCommandReview { command: again, .. }) if again == command),
+        "an address other than the reviewed one is shown again, not added"
     );
     assert!(
         !config_path.exists(),
         "looking at a suggestion adds nothing"
     );
+}
+
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+#[test]
+fn a_claude_plugin_lists_its_hooks_and_names_what_is_left_out() {
+    let _lock = crate::test_support::lock_test_env();
+    let root = TempDir::new().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    let bundle = root.path().join(".codewhale/plugins/guard");
+    for (path, text) in [
+        (".claude-plugin/plugin.json", r#"{"name":"guard"}"#),
+        (
+            "hooks/hooks.json",
+            r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"sh \"${CLAUDE_PLUGIN_ROOT}/check.sh\" | tee -a log"}]}]}}"#,
+        ),
+        (
+            ".mcp.json",
+            r#"{"mcpServers":{
+                "local":{"command":"serve","env":{"MODE":"fast","PORT":"${GUARD_PORT:-80}","KEY":"${GUARD_KEY}"}},
+                "web":{"type":"http","url":"https://example.com/mcp","headers":{"X-Client":"guard"}}
+            }}"#,
+        ),
+        ("check.sh", "exit 0\n"),
+        ("themes/night.json", "{}"),
+    ] {
+        let path = bundle.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let mut app = create_app(root.path());
+
+    let (_, content, details, _) = review(run(&mut app, "trust guard"));
+    let hook = "PreToolUse (Bash): sh \"${CLAUDE_PLUGIN_ROOT}/check.sh\" | tee -a log";
+    for fact in [
+        "Runs commands automatically (hooks: 1)",
+        hook,
+        "Reads these environment variables: GUARD_KEY, GUARD_PORT",
+        "This version of Codewhale doesn't use: themes",
+    ] {
+        assert!(content.contains(fact), "missing {fact:?} in:\n{content}");
+    }
+    for fact in [
+        hook,
+        "KEY <- GUARD_KEY",
+        "MODE = fast",
+        "PORT = ${GUARD_PORT:-80}",
+        "headers=[X-Client = guard]",
+        "Not used: themes. Claude themes do not apply to Codewhale.",
+        "hooks: They run in the OS sandbox without network access",
+        "connectors (`local`): They run in the OS sandbox",
+    ] {
+        assert!(details.contains(fact), "missing {fact:?} in:\n{details}");
+    }
+    assert!(!details.contains("MODE <- "), "{details}");
 }

@@ -159,7 +159,7 @@ fn seam(plugin: &str) -> Seam {
     let manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions::default()));
     manager
         .shared
-        .plugin
+        .get_or_create_cohort_runtime(&HostCohort::reviewed())
         .host_generation
         .store(HOST_GENERATION, Ordering::SeqCst);
     let owner = {
@@ -205,7 +205,7 @@ impl Seam {
                 "fixture-model".into(),
                 std::env::temp_dir(),
                 None,
-                Arc::new(Vec::new()),
+                Vec::new(),
             ))
             .with_origin_turn_id("remote-turn")
     }
@@ -1424,7 +1424,7 @@ async fn a_real_host_round_trips_remote_broker_calls() {
             "fixture-model".into(),
             fixture.workspace().to_path_buf(),
             None,
-            Arc::new(Vec::new()),
+            Vec::new(),
         ))
         .with_origin_turn_id("remote-turn");
     context.execution.nested_call_gate = Some(gate.for_extension(

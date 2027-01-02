@@ -1938,6 +1938,8 @@ struct TurnIndex {
     /// therefore have been missed by it. Drained into `by_thread` when it is
     /// published.
     pending: Vec<(String, TurnIndexEntry)>,
+    removed_during_scan: HashSet<String>,
+    revision: u64,
 }
 
 /// The turn index as it is kept between processes: turn id -> owning thread.
@@ -1960,18 +1962,11 @@ const TURN_INDEX_SCHEMA_VERSION: u32 = 1;
 /// The cached turn index, beside the directories it describes.
 const TURN_INDEX_CACHE_FILE: &str = "turn-index.json";
 
-/// The fields a whole-directory turns read needs to build the index, without
-/// materializing the rest of a potentially large turn record.
-#[derive(Debug, Deserialize)]
-struct TurnIndexReference {
-    thread_id: String,
-    created_at: DateTime<Utc>,
-}
-
 impl RuntimeThreadStore {
     pub fn open(root: PathBuf) -> Result<Self> {
         let root = checked_runtime_store_root(root)?;
         ensure_runtime_store_dir(&root)?;
+        let root = checked_existing_runtime_store_dir(&root)?;
         let threads_dir = root.join("threads");
         let turns_dir = root.join("turns");
         let items_dir = root.join("items");
@@ -2002,6 +1997,7 @@ impl RuntimeThreadStore {
         // same store. Reuse the root event lock before any owner-derived path
         // is computed so all processes load exactly one durable owner.
         let owner_id = load_or_create_runtime_store_owner(&owner_path, &event_lock_path)?;
+        let turns = turn_index::handles_for(runtime_execution_scope(&owner_id, &event_lock_path));
         let store = Self {
             threads_dir,
             turns_dir,
@@ -2015,16 +2011,16 @@ impl RuntimeThreadStore {
             state_path,
             event_lock_path,
             thread_mutation: Arc::new(parking_lot::Mutex::new(())),
-            turn_mutation: Arc::new(parking_lot::ReentrantMutex::new(())),
+            turn_mutation: turns.mutation,
             goal_mutation: Arc::new(parking_lot::Mutex::new(())),
             mail_mutation: Arc::new(parking_lot::Mutex::new(())),
             item_index: Arc::new(parking_lot::RwLock::new(ItemIndex::default())),
             item_index_seed: Arc::new(parking_lot::Mutex::new(())),
             persist_caches: true,
             item_index_differs_from_cache: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            turn_index: Arc::new(parking_lot::RwLock::new(TurnIndex::default())),
-            turn_index_seed: Arc::new(parking_lot::Mutex::new(())),
-            turn_index_differs_from_cache: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            turn_index: turns.index,
+            turn_index_seed: turns.seed,
+            turn_index_differs_from_cache: turns.dirty,
             thread_progress: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             #[cfg(any(test, feature = "test-support"))]
             turn_dir_files_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -2106,18 +2102,7 @@ impl RuntimeThreadStore {
         run_id: &str,
         limit: usize,
     ) -> Result<Vec<codewhale_protocol::agent_mail::MissionMailEvent>> {
-        anyhow::ensure!((1..=100).contains(&limit), "Invalid mission mail limit");
-        let root = self
-            .threads_dir
-            .parent()
-            .context("Runtime store has no root")?;
-        let owner_path = root.join(AGENT_MAIL_OWNER_FILE);
-        let Some(owner_id) = read_runtime_store_owner(&owner_path)? else {
-            return Ok(Vec::new());
-        };
-        let scope = format!("{}:{run_id}", manager::agent_mail_workspace_id(workspace)?);
-        self.mail_store
-            .recent_mission_events(&scope, &owner_id, limit)
+        self.mission_mail_before(workspace, run_id, None, limit)
     }
 
     fn open_diagnostic_file(&self, path: &Path) -> Result<File> {
@@ -2876,6 +2861,7 @@ impl RuntimeThreadStore {
         let _turn_mutation = self.turn_mutation.lock();
         let path = self.turn_path(&turn.id)?;
         let stored = Self::turn_storage_value(turn)?;
+        self.invalidate_cold_turn_cache(turn, &path);
         write_json_atomic(&path, &stored).with_context(|| {
             RuntimeStoreRecordFailure::new(
                 RuntimeStoreOperation::Write,
@@ -2898,13 +2884,14 @@ impl RuntimeThreadStore {
         Ok(value)
     }
 
-    fn save_seed_turns_batch(&self, turns: &[TurnRecord]) -> Result<()> {
+    fn save_turns_batch(&self, turns: &[&TurnRecord]) -> Result<()> {
         let _turn_mutation = self.turn_mutation.lock();
         let mut files = Vec::with_capacity(turns.len());
         for turn in turns {
             let path = self.turn_path(&turn.id)?;
             reject_symlinked_store_file(&path)?;
             let payload = serde_json::to_vec_pretty(&Self::turn_storage_value(turn)?)?;
+            self.invalidate_cold_turn_cache(turn, &path);
             files.push((format!("{}.json", turn.id), payload));
         }
         let Some((first, _)) = files.first() else {
@@ -2925,7 +2912,7 @@ impl RuntimeThreadStore {
         )?;
         batch
             .replace_siblings(&files)
-            .context("Failed to publish saved-session turns")?;
+            .with_context(|| format!("Failed to write {} store turns", turns.len()))?;
         #[cfg(unix)]
         codewhale_util::files::WorkspaceFile::open_resolved_root(
             root,
@@ -3683,14 +3670,16 @@ impl RuntimeThreadStore {
     }
 
     fn remove_turn(&self, turn_id: &str) -> Result<()> {
+        let _mutation = self.turn_mutation.lock();
         let path = self.turn_path(turn_id)?;
         // An id that disappears can come back under another thread, and the
         // cached index would still name the one it left.
         if self.persist_caches && path.exists() {
             self.drop_persisted_turn_index();
         }
+        remove_file_if_exists(&path)?;
         self.forget_turn_in_index(turn_id);
-        remove_file_if_exists(&path)
+        Ok(())
     }
 
     fn remove_thread(&self, thread_id: &str) -> Result<()> {
@@ -3981,13 +3970,6 @@ impl RuntimeThreadStore {
         Ok((out, skipped))
     }
 
-    pub fn list_turns_for_thread(&self, thread_id: &str) -> Result<Vec<TurnRecord>> {
-        validated_record_id(thread_id, "thread id")?;
-        let mut out = self.list_all_turns()?;
-        out.retain(|turn| turn.thread_id == thread_id);
-        Ok(out)
-    }
-
     /// Every turn in the store, sorted by creation time. One directory scan;
     /// callers that need multiple threads' turns (boot recovery) use this
     /// instead of paying a full scan per thread (#3757).
@@ -4012,22 +3994,7 @@ impl RuntimeThreadStore {
             turn.validate_output_token_limit()?;
             out.push(turn);
         }
-        out.sort_by(|left, right| {
-            let left_parent = runtime_usage_partition_parent(left);
-            let right_parent = runtime_usage_partition_parent(right);
-            (
-                left.created_at,
-                left_parent.unwrap_or(left.id.as_str()),
-                left_parent.is_some(),
-                left.id.as_str(),
-            )
-                .cmp(&(
-                    right.created_at,
-                    right_parent.unwrap_or(right.id.as_str()),
-                    right_parent.is_some(),
-                    right.id.as_str(),
-                ))
-        });
+        turn_index::sort_turns_by_creation(&mut out);
         Ok(out)
     }
 

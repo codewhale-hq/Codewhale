@@ -1739,7 +1739,10 @@ fn pinned_search_provider_wins_over_provider_native_search() {
     });
 }
 
-const SEARCH_CONSENT_ENV: [&str; 14] = [
+const SEARCH_CONSENT_ENV: [&str; 18] = [
+    "EXA_API_KEY",
+    "TINYFISH_API_KEY",
+    "SPECSTREAM_API_KEY",
     "CODEWHALE_SEARCH_PROVIDER",
     "DEEPSEEK_SEARCH_PROVIDER",
     "CODEWHALE_SEARCH_API_KEY",
@@ -1753,6 +1756,7 @@ const SEARCH_CONSENT_ENV: [&str; 14] = [
     "SOFYA_API_KEY",
     "SERPLY_API_KEY",
     "SEARCHAPI_API_KEY",
+    "SERPAPI_API_KEY",
     "DEEPSEEK_API_KEY",
 ];
 
@@ -1761,11 +1765,7 @@ pub(super) fn with_search_consent_env<R>(
     body: impl FnOnce() -> R,
 ) -> R {
     let _lock = lock_test_env();
-    let _cleared: Vec<EnvVarGuard> = SEARCH_CONSENT_ENV
-        .iter()
-        .copied()
-        .map(EnvVarGuard::remove)
-        .collect();
+    let _cleared = SEARCH_CONSENT_ENV.map(EnvVarGuard::remove);
     let _set: Vec<EnvVarGuard> = set
         .iter()
         .map(|&(key, value)| EnvVarGuard::set(key, value))
@@ -1862,42 +1862,6 @@ fn search_setup_implies_third_party_consent() {
             );
         });
     }
-}
-
-#[test]
-fn search_provider_options_offer_any_keyless_then_present_keys() {
-    let ids = |options: Vec<SearchProviderOption>| -> Vec<String> {
-        options.into_iter().map(|option| option.id).collect()
-    };
-    with_search_consent_env(&[], || {
-        let options = search_provider_options(SearchProvider::Firecrawl, None);
-        assert_eq!(options[0].label, "Any");
-        assert!(options[0].keyless);
-        assert_eq!(ids(options), ["any", "firecrawl", "duckduckgo", "bing"]);
-        assert_eq!(
-            ids(search_provider_options(
-                SearchProvider::Metaso,
-                Some("mk-1")
-            )),
-            ["any", "firecrawl", "duckduckgo", "bing", "metaso"]
-        );
-        assert_eq!(
-            ids(search_provider_options(
-                SearchProvider::Firecrawl,
-                Some("tvly-abc")
-            )),
-            ["any", "firecrawl", "duckduckgo", "bing", "tavily"]
-        );
-        assert!(!search_provider_options(SearchProvider::Metaso, Some("mk-1"))[0].keyless);
-    });
-    with_search_consent_env(&[("SERPLY_API_KEY", "s"), ("TAVILY_API_KEY", "t")], || {
-        let options = search_provider_options(SearchProvider::Firecrawl, None);
-        assert_eq!(
-            ids(options.clone()),
-            ["any", "firecrawl", "duckduckgo", "bing", "tavily", "serply"]
-        );
-        assert!(options.iter().skip(4).all(|option| !option.keyless));
-    });
 }
 
 #[test]

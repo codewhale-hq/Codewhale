@@ -1,16 +1,36 @@
 # Pinned terminal components
 
-Source files in this directory are byte-for-byte from the upstream commit
-recorded in UPSTREAM.json. Keep the upstream MIT licence and component
-attribution with this source. Preview media and local sessions are excluded.
+`UPSTREAM.json` records the original snapshot and each subsequent update.
+Each update identifies the upstream commit and SHA-256 digests. Engine
+adaptations have separate local digests. Keep the upstream MIT licence and
+component attribution with this source. Preview media and local sessions
+are excluded.
 
-The Engine consumes the kit through a local path dependency, with no Git
-dependency and no package publication. Binary builds need only this checkout.
-Publishing codewhale-tui to crates.io requires this kit version on crates.io;
-that publication remains a separate release gate requiring founder approval.
+The Engine uses a local path dependency. Binary builds need only this
+checkout. Publishing codewhale-tui to crates.io requires this kit version
+on crates.io first. Publication requires separate founder approval.
 
-Adoption is deliberately incremental: each migrated renderer deletes its
-predecessor. Workflow progress, working/verification indicators, the metrics
+## One Sea
+
+The `one_sea_update` record pins the movable bar, terminal pictures, light
+field, model tables, provider shelf, pier, living whale and message box. It includes the ten
+Codewhale icon sources used by the dock, the whale and wordmark, and the
+Deep and Shallows palettes. The kit accepts provider and maker artwork from
+its host. This snapshot includes no such artwork.
+
+The Engine retains its protocol avatar types, package notices, posture
+layout, native editing geometry and showcase. The pier and sea galleries
+join the existing Engine gallery. The standalone pet gallery stays out. The PNG decoder is a development
+dependency used by the example and the dock tests. The runtime dependency
+set is unchanged.
+
+Check the imported contracts with
+`cargo test -p codewhale-ratatui --locked --test bar_dock --test sea --test sea_components --test pier --test living_whale --test conversation`.
+
+## Earlier integrations
+
+Adoption is incremental. Each migrated renderer replaces its predecessor.
+Workflow progress, working/verification indicators, the metrics
 row and posture row use the kit. MetricsLine and PostureBar own their complete
 shed, projection, render and pointer geometry; the Engine supplies measured
 facts, localized labels and hints, clock lifecycle, live/custom theme ink and

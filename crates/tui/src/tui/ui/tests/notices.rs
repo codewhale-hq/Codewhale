@@ -263,6 +263,7 @@ async fn save_another_key_and_fail_to_switch(
 ) {
     let identity = picker_provider_identity(config, ProviderKind::Zai, None).expect("Z.ai");
     let switched = apply_provider_picker_setup_confirmed(
+        true,
         app,
         engine,
         config,
@@ -591,6 +592,35 @@ async fn a_sign_in_that_cannot_be_saved_is_an_error_notice() {
 }
 
 #[tokio::test]
+async fn disabling_prompt_suggestion_preserves_the_local_example() {
+    let mut backend = ColorCompatBackend::new(
+        std::io::stdout(),
+        codewhale_palette::ColorDepth::Monochrome,
+        codewhale_palette::PaletteMode::Dark,
+    );
+    backend.set_terminal_size(ratatui::layout::Size::new(80, 24));
+    let mut terminal = Terminal::new(backend).unwrap();
+    let mut engine = mock_engine_handle();
+    let mut config = Config::default();
+    let mut app = create_test_app();
+    app.prediction.offer("/fleet Review these changes");
+    apply_command_result(
+        &mut terminal,
+        &mut app,
+        &mut engine.handle,
+        &mut config,
+        commands::CommandResult::action(AppAction::UpdatePromptSuggestion { enabled: false }),
+    )
+    .await
+    .unwrap();
+    assert!(!config.prompt_suggestion_enabled());
+    assert_eq!(
+        app.prediction.offered(),
+        Some("/fleet Review these changes")
+    );
+}
+
+#[tokio::test]
 async fn command_results_reach_the_conversation_as_the_right_kind() {
     let mut backend = ColorCompatBackend::new(
         std::io::stdout(),
@@ -642,6 +672,52 @@ async fn command_results_reach_the_conversation_as_the_right_kind() {
                 HistoryCell::System { content } if content == "Saved"
             )),
         }
+    }
+}
+
+#[tokio::test]
+async fn slash_compact_leaves_only_the_completed_receipt() {
+    let mut backend = ColorCompatBackend::new(
+        std::io::stdout(),
+        codewhale_palette::ColorDepth::Monochrome,
+        codewhale_palette::PaletteMode::Dark,
+    );
+    backend.set_terminal_size(ratatui::layout::Size::new(80, 24));
+    let mut terminal = Terminal::new(backend).unwrap();
+    for (input, focus) in [("/compact", None), ("/compact tides", Some("tides"))] {
+        let mut app = create_test_app();
+        let mut engine = mock_engine_handle();
+        let mut config = configure_manual_compaction_test_route(&mut app);
+        let before = app.history.len();
+        let result = commands::execute_with_config(input, &mut app, &config);
+        apply_command_result(
+            &mut terminal,
+            &mut app,
+            &mut engine.handle,
+            &mut config,
+            result,
+        )
+        .await
+        .unwrap();
+        let codewhale_engine::core::ops::Op::CompactContext { id, compaction, .. } =
+            engine.rx_op.try_recv().expect("compact request")
+        else {
+            panic!("expected a compact request");
+        };
+        assert_eq!(compaction.focus.as_deref(), focus);
+        apply_compaction_started(&mut app, id.clone(), false);
+        assert_eq!(app.history.len(), before);
+        apply_compaction_completed(
+            &mut app,
+            &id,
+            false,
+            "6 → 3 messages".into(),
+            Some(6),
+            Some(3),
+            Some("tide observations".into()),
+        );
+        assert_eq!(app.history.len(), before + 1);
+        assert_eq!(last_notice(&app).compaction_id(), Some(id.as_str()));
     }
 }
 

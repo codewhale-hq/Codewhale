@@ -36,6 +36,11 @@ use codewhale_runtime::config::Config;
 use codewhale_util::utils::spawn_supervised;
 
 mod engine_driver;
+mod execution_owner;
+#[cfg(test)]
+pub(crate) use execution_owner::record_dead_test_owner;
+pub(crate) use execution_owner::{MissingExecutionStore, ensure_execution_owner_dead};
+use execution_owner::{execution_lease_path, validate_execution_id};
 mod queue_persist;
 mod runtime_authority;
 
@@ -1124,21 +1129,6 @@ impl TaskExecutionLease {
             _generation_owner: owner,
         }))
     }
-}
-
-fn validate_execution_id(value: &str, length: usize) -> Result<()> {
-    if value.len() != length || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        bail!("Invalid task execution identity");
-    }
-    Ok(())
-}
-
-fn execution_lease_path(root: &Path, scope: &str, generation: &str) -> Result<PathBuf> {
-    validate_execution_id(scope, 64)?;
-    validate_execution_id(generation, 32)?;
-    Ok(root
-        .join("execution-owners")
-        .join(format!("{scope}.{generation}.lock")))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -6461,7 +6451,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn active_progress_keeps_idle_alive_until_wall_timeout() -> Result<()> {
         let root = crate::test_support::test_scratch_dir("deepseek-task-test");
         let mut config = short_test_config(root);

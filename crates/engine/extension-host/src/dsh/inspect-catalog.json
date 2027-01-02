@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "targetDshVersion": "0.2.2-rc.1",
+  "targetDshVersion": "0.4.0-rc.1",
   "host": {
     "services": [
       {
@@ -73,9 +73,99 @@
         "availabilityText": "Available to every plugin that injects it.",
         "methods": [
           {
+            "name": "registerProvider",
+            "signature": "registerProvider(create: SkillProviderFactory): () => void",
+            "summary": "Offer a /skills-<provider> command to list and preview user-invocable skills. No instructions are sent to the model."
+          },
+          {
             "name": "registerRoot",
             "signature": "registerRoot(definition: { path: string }): () => void",
             "summary": "Add a bundle-relative folder of SKILL.md packages. At most 8 roots per plugin. Absolute paths, links, empty components, . and .. are refused."
+          }
+        ]
+      },
+      {
+        "key": "workingDirectory",
+        "group": "dsh",
+        "summary": "The directory of the current tool invocation.",
+        "availability": "tool-invocation",
+        "availabilityText": "Answers only inside a live tool call of the plugin.",
+        "methods": [
+          {
+            "name": "get",
+            "signature": "get(session: Session): string",
+            "summary": "Read the working directory for this exact session."
+          },
+          {
+            "name": "ensure",
+            "signature": "ensure(agent: Agent, signal?: AbortSignal): Promise<string>",
+            "summary": "Get the directory of this live caller."
+          },
+          {
+            "name": "host",
+            "signature": "host(session: Session): undefined",
+            "summary": "The caller uses the local host."
+          }
+        ]
+      },
+      {
+        "key": "sandboxPolicy",
+        "group": "dsh",
+        "summary": "Conservative read-only policy for local plugin execution.",
+        "availability": "always",
+        "availabilityText": "Available to every plugin that injects it.",
+        "methods": [
+          {
+            "name": "resolve",
+            "signature": "resolve(): { mode: \"read-only\" }",
+            "summary": "Does not grant access to files, processes or the network."
+          }
+        ]
+      },
+      {
+        "key": "fs",
+        "group": "dsh",
+        "summary": "Read-only text access through the Engine.",
+        "availability": "review-grant",
+        "availabilityText": "Served by the Engine only when the plugin's review granted it.",
+        "methods": [
+          {
+            "name": "resolve",
+            "signature": "resolve(path: string, options?: { cwd?: string, signal?: AbortSignal }): Promise<FsTarget>",
+            "summary": "Create a reference scoped to this invocation and workspace."
+          },
+          {
+            "name": "readText",
+            "signature": "readText(target: FsTarget, signal?: AbortSignal): Promise<string>",
+            "summary": "Return a complete small text file. Truncated or formatted results are refused."
+          }
+        ]
+      },
+      {
+        "key": "subprocess",
+        "group": "dsh",
+        "summary": "Bounded read-only Git queries through the Engine.",
+        "availability": "review-grant",
+        "availabilityText": "Served by the Engine only when the plugin's review granted it.",
+        "methods": [
+          {
+            "name": "spawn",
+            "signature": "spawn(spec: SubprocessSpawnSpec): SubprocessHandle",
+            "summary": "Collect the output of permitted Git queries at the workspace root. Interactive processes and environment overrides are refused."
+          }
+        ]
+      },
+      {
+        "key": "mcpManager",
+        "group": "dsh",
+        "summary": "One reviewed hosted MCP endpoint, with authentication held by the Engine.",
+        "availability": "review-grant",
+        "availabilityText": "Served by the Engine only when the plugin's review granted it.",
+        "methods": [
+          {
+            "name": "register",
+            "signature": "register(name: string, server: McpServer): () => void",
+            "summary": "Propose the exact HTTPS server from the review. Credentials and redirects stay with Codewhale."
           }
         ]
       },
@@ -147,14 +237,19 @@
       {
         "key": "systemPrompt",
         "group": "dsh",
-        "summary": "The child agent's persona slot, reachable only inside an agent/created listener.",
-        "availability": "child-agent-hook",
-        "availabilityText": "Answers only inside an agent/created listener, on the child agent.",
+        "summary": "The child persona slot or an attributed section describing a reviewed MCP server.",
+        "availability": "always",
+        "availabilityText": "Available to every plugin that injects it.",
         "methods": [
           {
             "name": "section",
             "signature": "agent.ctx.systemPrompt.section({ name: 'deployment:persona-prefix', order: agent.ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'), text: string }): () => void",
             "summary": "Set the child's persona text, at most 32 KiB, once. name must be the string deployment:persona-prefix (the PERSONA_PREFIX_SECTION value) and order must be what getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') returns, which is 0. Anything else is refused. Called anywhere else it fails. The Engine's own system prompt cannot be replaced."
+          },
+          {
+            "name": "getSectionOrder",
+            "signature": "getSectionOrder(name: \"MCP_SERVERS\"): number",
+            "summary": "Use this order for a short attributed MCP guidance section bearing the managed server name."
           }
         ]
       },
@@ -872,6 +967,8 @@
       "sessions",
       "llm",
       "sandboxPolicy",
+      "workingDirectory",
+      "mcpManager",
       "credentials",
       "fs",
       "subprocess",
@@ -1434,241 +1531,1504 @@
     "seats": [
       {
         "seat": "customize.plugins.detail",
-        "drawn": true,
-        "where": "The plugin's own page under Customize, Plugins."
+        "where": "On the plugin page under Customize, Plugins.",
+        "surfaces": [
+          "desktop",
+          "web"
+        ]
       },
       {
         "seat": "conversation.composer.dock",
-        "drawn": false,
-        "where": "Under the composer. The desktop app does not place it yet."
+        "where": "Below the conversation composer.",
+        "surfaces": [
+          "desktop",
+          "web"
+        ]
       },
       {
         "seat": "conversation.chat.node",
-        "drawn": false,
-        "where": "Inside the conversation. The desktop app does not place it yet."
+        "where": "In the conversation transcript.",
+        "surfaces": [
+          "desktop",
+          "web"
+        ]
       },
       {
         "seat": "workpane.panel",
-        "drawn": false,
-        "where": "The work pane. The desktop app does not place it yet."
+        "where": "In the work pane.",
+        "surfaces": [
+          "desktop",
+          "web"
+        ]
       },
       {
         "seat": "sidebar.section",
-        "drawn": false,
-        "where": "The sidebar. The desktop app does not place it yet."
+        "where": "In the sidebar.",
+        "surfaces": [
+          "desktop",
+          "web"
+        ]
       },
       {
         "seat": "command.row",
-        "drawn": false,
-        "where": "The command list. The desktop app does not place it yet."
+        "where": "In the command list.",
+        "surfaces": [
+          "desktop",
+          "web"
+        ]
       }
     ],
     "slots": [
       {
         "slot": "plugins.bundle.config",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "kind": "keyed",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
       },
       {
         "slot": "plugins.row.config",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "kind": "keyed",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
       },
       {
         "slot": "plugins.tab",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "plugins.detail.section",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "plugins.item",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "plugins.detail.actions",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "plugins.detail.badge",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "settings.section",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "settings.section.icon",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "settings.plugin.item",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "earlier": true
       },
       {
         "slot": "settings.general.item",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "settings.plugins.tab",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "earlier": true
       },
       {
         "slot": "web-ui.plugin.item",
         "seat": "customize.plugins.detail",
-        "supported": true
+        "supported": true,
+        "earlier": true
       },
       {
         "slot": "conversation.chat.node",
         "seat": "conversation.chat.node",
-        "supported": true
+        "supported": true,
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
       },
       {
         "slot": "conversation.chat.turnTail",
         "seat": "conversation.chat.node",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
       },
       {
         "slot": "conversation.chat.assistant-actions",
         "seat": "conversation.chat.node",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
       },
       {
         "slot": "conversation.chat.commandview",
         "seat": "conversation.chat.node",
-        "supported": true
+        "supported": true,
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
       },
       {
         "slot": "conversation.chat.text-interaction",
         "seat": "conversation.chat.node",
-        "supported": true
+        "supported": true,
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
       },
       {
         "slot": "conversation.user.text.node",
         "seat": "conversation.chat.node",
-        "supported": true
+        "supported": true,
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
       },
       {
         "slot": "tool.call.toolview",
         "seat": "conversation.chat.node",
-        "supported": true
+        "supported": true,
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
       },
       {
         "slot": "conversation.view",
         "seat": "conversation.chat.node",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
       },
       {
         "slot": "conversation.input.dock",
         "seat": "conversation.composer.dock",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
       },
       {
         "slot": "conversation.input.overlay",
         "seat": "conversation.composer.dock",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
       },
       {
         "slot": "conversation.input.right",
         "seat": "conversation.composer.dock",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
       },
       {
         "slot": "conversation.composer.dock",
         "seat": "conversation.composer.dock",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
       },
       {
         "slot": "sidebar.right.pane.tab",
         "seat": "workpane.panel",
-        "supported": true
+        "supported": true,
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "none"
       },
       {
         "slot": "sidebar.right.pane.tab.title",
         "seat": "workpane.panel",
-        "supported": true
+        "supported": true,
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "none"
       },
       {
         "slot": "shell.overlay",
         "seat": "workpane.panel",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "main",
         "seat": "workpane.panel",
-        "supported": true
+        "supported": true,
+        "kind": "keyed",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
       },
       {
         "slot": "main.conversation",
         "seat": "workpane.panel",
-        "supported": true
+        "supported": true,
+        "kind": "single",
+        "scope": "session-maybe",
+        "replaceRisk": "shadows-shipped-ui"
       },
       {
         "slot": "main.page-menu",
         "seat": "workpane.panel",
-        "supported": true
+        "supported": true,
+        "earlier": true
       },
       {
         "slot": "sidebar.panellist",
         "seat": "sidebar.section",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "sidebar.channels",
         "seat": "sidebar.section",
-        "supported": true
+        "supported": true,
+        "earlier": true
       },
       {
         "slot": "sidebar.workspaces",
         "seat": "sidebar.section",
-        "supported": true
+        "supported": true,
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
       },
       {
         "slot": "sidebar.footer.action",
         "seat": "sidebar.section",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "sidebar.session.row.leading",
         "seat": "sidebar.section",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "sidebar.workspaces.session.row.action",
         "seat": "sidebar.section",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
       },
       {
         "slot": "conversation.session.header.actions",
         "seat": "command.row",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
       },
       {
         "slot": "conversation.session.header.lineage",
         "seat": "command.row",
-        "supported": true
+        "supported": true,
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
       },
       {
         "slot": "conversation.session.header.utilities",
         "seat": "command.row",
-        "supported": true
+        "supported": true,
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
       },
       {
         "slot": "contextMenu.icon",
         "seat": null,
         "supported": false,
-        "reason": "no ADE seat yet"
+        "reason": "No seat inside a menu yet.",
+        "kind": "keyed",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "app-cast.overlay",
+        "seat": null,
+        "supported": false,
+        "reason": "It belongs to one DSH feature that Codewhale does not have.",
+        "kind": "keyed",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "connectors.custom",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale's own Connectors page shows custom servers.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "contextMenu.content",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat inside a menu yet.",
+        "kind": "keyed",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.approval.detail",
+        "seat": null,
+        "supported": false,
+        "reason": "What a person is asked to approve is drawn by Codewhale alone.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.chat.aside",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat beside the transcript yet.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.chat.flow",
+        "seat": null,
+        "supported": false,
+        "reason": "It replaces a part of the conversation that Codewhale draws itself.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.chat.markdown.fence",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat inside rendered Markdown yet.",
+        "kind": "hoc",
+        "scope": "session",
+        "replaceRisk": "wraps-owner-content"
+      },
+      {
+        "slot": "conversation.chat.message.images",
+        "seat": null,
+        "supported": false,
+        "reason": "It replaces a part of the conversation that Codewhale draws itself.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.chat.reasoning.body",
+        "seat": null,
+        "supported": false,
+        "reason": "It replaces a part of the conversation that Codewhale draws itself.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.chat.selection-actions",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on selected text yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.chat.user-actions",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on a user message yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.chat.user.before",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on a user message yet.",
+        "kind": "chain",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.chat.user.images",
+        "seat": null,
+        "supported": false,
+        "reason": "It replaces a part of the conversation that Codewhale draws itself.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.composer",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat that stands in for the composer yet.",
+        "kind": "chain",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.composer.bar",
+        "seat": null,
+        "supported": false,
+        "reason": "The composer itself is Codewhale's; a plugin adds to it through the composer dock.",
+        "kind": "single",
+        "scope": "session-maybe",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.header",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "session-maybe",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.header.leading",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.hero.agentPreset",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale's own control picks the preset.",
+        "kind": "single",
+        "scope": "session-maybe",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.hero.brand.mark",
+        "seat": null,
+        "supported": false,
+        "reason": "The name and mark in the window are Codewhale's.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.hero.frame",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on the new-session page yet.",
+        "kind": "hoc",
+        "scope": "root",
+        "replaceRisk": "wraps-owner-content"
+      },
+      {
+        "slot": "conversation.hero.headline",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on the new-session page yet.",
+        "kind": "hoc",
+        "scope": "root",
+        "replaceRisk": "wraps-owner-content"
+      },
+      {
+        "slot": "conversation.hero.options",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on the new-session page yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.hero.workspace",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale owns choosing folders and what a session may reach.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.hero.workspace.directoryFlow",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale owns choosing folders and what a session may reach.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.hero.workspace.mark",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on the new-session page yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.input.activity",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat in the composer row yet.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.input.attachments",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale's own rail shows attachments.",
+        "kind": "single",
+        "scope": "session-maybe",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.input.left",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat in the composer row yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.input.model",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale's own control picks the model.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.input.model.label",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale's own control picks the model.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.input.model.options",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale's own control picks the model.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.input.model.pane",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale's own control picks the model.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.input.model.teamIcon",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale's own control picks the model.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.input.permission",
+        "seat": null,
+        "supported": false,
+        "reason": "What a person is asked to approve is drawn by Codewhale alone.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.input.placeholder",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat in the composer row yet.",
+        "kind": "chain",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.input.plan",
+        "seat": null,
+        "supported": false,
+        "reason": "What a person is asked to approve is drawn by Codewhale alone.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.input.reference.icon",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat in the composer row yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.plan-review.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "What a person is asked to approve is drawn by Codewhale alone.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.session",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.session.header",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.session.header.corner",
+        "seat": null,
+        "supported": false,
+        "reason": "The header row takes one kind of entry today.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.session.header.views.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "The header row takes one kind of entry today.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.session.panel.activity.icon",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat in the session panel yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.session.panel.activity.item.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat in the session panel yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.session.panel.activity.item.content",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat in the session panel yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.session.panel.activity.item.details",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat in the session panel yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.session.panel.activity.item.status",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat in the session panel yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.session.panel.environment.row",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat in the session panel yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.session.panel.section",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat in the session panel yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "conversation.session.panel.section.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat in the session panel yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "conversation.trajectory.images",
+        "seat": null,
+        "supported": false,
+        "reason": "It belongs to one DSH feature that Codewhale does not have.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "deliverables.file.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on a file yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "deliverables.review.file.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on a file yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "devtools.bottom.tab",
+        "seat": null,
+        "supported": false,
+        "reason": "It belongs to one DSH feature that Codewhale does not have.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "forge.change-request.card.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "It belongs to DSH's code host view, which Codewhale does not have.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "forge.changes.file.menu",
+        "seat": null,
+        "supported": false,
+        "reason": "It belongs to DSH's code host view, which Codewhale does not have.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "forge.changes.toolbar",
+        "seat": null,
+        "supported": false,
+        "reason": "It belongs to DSH's code host view, which Codewhale does not have.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "forge.diff.comment.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "It belongs to DSH's code host view, which Codewhale does not have.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "forge.diff.line.annotation",
+        "seat": null,
+        "supported": false,
+        "reason": "It belongs to DSH's code host view, which Codewhale does not have.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "forge.review.conversation",
+        "seat": null,
+        "supported": false,
+        "reason": "It belongs to DSH's code host view, which Codewhale does not have.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "plugins.add.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale's own page installs plugins.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "plugins.bundle.activation",
+        "seat": null,
+        "supported": false,
+        "reason": "The plugin page has one place for a plugin today.",
+        "kind": "keyed",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "plugins.bundle.settings",
+        "seat": null,
+        "supported": false,
+        "reason": "The plugin page has one place for a plugin today.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "plugins.item.control",
+        "seat": null,
+        "supported": false,
+        "reason": "The plugin page has one place for a plugin today.",
+        "kind": "keyed",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "plugins.item.preview",
+        "seat": null,
+        "supported": false,
+        "reason": "The plugin page has one place for a plugin today.",
+        "kind": "keyed",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "plugins.section.detail",
+        "seat": null,
+        "supported": false,
+        "reason": "The plugin page has one place for a plugin today.",
+        "kind": "keyed",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "rightbar",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "rightbar.session",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "root",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "settings.action",
+        "seat": null,
+        "supported": false,
+        "reason": "Sign-in, account and provider settings are Codewhale's own.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "settings.close",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "settings.general.group",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat inside a settings group yet.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "settings.general.group.data.item",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat inside a settings group yet.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "settings.general.group.display.item",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat inside a settings group yet.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "settings.general.group.interaction.item",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat inside a settings group yet.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "settings.general.group.notifications.item",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat inside a settings group yet.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "settings.general.group.updates.item",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat inside a settings group yet.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "settings.header",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "settings.launcher",
+        "seat": null,
+        "supported": false,
+        "reason": "Sign-in, account and provider settings are Codewhale's own.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "settings.launcher.notifications",
+        "seat": null,
+        "supported": false,
+        "reason": "Sign-in, account and provider settings are Codewhale's own.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "settings.models.footer",
+        "seat": null,
+        "supported": false,
+        "reason": "Sign-in, account and provider settings are Codewhale's own.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "settings.models.provider-card",
+        "seat": null,
+        "supported": false,
+        "reason": "Sign-in, account and provider settings are Codewhale's own.",
+        "kind": "keyed",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "settings.models.sign-in",
+        "seat": null,
+        "supported": false,
+        "reason": "Sign-in, account and provider settings are Codewhale's own.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "settings.notice",
+        "seat": null,
+        "supported": false,
+        "reason": "Sign-in, account and provider settings are Codewhale's own.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "settings.onboarding",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale's own first-run steps.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "settings.remoteConnection.content",
+        "seat": null,
+        "supported": false,
+        "reason": "Pairing a device is Codewhale's own.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "settings.remoteConnection.extensions",
+        "seat": null,
+        "supported": false,
+        "reason": "Pairing a device is Codewhale's own.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "settings.trigger",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "shell.bottom",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "shell.leading",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "shell.quota-notice",
+        "seat": null,
+        "supported": false,
+        "reason": "Sign-in, account and provider settings are Codewhale's own.",
+        "kind": "chain",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "sidebar.brand.mark",
+        "seat": null,
+        "supported": false,
+        "reason": "The name and mark in the window are Codewhale's.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "sidebar.brand.name",
+        "seat": null,
+        "supported": false,
+        "reason": "The name and mark in the window are Codewhale's.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "sidebar.chat.conversation",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "sidebar.panellist.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "The sidebar takes one kind of entry today.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.panellist.trailing",
+        "seat": null,
+        "supported": false,
+        "reason": "The sidebar takes one kind of entry today.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.right.tab.document",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat for a file preview yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.right.tab.document.action",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat for a file preview yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.right.tab.document.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on a file yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.right.tab.document.office.native",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat for a file preview yet.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "sidebar.right.tab.document.office.native.action",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat for a file preview yet.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "sidebar.right.tab.document.office.pdf",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat for a file preview yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.right.tab.document.office.pdf.action",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat for a file preview yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.right.tab.document.office.spreadsheet",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat for a file preview yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "sidebar.right.tab.document.unpreviewable",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat for a file preview yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.right.tab.files.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on a file yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.right.tab.guide",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on the empty panel yet.",
+        "kind": "chain",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.right.tab.guide.actions",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on the empty panel yet.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.right.tab.guide.entry",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat on the empty panel yet.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.right.tab.menu.item",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat inside a menu yet.",
+        "kind": "list",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.session.action",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "hoc",
+        "scope": "root",
+        "replaceRisk": "wraps-owner-content"
+      },
+      {
+        "slot": "sidebar.session.row.hover",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat inside a session row yet.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.session.row.trailing",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat inside a session row yet.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.settings",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "sidebar.toggle.badge",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own window, columns and navigation, and a plugin does not replace them.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "sidebar.workspaces.directoryFlow",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale owns choosing folders and what a session may reach.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "sidebar.workspaces.header.action",
+        "seat": null,
+        "supported": false,
+        "reason": "The sidebar takes one kind of entry today.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidebar.workspaces.session.menu.item",
+        "seat": null,
+        "supported": false,
+        "reason": "No seat inside a menu yet.",
+        "kind": "list",
+        "scope": "root",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "sidechat.conversation",
+        "seat": null,
+        "supported": false,
+        "reason": "It belongs to one DSH feature that Codewhale does not have.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "tool.call.images",
+        "seat": null,
+        "supported": false,
+        "reason": "It replaces a part of the conversation that Codewhale draws itself.",
+        "kind": "single",
+        "scope": "session",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "tool.view.cordis",
+        "seat": null,
+        "supported": false,
+        "reason": "It belongs to one DSH feature that Codewhale does not have.",
+        "kind": "keyed",
+        "scope": "session",
+        "replaceRisk": "none"
+      },
+      {
+        "slot": "workspace.dialogs.directoryFlow",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale owns choosing folders and what a session may reach.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "workspace.picker.directoryFlow",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale owns choosing folders and what a session may reach.",
+        "kind": "single",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "workspace.toast",
+        "seat": null,
+        "supported": false,
+        "reason": "Codewhale draws its own notices.",
+        "kind": "keyed",
+        "scope": "root",
+        "replaceRisk": "shadows-shipped-ui"
+      },
+      {
+        "slot": "sidebar.schedule",
+        "seat": null,
+        "supported": false,
+        "reason": "Scheduled tasks need their own sidebar section and actions to open task settings or create a task.",
+        "external": true
       }
     ],
     "theme": {

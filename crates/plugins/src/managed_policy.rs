@@ -1,13 +1,12 @@
 //! Managed (organization/fleet) plugin policy: the Runtime-side enforcement primitive.
 //!
 //! An organization governs its members' Runtimes by delivering a policy document
-//! to each machine; this module only defines the document and enforces it.
-//! Delivery (network fetch, control-plane client, MDM deployment) is out of
-//! scope: the policy arrives as a local file.
+//! to each machine. Signed enrollments pin a dedicated key and the member
+//! identity. A verified local snapshot is checked at every enforcement point.
 //!
 //! Semantics, in order of importance:
-//! - **Absent policy means today's exact behaviour.** Every plugin that enables
-//!   now must still enable when no policy file exists.
+//! - Without enrollment an absent policy preserves existing behavior. An
+//!   enrolled Engine requires a signed, current policy even on first launch.
 //! - **Local state can never defeat the policy.** Enforcement lives in the
 //!   registry's `apply_state` choke point, so a plugin enabled before the
 //!   policy arrived, or an `enabled: true` bit hand-edited into `state.json`,
@@ -38,6 +37,12 @@ use serde::{Deserialize, Serialize};
 
 use super::context::HostEnvironment;
 use codewhale_config::PluginId;
+
+mod signed;
+pub use signed::{
+    SIGNED_POLICY_FILE_NAME, install_signed_policy, invalidate_signed_policy,
+    signed_policy_enrollment,
+};
 
 /// Schema version of the managed policy document, versioned exactly like
 /// `PluginStateFile`: a required `schema_version` field that must match.
@@ -109,9 +114,14 @@ pub fn resolve_managed_policy_path(
         .map_err(|error| format!("Managed plugin policy source could not be resolved: {error}"))
 }
 
-/// Load the policy document. A missing file is [`ManagedPolicyOutcome::Absent`]
-/// (today's behaviour); any other failure is [`ManagedPolicyOutcome::Invalid`].
+/// A missing file is [`ManagedPolicyOutcome::Absent`] only for local policy.
 pub fn load_managed_policy(path: &Path) -> ManagedPolicyOutcome {
+    if signed::selected(path) {
+        return match signed::load(path) {
+            Ok(policy) => ManagedPolicyOutcome::Loaded(policy),
+            Err(error) => ManagedPolicyOutcome::Invalid(error),
+        };
+    }
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == ErrorKind::NotFound => {

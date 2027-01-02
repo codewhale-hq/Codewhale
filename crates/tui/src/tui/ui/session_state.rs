@@ -5,7 +5,7 @@
 
 use super::*;
 use codewhale_engine::core::ops::SessionSnapshot;
-use codewhale_engine::session_manager::SessionWriteOwner;
+use codewhale_engine::session_manager::{ComposerDraft, SessionWriteOwner};
 
 pub(crate) struct OfflineQueueTransition {
     lease: Arc<codewhale_engine::session_manager::OfflineQueueLease>,
@@ -83,14 +83,43 @@ pub(crate) fn install_offline_queue_transition(
     app: &mut App,
     transition: Option<OfflineQueueTransition>,
 ) -> bool {
+    install_queue_transition(app, transition, false)
+}
+
+pub(crate) fn install_queue_transition_parking_draft(
+    app: &mut App,
+    transition: Option<OfflineQueueTransition>,
+) -> Option<(String, Option<codewhale_skills::SkillProvenance>)> {
+    if !install_queue_transition(app, transition, true) {
+        return None;
+    }
+    Some((app.active_skill.take()?, app.active_skill_provenance.take()))
+}
+
+fn install_queue_transition(
+    app: &mut App,
+    transition: Option<OfflineQueueTransition>,
+    park_draft: bool,
+) -> bool {
     let Some(transition) = transition else {
         return false;
     };
     restore_preparing_steers(app);
+    let composer = park_draft.then(|| composer_draft_to_park(app)).flatten();
+    let parked = composer.is_some();
     // The request retains the old Arc until the actor finishes its write.
     // Acquiring the next lease does not release the previous editor early.
-    persist_offline_queue_state(app);
-    if app.queued_draft.take().is_some() {
+    persist_offline_queue_with(app, composer);
+    let left = app
+        .offline_queue_lease
+        .as_ref()
+        .map(|lease| lease.session_id().to_string());
+    crate::tui::open_sessions::note_switch(left.as_deref(), transition.lease.session_id());
+    if park_draft {
+        app.active_skill = None;
+        app.active_skill_provenance = None;
+    }
+    if app.queued_draft.take().is_some() || parked {
         app.clear_input();
     }
     app.queued_draft_was_held = false;
@@ -98,9 +127,67 @@ pub(crate) fn install_offline_queue_transition(
     app.held_restored_queue = 0;
     app.set_current_session_id(Some(transition.lease.session_id().to_string()));
     app.offline_queue_lease = Some(transition.lease);
-    transition
+    let had_composer = transition
         .restored
-        .is_some_and(|state| restore_matching_offline_queue_state(app, state))
+        .as_ref()
+        .is_some_and(|state| state.composer.is_some());
+    let restored = transition
+        .restored
+        .is_some_and(|state| restore_matching_offline_queue_state(app, state));
+    if had_composer {
+        persist_offline_queue_state(app);
+    }
+    restored
+}
+
+fn composer_draft_to_park(app: &mut App) -> Option<ComposerDraft> {
+    let owner = app.offline_queue_lease.as_ref()?.session_id().to_string();
+    if app.current_session_id.as_deref() != Some(owner.as_str())
+        || (app.api_messages.is_empty() && !crate::tui::open_sessions::is_saved(&owner))
+    {
+        return None;
+    }
+    app.leave_history_recall();
+    app.auto_expand_oversized_paste();
+    if app.input.trim().is_empty() {
+        return None;
+    }
+    let mut message = QueuedMessage::new(app.input.clone(), app.active_skill.clone());
+    message.skill_provenance = app.active_skill_provenance.clone();
+    Some(ComposerDraft {
+        message: queued_ui_to_session(&message).ok()?,
+        cursor: app.cursor_position,
+        selection_anchor: app.selection_anchor,
+    })
+}
+
+fn restore_composer_draft(app: &mut App, composer: ComposerDraft) {
+    let message = composer.message;
+    if app.queued_draft.is_some() {
+        if app.input != message.display {
+            return;
+        }
+    } else if !app.input.trim().is_empty() {
+        app.remember_draft_for_recovery(message.display);
+        return;
+    } else {
+        app.input = message.display;
+        app.active_skill = message.skill_instruction;
+        app.active_skill_provenance = message.skill_provenance;
+        app.resync_command_line_claim();
+    }
+    let length = app.input.chars().count();
+    let cursor = composer.cursor.min(length);
+    app.cursor_position = cursor;
+    app.selection_anchor = composer
+        .selection_anchor
+        .filter(|anchor| *anchor <= length && *anchor != cursor);
+}
+
+pub(crate) fn persist_offline_queue_on_exit(app: &mut App) {
+    let composer = composer_draft_to_park(app);
+    persist_offline_queue_with(app, composer);
+    crate::tui::open_sessions::note_exit(app);
 }
 
 pub(crate) fn offline_queue_is_empty(app: &App) -> bool {
@@ -390,6 +477,9 @@ pub(crate) fn restore_matching_offline_queue_state(
     } else {
         app.queued_draft = None;
         app.queued_draft_was_held = false;
+    }
+    if let Some(composer) = state.composer {
+        restore_composer_draft(app, composer);
     }
     app.needs_redraw = true;
     true
@@ -764,6 +854,13 @@ pub(crate) fn persist_full_reset_snapshot(app: &mut App) {
             return;
         }
     };
+    if SessionManager::default_location().is_ok_and(|manager| {
+        super::session_shutdown::is_empty_reset_snapshot(app, &manager, &session)
+    }) {
+        app.set_current_session_id(Some(session.metadata.id));
+        app.retire_work_projection_pending();
+        return;
+    }
     let projection = saved_work_projection(app, &session);
     app.set_current_session_id(Some(session.metadata.id.clone()));
     match persist_with_pending_work_boundary(
@@ -913,6 +1010,8 @@ pub(crate) fn recover_engine_event_disconnect(app: &mut App) -> bool {
     app.is_loading = false;
     app.is_compacting = false;
     app.active_compaction = None;
+    app.manual_compaction_id = None;
+    app.retire_event_notices(super::compaction_flow::COMPACTION_PROGRESS);
     app.manual_compaction_queued = false;
     app.deferred_manual_compaction = None;
     app.is_purging = false;
@@ -1060,6 +1159,10 @@ pub(crate) fn record_turn_activity(app: &mut App, event: &EngineEvent, now: Inst
 }
 
 pub(crate) fn persist_offline_queue_state(app: &App) {
+    persist_offline_queue_with(app, None);
+}
+
+fn persist_offline_queue_with(app: &App, composer: Option<ComposerDraft>) {
     let Some(lease) = app
         .offline_queue_lease
         .as_ref()
@@ -1082,7 +1185,7 @@ pub(crate) fn persist_offline_queue_state(app: &App) {
         }
         return;
     };
-    if offline_queue_is_empty(app) {
+    if offline_queue_is_empty(app) && composer.is_none() {
         persistence_actor::persist(PersistRequest::ClearOfflineQueue {
             lease: Arc::clone(lease),
         });
@@ -1106,6 +1209,7 @@ pub(crate) fn persist_offline_queue_state(app: &App) {
     let state = OfflineQueueState {
         messages,
         draft,
+        composer,
         ..OfflineQueueState::default()
     };
     persistence_actor::persist(PersistRequest::OfflineQueue {
@@ -1261,7 +1365,7 @@ pub(crate) fn resume_launch_session(app: &mut App, session_id: &str) -> commands
     let path = manager
         .sessions_dir()
         .join(format!("{}.json", saved.metadata.id));
-    if !path.exists() {
+    if !codewhale_engine::session_manager::document_exists(&path) {
         return failed(app, "saved session file is gone");
     }
     app.launch.dissolve_card(app.ambient_clock_ms);
@@ -1354,6 +1458,7 @@ async fn confirm_pending_launch(
         }
         let control = codewhale_engine::core::ops::SessionControlId::new();
         engine.try_send(Op::SyncSession {
+            fresh_route: None,
             expected: Some(Box::new(previous)),
             control: control.clone(),
             session_id: app.current_session_id.clone(),
@@ -1480,47 +1585,6 @@ pub(crate) async fn sync_runtime_workspace_state(app: &App, workspace: PathBuf) 
     if let Some(current) = app.runtime_services.task_manager.as_ref() {
         current.set_default_workspace(workspace).await;
     }
-}
-
-pub(crate) async fn switch_workspace(
-    app: &mut App,
-    engine_handle: &mut EngineHandle,
-    config: &Config,
-    workspace: PathBuf,
-) {
-    if app.is_loading {
-        let busy = app.tr(MessageId::WorkspaceSwitchBusy).into_owned();
-        app.show_command_result(busy.clone(), StatusToastLevel::Warning);
-        app.add_message(HistoryCell::System { content: busy });
-        return;
-    }
-
-    let shown = workspace.display().to_string();
-    if app.workspace == workspace {
-        app.show_command_result(
-            app.tr(MessageId::WorkspaceUnchanged)
-                .replace("{path}", &shown),
-            StatusToastLevel::Info,
-        );
-        return;
-    }
-
-    apply_workspace_runtime_state(app, config, workspace.clone());
-    sync_runtime_workspace_state(app, workspace.clone()).await;
-
-    replace_tui_engine(app, config, engine_handle).await;
-    if !app.api_messages.is_empty() {
-        let _ = engine_handle.send(app.session_sync_op()).await;
-    }
-
-    let switched = app
-        .tr(MessageId::WorkspaceSwitched)
-        .replace("{path}", &shown);
-    app.add_message(HistoryCell::System { content: switched });
-    app.show_command_result(
-        app.tr(MessageId::WorkspaceStatus).replace("{path}", &shown),
-        StatusToastLevel::Success,
-    );
 }
 
 pub(super) fn restore_with_connection_notice(
@@ -1768,12 +1832,15 @@ pub(crate) fn mirror_saved_model_in_config(
 ) -> Result<(), String> {
     config.verify_provider_identity(identity)?;
     if identity.provider == ProviderKind::Deepseek {
-        config.default_text_model = Some(model);
-        return Ok(());
+        config.default_text_model = Some(model.clone());
     }
-    config
-        .set_provider_model_override(identity, Some(model))
-        .map_err(|error| error.to_string())
+    let entry = config
+        .provider_config_for_mut(identity)
+        .map_err(|error| error.to_string())?;
+    entry.model_policy = Some(codewhale_config::ModelPolicy::Pinned);
+    entry.model_family = None;
+    entry.model = Some(model);
+    Ok(())
 }
 
 pub(crate) fn mirror_saved_context_window_in_config(
@@ -1938,42 +2005,13 @@ pub(crate) fn resolve_loaded_session_route(app: &mut App, config: &Config) {
     }
 }
 
-/// Derive a short display title from the API message list.
-///
-/// Tries several strategies in order:
-/// 1. If the first user message starts with a known slash command (`/goal`,
-///    `/fleet`, `/workflow`, etc.), use the command + first argument.
-/// 2. Otherwise, take the first meaningful line and cut it at a natural
-///    phrase boundary (period, comma, colon, or word boundary) within
-///    `SESSION_TITLE_MAX_CHARS`, never splitting mid-word.
-///
-/// Never leaks raw prompt text — the result is always a concise label.
-pub(crate) fn derive_session_title(messages: &[Message]) -> Option<String> {
-    let text = codewhale_engine::session_manager::conversation_title_prompt(messages)?;
-
-    let first_line = codewhale_engine::session_manager::sanitize_session_title(
-        text.lines().next().unwrap_or("").trim(),
-    );
-    let first_line = first_line.trim();
-    if first_line.is_empty() {
-        return None;
-    }
-
-    // Slash command: extract command name + first reasonable argument.
-    if let Some(rest) = first_line.strip_prefix('/') {
-        let parts: Vec<&str> = rest.split_whitespace().collect();
-        return match parts.as_slice() {
-            [] => None,
-            [cmd] => Some(format!("/{cmd}")),
-            [cmd, arg, ..] => {
-                let arg_short = short_title_truncate(arg, 24);
-                Some(format!("/{cmd} {arg_short}"))
-            }
-        };
-    }
-
-    Some(short_title_truncate(first_line, SESSION_TITLE_MAX_CHARS))
+pub(crate) fn derive_session_title(messages: &[impl AsRef<Message>]) -> Option<String> {
+    codewhale_engine::session_title::derived_session_title(messages)
 }
+
+#[cfg(test)]
+#[path = "tests/session_names.rs"]
+mod session_names;
 
 #[cfg(test)]
 mod derived_title_tests {
@@ -1999,7 +2037,6 @@ mod derived_title_tests {
             derive_session_title(&msgs).as_deref(),
             Some("Fix ]0;PWNEDthe build 会議")
         );
-        // Controls alone leave no title to derive.
         assert_eq!(derive_session_title(&[user("\u{1b}\u{7}\u{200b}")]), None);
     }
 
@@ -2010,7 +2047,7 @@ mod derived_title_tests {
         let messages = [handoff, user("/goal Fix the diagnostic display")];
         assert_eq!(
             derive_session_title(&messages).as_deref(),
-            Some("/goal Fix")
+            Some("Fix the diagnostic display")
         );
         assert_eq!(
             codewhale_engine::session_manager::conversation_title_prompt(&messages),
@@ -2279,7 +2316,7 @@ mod launch_resume_tests {
         let manager = SessionManager::new(dir.path().join("sessions")).unwrap();
         let (handle, actor) = persistence_actor::spawn_persistence_actor(manager);
         assert!(
-            !super::super::event_loop::persist_settled_session_on_shutdown(&mut app, &handle)
+            !super::super::session_shutdown::persist_settled_session_on_shutdown(&mut app, &handle)
                 .unwrap()
         );
         assert!(handle.try_send(PersistRequest::Shutdown));
@@ -2711,6 +2748,8 @@ pub(crate) struct PendingFreshSession {
     previous_source: Option<codewhale_engine::core::ops::SessionSnapshotSource>,
     provider_identity: codewhale_runtime::config::ProviderIdentity,
     model: String,
+    pub(super) target_model: String,
+    pub(super) target_route: Option<Box<codewhale_engine::route_runtime::ValidatedRuntimeRoute>>,
     workspace: PathBuf,
     mode: AppMode,
     agent_preset: Option<String>,
@@ -2739,14 +2778,15 @@ pub(crate) fn begin_fresh_session(
     draft: Option<String>,
     session_role: Option<codewhale_engine::session_roles::SessionRole>,
 ) -> Result<(), String> {
-    if crate::tui::thread_session::start_another(app) {
+    let keeps_draft = draft.as_deref() == Some(app.input.as_str());
+    if crate::tui::thread_session::start_another(app, keeps_draft) {
         return Ok(());
     }
     if app.session_transition_blocked() || app.remote_control.runtime_chat_blocks_local_dispatch() {
         return Err("Cannot start a new session while the current session is busy.".to_string());
     }
     if !force
-        && (!app.input.trim().is_empty()
+        && ((!keeps_draft && !app.input.trim().is_empty())
             || !app.queued_messages.is_empty()
             || app.queued_draft.is_some())
     {
@@ -2785,6 +2825,8 @@ pub(crate) fn begin_fresh_session(
         previous_source: None,
         provider_identity,
         model: app.model.clone(),
+        target_model: app.model.clone(),
+        target_route: None,
         workspace: app.workspace.clone(),
         mode: app.mode,
         agent_preset,
@@ -2868,13 +2910,24 @@ pub(crate) fn poll_fresh_session(app: &mut App, engine: &EngineHandle) -> bool {
             engine.send_reserved_op(
                 first,
                 Op::SyncSession {
+                    fresh_route: pending.target_route.as_deref().map(|route| {
+                        let compaction = app.compaction_config_for_route(
+                            route.identity.provider,
+                            &route.model,
+                            codewhale_engine::route_budget::known_route_limits(
+                                route.candidate.limits(),
+                            ),
+                            Some(route.context_window),
+                        );
+                        Box::new((route.clone(), compaction))
+                    }),
                     expected: Some(Box::new(snapshot)),
                     control: pending.control.clone(),
                     session_id: Some(pending.id.clone()),
                     messages: Vec::new(),
                     system_prompt: None,
                     system_prompt_override: false,
-                    model: pending.model.clone(),
+                    model: pending.target_model.clone(),
                     workspace: pending.workspace.clone(),
                     mode: pending.mode,
                     agent_preset: pending.agent_preset.clone(),
@@ -2957,7 +3010,7 @@ fn fresh_session_ack_matches(
                 ),
             )
         && workspace == pending.workspace.as_path()
-        && model == pending.model.as_str()
+        && model == pending.target_model.as_str()
 }
 
 pub(crate) fn acknowledge_fresh_session(
@@ -3006,7 +3059,8 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
         app.pending_fresh_session = Some(pending);
         return false;
     }
-    let preserve_input = app.input != pending.input
+    let preserve_input = pending.draft.as_deref() == Some(app.input.as_str())
+        || app.input != pending.input
         || app.cursor_position != pending.input_cursor
         || app.pending_paste_reference != pending.paste_reference
         || app.oversized_paste_full_text != pending.oversized_paste
@@ -3045,6 +3099,15 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     app.session_context_references.clear();
     app.tool_evidence.clear();
     app.set_current_session_id(Some(pending.id.clone()));
+    if let Some(route) = pending.target_route {
+        app.set_model_selection(pending.target_model);
+        app.set_active_route_resolution(
+            route.candidate.endpoint().base_url.clone(),
+            route.candidate.limits(),
+            route.context_window,
+        );
+        app.update_model_compaction_budget();
+    }
     app.install_conversation_mode(pending.agent_preset.clone(), None);
     app.install_session_role(pending.session_role.clone());
     if let Some(draft) = pending.draft.take().filter(|_| !preserve_input) {

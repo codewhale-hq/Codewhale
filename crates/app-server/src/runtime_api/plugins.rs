@@ -10,7 +10,7 @@
 //! so a GUI client can never bypass a review the TUI would require.
 //!
 //! Marketplace endpoints share `plugins::marketplace::document` with the
-//! `/plugin marketplace` command: local catalog documents only, tiers are
+//! `/plugin marketplace` command: local and remote catalog documents, tiers are
 //! display-only, and installs route through the same reviewed installer.
 
 use std::collections::{BTreeMap, HashMap};
@@ -30,8 +30,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use codewhale_plugins::host_services::{
-    HostServiceWireState, PersonVia, PluginApprover, PluginCohort, ReviewApproval, ReviewPeer,
-    cohort_of, host_service_wire_state, offered,
+    HostServiceWireState, PersonVia, PluginApprover, PluginCohort, ReviewApproval, cohort_of,
+    host_service_wire_state, offered,
 };
 use codewhale_plugins::marketplace::document::{
     CatalogInstallResolution, load_catalog_document, resolve_candidate_install,
@@ -44,11 +44,12 @@ use codewhale_plugins::types::{
     LoadedPlugin, PluginDiagnostic, PluginDiagnosticLevel, PluginReviewEntry, PluginScope,
 };
 
+use super::dsh_slots::{DshSeat, dsh_seat_table};
 use super::{ApiError, PolicyOrApiError, RuntimeApiState};
 
 const PLUGIN_UI_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const PLUGIN_UI_SLOT: &str = "customize.plugins.detail";
-const PLUGIN_UI_SEATS: [&str; 6] = [
+pub(super) const PLUGIN_UI_SEATS: [&str; 6] = [
     PLUGIN_UI_SLOT,
     "conversation.composer.dock",
     "conversation.chat.node",
@@ -69,106 +70,6 @@ const DSH_FRAME_MODULES: [&str; 9] = [
     "@deepseek-ai/dsh-credentials",
 ];
 const DSH_ROUTE_METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
-
-enum DshSeat {
-    Seat(&'static str),
-    Unsupported(&'static str),
-}
-
-const DSH_SEAT_TABLE: [(&str, DshSeat); 41] = [
-    ("plugins.bundle.config", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    ("plugins.row.config", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    ("plugins.tab", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    ("plugins.detail.section", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    ("plugins.item", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    ("plugins.detail.actions", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    ("plugins.detail.badge", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    ("settings.section", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    ("settings.section.icon", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    ("settings.plugin.item", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    ("settings.general.item", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    ("settings.plugins.tab", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    ("web-ui.plugin.item", DshSeat::Seat(PLUGIN_UI_SLOT)),
-    (
-        "conversation.chat.node",
-        DshSeat::Seat("conversation.chat.node"),
-    ),
-    (
-        "conversation.chat.turnTail",
-        DshSeat::Seat("conversation.chat.node"),
-    ),
-    (
-        "conversation.chat.assistant-actions",
-        DshSeat::Seat("conversation.chat.node"),
-    ),
-    (
-        "conversation.chat.commandview",
-        DshSeat::Seat("conversation.chat.node"),
-    ),
-    (
-        "conversation.chat.text-interaction",
-        DshSeat::Seat("conversation.chat.node"),
-    ),
-    (
-        "conversation.user.text.node",
-        DshSeat::Seat("conversation.chat.node"),
-    ),
-    (
-        "tool.call.toolview",
-        DshSeat::Seat("conversation.chat.node"),
-    ),
-    ("conversation.view", DshSeat::Seat("conversation.chat.node")),
-    (
-        "conversation.input.dock",
-        DshSeat::Seat("conversation.composer.dock"),
-    ),
-    (
-        "conversation.input.overlay",
-        DshSeat::Seat("conversation.composer.dock"),
-    ),
-    (
-        "conversation.input.right",
-        DshSeat::Seat("conversation.composer.dock"),
-    ),
-    (
-        "conversation.composer.dock",
-        DshSeat::Seat("conversation.composer.dock"),
-    ),
-    ("sidebar.right.pane.tab", DshSeat::Seat("workpane.panel")),
-    (
-        "sidebar.right.pane.tab.title",
-        DshSeat::Seat("workpane.panel"),
-    ),
-    ("shell.overlay", DshSeat::Seat("workpane.panel")),
-    ("main", DshSeat::Seat("workpane.panel")),
-    ("main.conversation", DshSeat::Seat("workpane.panel")),
-    ("main.page-menu", DshSeat::Seat("workpane.panel")),
-    ("sidebar.panellist", DshSeat::Seat("sidebar.section")),
-    ("sidebar.channels", DshSeat::Seat("sidebar.section")),
-    ("sidebar.workspaces", DshSeat::Seat("sidebar.section")),
-    ("sidebar.footer.action", DshSeat::Seat("sidebar.section")),
-    (
-        "sidebar.session.row.leading",
-        DshSeat::Seat("sidebar.section"),
-    ),
-    (
-        "sidebar.workspaces.session.row.action",
-        DshSeat::Seat("sidebar.section"),
-    ),
-    (
-        "conversation.session.header.actions",
-        DshSeat::Seat("command.row"),
-    ),
-    (
-        "conversation.session.header.lineage",
-        DshSeat::Seat("command.row"),
-    ),
-    (
-        "conversation.session.header.utilities",
-        DshSeat::Seat("command.row"),
-    ),
-    ("contextMenu.icon", DshSeat::Unsupported("no ADE seat yet")),
-];
 
 // ---------------------------------------------------------------------------
 // Response shapes
@@ -216,6 +117,7 @@ pub(super) struct PluginSummaryEntry {
     pub(super) enabled: bool,
     pub(super) trust_status: &'static str,
     pub(super) active: bool,
+    pub(super) native_isolation: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) native_service_state: Option<&'static str>,
     pub(super) approved_by: Option<PluginApprover>,
@@ -235,8 +137,6 @@ pub(super) struct PluginSummaryEntry {
 pub(super) struct PluginHostServiceEntry {
     pub(super) service: &'static str,
     pub(super) state: HostServiceWireState,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) withheld_by: Vec<ReviewPeer>,
 }
 
 #[derive(Debug, Serialize)]
@@ -302,6 +202,9 @@ pub(super) struct PluginDetailResponse {
     pub(super) reviewed_at: Option<String>,
     pub(super) review_history: Vec<PluginReviewEntry>,
     pub(super) review: PluginReviewPayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) native_service:
+        Option<codewhale_engine::extension_host::native_report::NativeServiceReport>,
     pub(super) ui_slots: Vec<PluginUiSlotDeclaration>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) ui_slots_unavailable: Option<PluginUiSlotsUnavailable>,
@@ -413,8 +316,16 @@ pub(super) struct TrustPluginRequest {
     pub(super) token: String,
     #[serde(default)]
     pub(super) host_services_token: Option<String>,
+    #[serde(default, deserialize_with = "selected_host_services")]
+    pub(super) host_services: Option<Vec<codewhale_plugins::host_services::HostService>>,
     #[serde(flatten)]
     pub(super) expected: PluginExpectation,
+}
+
+fn selected_host_services<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<codewhale_plugins::host_services::HostService>>, D::Error> {
+    Vec::deserialize(input).map(Some)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -464,8 +375,6 @@ fn plugin_changed(selector: &str) -> ApiError {
 #[derive(Debug, Deserialize)]
 pub(super) struct AddMarketplaceRequest {
     pub(super) name: String,
-    /// LOCAL catalog document path (kimi/claude/codex/dsh/codewhale format,
-    /// auto-detected). Never fetched over the network.
     pub(super) path: String,
 }
 
@@ -527,15 +436,9 @@ fn summary_host_services(
             .into_iter()
             .map(|line| {
                 let state = host_service_wire_state(&plugin.host_services, &line);
-                let withheld_by = if state == HostServiceWireState::CanUse {
-                    line.withheld_by
-                } else {
-                    Vec::new()
-                };
                 PluginHostServiceEntry {
                     service: line.service.name(),
                     state,
-                    withheld_by,
                 }
             })
             .collect();
@@ -552,7 +455,6 @@ fn summary_host_services(
             } else {
                 HostServiceWireState::NotOffered
             },
-            withheld_by: Vec::new(),
         })
         .collect()
 }
@@ -599,6 +501,7 @@ fn plugin_summary(
             plugin.trust_status.as_str()
         },
         active: plugin.active() && !needs_native_review,
+        native_isolation: "per-plugin-sandbox-required",
         native_service_state: (plugin.inventory.native > 0).then(|| {
             if needs_native_review {
                 return "needs_review";
@@ -622,7 +525,12 @@ fn plugin_summary(
         content_hash: plugin.content_hash.clone(),
         capability_hash: plugin.capability_hash.clone(),
         state_generation: plugin.state_generation,
-        diagnostics: plugin.diagnostics.iter().map(diagnostic_entry).collect(),
+        diagnostics: plugin
+            .diagnostics
+            .iter()
+            .chain(&codewhale_engine::plugin_sandbox::notes(plugin))
+            .map(diagnostic_entry)
+            .collect(),
     }
 }
 
@@ -675,8 +583,14 @@ async fn review_payload(
         .unwrap_or_default();
     mcp_servers.sort_by(|a, b| a.name.cmp(&b.name));
     let commands = component_names(&plugin.components.commands, Some("md"), true).await;
-    let agents = component_names(&plugin.components.agents, Some("toml"), false).await;
-    let hooks = component_names(&plugin.components.hooks, None, false).await;
+    let agents = codewhale_plugins::runtime::agent_file_names(&plugin.components.agents, 512)
+        .await
+        .0;
+    let hooks = plugin
+        .reviewed_hooks
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     let mut skills: Vec<_> = plugin
         .skill_snapshots
         .iter()
@@ -689,7 +603,7 @@ async fn review_payload(
 
     let host_services = registry
         .and_then(|reg| {
-            reg.host_service_review_for(plugin.name(), &PluginApprover::person(PersonVia::App))
+            reg.host_service_review_for(plugin.id.as_str(), &PluginApprover::person(PersonVia::App))
         })
         .filter(|review| !review.lines.is_empty());
 
@@ -707,6 +621,19 @@ async fn review_payload(
         hooks,
         host_services,
     }
+}
+
+/// The authority under which this plugin's code may run now, if it may.
+fn live_native_authority(
+    plugin: &LoadedPlugin,
+    registry: Option<&codewhale_plugins::PluginRegistry>,
+) -> Option<codewhale_config::PluginAuthority> {
+    (plugin.inventory.native > 0
+        && plugin.active()
+        && !needs_native_review(plugin)
+        && codewhale_plugins::activation::extension_host_policy_enabled())
+    .then(|| registry?.authority_for(plugin.id.as_str()))
+    .flatten()
 }
 
 async fn plugin_detail(
@@ -734,6 +661,9 @@ async fn plugin_detail(
         reviewed_at: plugin.reviewed_at.clone(),
         review_history: plugin.review_history.clone(),
         review: review_payload(plugin, registry).await,
+        native_service: live_native_authority(plugin, registry).map(|authority| {
+            codewhale_engine::extension_host::manager().native_service_report(&authority)
+        }),
         ui_slots: Vec::new(),
         ui_slots_unavailable: None,
     }
@@ -1211,7 +1141,7 @@ fn declared_dsh_keys(verified: &[(String, Vec<u8>)]) -> Vec<&'static (&'static s
         .filter(|(path, _)| path.rsplit('/').next() != Some("package.json"))
         .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
         .collect();
-    DSH_SEAT_TABLE
+    dsh_seat_table()
         .iter()
         .filter(|(key, _)| texts.iter().any(|text| quoted_in(text, key)))
         .collect()
@@ -1968,6 +1898,8 @@ pub(super) struct MarketplaceCatalogEntry {
     pub(super) tier: String,
     pub(super) added_at: String,
     pub(super) source_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) signed_index: Option<codewhale_plugins::marketplace::remote::SignedIndex>,
     pub(super) candidate_count: usize,
     pub(super) warning_count: usize,
     pub(super) error_count: usize,
@@ -2073,6 +2005,7 @@ fn marketplace_catalog_entry(
         tier: entry.catalog.provenance.tier.to_string(),
         added_at: entry.added_at.clone(),
         source_path: entry.source_path.clone(),
+        signed_index: entry.signed.clone(),
         candidate_count: entry.catalog.total_candidates(),
         warning_count: entry.catalog.warning_count(),
         error_count: entry.catalog.error_count(),
@@ -2803,13 +2736,31 @@ pub(super) async fn trust_plugin_api(
     Path(selector): Path<String>,
     Json(req): Json<TrustPluginRequest>,
 ) -> Result<Json<PluginActionResponse>, ApiError> {
+    if req
+        .host_services_token
+        .as_ref()
+        .is_some_and(|token| token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(ApiError::bad_request("Invalid host service review token"));
+    }
+    let host_services = match (req.host_services_token, req.host_services) {
+        (Some(token), Some(services)) => Some(
+            codewhale_plugins::host_services::token_for_services(&token, &services),
+        ),
+        (None, Some(services)) if !services.is_empty() => {
+            return Err(ApiError::bad_request(
+                "host_services needs the host_services_token of the review that showed them",
+            ));
+        }
+        (token, _) => token,
+    };
     Ok(Json(
         run_registry_mutation(
             &state,
             &selector,
             RegistryMutation::Trust {
                 token: &req.token,
-                host_services_token: req.host_services_token.as_deref(),
+                host_services_token: host_services.as_deref(),
             },
             req.expected,
         )
@@ -2943,9 +2894,28 @@ pub(super) async fn add_marketplace(
     State(state): State<RuntimeApiState>,
     Json(req): Json<AddMarketplaceRequest>,
 ) -> Result<(StatusCode, Json<MarketplaceActionResponse>), ApiError> {
+    let remote = if codewhale_plugins::marketplace::remote::is_remote(&req.path) {
+        let network = state
+            .config
+            .read()
+            .network
+            .clone()
+            .map(codewhale_net::network_policy::NetworkPolicy::from)
+            .unwrap_or_default();
+        Some(
+            codewhale_plugins::marketplace::remote::fetch(&req.name, &req.path, &network)
+                .await
+                .map_err(|err| ApiError::bad_request(err.to_string()))?,
+        )
+    } else {
+        None
+    };
     let response = with_marketplace_store(&state, move |state, store| {
-        let loaded = load_catalog_document(&req.name, &state.workspace, &req.path)
-            .map_err(ApiError::bad_request)?;
+        let loaded = match remote {
+            Some(loaded) => loaded,
+            None => load_catalog_document(&req.name, &state.workspace, &req.path)
+                .map_err(ApiError::bad_request)?,
+        };
         let candidate_count = loaded.candidate_count;
         let warning_count = loaded.warning_count;
         store
@@ -3453,14 +3423,7 @@ async fn admit_plugin_settings(
             })
             .flatten();
         match entry {
-            Some(entry) if entry.state == HostServiceWireState::CanUse => {
-                if !entry.withheld_by.is_empty() {
-                    return Err(ApiError::forbidden(
-                        "settings host service is withheld while another active plugin lacks that grant",
-                    )
-                    .with_code("plugin_settings_withheld"));
-                }
-            }
+            Some(entry) if entry.state == HostServiceWireState::CanUse => {}
             _ => {
                 return Err(ApiError::forbidden(
                     "plugin has not been granted the settings host service",

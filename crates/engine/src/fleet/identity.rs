@@ -15,7 +15,7 @@ use codewhale_config::{
 };
 
 use super::profile::AgentProfile;
-use super::roster::{FleetRoster, ProfileOrigin};
+use super::roster::{FleetRoster, ProfileOrigin, plugin_agent_id};
 use super::store::{
     FleetFile, FleetScope, MemberCapability, load_fleet_at, resolve_selected_fleet,
 };
@@ -330,6 +330,27 @@ pub fn resolve_member_in_profiles<'a>(
         })
     {
         return Ok(Some(member));
+    }
+
+    if kind.is_none()
+        && let Some((plugin_name, id)) = value.split_once(':')
+    {
+        let from_plugin = |member: &&AgentProfile| {
+            member
+                .plugin_authority
+                .as_ref()
+                .is_some_and(|authority| authority.plugin_name == plugin_name)
+        };
+        let apart = plugin_agent_id(plugin_name, id);
+        let named = [apart.as_str(), id].into_iter().find_map(|id| {
+            profiles
+                .iter()
+                .filter(from_plugin)
+                .find(|member| member.id.eq_ignore_ascii_case(id))
+        });
+        if named.is_some() {
+            return Ok(named);
+        }
     }
 
     // A saved raw ID or qualified route outranks a coincident friendly label.

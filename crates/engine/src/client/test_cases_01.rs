@@ -1605,6 +1605,180 @@ async fn chat_stream_drains_chunks_carrying_more_lines_than_the_per_chunk_cap() 
 }
 
 #[tokio::test]
+async fn provider_stream_does_not_certify_damaged_content_at_a_later_stop() {
+    for (wire, provider, model, start, stop) in [
+        (
+            WireFormat::AnthropicMessages,
+            "anthropic",
+            "claude-sonnet-4-6",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"kept\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        ),
+        (
+            WireFormat::GenerateContent,
+            "google",
+            "gemini-3.1-pro-preview",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"kept\"}]}}]}\n\n",
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n",
+        ),
+        (
+            WireFormat::Responses,
+            "openai",
+            "gpt-5.5",
+            concat!(
+                "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\",\"id\":\"m\"}}\n\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"kept\"}\n\n",
+            ),
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
+        ),
+    ] {
+        let noise = "data: {prelude\n\n";
+        let optional = ": ping\n\ndata:   \n\ndata: {\"type\":\"future.counters\"}\n\n";
+        for (case, body) in [
+            ("ok", format!("{noise}{start}{optional}{stop}")),
+            ("damaged", format!("{start}data: {{damaged-frame\n\n{stop}")),
+            ("eof", start.to_owned()),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", "text/event-stream")
+                        .set_body_string(body),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let url = format!("{}/v1", server.uri());
+            let client = if wire == WireFormat::Responses {
+                let mut config = Config::default();
+                config.provider = Some(provider.into());
+                config.providers = Some(ProvidersConfig {
+                    openai: ProviderConfig {
+                        api_key: Some("test-token".into()),
+                        base_url: Some(url.clone()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                CodewhaleClient::from_parts(
+                    url,
+                    model.into(),
+                    wire,
+                    None,
+                    Some(standard_responses_profile()),
+                    false,
+                    &config,
+                )
+                .unwrap()
+            } else {
+                attempt_telemetry_wire_client(provider, &url)
+            };
+            let mut request = minimal_zen_request(model);
+            request.model = model.into();
+            request.reasoning_effort = None;
+            let stream = client.create_message_stream(request).await.unwrap();
+            let events: Vec<_> = tokio::time::timeout(Duration::from_secs(5), stream.collect())
+                .await
+                .expect("stream terminates");
+            assert!(events.iter().any(|event| matches!(
+                event, Ok(StreamEvent::ContentBlockDelta { delta: Delta::TextDelta { text }, .. }) if text == "kept"
+            )), "{provider} {case}: {events:?}");
+            let (last, earlier) = events.split_last().expect("terminal event");
+            assert!(
+                earlier
+                    .iter()
+                    .all(|e| e.is_ok() && !matches!(e, Ok(StreamEvent::MessageStop))),
+                "{provider} {case}: {events:?}"
+            );
+            if case == "ok" {
+                assert!(
+                    matches!(last, Ok(StreamEvent::MessageStop)),
+                    "{provider}: {events:?}"
+                );
+            } else {
+                let error = last.as_ref().expect_err("damaged or truncated reply");
+                if case == "damaged" {
+                    assert!(matches!(
+                        error.downcast_ref::<crate::llm_client::LlmError>(),
+                        Some(crate::llm_client::LlmError::ParseError(_))
+                    ));
+                    assert!(!error.to_string().contains("damaged-frame"));
+                } else {
+                    assert!(
+                        error.to_string().contains("closed before"),
+                        "{provider}: {error}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn chat_stream_malformed_json_cannot_complete_a_partial_reply() {
+    let prefix = concat!(
+        ": keep-alive\r\n\r\n",
+        "data:   \r\n\r\n",
+        "data: {\"choices\":[\r\n",
+        "data: {\"delta\":{\"content\":\"kept\"}}]}\r\n\r\n",
+    );
+    for (tail, valid) in [
+        ("data: [DONE]\n\n", true),
+        ("data: {not-json\n\ndata: [DONE]\n\n", false),
+        (
+            concat!(
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {not-json",
+            ),
+            false,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(format!("{prefix}{tail}")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = deepseek_request_boundary_client("https://api.deepseek.com/v1", server.uri());
+        let request = k3_request_fixture("deepseek-v4-pro", Some("off"), true);
+        let mut stream = client
+            .create_message_stream(request)
+            .await
+            .expect("HTTP 200");
+        let mut text = String::new();
+        let mut stops = 0;
+        let mut errors = 0;
+        while let Some(event) = stream.next().await {
+            assert_eq!(errors, 0, "no events may follow a parse failure");
+            match event {
+                Ok(StreamEvent::ContentBlockDelta {
+                    delta: Delta::TextDelta { text: chunk },
+                    ..
+                }) => text.push_str(&chunk),
+                Ok(StreamEvent::MessageStop) => stops += 1,
+                Err(error) => {
+                    assert!(matches!(
+                        error.downcast_ref::<crate::llm_client::LlmError>(),
+                        Some(crate::llm_client::LlmError::ParseError(_))
+                    ));
+                    assert!(!error.to_string().contains("not-json"));
+                    errors += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(text, "kept");
+        assert_eq!((stops, errors), if valid { (1, 0) } else { (0, 1) });
+    }
+}
+
+#[tokio::test]
 async fn chat_stream_eof_without_done_or_finish_reason_is_error() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -2769,4 +2943,65 @@ async fn assert_modelstudio_request_truth(streaming: bool) {
     assert!(proxied.get("enable_thinking").is_none(), "{proxied}");
     assert!(proxied.get("preserve_thinking").is_none(), "{proxied}");
     assert!(proxied.get("reasoning_effort").is_none(), "{proxied}");
+}
+
+#[test]
+fn image_free_request_preparation_matches_the_direct_body_and_keeps_no_retry_source() {
+    let _env = crate::test_support::lock_test_env();
+    let config: Config = toml::from_str(
+        r#"
+        provider = "concentrate"
+        [providers.concentrate]
+        base_url = "https://concentrate.example/v1"
+        api_key = "concentrate-test-key"
+        model = "zen-test"
+        "#,
+    )
+    .unwrap();
+    let client = CodewhaleClient::new(&config).unwrap();
+    let text_only = minimal_zen_request("zen-test");
+    let prepared = client
+        .prepare_outbound_request(text_only.clone(), false)
+        .unwrap();
+    let direct = client
+        .prepare_outbound_request_body(text_only.clone(), false)
+        .expect("direct body build");
+    assert_eq!(
+        prepared.serialized_body_bytes().unwrap(),
+        direct.serialized_body_bytes().unwrap(),
+        "dropping the image retry copy must keep request bytes identical"
+    );
+
+    let error = anyhow::Error::new(crate::llm_client::LlmError::InvalidRequest {
+        status: 413,
+        message: "payload too large".into(),
+    });
+    assert!(
+        client
+            .prepare_image_retry_for_source(None, false, &prepared, &error)
+            .unwrap()
+            .is_none(),
+        "an image-free request never keeps a source copy for the 413 retry"
+    );
+
+    let mut with_tool_image = text_only;
+    with_tool_image
+        .messages
+        .push(
+            serde_json::from_value(json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "call-1",
+                    "content": "screenshot attached",
+                    "content_blocks": [{"type": "image", "data": "aGVsbG8="}]
+                }]
+            }))
+            .unwrap(),
+        );
+    assert_eq!(
+        codewhale_models::image_window::count_request_images(&with_tool_image.messages),
+        1,
+        "an image inside a tool result keeps the retry source"
+    );
 }

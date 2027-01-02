@@ -36,7 +36,6 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::*;
-use crate::model_routing::AutoRouterFailure;
 
 /// TypeSafe's direct API base (the `/systemone` path is appended).
 pub const TYPESAFE_DEFAULT_BASE_URL: &str = "https://api.typesafe.ai/v1";
@@ -332,7 +331,7 @@ impl CodewhaleClient {
                 validate_base_url_security(&base_url, false)?;
                 let mut client = Self::new(config)?;
                 let root_cert = capture_ssl_cert_file();
-                client.http_client = Self::http_client_builder_with_auth_mode(
+                let http_client = Self::http_client_builder_with_auth_mode(
                     &key,
                     &HashMap::new(),
                     ProviderKind::Custom,
@@ -346,6 +345,7 @@ impl CodewhaleClient {
                 )?
                 .build()?;
                 client.base_url = base_url;
+                client.http_client = std::sync::Arc::new(http_client).into();
                 client.http1_client = client.http_client.clone();
                 // Repointing auth/URL must also replace the inherited chat
                 // route identity. No TypeSafe price/product is guessed.
@@ -513,7 +513,7 @@ fn valid_decision_response(body: &Value, response: &SystemOneResponse) -> bool {
                         return false;
                     };
                     let options = criteria.keys().map(String::as_str).collect::<Vec<_>>();
-                    crate::model_routing::validated_choice(Some(answer), &options).is_some()
+                    validated_choice(Some(answer), &options).is_some()
                 }
                 "score" => {
                     let Some(criteria) = question.get("criteria").and_then(Value::as_array) else {
@@ -590,6 +590,107 @@ pub fn router_failure_from_error(error: &anyhow::Error) -> AutoRouterFailure {
         | LlmError::Timeout(_)
         | LlmError::ParseError(_) => AutoRouterFailure::Transport,
     }
+}
+
+/// Non-secret failure class for a configured router. Provider error bodies
+/// never enter this type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum AutoRouterFailure {
+    /// Declared but unusable: missing key, unknown kind, or client setup.
+    NotRunnable,
+    Timeout,
+    Cancelled,
+    Http {
+        status: u16,
+    },
+    QuotaExhausted,
+    /// The provider rejected the request (model, size, or policy).
+    Rejected,
+    Transport,
+    /// The response could not be decoded or failed validation.
+    InvalidAnswer,
+}
+
+impl AutoRouterFailure {
+    #[must_use]
+    pub fn label(self) -> String {
+        match self {
+            Self::NotRunnable => {
+                "not runnable (check the router key and [auto.router])".to_string()
+            }
+            Self::Timeout => "timed out".to_string(),
+            Self::Cancelled => "cancelled".to_string(),
+            Self::Http { status } => format!("HTTP {status}"),
+            Self::QuotaExhausted => "provider quota or credits exhausted".to_string(),
+            Self::Rejected => "request rejected by the provider".to_string(),
+            Self::Transport => "network error".to_string(),
+            Self::InvalidAnswer => "invalid answer".to_string(),
+        }
+    }
+}
+
+/// Probability or confidence (0..=1) as basis points, so receipts and the
+/// inventory stay `Eq` and never re-render a float.
+#[must_use]
+pub fn probability_bp(value: f64) -> u16 {
+    if !value.is_finite() {
+        return 0;
+    }
+    // Bounded to 0..=10000 before the cast.
+    (value.clamp(0.0, 1.0) * 10_000.0).round() as u16
+}
+
+/// A validated `choice` answer.
+pub struct ValidChoice {
+    pub choice: String,
+    pub probabilities_bp: BTreeMap<String, u16>,
+    pub confidence_bp: u16,
+    pub abstained: bool,
+}
+
+/// Validate one `choice` answer against the offered options. Any violation
+/// rejects the whole answer; nothing is repaired.
+pub fn validated_choice(answer: Option<&SystemOneAnswer>, options: &[&str]) -> Option<ValidChoice> {
+    let answer = answer?;
+    if answer.kind != "choice" {
+        return None;
+    }
+    let choice = answer.choice.as_deref()?;
+    if !options.contains(&choice) || answer.probabilities.len() != options.len() {
+        return None;
+    }
+    let mut sum = 0.0;
+    let mut probabilities_bp = BTreeMap::new();
+    for option in options {
+        let value = (*answer.probabilities.get(*option)?)?;
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+            return None;
+        }
+        sum += value;
+        probabilities_bp.insert((*option).to_string(), probability_bp(value));
+    }
+    if (sum - 1.0).abs() > 0.02 {
+        return None;
+    }
+    let selected = (*answer.probabilities.get(choice)?)?;
+    if answer
+        .probabilities
+        .values()
+        .any(|probability| probability.is_some_and(|v| v > selected))
+    {
+        return None;
+    }
+    let confidence = answer.confidence?;
+    if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
+        return None;
+    }
+    Some(ValidChoice {
+        choice: choice.to_string(),
+        probabilities_bp,
+        confidence_bp: probability_bp(confidence),
+        abstained: answer.abstained,
+    })
 }
 
 #[cfg(test)]

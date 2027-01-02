@@ -9,6 +9,7 @@ const SOURCES = {
   hostRoot: join(root, 'src/root.ts'),
   shellHooks: join(root, 'src/dsh/shell-hooks.ts'),
   seatTable: join(root, '../../app-server/src/runtime_api/plugins.rs'),
+  slots: join(root, '../../plugins/assets/dsh-slots.json'),
   catalog: join(root, 'src/dsh/inspect-catalog.json'),
 }
 
@@ -44,6 +45,7 @@ const SERVICES = {
     summary: 'Skill roots: reviewed folders of skills added to the Engine\'s skill catalog.',
     availability: 'always',
     methods: [
+      { name: 'registerProvider', signature: 'registerProvider(create: SkillProviderFactory): () => void', summary: 'Offer a /skills-<provider> command to list and preview user-invocable skills. No instructions are sent to the model.' },
       { name: 'registerRoot', signature: 'registerRoot(definition: { path: string }): () => void', summary: 'Add a bundle-relative folder of SKILL.md packages. At most 8 roots per plugin. Absolute paths, links, empty components, . and .. are refused.' },
     ],
   },
@@ -77,10 +79,11 @@ const SERVICES = {
     methods: [],
   },
   systemPrompt: {
-    summary: 'The child agent\'s persona slot, reachable only inside an agent/created listener.',
-    availability: 'child-agent-hook',
+    summary: 'The child persona slot or an attributed section describing a reviewed MCP server.',
+    availability: 'always',
     methods: [
       { name: 'section', signature: 'agent.ctx.systemPrompt.section({ name: \'deployment:persona-prefix\', order: agent.ctx.systemPrompt.getSectionOrder(\'DEPLOYMENT_PERSONA_PREFIX\'), text: string }): () => void', summary: 'Set the child\'s persona text, at most 32 KiB, once. name must be the string deployment:persona-prefix (the PERSONA_PREFIX_SECTION value) and order must be what getSectionOrder(\'DEPLOYMENT_PERSONA_PREFIX\') returns, which is 0. Anything else is refused. Called anywhere else it fails. The Engine\'s own system prompt cannot be replaced.' },
+      { name: 'getSectionOrder', signature: 'getSectionOrder(name: "MCP_SERVERS"): number', summary: 'Use this order for a short attributed MCP guidance section bearing the managed server name.' },
     ],
   },
   logger: {
@@ -155,6 +158,44 @@ const SERVICES = {
       { name: 'pair', signature: 'pair(options?: { label?: string }): Promise<Pairing>', summary: 'Start a pairing.' },
       { name: 'clients', signature: 'clients(): Promise<Client[]>', summary: 'List paired clients.' },
       { name: 'revoke', signature: 'revoke(id: string): Promise<void>', summary: 'Revoke one grant by the id pair returned.' },
+    ],
+  },
+  mcpManager: {
+    summary: 'One reviewed hosted MCP endpoint, with authentication held by the Engine.',
+    availability: 'review-grant',
+    methods: [
+      { name: 'register', signature: 'register(name: string, server: McpServer): () => void', summary: 'Propose the exact HTTPS server from the review. Credentials and redirects stay with Codewhale.' },
+    ],
+  },
+  workingDirectory: {
+    summary: 'The directory of the current tool invocation.',
+    availability: 'tool-invocation',
+    methods: [
+      { name: 'get', signature: 'get(session: Session): string', summary: 'Read the working directory for this exact session.' },
+      { name: 'ensure', signature: 'ensure(agent: Agent, signal?: AbortSignal): Promise<string>', summary: 'Get the directory of this live caller.' },
+      { name: 'host', signature: 'host(session: Session): undefined', summary: 'The caller uses the local host.' },
+    ],
+  },
+  sandboxPolicy: {
+    summary: 'Conservative read-only policy for local plugin execution.',
+    availability: 'always',
+    methods: [
+      { name: 'resolve', signature: 'resolve(): { mode: "read-only" }', summary: 'Does not grant access to files, processes or the network.' },
+    ],
+  },
+  fs: {
+    summary: 'Read-only text access through the Engine.',
+    availability: 'review-grant',
+    methods: [
+      { name: 'resolve', signature: 'resolve(path: string, options?: { cwd?: string, signal?: AbortSignal }): Promise<FsTarget>', summary: 'Create a reference scoped to this invocation and workspace.' },
+      { name: 'readText', signature: 'readText(target: FsTarget, signal?: AbortSignal): Promise<string>', summary: 'Return a complete small text file. Truncated or formatted results are refused.' },
+    ],
+  },
+  subprocess: {
+    summary: 'Bounded read-only Git queries through the Engine.',
+    availability: 'review-grant',
+    methods: [
+      { name: 'spawn', signature: 'spawn(spec: SubprocessSpawnSpec): SubprocessHandle', summary: 'Collect the output of permitted Git queries at the workspace root. Interactive processes and environment overrides are refused.' },
     ],
   },
   workspace: {
@@ -561,15 +602,6 @@ const THEME = {
   ],
 }
 
-const SEAT_NOTES = {
-  'customize.plugins.detail': { drawn: true, where: 'The plugin\'s own page under Customize, Plugins.' },
-  'conversation.composer.dock': { drawn: false, where: 'Under the composer. The desktop app does not place it yet.' },
-  'conversation.chat.node': { drawn: false, where: 'Inside the conversation. The desktop app does not place it yet.' },
-  'workpane.panel': { drawn: false, where: 'The work pane. The desktop app does not place it yet.' },
-  'sidebar.section': { drawn: false, where: 'The sidebar. The desktop app does not place it yet.' },
-  'command.row': { drawn: false, where: 'The command list. The desktop app does not place it yet.' },
-}
-
 function between(text, open, close, what) {
   const start = text.indexOf(open)
   if (start < 0) throw new Error(`${what}: cannot find ${open}`)
@@ -578,7 +610,7 @@ function between(text, open, close, what) {
   return text.slice(start + open.length, end)
 }
 
-export function parseSeatTable(source) {
+export function parseSeatTable(source, table) {
   const text = source.replace(/\r\n/g, '\n')
   const constants = Object.fromEntries([...text.matchAll(/const ([A-Z_]+): &str = "([^"]+)";/g)].map((m) => [m[1], m[2]]))
   const resolve = (literal, name) => literal !== undefined ? literal : constants[name]
@@ -587,14 +619,11 @@ export function parseSeatTable(source) {
   const seatBody = seatBlock.slice(seatBlock.indexOf('= [') + 3)
   const seats = [...seatBody.matchAll(/"([^"]+)"|([A-Z_]+)/g)].map((m) => resolve(m[1], m[2]))
   if (seats.length !== declaredSeats || seats.some((seat) => seat === undefined)) throw new Error('the seat list does not match its declared length')
-  const tableBlock = between(text, 'const DSH_SEAT_TABLE: [(&str, DshSeat); ', '];\n', 'slot table')
-  const declaredSlots = Number(tableBlock.slice(0, tableBlock.indexOf(']')))
-  const tableBody = tableBlock.slice(tableBlock.indexOf('= [') + 3)
-  const slots = [...tableBody.matchAll(/\(\s*"([^"]+)",\s*DshSeat::(Seat|Unsupported)\(\s*(?:"([^"]*)"|([A-Z_]+))\s*\)\s*,?\s*\)/g)].map((m) => {
-    const value = resolve(m[3], m[4])
-    return m[2] === 'Seat' ? { slot: m[1], seat: value, supported: true } : { slot: m[1], seat: null, supported: false, reason: value }
-  })
-  if (slots.length !== declaredSlots) throw new Error(`the slot table declares ${declaredSlots} rows and ${slots.length} were read`)
+  const slots = Object.entries(table.slots).map(([slot, { decision, seat, reason, kind, scope, replaceRisk, external }]) => ({
+    slot, seat: decision === 'seat' ? seat : null, supported: decision === 'seat',
+    ...(reason ? { reason } : {}),
+    ...(kind ? { kind, scope, replaceRisk } : external ? { external: true } : { earlier: true }),
+  }))
   for (const slot of slots) if (slot.supported && !seats.includes(slot.seat)) throw new Error(`slot ${slot.slot} maps to ${slot.seat}, which is not a seat`)
   return { seats, slots }
 }
@@ -654,11 +683,11 @@ export function buildCatalog(paths = SOURCES) {
     schema: { $schema: 'https://json-schema.org/draft/2020-12/schema', title: name, ...ROW_PACKAGES[name].schema },
   }))
 
-  const table = parseSeatTable(read(paths.seatTable))
-  const unknownSeatNotes = table.seats.filter((seat) => !SEAT_NOTES[seat])
-  const staleSeatNotes = Object.keys(SEAT_NOTES).filter((seat) => !table.seats.includes(seat))
-  if (unknownSeatNotes.length || staleSeatNotes.length) throw new Error(`seat notes differ from the Engine seat list: missing ${unknownSeatNotes.join(', ')}; stale ${staleSeatNotes.join(', ')}`)
-  const seats = table.seats.map((seat) => ({ seat, drawn: SEAT_NOTES[seat].drawn, where: SEAT_NOTES[seat].where }))
+  const slotCatalog = JSON.parse(read(paths.slots))
+  const table = parseSeatTable(read(paths.seatTable), slotCatalog)
+  const renderers = slotCatalog.renderers
+  if (table.seats.length !== Object.keys(renderers).length || table.seats.some((seat) => !Object.hasOwn(renderers, seat))) throw new Error('renderer seats differ from the Engine seat list')
+  const seats = table.seats.map((seat) => ({ seat, where: renderers[seat].where, surfaces: renderers[seat].surfaces }))
 
   return {
     version: 1,

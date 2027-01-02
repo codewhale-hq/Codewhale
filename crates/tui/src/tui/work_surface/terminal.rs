@@ -32,6 +32,7 @@ use std::{
 pub(super) struct TerminalDock {
     #[cfg(all(unix, not(target_env = "ohos")))]
     workspace: PathBuf,
+    live: LiveTerminals,
     #[cfg(all(unix, not(target_env = "ohos")))]
     worker: Option<Worker>,
     #[cfg(all(unix, not(target_env = "ohos")))]
@@ -62,6 +63,80 @@ pub(super) struct TerminalDock {
     scroll: usize,
     #[cfg(all(unix, not(target_env = "ohos")))]
     error: Option<String>,
+}
+
+#[cfg(all(unix, not(target_env = "ohos")))]
+#[derive(Debug, Default)]
+struct LiveTerminals {
+    owner: String,
+    count: usize,
+    pending: Option<mpsc::Receiver<usize>>,
+    checked: Option<Instant>,
+}
+
+#[cfg(all(unix, not(target_env = "ohos")))]
+fn count_active(sessions: &[TerminalSessionInfo]) -> usize {
+    use terminal_session::DurableTerminalState::{Idle, Running};
+
+    sessions
+        .iter()
+        .filter(|session| session.exit_code.is_none() && matches!(session.state, Running | Idle))
+        .count()
+}
+
+#[cfg(all(unix, not(target_env = "ohos")))]
+impl LiveTerminals {
+    fn poll(&mut self, workspace: &std::path::Path, owner: Option<&str>) -> bool {
+        let previous = self.count;
+        let owner = owner.unwrap_or_default();
+        if owner != self.owner {
+            *self = Self {
+                owner: owner.to_owned(),
+                ..Self::default()
+            };
+        }
+        if let Some(pending) = &self.pending {
+            match pending.try_recv() {
+                Ok(count) => self.count = count,
+                Err(mpsc::TryRecvError::Disconnected) => self.count = 0,
+                Err(mpsc::TryRecvError::Empty) => return false,
+            }
+            self.pending = None;
+        }
+        if !owner.is_empty()
+            && self
+                .checked
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let workspace = workspace.to_owned();
+            let owner = owner.to_owned();
+            let (tx, rx) = mpsc::sync_channel(1);
+            self.pending = Some(rx);
+            self.checked = Some(Instant::now());
+            runtime.spawn_blocking(move || {
+                let count = terminal_session::owned_sessions(&workspace, &owner)
+                    .map_or(0, |sessions| count_active(&sessions));
+                let _ = tx.send(count);
+            });
+        }
+        self.count != previous
+    }
+}
+
+pub(super) fn live_count(app: &App) -> usize {
+    #[cfg(all(unix, not(target_env = "ohos")))]
+    {
+        let dock = &app.work_surface.terminal;
+        if dock.workspace == app.workspace
+            && app.current_session_id.as_deref() == Some(dock.live.owner.as_str())
+        {
+            return dock.live.count;
+        }
+    }
+    #[cfg(any(not(unix), target_env = "ohos"))]
+    let _ = app;
+    0
 }
 
 #[cfg(all(unix, not(target_env = "ohos")))]
@@ -468,6 +543,11 @@ pub(crate) fn poll(app: &mut App) {
                 workspace: app.workspace.clone(),
                 ..Default::default()
             };
+        }
+        if app.work_surface.placement != super::WorkSurfacePlacement::Off {
+            app.needs_redraw |= dock
+                .live
+                .poll(&dock.workspace, app.current_session_id.as_deref());
         }
         tracing::trace!(
             target: "codewhale::terminal_dock",
@@ -1075,6 +1155,93 @@ pub(super) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> bool {
 #[cfg(all(test, unix, not(target_env = "ohos")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_count_only_includes_non_exited_running_and_idle_ptys() {
+        use terminal_session::DurableTerminalState::{
+            Canceled, Failed, Idle, Reset, Running, StaleLost,
+        };
+        let info = |state, exit_code| TerminalSessionInfo {
+            id: String::new(),
+            name: String::new(),
+            state,
+            exit_code,
+            updated_at: String::new(),
+            last_activity: None,
+        };
+        let sessions = [
+            info(Running, None),
+            info(Idle, None),
+            info(Canceled, None),
+            info(Failed, None),
+            info(Reset, None),
+            info(StaleLost, None),
+            info(Running, Some(1)),
+            info(Idle, Some(0)),
+        ];
+        assert_eq!(count_active(&sessions), 2);
+        assert_eq!(count_active(&[]), 0);
+    }
+
+    #[test]
+    fn closed_panel_counts_refresh_without_opening_and_ignore_a_previous_owner() {
+        use crate::tui::test_support::{test_app_with_options, test_tui_options};
+        let mut app = test_app_with_options(test_tui_options("."));
+        app.work_surface.placement = super::super::WorkSurfacePlacement::Top;
+        app.work_surface.panel = RailPanel::Tasks;
+        app.work_surface.explicit_view = false;
+        app.set_current_session_id(Some("current".into()));
+        let (tx, rx) = mpsc::sync_channel(1);
+        app.work_surface.terminal.workspace = app.workspace.clone();
+        app.work_surface.terminal.live = LiveTerminals {
+            owner: "current".into(),
+            count: 1,
+            pending: Some(rx),
+            checked: Some(Instant::now()),
+        };
+        app.needs_redraw = false;
+        poll(&mut app);
+        assert_eq!(live_count(&app), 1);
+        assert!(!app.needs_redraw);
+        tx.send(2).unwrap();
+        poll(&mut app);
+        assert_eq!(live_count(&app), 2);
+        assert!(app.needs_redraw);
+        assert!(!app.work_surface.explicit_view);
+        assert!(app.work_surface.terminal.worker.is_none());
+        let original_workspace = app.workspace.clone();
+        app.workspace.push("another");
+        assert_eq!(live_count(&app), 0);
+        app.workspace = original_workspace;
+        let (stale, pending) = mpsc::sync_channel(1);
+        app.work_surface.terminal.live.pending = Some(pending);
+        stale.send(3).unwrap();
+        app.set_current_session_id(Some("different".into()));
+        assert_eq!(live_count(&app), 0);
+        poll(&mut app);
+        assert_eq!(live_count(&app), 0);
+        assert!(app.work_surface.terminal.live.pending.is_none());
+    }
+
+    #[tokio::test]
+    async fn closed_panel_requests_only_a_single_count_and_respects_off() {
+        use crate::tui::test_support::{test_app_with_options, test_tui_options};
+        let mut app = test_app_with_options(test_tui_options("."));
+        app.work_surface.panel = RailPanel::Tasks;
+        app.work_surface.explicit_view = false;
+        app.set_current_session_id(Some("empty-session".into()));
+        app.work_surface.placement = super::super::WorkSurfacePlacement::Off;
+        poll(&mut app);
+        assert!(app.work_surface.terminal.live.pending.is_none());
+        app.work_surface.placement = super::super::WorkSurfacePlacement::Top;
+        poll(&mut app);
+        assert!(app.work_surface.terminal.live.pending.is_some());
+        assert!(app.work_surface.terminal.worker.is_none());
+        let checked = app.work_surface.terminal.live.checked;
+        poll(&mut app);
+        assert_eq!(app.work_surface.terminal.live.checked, checked);
+        assert_eq!(live_count(&app), 0);
+    }
 
     fn chunk(offset: u64, bytes: &[u8]) -> terminal_session::OutputChunk {
         let end = offset + bytes.len() as u64;

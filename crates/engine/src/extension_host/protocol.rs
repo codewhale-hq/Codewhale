@@ -543,11 +543,13 @@ pub enum DshService {
     Terminal,
     Remote,
     Attachments,
+    Fs,
+    Subprocess,
     Plugins,
 }
 
 impl DshService {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Workspace,
         Self::Llm,
         Self::Network,
@@ -556,11 +558,13 @@ impl DshService {
         Self::Terminal,
         Self::Remote,
         Self::Attachments,
+        Self::Fs,
+        Self::Subprocess,
     ];
 
     pub const BUILTIN_ONLY: [Self; 1] = [Self::Plugins];
 
-    pub const EVERY: [Self; 9] = [
+    pub const EVERY: [Self; 11] = [
         Self::Workspace,
         Self::Llm,
         Self::Network,
@@ -569,6 +573,8 @@ impl DshService {
         Self::Terminal,
         Self::Remote,
         Self::Attachments,
+        Self::Fs,
+        Self::Subprocess,
         Self::Plugins,
     ];
 
@@ -583,6 +589,8 @@ impl DshService {
             Self::Terminal => "terminal",
             Self::Remote => "remote",
             Self::Attachments => "attachments",
+            Self::Fs => "fs",
+            Self::Subprocess => "subprocess",
             Self::Plugins => "plugins",
         }
     }
@@ -1504,6 +1512,8 @@ pub enum ActivateResult {
         tools: Vec<String>,
         #[serde(default)]
         commands: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        inactive: Vec<super::native_report::InactivePart>,
     },
     Failed {
         diagnostic: String,

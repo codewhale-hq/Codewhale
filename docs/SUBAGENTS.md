@@ -310,7 +310,13 @@ Put required files in `deliverables`; keep the human outcome in
 }
 ```
 
-At most 16 repo-relative file paths are accepted. Absolute paths, traversal,
+You can send up to 128 entries naming up to 32 distinct repo-relative files.
+Equivalent paths count once. Split larger sets into separate assignments.
+For a worker's `status` with `detail: true`, pass
+`verification.deliverables_next_offset` as the next `offset` until it is null.
+A long path can reduce the number of files returned per page.
+
+Absolute paths, traversal,
 repository metadata paths, and symlink traversal are refused. Completion checks
 each file against the admitted scope and reports its path, status, and byte
 count where available. The terminal statuses are `present`, `missing`, `empty`,
@@ -647,7 +653,13 @@ a manual role pin in the current configuration, then a unique saved member
 pinning that semantic role. Conflicting task `model` or `model_strength` choices
 fail before admission. For an unpinned role, per-task `model` precedes
 `model_strength`, then inherited role defaults and the session route.
-When a Pod is selected, the `models` rows list its exact routes in saved order.
+When a Fleet is selected, the `models` rows list its exact routes in saved order.
+The `models`, `profiles` and `profile_load_issues` lists share a page offset.
+Pass `next_offset` as `offset` until it is null. The default and maximum
+`limit` is 20 per list. Built-in roles stay visible on each page.
+The route fields `native_tool_calls` and `image_input` report `supported`,
+`unsupported` or `unknown`. These catalog facts are independent of credential
+readiness. Listing routes sends no inference requests.
 Use a listed `provider/model` selector for a task on an unpinned role; the session
 model remains allowed. Off-list choices fail with the allowed routes, and a bare
 model shared by multiple providers requires an exact selector. Without selected

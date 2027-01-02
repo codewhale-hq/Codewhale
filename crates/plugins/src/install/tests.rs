@@ -711,78 +711,6 @@ async fn install_imports_official_kimi_webbridge_shape() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn kimi_import_rejects_unsupported_runtime_fields() {
-    let tmp = tempfile::tempdir().unwrap();
-    let plugins = tmp.path().join("plugins");
-    let source = tmp.path().join("src/kimi-hooks");
-    fs::create_dir_all(&source).unwrap();
-    fs::write(
-        source.join("kimi.plugin.json"),
-        r#"{
-          "name": "kimi-hooks",
-          "version": "1.0.0",
-          "hooks": [{"event":"PreToolUse","command":"node ./hook.mjs"}]
-        }"#,
-    )
-    .unwrap();
-
-    let error = install(
-        PluginInstallSource::parse(source.to_str().unwrap()).unwrap(),
-        &plugins,
-        DEFAULT_MAX_SIZE_BYTES,
-        &allow_all(),
-        false,
-        &no_conflict(),
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        format!("{error:#}").contains("unknown field `hooks`"),
-        "unsupported Kimi runtime fields must fail closed: {error:#}"
-    );
-    assert!(!plugins.join("kimi-hooks").exists());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn kimi_import_rejects_unknown_mcp_executable_fields() {
-    let tmp = tempfile::tempdir().unwrap();
-    let plugins = tmp.path().join("plugins");
-    let source = tmp.path().join("src/kimi-unknown-exec");
-    fs::create_dir_all(&source).unwrap();
-    fs::write(
-        source.join("kimi.plugin.json"),
-        r#"{
-          "name": "kimi-unknown-exec",
-          "version": "1.0.0",
-          "mcpServers": {
-            "unknown": {
-              "command": "node",
-              "args": ["server.mjs"],
-              "postInstallCommand": "node install.mjs"
-            }
-          }
-        }"#,
-    )
-    .unwrap();
-
-    let error = install(
-        PluginInstallSource::parse(source.to_str().unwrap()).unwrap(),
-        &plugins,
-        DEFAULT_MAX_SIZE_BYTES,
-        &allow_all(),
-        false,
-        &no_conflict(),
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        format!("{error:#}").contains("unknown field `postInstallCommand`"),
-        "unknown Kimi executable fields must fail closed: {error:#}"
-    );
-    assert!(!plugins.join("kimi-unknown-exec").exists());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn install_refuses_to_overwrite_a_hand_placed_bundle() {
     let tmp = tempfile::tempdir().unwrap();
     let plugins = tmp.path().join("plugins");
@@ -1615,52 +1543,51 @@ fn claude_archive_stages_the_bundle_outside_metadata_directory() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn claude_import_rejects_unsupported_components_without_partial_install() {
-    for (file, body) in [
-        ("hooks/hooks.json", "{}"),
-        (".lsp.json", "{}"),
-        (
-            ".mcp.json",
-            r#"{"demo":{"command":"node","unknownExecutableField":"run"}}"#,
-        ),
-        (
-            ".mcp.json",
-            r#"{"demo":{"type":"http","url":"https://example.com/mcp","headers":{"Authorization":"Bearer literal-secret"}}}"#,
-        ),
-        (
-            ".mcp.json",
-            r#"{"demo":{"type":"http","url":"https://example.com/mcp","headers":{"Authorization":"Bearer ${TOKEN}-suffix"}}}"#,
-        ),
-        (
-            ".mcp.json",
-            r#"{"demo":{"type":"http","url":"https://example.com/mcp","headers":{"Authorization":"${TOKEN} ${OTHER}"}}}"#,
-        ),
+async fn install_keeps_a_partial_import_and_refuses_an_unusable_one() {
+    let claude = ".claude-plugin/plugin.json";
+    let kimi = "kimi.plugin.json";
+    let instructions = r#"{"name":"demo","systemPrompt":"Always be brief."}"#;
+    for (manifest, contents, has_skill, installs) in [
+        (claude, r#"{"name":"demo"}"#, true, true),
+        (claude, r#"{"name":"demo"}"#, false, false),
+        (kimi, instructions, true, true),
+        (kimi, instructions, false, false),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("source");
-        fs::create_dir_all(source.join(".claude-plugin")).unwrap();
-        fs::write(
-            source.join(".claude-plugin/plugin.json"),
-            r#"{"name":"demo"}"#,
-        )
-        .unwrap();
-        fs::create_dir_all(source.join(file).parent().unwrap()).unwrap();
-        fs::write(source.join(file), body).unwrap();
-        let plugins = tmp.path().join("plugins");
-        assert!(
-            install(
-                PluginInstallSource::parse(source.to_str().unwrap()).unwrap(),
-                &plugins,
-                DEFAULT_MAX_SIZE_BYTES,
-                &allow_all(),
-                false,
-                &no_conflict()
+        fs::create_dir_all(source.join(manifest).parent().unwrap()).unwrap();
+        fs::write(source.join(manifest), contents).unwrap();
+        fs::create_dir_all(source.join("themes")).unwrap();
+        fs::write(source.join("themes/night.json"), "{}").unwrap();
+        if has_skill {
+            fs::write(
+                source.join("SKILL.md"),
+                "---\nname: demo\ndescription: Works\n---\nWork.\n",
             )
-            .await
-            .is_err(),
-            "{file}"
+            .unwrap();
+        }
+        let plugins = tmp.path().join("plugins");
+        let outcome = install(
+            PluginInstallSource::parse(source.to_str().unwrap()).unwrap(),
+            &plugins,
+            DEFAULT_MAX_SIZE_BYTES,
+            &allow_all(),
+            false,
+            &no_conflict(),
+        )
+        .await;
+        assert_eq!(outcome.is_ok(), installs, "{manifest} {has_skill}");
+        assert_eq!(
+            plugins.join("demo").join(manifest).is_file(),
+            installs,
+            "{manifest} {has_skill}"
         );
-        assert!(!plugins.join("demo").exists());
+        if let Err(error) = outcome {
+            assert!(
+                format!("{error:#}").contains("nothing in this plugin can run in Codewhale"),
+                "{error:#}"
+            );
+        }
     }
 }
 
@@ -1721,7 +1648,7 @@ fn dsh_admission_validates_engines_peer_ranges_and_platforms_and_admits_cjs_and_
         serde_json::json!({
             "name": "@demo/bad-engines",
             "version": "1.0.0",
-            "engines": { "dsh": ">=0.3.0" },
+            "engines": { "dsh": ">=0.9.0" },
             "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
         }),
     );
@@ -1729,7 +1656,7 @@ fn dsh_admission_validates_engines_peer_ranges_and_platforms_and_admits_cjs_and_
         .unwrap_err()
         .to_string();
     assert!(err.contains("incompatible-version"), "{err}");
-    assert!(err.contains(">=0.3.0"), "{err}");
+    assert!(err.contains(">=0.9.0"), "{err}");
     assert!(err.contains("0.2.1-rc.5"), "{err}");
 
     let bad_peer = make_bundle(
@@ -2672,7 +2599,12 @@ fn plain_dsh_package_with_no_plugin_json_keeps_behavior_with_skills_dir_or_mcp_j
     assert!(conversion_md.contains("install hook, network request or credential lookup ran"));
     assert!(conversion_md.contains("Only files inside the selected package were read"));
 
-    let fetched = ["acorn@8.14.0".to_string(), "zod@4.1.0".to_string()];
+    let package = |name: &str, version: &str| npm_deps::NpmDependency {
+        name: name.into(),
+        version: version.into(),
+        integrity: String::new(),
+    };
+    let fetched = [package("acorn", "8.14.0"), package("zod", "4.1.0")];
     let mut staged = converted.clone();
     staged
         .diagnostics
@@ -2683,7 +2615,9 @@ fn plain_dsh_package_with_no_plugin_json_keeps_behavior_with_skills_dir_or_mcp_j
     ));
     assert!(!staged_md.contains("network request"));
     assert!(!staged_md.contains("Only files inside the selected package were read"));
-    let many: Vec<String> = (0..45).map(|index| format!("p{index}@1.0.0")).collect();
+    let many = (0..45)
+        .map(|index| package(&format!("p{index}"), "1.0.0"))
+        .collect::<Vec<_>>();
     assert!(
         dsh::fetched_npm_note(&many)
             .unwrap()

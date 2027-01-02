@@ -1,12 +1,7 @@
-use codewhale_runtime::config::Config;
+//! Provider endpoint, capability and route classification for doctor reports.
 
-use crate::{ApiKeySource, resolve_credential_diagnostic};
+use crate::*;
 
-/// Build the `capability` section for the machine-readable doctor report.
-///
-/// Returns a JSON value with the resolved provider, resolved model, context
-/// window, max output, thinking support, cache telemetry support, and request
-/// payload mode.
 pub(crate) fn provider_capability_report(config: &Config) -> serde_json::Value {
     use serde_json::json;
 
@@ -163,7 +158,7 @@ pub(crate) fn doctor_route_report(config: &Config) -> serde_json::Value {
     })
 }
 
-pub(super) fn doctor_provider_config_table(
+pub(crate) fn doctor_provider_config_table(
     identity: &codewhale_runtime::config::ProviderIdentity,
 ) -> String {
     format!(
@@ -174,12 +169,12 @@ pub(super) fn doctor_provider_config_table(
     )
 }
 
-pub(super) struct DoctorRouteSource {
+pub(crate) struct DoctorRouteSource {
     pub(super) provider: String,
     pub(super) model: String,
 }
 
-pub(super) fn doctor_route_source(
+pub(crate) fn doctor_route_source(
     config: &Config,
     profile: Option<&str>,
     local_adopted: bool,
@@ -248,7 +243,7 @@ pub(super) fn doctor_route_source(
     DoctorRouteSource { provider, model }
 }
 
-pub(super) fn doctor_setup_route_record_is_stale(
+pub(crate) fn doctor_setup_route_record_is_stale(
     record: &str,
     provider: &str,
     model: &str,
@@ -276,7 +271,7 @@ pub(super) fn doctor_setup_route_record_is_stale(
     provider_stale || model_stale
 }
 
-pub(super) fn doctor_provider_source(config: &Config) -> &'static str {
+pub(crate) fn doctor_provider_source(config: &Config) -> &'static str {
     if codewhale_runtime::config::explicit_launch_provider_override().is_some() {
         "env"
     } else if config
@@ -290,7 +285,7 @@ pub(super) fn doctor_provider_source(config: &Config) -> &'static str {
     }
 }
 
-pub(super) fn doctor_wire_protocol(provider: codewhale_config::ProviderKind) -> &'static str {
+pub(crate) fn doctor_wire_protocol(provider: codewhale_config::ProviderKind) -> &'static str {
     let policy = provider.provider().wire_policy();
     match policy.fixed() {
         Some(codewhale_config::provider::WireFormat::ChatCompletions) => "chat_completions",
@@ -301,7 +296,7 @@ pub(super) fn doctor_wire_protocol(provider: codewhale_config::ProviderKind) -> 
     }
 }
 
-pub(super) fn doctor_base_url_class(
+pub(crate) fn doctor_base_url_class(
     provider: codewhale_config::ProviderKind,
     base_url: &str,
 ) -> &'static str {
@@ -363,7 +358,7 @@ pub(crate) fn doctor_auth_scheme(config: &Config) -> &'static str {
     }
 }
 
-pub(super) fn doctor_xiaomi_mimo_base_url_uses_token_plan(base_url: &str) -> bool {
+pub(crate) fn doctor_xiaomi_mimo_base_url_uses_token_plan(base_url: &str) -> bool {
     let normalized = base_url.trim_end_matches('/');
     [
         codewhale_runtime::config::XIAOMI_MIMO_TOKEN_PLAN_CN_BASE_URL,
@@ -389,7 +384,7 @@ pub(crate) fn doctor_api_key_source_label(source: ApiKeySource) -> &'static str 
     }
 }
 
-pub(super) fn doctor_search_provider_line(config: &Config) -> String {
+pub(crate) fn doctor_search_provider_line(config: &Config) -> String {
     let search_provider = config.search_provider_resolution();
     let switch_hint = if matches!(
         (search_provider.provider, search_provider.source),
@@ -441,7 +436,7 @@ pub(super) fn doctor_search_provider_line(config: &Config) -> String {
 
 /// Whether `web_search` would send a Firecrawl key. Mirrors the adapter:
 /// `[search] api_key` shadows `FIRECRAWL_API_KEY`, and a blank value is no key.
-fn search_provider_has_firecrawl_key(config: &Config) -> bool {
+pub(crate) fn search_provider_has_firecrawl_key(config: &Config) -> bool {
     let env_key = std::env::var("FIRECRAWL_API_KEY").ok();
     config
         .active_search_key()
@@ -452,14 +447,14 @@ fn search_provider_has_firecrawl_key(config: &Config) -> bool {
 /// Whether *any* Tavily key is reachable: the dedicated env var, or a
 /// non-empty generic `[search] api_key`. Deliberately not prefix-gated — an
 /// explicit `provider = "tavily"` accepts any non-empty generic key.
-fn search_provider_has_tavily_key(config: &Config) -> bool {
+pub(crate) fn search_provider_has_tavily_key(config: &Config) -> bool {
     codewhale_runtime::config::tavily_env_key().is_some()
         || config
             .active_search_key()
             .is_some_and(|key| !key.trim().is_empty())
 }
 
-pub(super) fn doctor_search_provider_json(config: &Config) -> serde_json::Value {
+pub(crate) fn doctor_search_provider_json(config: &Config) -> serde_json::Value {
     use serde_json::json;
 
     let search_provider = config.search_provider_resolution();
@@ -490,7 +485,7 @@ pub(crate) struct DoctorApiTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DoctorStrictToolModeStatus {
+pub(crate) struct DoctorStrictToolModeStatus {
     pub(super) enabled: bool,
     pub(super) status: &'static str,
     pub(super) function_strict_sent: bool,
@@ -539,7 +534,7 @@ pub(crate) fn doctor_api_target(config: &Config) -> DoctorApiTarget {
     }
 }
 
-pub(super) fn doctor_strict_tool_mode_status(config: &Config) -> DoctorStrictToolModeStatus {
+pub(crate) fn doctor_strict_tool_mode_status(config: &Config) -> DoctorStrictToolModeStatus {
     if !config.strict_tool_mode.unwrap_or(false) {
         return DoctorStrictToolModeStatus {
             enabled: false,
@@ -581,7 +576,7 @@ pub(super) fn doctor_strict_tool_mode_status(config: &Config) -> DoctorStrictToo
     }
 }
 
-pub(super) fn doctor_strict_tool_mode_report_json(
+pub(crate) fn doctor_strict_tool_mode_report_json(
     status: &DoctorStrictToolModeStatus,
 ) -> serde_json::Value {
     serde_json::json!({
@@ -597,14 +592,14 @@ pub(super) fn doctor_strict_tool_mode_report_json(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DoctorTlsStatus {
+pub(crate) struct DoctorTlsStatus {
     pub(super) certificate_verification: bool,
     pub(super) insecure_skip_tls_verify: bool,
     pub(super) provider: String,
     pub(super) message: String,
 }
 
-pub(super) fn doctor_tls_status(config: &Config) -> DoctorTlsStatus {
+pub(crate) fn doctor_tls_status(config: &Config) -> DoctorTlsStatus {
     let provider = config.active_provider_identity().map_or_else(
         |_| {
             config
@@ -631,12 +626,12 @@ pub(super) fn doctor_tls_status(config: &Config) -> DoctorTlsStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DeepSeekBaseUrlKind {
+pub(crate) enum DeepSeekBaseUrlKind {
     Beta,
     NonBeta,
 }
 
-pub(super) fn known_deepseek_base_url_kind(base_url: &str) -> Option<DeepSeekBaseUrlKind> {
+pub(crate) fn known_deepseek_base_url_kind(base_url: &str) -> Option<DeepSeekBaseUrlKind> {
     let normalized = base_url.trim_end_matches('/');
     if normalized.eq_ignore_ascii_case("https://api.deepseek.com/beta") {
         Some(DeepSeekBaseUrlKind::Beta)
@@ -649,11 +644,11 @@ pub(super) fn known_deepseek_base_url_kind(base_url: &str) -> Option<DeepSeekBas
     }
 }
 
-fn recommended_strict_base_url(_config: &Config, _base_url: &str) -> &'static str {
+pub(crate) fn recommended_strict_base_url(_config: &Config, _base_url: &str) -> &'static str {
     codewhale_config::descriptors::defaults::DEFAULT_DEEPSEEK_BASE_URL
 }
 
-pub(super) fn doctor_timeout_recovery_lines(config: &Config) -> Vec<String> {
+pub(crate) fn doctor_timeout_recovery_lines(config: &Config) -> Vec<String> {
     let target = doctor_api_target(config);
     let mut lines = vec![
         format!(

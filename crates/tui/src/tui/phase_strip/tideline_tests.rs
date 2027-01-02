@@ -100,27 +100,18 @@ fn current_permission_is_identifiable_without_color() {
     }
 }
 
-/// The bar carries no cost and no context reading: the metrics line owns
-/// both. The elapsed reading is this bar's again (#5914) — a fixed row is
-/// the only place a glancing user can find it during a multi-hour session —
-/// so it is asserted here rather than excluded.
 #[test]
-fn posture_bar_states_no_cost_or_context_reading() {
+fn activity_stays_visible_below_the_context_warning() {
     for pct in [0u8, 12, 61, 79] {
         let mut fixture = working();
         fixture.context_percent = pct;
         let text = draw(120, 32, &fixture.widget(&UI_THEME));
-        assert!(!text.contains(&format!("{pct}%")), "{pct}: {text}");
-        assert!(!text.contains("<·>"), "{text}");
-        assert!(!text.contains('$'), "{text}");
         assert!(text.contains("working 1m 15s"), "{text}");
         assert!(text.contains("worked 41m 12s"), "{text}");
         assert!(text.contains("2 agents"), "{text}");
     }
 }
 
-/// At the cap the bar's hint slot says what to do, outranking the
-/// interrupt hint; the reading itself still is not here.
 #[test]
 fn posture_bar_warns_at_eighty_percent_cap() {
     let mut fixture = working();
@@ -128,7 +119,6 @@ fn posture_bar_warns_at_eighty_percent_cap() {
     let text = draw(100, 30, &fixture.widget(&UI_THEME));
     assert!(text.contains("▲ surface soon — /compact"), "{text}");
     assert!(!text.contains("Esc to interrupt"), "{text}");
-    assert!(!text.contains("83%"), "{text}");
 }
 
 /// The cap warning outranks the clock: a working session that cannot start
@@ -350,6 +340,56 @@ fn cycle_keys_explain_at_zero_and_one_use_and_go_bare_at_two() {
         facts.permission_chip.0,
         "Plan · files: read-only (unenforced)"
     );
+}
+
+#[test]
+fn working_composer_keeps_whole_interrupt_hints_beside_the_draft() {
+    use codewhale_localization::Locale;
+    let mut app = session_app();
+    app.ui_locale = Locale::En;
+    app.posture_bar = codewhale_runtime::config::ChromeRowPreset::Full;
+    app.is_loading = true;
+    app.turn_started_at = Some(Instant::now());
+    app.viewport.last_composer_area = Some(Rect::new(0, 16, 80, 8));
+    crate::tui::shore::tick(&mut app, ratatui::layout::Size::new(80, 24), false);
+    assert!(app.shore.says_work());
+    for (width, expected) in [(9, "Esc"), (14, "Esc stop"), (19, "Esc to interrupt")] {
+        let mut facts = tideline_footer_from_app(&mut app, width);
+        facts.settle_in_foot(&app);
+        let text = draw(width, 1, &facts.widget(&app.ui_theme, false));
+        assert_eq!(text.trim(), expected);
+    }
+    crate::tui::model_wait::begin_for_test(&mut app, Duration::from_secs(12));
+    let mut facts = tideline_footer_from_app(&mut app, 14);
+    facts.settle_in_foot(&app);
+    assert_eq!(
+        draw(14, 1, &facts.widget(&app.ui_theme, false)).trim(),
+        "Esc, /model"
+    );
+}
+
+#[test]
+fn interrupt_hints_respect_localized_cell_widths() {
+    use codewhale_localization::{Locale, MessageId};
+    use unicode_width::UnicodeWidthStr;
+    let mut app = session_app();
+    for &locale in Locale::shipped() {
+        app.ui_locale = locale;
+        for action in [
+            MessageId::FooterHintEscInterrupt,
+            MessageId::FooterHintSwitchModel,
+        ] {
+            let full = app.tr(action);
+            for width in 9..=48 {
+                let hint = super::interrupt_hint(&app, action, Some(width));
+                let room = usize::from(width - 3);
+                assert!(hint.width() <= room, "{locale:?} {room} {hint}");
+                if full.width() <= room {
+                    assert_eq!(hint, full);
+                }
+            }
+        }
+    }
 }
 
 /// A running turn advertises the interrupt affordance until Esc has been

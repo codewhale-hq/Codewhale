@@ -141,7 +141,7 @@ pub const UI_THEME: UiTheme = UiTheme {
 }
 .with_terminal_native_shell();
 
-/// The underwater theme: the one theme that owns a painted ground. The ocean
+/// The original underwater theme owns a painted ground. The ocean
 /// ramp (`crate::tui::ocean::OceanRamp`) paints the water column over these
 /// surfaces; the values below are what shows through before the first paint
 /// and on rows the ramp does not reach. Ink/accent roles match the dark whale
@@ -1320,6 +1320,98 @@ pub const UWU_UI_THEME: UiTheme = UiTheme {
     tool_failed: Color::Rgb(0xff, 0x6b, 0x8a),
 };
 
+pub const DEEP_UI_THEME: UiTheme = UiTheme {
+    name: "deep",
+    mode: PaletteMode::Dark,
+    surface_bg: Color::Rgb(7, 17, 36),
+    panel_bg: Color::Rgb(13, 24, 43),
+    elevated_bg: Color::Rgb(19, 36, 64),
+    composer_bg: Color::Rgb(19, 34, 59),
+    selection_bg: Color::Rgb(29, 58, 99),
+    header_bg: Color::Rgb(13, 32, 65),
+    footer_bg: Color::Rgb(13, 32, 65),
+    text_dim: Color::Rgb(125, 142, 168),
+    text_hint: Color::Rgb(163, 178, 201),
+    text_muted: Color::Rgb(172, 187, 210),
+    text_body: Color::Rgb(242, 239, 231),
+    text_soft: Color::Rgb(195, 213, 234),
+    border: Color::Rgb(34, 55, 87),
+    accent_primary: Color::Rgb(134, 191, 255),
+    accent_secondary: Color::Rgb(118, 223, 202),
+    accent_action: Color::Rgb(240, 190, 130),
+    error_fg: Color::Rgb(255, 157, 155),
+    error_hover: Color::Rgb(252, 178, 174),
+    error_surface: Color::Rgb(50, 43, 59),
+    error_border: Color::Rgb(255, 157, 155),
+    error_text: Color::Rgb(242, 239, 231),
+    warning: Color::Rgb(240, 190, 130),
+    success: Color::Rgb(118, 223, 202),
+    info: Color::Rgb(134, 191, 255),
+    mode_agent: Color::Rgb(161, 203, 249),
+    mode_yolo: Color::Rgb(255, 164, 184),
+    mode_plan: Color::Rgb(187, 169, 255),
+    mode_operate: Color::Rgb(240, 155, 217),
+    permission_ask: Color::Rgb(172, 187, 210),
+    permission_auto_review: Color::Rgb(186, 232, 216),
+    permission_full_access: Color::Rgb(255, 157, 155),
+    status_ready: Color::Rgb(172, 187, 210),
+    status_working: Color::Rgb(118, 223, 202),
+    status_warning: Color::Rgb(240, 190, 130),
+    diff_added_fg: Color::Rgb(118, 223, 202),
+    diff_deleted_fg: Color::Rgb(255, 157, 155),
+    diff_added_bg: Color::Rgb(25, 52, 66),
+    diff_deleted_bg: Color::Rgb(50, 43, 59),
+    tool_running: Color::Rgb(118, 223, 202),
+    tool_success: Color::Rgb(118, 223, 202),
+    tool_failed: Color::Rgb(255, 157, 155),
+};
+
+pub const SHALLOWS_UI_THEME: UiTheme = UiTheme {
+    name: "shallows",
+    mode: PaletteMode::Light,
+    surface_bg: Color::Rgb(243, 247, 253),
+    panel_bg: Color::Rgb(251, 253, 255),
+    elevated_bg: Color::Rgb(255, 255, 255),
+    composer_bg: Color::Rgb(255, 255, 255),
+    selection_bg: Color::Rgb(210, 227, 248),
+    header_bg: Color::Rgb(250, 252, 255),
+    footer_bg: Color::Rgb(250, 252, 255),
+    text_dim: Color::Rgb(104, 118, 140),
+    text_hint: Color::Rgb(77, 92, 114),
+    text_muted: Color::Rgb(67, 84, 109),
+    text_body: Color::Rgb(18, 35, 63),
+    text_soft: Color::Rgb(47, 82, 124),
+    border: Color::Rgb(191, 208, 230),
+    accent_primary: Color::Rgb(27, 86, 198),
+    accent_secondary: Color::Rgb(9, 100, 92),
+    accent_action: Color::Rgb(123, 75, 6),
+    error_fg: Color::Rgb(171, 47, 64),
+    error_hover: Color::Rgb(133, 44, 64),
+    error_surface: Color::Rgb(237, 222, 227),
+    error_border: Color::Rgb(171, 47, 64),
+    error_text: Color::Rgb(18, 35, 63),
+    warning: Color::Rgb(123, 75, 6),
+    success: Color::Rgb(9, 100, 92),
+    info: Color::Rgb(27, 86, 198),
+    mode_agent: Color::Rgb(25, 73, 164),
+    mode_yolo: Color::Rgb(162, 48, 84),
+    mode_plan: Color::Rgb(91, 67, 184),
+    mode_operate: Color::Rgb(158, 43, 130),
+    permission_ask: Color::Rgb(67, 84, 109),
+    permission_auto_review: Color::Rgb(18, 67, 78),
+    permission_full_access: Color::Rgb(171, 47, 64),
+    status_ready: Color::Rgb(67, 84, 109),
+    status_working: Color::Rgb(9, 100, 92),
+    status_warning: Color::Rgb(123, 75, 6),
+    diff_added_fg: Color::Rgb(9, 100, 92),
+    diff_deleted_fg: Color::Rgb(171, 47, 64),
+    diff_added_bg: Color::Rgb(204, 221, 224),
+    diff_deleted_bg: Color::Rgb(237, 222, 227),
+    tool_running: Color::Rgb(9, 100, 92),
+    tool_success: Color::Rgb(9, 100, 92),
+    tool_failed: Color::Rgb(171, 47, 64),
+};
+
 impl ThemeId {
     /// Resolve to a concrete `UiTheme`. For `System` this consults
     /// `PaletteMode::detect()` exactly once and returns the corresponding
@@ -1345,6 +1437,8 @@ impl ThemeId {
             Self::Matrix => MATRIX_UI_THEME,
             Self::SolarizedLight => SOLARIZED_LIGHT_UI_THEME,
             Self::Uwu => UWU_UI_THEME,
+            Self::Deep => DEEP_UI_THEME,
+            Self::Shallows => SHALLOWS_UI_THEME,
         }
     }
 }
@@ -1452,6 +1546,8 @@ mod tests {
                 "matrix",
                 "solarized-light",
                 "uwu",
+                "deep",
+                "shallows",
             ]
         );
         assert_eq!(normalize_theme_name("default"), Some("system"));

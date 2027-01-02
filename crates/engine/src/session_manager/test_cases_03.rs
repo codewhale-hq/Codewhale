@@ -116,7 +116,10 @@
         let messages = vec![make_test_message("user", typed)];
         let session = create_saved_session(&messages, "test-model", tmp.path(), 0, None);
         let stored = truncate_title(typed, 50);
-        assert_eq!(session.metadata.title, stored);
+        assert_eq!(
+            session.metadata.title,
+            "<codewhale:runtime_event"
+        );
         assert_eq!(loaded_title(&session, &stored), stored);
     }
 
@@ -201,7 +204,7 @@
     }
 
     #[test]
-    fn title_derivation_keeps_the_first_image_only_user_boundary() {
+    fn an_image_only_opening_is_named_by_the_next_request() {
         let tmp = tempdir().expect("tempdir");
         for with_metadata in [false, true] {
             let mut first = Message {
@@ -221,14 +224,14 @@
             let messages = vec![first, make_test_message("user", "A later request")];
             assert_eq!(conversation_title_prompt(&messages), None);
             let session = create_saved_session(&messages, "test-model", tmp.path(), 0, None);
-            assert_eq!(session.metadata.title, DEFAULT_SESSION_TITLE);
+            assert_eq!(session.metadata.title, "A later request");
             let imported = SavedSession::import_foreign(
                 container_with(messages, tmp.path()),
                 tmp.path().to_path_buf(),
                 "test-model".to_string(),
             )
             .expect("import succeeds");
-            assert_eq!(imported.metadata.title, DEFAULT_SESSION_TITLE);
+            assert_eq!(imported.metadata.title, "A later request");
         }
     }
 
@@ -543,6 +546,85 @@
 
         session.metadata.title = "later graph write".to_string();
         manager.save_session(&session).expect("second graph write");
+        assert_eq!(
+            fs::read(&archive).expect("archive still exists"),
+            legacy_bytes,
+            "later graph writes must not replace the pre-import receipt"
+        );
+    }
+
+    #[test]
+    fn checkpoint_promotion_runs_the_import_archive_once() {
+        let tmp = tempdir().expect("tempdir");
+        let manager = SessionManager::new(tmp.path().join("sessions")).expect("new");
+        let mut session = create_saved_session(
+            &[make_test_message("user", "archive before checkpoint promotion")],
+            "test-model",
+            tmp.path(),
+            0,
+            None,
+        );
+        let plan = crate::tools::plan::PlanSnapshot {
+            items: vec![crate::tools::plan::PlanItemArg {
+                step: "Import".to_string(),
+                status: crate::tools::plan::StepStatus::Pending,
+            }],
+            ..crate::tools::plan::PlanSnapshot::default()
+        };
+        let todos = crate::tools::todo::TodoListSnapshot::default();
+        session.work_state = Some(SessionWorkState {
+            graph: None,
+            todos: todos.clone(),
+            plan: plan.clone(),
+        });
+        let path = manager.save_session(&session).expect("save legacy session");
+        let legacy_bytes = fs::read(&path).expect("read legacy bytes");
+        let archive = manager
+            .sessions_dir
+            .join(WORK_GRAPH_IMPORT_ARCHIVE_DIR)
+            .join(path.file_name().expect("session filename"));
+
+        let graph = crate::work_graph::import_legacy(&session.metadata.id, &plan, &todos)
+            .expect("import graph");
+        let mut checkpoint = session.clone();
+        checkpoint.work_state = Some(SessionWorkState {
+            graph: Some(graph),
+            todos,
+            plan,
+        });
+        checkpoint.metadata.updated_at =
+            session.metadata.updated_at + chrono::Duration::seconds(5);
+        manager
+            .save_checkpoint(&checkpoint)
+            .expect("save crash checkpoint");
+        assert!(
+            !archive.exists(),
+            "a graph-bearing checkpoint must not copy the session before it is promoted"
+        );
+
+        manager
+            .promote_interrupted_checkpoint(&session.metadata.id, None)
+            .expect("promote checkpoint");
+        assert_eq!(
+            fs::read(&archive).expect("archive exists after promotion"),
+            legacy_bytes,
+            "promotion archives the pre-import session before its single overwrite"
+        );
+        let promoted: SavedSession =
+            serde_json::from_slice(&fs::read(&path).expect("read promoted session"))
+                .expect("parse promoted session");
+        assert!(
+            promoted
+                .work_state
+                .as_ref()
+                .and_then(|state| state.graph.as_ref())
+                .is_some(),
+            "promotion publishes the graph-bearing checkpoint"
+        );
+
+        manager
+            .save_session(&promoted)
+            .expect("later graph write");
         assert_eq!(
             fs::read(&archive).expect("archive still exists"),
             legacy_bytes,
@@ -1699,4 +1781,48 @@
                 "{id} is among the newest stubs and must stay"
             );
         }
+    }
+
+    #[test]
+    fn id_prefix_lookup_reads_only_the_named_documents() {
+        let tmp = tempdir().expect("tempdir");
+        let manager = SessionManager::new(tmp.path().join("sessions")).expect("new");
+        let workspace = tmp.path();
+        let session = create_saved_session(&[], "model", workspace, 0, None);
+        let id = session.metadata.id.clone();
+        manager.save_session(&session).expect("save");
+        fs::write(manager.sessions_dir.join("unrelated.json"), b"{").expect("damaged neighbour");
+
+        assert_eq!(manager.resolve_session_id_prefix(&id).expect("full id"), id);
+        assert_eq!(
+            manager.resolve_session_id_prefix(&id[..8]).expect("prefix"),
+            id
+        );
+        assert_eq!(
+            manager
+                .resolve_session_id_prefix("unrelated")
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert!(manager.list_sessions().is_err());
+    }
+
+    #[test]
+    fn legacy_session_names_participate_in_prefix_ambiguity() {
+        let tmp = tempdir().unwrap();
+        let manager = SessionManager::new(tmp.path().join("sessions")).unwrap();
+        let mut legacy = create_saved_session(&[], "model", tmp.path(), 0, None);
+        legacy.metadata.id = "same-old".into();
+        manager.save_session(&legacy).unwrap();
+        fs::rename(
+            manager.validated_session_path("same-old").unwrap(),
+            manager.sessions_dir.join("session_20260526_133732.json"),
+        ).unwrap();
+        assert_eq!(manager.resolve_session_id_prefix("same-").unwrap(), "same-old");
+        let mut recent = create_saved_session(&[], "model", tmp.path(), 0, None);
+        recent.metadata.id = "same-new".into();
+        manager.save_session(&recent).unwrap();
+        assert!(manager.resolve_session_id_prefix("same-").is_err());
+        assert_eq!(manager.resolve_session_id_prefix("same-old").unwrap(), "same-old");
     }

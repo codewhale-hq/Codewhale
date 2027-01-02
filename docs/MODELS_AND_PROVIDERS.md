@@ -40,9 +40,7 @@ resolution:
 
 ## 1. Where bundled data lives today
 
-Until the Platform database cutover ([Section 6](#6-planned-not-shipped-yet))
-completes, the Engine repository's checked-in assets are the offline and
-build-time authority:
+The Engine builds from these checked-in assets and uses them offline.
 
 | Asset / script | Role | Compiled / checked by |
 | --- | --- | --- |
@@ -110,7 +108,7 @@ treats model IDs after prefix stripping and alias lookup:
 | --- | --- | --- |
 | `catalog` | Resolves declared `aliases` and matches the provider's offerings (exact wire/canonical ID, unambiguous ASCII case-insensitive match, and — except on `zai` — unambiguous `/`-tail match for namespaced aggregators). Unknown IDs pass through unchanged with unknown catalog facts unless live `/models` discovery or `config.toml` supplies them. Default for compatible-host descriptors. | `google`, `anthropic`, `openrouter`, `orcarouter`, `together`, `deepinfra`, `fireworks`, `nvidia-nim`, `siliconflow`, `moonshot`, `zai`, `minimax`, `mistral`, `stepfun`, `opencode-zen`, all `descriptors[]` rows |
 | `strict` | Accepts only declared `aliases`, known offerings for that provider, or IDs matching one of the `accept` globs (matched case-insensitively within `/` segments). Rejects any other ID with `RouteError::ForeignModelForDirectProvider`. | `deepseek`, `deepseek-anthropic` (`accept: ["deepseek*", "*/deepseek*"]`) |
-| `roster` | Accepts only declared `aliases` and offerings on the provider's curated roster. Rejects unproven IDs — even when a custom `base_url` is set — with `RouteError::UnsupportedModelProtocol`. | `opencode-go` |
+| `roster` | Accepts declared `aliases`, models whose protocol the published model list names, and the built-in roster for models that list does not describe. Retired models are not listed. Rejects unproven IDs — even when a custom `base_url` is set — with `RouteError::UnsupportedModelProtocol`. | `opencode-go` |
 | `verbatim` | Never rewrites aliases or case-folds unknown strings after trimming and stripping `strip_prefixes`. Preserves the caller's exact wire spelling while still attaching catalog metadata when an exact offering exists. | `custom`, `codewhale`, `concentrate`, `openai`, `xai`, `meta`, `ollama`, `ollama-cloud`, `modelscope`, `qianfan`, `openmodel`, `atlascloud`, `telecomjs`, `edenai`, `zenmux`, `csdn`, `modelstudio-*` |
 
 ### Supporting fields in `models`
@@ -358,13 +356,3 @@ authentication mechanism (such as OAuth PKCE or device-code sign-in), or
 provider-specific billing/time-of-day calculation — and key that behavior off a
 descriptor or catalog field rather than scattering provider-name matches across
 crates.
-
----
-
-## 6. Planned, not shipped yet
-
-The Platform registry cutover (`CW-8249`, `CW-8253`, `CW-8255`) described a
-signed-provider feed and is retired by #8008. The Engine keeps the single
-resolver, the unified configured-model chain and route-derived facts; models
-continue to come from the public model list and bundled assets, and provider
-routes stay compiled into the release.

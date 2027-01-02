@@ -927,7 +927,7 @@ pub fn render_continuation_prompt(snapshot: &GoalSnapshot, continuation_index: u
 
 pub(crate) fn omit_repeated_goal_objective(
     prompt: &mut String,
-    messages: &[codewhale_models::Message],
+    messages: &[impl AsRef<codewhale_models::Message>],
 ) {
     const START: &str = "\n\nGoal objective ";
     let Some((instructions, reference_and_state)) = prompt.split_once(START) else {
@@ -936,7 +936,7 @@ pub(crate) fn omit_repeated_goal_objective(
     let Some((reference, _)) = reference_and_state.split_once('\n') else {
         return;
     };
-    let present = messages.iter().rev().take_while(|message| {
+    let present = messages.iter().map(AsRef::as_ref).rev().take_while(|message| {
         !codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(message)
     }).any(|message| {
         message.role == codewhale_models::Role::User
@@ -1093,6 +1093,20 @@ fn require_root_goal_mutation(context: &ToolContext) -> Result<(), ToolError> {
 
 pub const CREATE_GOAL_NAME: &str = "create_goal";
 
+pub(crate) fn goal_prompt(input: &Value) -> String {
+    let objective = input
+        .get("objective")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let budget = input
+        .get("token_budget")
+        .and_then(Value::as_u64)
+        .map_or_else(|| "no token budget".to_owned(), |n| format!("{n} tokens"));
+    format!(
+        "Start a persistent goal ({budget})? Work can continue across turns until stopped. Use /goal pause or /goal clear.\n{objective}"
+    )
+}
+
 pub struct CreateGoalTool {
     goal_state: SharedGoalState,
 }
@@ -1111,7 +1125,7 @@ impl ToolSpec for CreateGoalTool {
     }
 
     fn description(&self) -> &'static str {
-        "Propose a persistent goal for a verifiable multi-turn objective. The user must confirm the objective and optional budget before work continues across turns. Never propose goals for questions or one-shot edits. Keep the full objective. Only one unfinished goal at a time. The user can /goal pause or /goal clear."
+        "Propose a persistent goal for a verifiable multi-turn objective. The user chooses whether to review the objective and optional budget. Never propose goals for questions or one-shot edits. Keep the full objective. Only one unfinished goal at a time. The user can /goal pause or /goal clear."
     }
 
     fn input_schema(&self) -> Value {
@@ -1152,6 +1166,10 @@ impl ToolSpec for CreateGoalTool {
             .human_decision
             .as_ref()
             .is_some_and(|decision| decision.authorizes(CREATE_GOAL_NAME, &input))
+            && !context
+                .approved_goal
+                .as_ref()
+                .is_some_and(|decision| decision.authorizes(&input))
         {
             return Err(ToolError::permission_denied(
                 "Confirm this exact objective and token budget before starting a persistent goal.",

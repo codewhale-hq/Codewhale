@@ -223,6 +223,8 @@ palette_draw!(claude, Claude);
 palette_draw!(matrix, Matrix);
 palette_draw!(solarized_light, SolarizedLight);
 palette_draw!(uwu, Uwu);
+palette_draw!(deep, Deep);
+palette_draw!(shallows, Shallows);
 
 pub(crate) fn entries() -> Vec<Entry> {
     [
@@ -245,6 +247,8 @@ pub(crate) fn entries() -> Vec<Entry> {
         ("tui-theme-matrix", matrix),
         ("tui-theme-solarized-light", solarized_light),
         ("tui-theme-uwu", uwu),
+        ("tui-theme-deep", deep),
+        ("tui-theme-shallows", shallows),
     ]
     .into_iter()
     .map(|(name, draw)| Entry {

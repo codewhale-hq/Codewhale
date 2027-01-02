@@ -192,8 +192,9 @@ fn empty_mcp_opens_suggestions_without_installing_and_skills_manage_does_not_loo
         registry,
     );
     let model = mcp_model(&app, Locale::En);
-    assert_eq!(model.groups.len(), 1);
+    assert_eq!(model.groups.len(), 2);
     assert_eq!(model.groups[0].label, "No MCP servers configured");
+    assert_eq!(model.groups[1].label, "Codewhale account");
     let item = &model.groups[0].items[0];
     assert!(item.toggle.is_none() && item.remove.is_none());
     assert!(
@@ -246,6 +247,7 @@ fn a_skipped_mcp_server_has_a_row_with_its_reason_and_no_actions() {
     let rows: Vec<_> = model
         .groups
         .iter()
+        .filter(|group| group.id != "account")
         .flat_map(|group| {
             group
                 .items
@@ -711,6 +713,34 @@ fn every_tone_paints_a_distinct_ink() {
         "each tone must be visually separable: {inks:?}"
     );
     assert_eq!(ExtensionTone::default(), ExtensionTone::Idle);
+}
+
+#[test]
+fn the_footer_drops_letter_actions_while_search_takes_letters() {
+    let mut view = ExtensionsView::from_snapshot_with_locale(
+        ExtensionsSnapshot::default(),
+        ExtensionsTab::Skills,
+        Locale::En,
+    );
+    let drawn = |view: &ExtensionsView| {
+        let area = Rect::new(0, 0, 120, 30);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        buf.content
+            .chunks(120)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(drawn(&view).contains("/ search"), "{}", drawn(&view));
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    view.handle_key(key(KeyCode::Char('/')));
+    assert!(drawn(&view).contains("Esc cancel"), "{}", drawn(&view));
+    view.handle_key(key(KeyCode::Char('/')));
+    assert_eq!(view.query, "/");
+    let typing = drawn(&view);
+    assert!(!typing.contains("/ search"), "{typing}");
+    assert!(typing.contains("Esc clear search"), "{typing}");
 }
 
 #[test]

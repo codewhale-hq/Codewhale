@@ -14,6 +14,7 @@ use tokio::net::{TcpListener, TcpStream};
 enum Mode {
     Json,
     Modern,
+    ModernContinuation,
     PostSse,
     Legacy,
     RequirePreflight,
@@ -207,6 +208,11 @@ async fn peer(mode: Mode) -> Peer {
                 }
                 if frame.get("id").is_none() {
                     reply(&mut socket, "202 Accepted", "text/plain", b"", false).await;
+                    return;
+                }
+                if matches!(mode, Mode::ModernContinuation) {
+                    let first = received.lock().unwrap().len() == 1;
+                    modern::answer(&mut socket, &frame, first).await;
                     return;
                 }
                 if method == "server/discover" {
@@ -752,3 +758,6 @@ async fn fetch_proxy_unauthorized_is_safe_auth_recovery_without_operation_replay
     pool.shutdown_all().await;
     manager.shutdown().await;
 }
+
+#[path = "mcp_modern_tests.rs"]
+mod modern;

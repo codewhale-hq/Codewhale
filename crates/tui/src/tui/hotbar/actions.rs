@@ -12,6 +12,7 @@ use crate::tui::command_palette::{
     CommandPaletteView, build_entries_with_plugins as build_command_palette_entries,
 };
 use codewhale_config::ProviderKind;
+use codewhale_engine::file_scope::FileScope;
 use codewhale_engine::provider_lake::models_for_provider;
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_runtime::config::{Config, ProviderIdentity};
@@ -1027,20 +1028,7 @@ impl HotbarAction for AppHotbarAction {
                 }
             }
             AppHotbarKind::SidebarToggle => {
-                if app.work_surface.placement == crate::tui::work_surface::WorkSurfacePlacement::Off
-                {
-                    app.work_surface.placement =
-                        crate::tui::work_surface::WorkSurfacePlacement::Bottom;
-                    app.show_command_result(
-                        "Workbar: bottom placement".to_string(),
-                        StatusToastLevel::Info,
-                    );
-                } else {
-                    app.work_surface.placement =
-                        crate::tui::work_surface::WorkSurfacePlacement::Off;
-                    app.show_command_result("Workbar is off".to_string(), StatusToastLevel::Info);
-                }
-                app.needs_redraw = true;
+                crate::tui::ui::toggle_workbar(app);
                 Ok(HotbarDispatch::Handled)
             }
             AppHotbarKind::FileTreeToggle => {
@@ -1063,12 +1051,11 @@ impl HotbarAction for AppHotbarAction {
                 Ok(HotbarDispatch::Handled)
             }
             AppHotbarKind::TrustToggle => {
-                app.trust_mode = !app.trust_mode;
-                app.show_command_result(
-                    commands::trust_note::trust_note(app, false),
-                    StatusToastLevel::Info,
-                );
-                Ok(HotbarDispatch::Handled)
+                let selected = commands::trust_note::file_scope_state(app).selected();
+                Ok(HotbarDispatch::AppAction(AppAction::SetWorkspaceTrust {
+                    trusted: selected == FileScope::Project,
+                    save: false,
+                }))
             }
         }
     }
@@ -2644,8 +2631,8 @@ mod tests {
             .expect("dispatch rail show");
         assert_eq!(
             app.work_surface.placement,
-            crate::tui::work_surface::WorkSurfacePlacement::Bottom,
-            "toggling the rail back on restores the round-3 default"
+            crate::tui::work_surface::WorkSurfacePlacement::Top,
+            "toggling the bar back on restores the default"
         );
         assert!(sidebar.is_active(&app));
     }
@@ -2697,20 +2684,20 @@ mod tests {
         app.trust_mode = false;
 
         assert!(!trust.is_active(&app));
-        assert_eq!(
-            trust
-                .dispatch(&mut app, &Config::default())
-                .expect("dispatch trust on"),
-            HotbarDispatch::Handled
-        );
-        assert!(app.trust_mode);
-        assert!(trust.is_active(&app));
-
-        trust
-            .dispatch(&mut app, &Config::default())
-            .expect("dispatch trust off");
-        assert!(!app.trust_mode);
-        assert!(!trust.is_active(&app));
+        for scope in [FileScope::Project, FileScope::Machine] {
+            app.set_file_scope(scope);
+            assert_eq!(trust.is_active(&app), scope.trust_mode());
+            assert_eq!(
+                trust
+                    .dispatch(&mut app, &Config::default())
+                    .expect("dispatch trust"),
+                HotbarDispatch::AppAction(AppAction::SetWorkspaceTrust {
+                    trusted: !scope.trust_mode(),
+                    save: false,
+                })
+            );
+            assert_eq!(app.trust_mode, scope.trust_mode());
+        }
     }
 
     #[test]

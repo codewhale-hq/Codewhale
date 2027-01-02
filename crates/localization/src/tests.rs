@@ -4,6 +4,7 @@ use ratatui::{
     layout::Rect,
     widgets::{Paragraph, Widget, Wrap},
 };
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[test]
 fn locale_setting_normalizes_supported_tags() {
@@ -558,6 +559,33 @@ fn shipped_complete_packs_have_raw_key_parity_with_english() {
 /// `{account}` substitution, so a pack that drops a placeholder or ships the
 /// English sentence would silently name no account or stay untranslated.
 #[test]
+fn runtime_host_refusals_are_translated_and_keep_their_placeholders() {
+    let english = raw_locale_messages(Locale::En);
+    for locale in Locale::shipped() {
+        if *locale == Locale::En {
+            continue;
+        }
+        let pack = raw_locale_messages(*locale);
+        for key in [
+            "RuntimeHostNoReachableOwner",
+            "RuntimeHostConfigMismatch",
+            "RuntimeHostVersionMismatch",
+            "RuntimeHostUnanswered",
+        ] {
+            let source = english[key].as_str().expect("English copy");
+            let value = pack[key].as_str().expect("translated copy");
+            assert_ne!(value, source, "{key} in {}", locale.tag());
+            assert_eq!(
+                message_placeholders(value),
+                message_placeholders(source),
+                "{key} in {}",
+                locale.tag()
+            );
+        }
+    }
+}
+
+#[test]
 fn auth_sign_in_copy_is_translated_and_keeps_its_placeholders() {
     let english = raw_locale_messages(Locale::En);
     let auth_keys = [
@@ -621,6 +649,7 @@ fn current_session_pod_worker_copy_has_complete_locale_and_placeholder_parity() 
         MessageId::SubagentsHeaderRoster,
         MessageId::SubagentsHeaderColumns,
         MessageId::SubagentsActionRefresh,
+        MessageId::SubagentsActionSaveInRole,
         MessageId::SubagentsActionRosterSetup,
         MessageId::SubagentsLabelReason,
         MessageId::SubagentsLabelRole,
@@ -1141,7 +1170,18 @@ fn kimi_import_and_new_mcp_recommendations_have_complete_locale_parity() {
         MessageId::McpRecommendedUnknownId,
         MessageId::McpRecommendationsHeading,
         MessageId::McpRecommendationsSafety,
-        MessageId::McpRecommendationGithub,
+        MessageId::McpCatalogHeading,
+        MessageId::McpCatalogShown,
+        MessageId::McpCatalogNoMatch,
+        MessageId::McpCatalogNoSignIn,
+        MessageId::McpCatalogSignIn,
+        MessageId::McpCatalogToken,
+        MessageId::McpCatalogChecked,
+        MessageId::McpCatalogNotChecked,
+        MessageId::McpCatalogAdded,
+        MessageId::McpCatalogAlreadyAdded,
+        MessageId::McpCatalogTokenNext,
+        MessageId::McpCatalogTokenPrefix,
         MessageId::McpRecommendationChrome,
         MessageId::McpRecommendationPlaywright,
         MessageId::McpRecommendationContainerUse,

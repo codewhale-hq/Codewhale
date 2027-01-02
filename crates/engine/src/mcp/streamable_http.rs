@@ -189,9 +189,7 @@ fn oauth_refresh_failed_hint() -> &'static str {
 /// server's configured auth path ([`McpHttpClient::oauth_configured`]), not the
 /// presence of a cached token, so a first-run OAuth server — a 401 with
 /// nothing stored yet — is still pointed at `/mcp login <name>` rather than at
-/// a bearer token it never had (#6030). Servers where a bearer credential is
-/// genuinely configured (or that are plugin-contributed, where OAuth login is
-/// disabled) keep the bearer-token copy.
+/// a bearer token it never had (#6030).
 #[cfg(test)]
 fn unauthorized_session_hint(oauth_configured: bool) -> &'static str {
     if oauth_configured {

@@ -1,0 +1,1345 @@
+{
+  "schema": "codewhale.dsh-client-seats/1",
+  "upstream": {
+    "repository": "deepseek-ai/deepseek-harness",
+    "version": "0.4.0-rc.1",
+    "commit": "a27af8b2726eccfcbdbffc1c79b5100248bb81bc"
+  },
+  "marketplace": {
+    "repository": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
+    "revision": "a20404d84913ec5aa0fc18f8c0b4f5fbe64c0f23"
+  },
+  "bundles_checked": 44,
+  "method": "Literal slots.register calls in published ./client entry files. Count one vote per bundle. Injection, dynamic arguments and relative imports are recorded separately. A renderer mount does not prove a plugin drew.",
+  "usage": [
+    {
+      "slot": "plugins.bundle.config",
+      "count": 12,
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 6,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-cot-translation-bundle",
+        "@deepseek-ai/dsh-experimental-voice-input-bundle",
+        "@deepseek-ai/dsh-read-aloud-bundle",
+        "@deepseek-ai/dsh-timeline",
+        "@liustack/modlens",
+        "@liustack/modsearch",
+        "@michengai/dsh-agency-agents",
+        "@michengai/dsh-automation",
+        "@michengai/dsh-skills-manager",
+        "dsh-context",
+        "dsh-mnemon",
+        "dsh-univer-office"
+      ]
+    },
+    {
+      "slot": "main",
+      "count": 8,
+      "decision": "seat",
+      "seat": "workpane.panel",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 5,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-forge-bundle",
+        "@linxin666/dsh-client-ui-skill-explorer",
+        "@linxin666/dsh-client-ui-task-board",
+        "@michengai/dsh-agency-agents",
+        "@michengai/dsh-automation",
+        "@michengai/dsh-skills-manager",
+        "dsh-context",
+        "dsh-mnemon"
+      ]
+    },
+    {
+      "slot": "sidebar.panellist",
+      "count": 8,
+      "decision": "seat",
+      "seat": "sidebar.section",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 4,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-forge-bundle",
+        "@linxin666/dsh-client-ui-skill-explorer",
+        "@linxin666/dsh-client-ui-task-board",
+        "@michengai/dsh-agency-agents",
+        "@michengai/dsh-automation",
+        "@michengai/dsh-skills-manager",
+        "dsh-context",
+        "dsh-mnemon"
+      ]
+    },
+    {
+      "slot": "conversation.input.dock",
+      "count": 7,
+      "decision": "seat",
+      "seat": "conversation.composer.dock",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 6,
+      "bundles": [
+        "@changfenhuang/dsh-genui",
+        "@deepseek-ai/dsh-experimental-forge-bundle",
+        "@deepseek-ai/dsh-timeline",
+        "@linxin666/dsh-client-ui-git-graph",
+        "@michengai/dsh-agency-agents",
+        "@michengai/dsh-btw",
+        "dsh-univer-office"
+      ]
+    },
+    {
+      "slot": "shell.overlay",
+      "count": 5,
+      "decision": "seat",
+      "seat": "workpane.panel",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 40,
+      "bundles": [
+        "@deepseek-ai/dsh-client-ui-connectors",
+        "@deepseek-ai/dsh-experimental-forge-bundle",
+        "@deepseek-ai/dsh-office-frame-forwarding-bundle",
+        "@deepseek-ai/dsh-session-auto-resume",
+        "@nanmicoder/dsh-agent-teams"
+      ]
+    },
+    {
+      "slot": "sidebar.right.pane.tab",
+      "count": 5,
+      "decision": "seat",
+      "seat": "workpane.panel",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 15,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-forge-bundle",
+        "@deepseek-ai/dsh-experimental-inspector-profile",
+        "@deepseek-ai/dsh-timeline",
+        "@nanmicoder/dsh-agent-teams",
+        "dsh-context"
+      ]
+    },
+    {
+      "slot": "conversation.chat.turnTail",
+      "count": 3,
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 4,
+      "bundles": [
+        "@nanmicoder/dsh-agent-teams",
+        "dsh-mnemon",
+        "dsh-univer-office"
+      ]
+    },
+    {
+      "slot": "conversation.view",
+      "count": 3,
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 3,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-inspector-profile",
+        "dsh-context",
+        "dsh-mnemon"
+      ]
+    },
+    {
+      "slot": "conversation.chat.assistant-actions",
+      "count": 2,
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 3,
+      "bundles": [
+        "@deepseek-ai/dsh-read-aloud-bundle",
+        "dsh-mnemon"
+      ]
+    },
+    {
+      "slot": "conversation.chat.commandview",
+      "count": 2,
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 1,
+      "bundles": [
+        "@michengai/dsh-btw",
+        "@nanmicoder/dsh-agent-teams"
+      ]
+    },
+    {
+      "slot": "conversation.hero.options",
+      "count": 2,
+      "decision": "planned",
+      "seat": "conversation.home",
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-forge-bundle",
+        "@michengai/dsh-agency-agents"
+      ]
+    },
+    {
+      "slot": "conversation.input.left",
+      "count": 2,
+      "decision": "planned",
+      "seat": "conversation.composer.action",
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@michengai/dsh-agency-agents",
+        "@michengai/dsh-automation"
+      ]
+    },
+    {
+      "slot": "conversation.input.overlay",
+      "count": 2,
+      "decision": "seat",
+      "seat": "conversation.composer.dock",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 5,
+      "bundles": [
+        "@deepseek-ai/dsh-read-aloud-bundle",
+        "dsh-context"
+      ]
+    },
+    {
+      "slot": "conversation.session.panel.environment.row",
+      "count": 2,
+      "decision": "planned",
+      "seat": "session.environment.row",
+      "renderer_surfaces": [],
+      "upstream_entries": 6,
+      "bundles": [
+        "@deepseek-ai/dsh-client-ui-exec-host",
+        "@deepseek-ai/dsh-experimental-forge-bundle"
+      ]
+    },
+    {
+      "slot": "plugins.row.config",
+      "count": 2,
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 3,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-forge-bundle",
+        "dsh-mnemon"
+      ]
+    },
+    {
+      "slot": "settings.plugin.item",
+      "count": 2,
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": null,
+      "bundles": [
+        "@liustack/modlens",
+        "@liustack/modsearch"
+      ]
+    },
+    {
+      "slot": "settings.section",
+      "count": 2,
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 5,
+      "bundles": [
+        "@michengai/dsh-automation",
+        "@michengai/dsh-skills-manager"
+      ]
+    },
+    {
+      "slot": "settings.section.icon",
+      "count": 2,
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 0,
+      "bundles": [
+        "@michengai/dsh-automation",
+        "@michengai/dsh-skills-manager"
+      ]
+    },
+    {
+      "slot": "sidebar.right.pane.tab.title",
+      "count": 2,
+      "decision": "seat",
+      "seat": "workpane.panel",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 11,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-forge-bundle",
+        "dsh-context"
+      ]
+    },
+    {
+      "slot": "sidebar.session.row.leading",
+      "count": 2,
+      "decision": "seat",
+      "seat": "sidebar.section",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 2,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-liveshare",
+        "@michengai/dsh-automation"
+      ]
+    },
+    {
+      "slot": "tool.call.toolview",
+      "count": 2,
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 68,
+      "bundles": [
+        "@changfenhuang/dsh-genui",
+        "@deepseek-ai/dsh-timeline"
+      ]
+    },
+    {
+      "slot": "connectors.custom",
+      "count": 1,
+      "decision": "none",
+      "seat": null,
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-client-ui-connectors"
+      ]
+    },
+    {
+      "slot": "conversation.chat.node",
+      "count": 1,
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 19,
+      "bundles": [
+        "@nanmicoder/dsh-agent-teams"
+      ]
+    },
+    {
+      "slot": "conversation.chat.reasoning.body",
+      "count": 1,
+      "decision": "none",
+      "seat": null,
+      "renderer_surfaces": [],
+      "upstream_entries": 2,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-cot-translation-bundle"
+      ]
+    },
+    {
+      "slot": "conversation.chat.text-interaction",
+      "count": 1,
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 1,
+      "bundles": [
+        "@michengai/dsh-btw"
+      ]
+    },
+    {
+      "slot": "conversation.chat.user.before",
+      "count": 1,
+      "decision": "planned",
+      "seat": "conversation.user.before",
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-liveshare"
+      ]
+    },
+    {
+      "slot": "conversation.hero.workspace.mark",
+      "count": 1,
+      "decision": "planned",
+      "seat": "conversation.home",
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-client-ui-exec-host"
+      ]
+    },
+    {
+      "slot": "conversation.input.activity",
+      "count": 1,
+      "decision": "planned",
+      "seat": "conversation.composer.action",
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-voice-input-bundle"
+      ]
+    },
+    {
+      "slot": "conversation.input.model",
+      "count": 1,
+      "decision": "none",
+      "seat": null,
+      "renderer_surfaces": [],
+      "upstream_entries": 2,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-liveshare"
+      ]
+    },
+    {
+      "slot": "conversation.input.permission",
+      "count": 1,
+      "decision": "none",
+      "seat": null,
+      "renderer_surfaces": [],
+      "upstream_entries": 2,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-liveshare"
+      ]
+    },
+    {
+      "slot": "conversation.session.header.actions",
+      "count": 1,
+      "decision": "seat",
+      "seat": "command.row",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 2,
+      "bundles": [
+        "@nanmicoder/dsh-agent-teams"
+      ]
+    },
+    {
+      "slot": "conversation.session.header.utilities",
+      "count": 1,
+      "decision": "seat",
+      "seat": "command.row",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 3,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-liveshare"
+      ]
+    },
+    {
+      "slot": "conversation.session.panel.section",
+      "count": 1,
+      "decision": "planned",
+      "seat": "session.panel.section",
+      "renderer_surfaces": [],
+      "upstream_entries": 2,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-forge-bundle"
+      ]
+    },
+    {
+      "slot": "conversation.session.panel.section.actions",
+      "count": 1,
+      "decision": "planned",
+      "seat": "session.panel.section",
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-forge-bundle"
+      ]
+    },
+    {
+      "slot": "conversation.user.text.node",
+      "count": 1,
+      "decision": "seat",
+      "seat": "conversation.chat.node",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 9,
+      "bundles": [
+        "@michengai/dsh-btw"
+      ]
+    },
+    {
+      "slot": "devtools.bottom.tab",
+      "count": 1,
+      "decision": "none",
+      "seat": null,
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-inspector-profile"
+      ]
+    },
+    {
+      "slot": "forge.review.conversation",
+      "count": 1,
+      "decision": "none",
+      "seat": null,
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-forge-bundle"
+      ]
+    },
+    {
+      "slot": "plugins.bundle.activation",
+      "count": 1,
+      "decision": "planned",
+      "seat": "customize.plugins.detail",
+      "renderer_surfaces": [],
+      "upstream_entries": 2,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-voice-input-bundle"
+      ]
+    },
+    {
+      "slot": "plugins.detail.actions",
+      "count": 1,
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 0,
+      "bundles": [
+        "dsh-mnemon"
+      ]
+    },
+    {
+      "slot": "plugins.section.detail",
+      "count": 1,
+      "decision": "planned",
+      "seat": "customize.plugins.detail",
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-client-ui-connectors"
+      ]
+    },
+    {
+      "slot": "plugins.tab",
+      "count": 1,
+      "decision": "seat",
+      "seat": "customize.plugins.detail",
+      "renderer_surfaces": [
+        "desktop",
+        "web"
+      ],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-plugin-market-bundle"
+      ]
+    },
+    {
+      "slot": "sidebar.brand.mark",
+      "count": 1,
+      "decision": "none",
+      "seat": null,
+      "renderer_surfaces": [],
+      "upstream_entries": 2,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-liveshare"
+      ]
+    },
+    {
+      "slot": "sidebar.brand.name",
+      "count": 1,
+      "decision": "none",
+      "seat": null,
+      "renderer_surfaces": [],
+      "upstream_entries": 2,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-liveshare"
+      ]
+    },
+    {
+      "slot": "sidebar.panellist.trailing",
+      "count": 1,
+      "decision": "planned",
+      "seat": "sidebar.section",
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-forge-bundle"
+      ]
+    },
+    {
+      "slot": "sidebar.right.tab.document.office.native",
+      "count": 1,
+      "decision": "planned",
+      "seat": "file.preview",
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-office-frame-forwarding-bundle"
+      ]
+    },
+    {
+      "slot": "sidebar.right.tab.document.office.native.action",
+      "count": 1,
+      "decision": "planned",
+      "seat": "file.preview",
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-office-frame-forwarding-bundle"
+      ]
+    },
+    {
+      "slot": "sidebar.schedule",
+      "count": 1,
+      "decision": "planned",
+      "seat": "sidebar.schedule",
+      "renderer_surfaces": [],
+      "upstream_entries": null,
+      "bundles": [
+        "@michengai/dsh-automation"
+      ]
+    },
+    {
+      "slot": "sidebar.session.row.hover",
+      "count": 1,
+      "decision": "planned",
+      "seat": "sidebar.session.row",
+      "renderer_surfaces": [],
+      "upstream_entries": 3,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-forge-bundle"
+      ]
+    },
+    {
+      "slot": "sidebar.session.row.trailing",
+      "count": 1,
+      "decision": "planned",
+      "seat": "sidebar.session.row",
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-experimental-forge-bundle"
+      ]
+    },
+    {
+      "slot": "sidebar.workspaces.header.action",
+      "count": 1,
+      "decision": "planned",
+      "seat": "sidebar.section",
+      "renderer_surfaces": [],
+      "upstream_entries": 1,
+      "bundles": [
+        "@deepseek-ai/dsh-client-ui-exec-host"
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "bundle": "@deepseek-ai/dsh-timeline",
+      "package": "@deepseek-ai/dsh-timeline",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "08b092c604c3c1b23980161b1311ce3e971236fd62a0473a113f35c01bb52a34",
+      "registered": [
+        "conversation.input.dock",
+        "plugins.bundle.config",
+        "sidebar.right.pane.tab",
+        "tool.call.toolview"
+      ],
+      "injected": [
+        "conversation.input.dock",
+        "plugins.bundle.config",
+        "sidebar.right.pane.tab",
+        "tool.call.toolview"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-office-frame-forwarding-bundle",
+      "package": "@deepseek-ai/dsh-client-ui-office-frame-forwarding",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "d77a3b8eabb92a1c977a603a2ab5a92525cd582b4d12f356697447a615bdb981",
+      "registered": [
+        "shell.overlay",
+        "sidebar.right.tab.document.office.native",
+        "sidebar.right.tab.document.office.native.action"
+      ],
+      "injected": [
+        "shell.overlay",
+        "sidebar.right.tab.document.office.native",
+        "sidebar.right.tab.document.office.native.action"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-experimental-voice-input-bundle",
+      "package": "@deepseek-ai/dsh-experimental-client-ui-voice-input",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "2791df83d34f3aaa85cfdb4bcbbb9ca444d99317ce43facbd48a5c36b05583fc",
+      "registered": [
+        "conversation.input.activity",
+        "plugins.bundle.activation",
+        "plugins.bundle.config"
+      ],
+      "injected": [
+        "conversation.input.activity",
+        "plugins.bundle.activation",
+        "plugins.bundle.config"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-read-aloud-bundle",
+      "package": "@deepseek-ai/dsh-client-ui-read-aloud",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "1c424095d231ebc1456c73ab2631f65f674409bb6256602d9576e8a342d0ef81",
+      "registered": [
+        "conversation.chat.assistant-actions",
+        "conversation.input.overlay",
+        "plugins.bundle.config"
+      ],
+      "injected": [
+        "conversation.chat.assistant-actions",
+        "conversation.input.overlay",
+        "plugins.bundle.config"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-experimental-cot-translation-bundle",
+      "package": "@deepseek-ai/dsh-experimental-client-ui-cot-translation",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "84576ff448571383baa3fb9ecdb286ff6a24a863dc2519651bceeb2cad1baabd",
+      "registered": [
+        "conversation.chat.reasoning.body",
+        "plugins.bundle.config"
+      ],
+      "injected": [
+        "conversation.chat.reasoning.body",
+        "plugins.bundle.config"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-experimental-inspector-profile",
+      "package": "@deepseek-ai/dsh-client-ui-slot-inspector",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "02e6fca9d9ba5743c31bf28916097fee278fe5d60bcb31a00b92519c9a794a59",
+      "registered": [
+        "devtools.bottom.tab"
+      ],
+      "injected": [
+        "devtools.bottom.tab"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-experimental-inspector-profile",
+      "package": "@deepseek-ai/dsh-experimental-client-ui-stats",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "8fe54bbae48808fc0473ed843d51e76d5bacd218ec3391d1d10974e638c61d70",
+      "registered": [
+        "conversation.view"
+      ],
+      "injected": [
+        "conversation.view"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-experimental-inspector-profile",
+      "package": "@deepseek-ai/dsh-experimental-inspector",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "ccbdf210d18b9ba17edec18913517d2f615d2207e1816c962b57485de3e94d71",
+      "registered": [],
+      "injected": [],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-experimental-inspector-profile",
+      "package": "@deepseek-ai/dsh-experimental-session-inspector",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "e67b8376bb419ef0b55e9cacde886f7b2d0f0c0340d8a73450fcbfdbe8dcd9b3",
+      "registered": [
+        "sidebar.right.pane.tab"
+      ],
+      "injected": [
+        "sidebar.right.pane.tab"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-experimental-liveshare",
+      "package": "@deepseek-ai/dsh-experimental-liveshare",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "2239dc8ea09fb8187a45cd0c13d189ad2ba8ae551205199ccd41b7f8b013e4f0",
+      "registered": [
+        "conversation.chat.user.before",
+        "conversation.input.model",
+        "conversation.input.permission",
+        "conversation.session.header.utilities",
+        "sidebar.brand.mark",
+        "sidebar.brand.name",
+        "sidebar.session.row.leading"
+      ],
+      "injected": [
+        "conversation.chat.user.before",
+        "conversation.input.model",
+        "conversation.input.permission",
+        "conversation.session.header.utilities",
+        "sidebar.brand.mark",
+        "sidebar.brand.name",
+        "sidebar.session.row.leading"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+      "package": "@deepseek-ai/dsh-client-ui-plugin-market",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "6fc923ef758208606f7b9b8d7cb1714f6a9528872c9c0e443e1ac16fe89bc730",
+      "registered": [
+        "plugins.tab"
+      ],
+      "injected": [
+        "plugins.tab"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-experimental-forge-bundle",
+      "package": "@deepseek-ai/dsh-client-ui-worktree",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "94a02c223a4a823c40bd013acecf54d43e2d7a54d675667ed1655aa97016e673",
+      "registered": [
+        "conversation.hero.options",
+        "conversation.input.dock",
+        "plugins.row.config",
+        "shell.overlay",
+        "sidebar.session.row.hover"
+      ],
+      "injected": [
+        "conversation.hero.options",
+        "conversation.input.dock",
+        "plugins.row.config",
+        "shell.overlay",
+        "sidebar.session.row.hover"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-experimental-forge-bundle",
+      "package": "@deepseek-ai/dsh-experimental-client-ui-forge",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "7243426958e49b70912a01ed9290fa0d4e1f33da9611f13ac941ada7ce17c741",
+      "registered": [
+        "conversation.session.panel.environment.row",
+        "conversation.session.panel.section",
+        "conversation.session.panel.section.actions",
+        "forge.review.conversation",
+        "main",
+        "plugins.row.config",
+        "shell.overlay",
+        "sidebar.panellist",
+        "sidebar.panellist.trailing",
+        "sidebar.right.pane.tab",
+        "sidebar.right.pane.tab.title",
+        "sidebar.session.row.hover",
+        "sidebar.session.row.trailing"
+      ],
+      "injected": [
+        "conversation.session.panel.environment.row",
+        "conversation.session.panel.section",
+        "forge.review.conversation",
+        "main",
+        "plugins.row.config",
+        "shell.overlay",
+        "sidebar.panellist",
+        "sidebar.panellist.trailing",
+        "sidebar.right.pane.tab",
+        "sidebar.right.pane.tab.title",
+        "sidebar.session.row.hover",
+        "sidebar.session.row.trailing"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-session-auto-resume",
+      "package": "@deepseek-ai/dsh-session-auto-resume",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "a8c1cb9e114e115ca84ce60c5b6a5106a6737f5d5a8f70cd328c10f123443e55",
+      "registered": [
+        "shell.overlay"
+      ],
+      "injected": [
+        "shell.overlay"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-client-ui-connectors",
+      "package": "@deepseek-ai/dsh-client-ui-connectors",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "5bfd46206128e5f6a59c5b03762ee8fa631623e40037d8bee18e1d701de05c04",
+      "registered": [
+        "connectors.custom",
+        "plugins.section.detail",
+        "shell.overlay"
+      ],
+      "injected": [
+        "connectors.custom",
+        "plugins.section.detail",
+        "shell.overlay"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@deepseek-ai/dsh-client-ui-exec-host",
+      "package": "@deepseek-ai/dsh-client-ui-exec-host",
+      "version": "0.4.0-rc.1",
+      "entry": "./lib/client.js",
+      "sha256": "44ea33176024a9cc2b3b1c6fa13c2b102bec2d29af9442ae1ea3545ade16297c",
+      "registered": [
+        "conversation.hero.workspace.mark",
+        "conversation.session.panel.environment.row",
+        "sidebar.workspaces.header.action"
+      ],
+      "injected": [
+        "conversation.hero.workspace.mark",
+        "conversation.session.panel.environment.row",
+        "sidebar.workspaces.header.action"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@michengai/dsh-agency-agents",
+      "package": "@michengai/dsh-agency-agents",
+      "version": "1.2.27",
+      "entry": "./lib/client.js",
+      "sha256": "dcd4231d9c88d6468281e28e2dab30a3b89399f64a5c2cd32ca270ad1da8c440",
+      "registered": [
+        "conversation.hero.options",
+        "conversation.input.dock",
+        "conversation.input.left",
+        "main",
+        "plugins.bundle.config",
+        "sidebar.panellist"
+      ],
+      "injected": [
+        "conversation.hero.options",
+        "conversation.input.dock",
+        "conversation.input.left",
+        "main",
+        "plugins.bundle.config",
+        "settings.section",
+        "sidebar.panellist"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@nanmicoder/dsh-agent-teams",
+      "package": "@nanmicoder/dsh-agent-teams",
+      "version": "0.1.29",
+      "entry": "./lib/client.js",
+      "sha256": "2dc205fba3a148a14c0c48d8d8e4761c3f55ea14170aa0483a05b7d57e617c7e",
+      "registered": [
+        "conversation.chat.commandview",
+        "conversation.chat.node",
+        "conversation.chat.turnTail",
+        "conversation.session.header.actions",
+        "shell.overlay",
+        "sidebar.right.pane.tab"
+      ],
+      "injected": [
+        "conversation.chat.commandview",
+        "conversation.chat.node",
+        "conversation.chat.turnTail",
+        "conversation.session.header.actions",
+        "shell.overlay",
+        "sidebar.right.pane.tab"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@michengai/dsh-automation",
+      "package": "@michengai/dsh-automation",
+      "version": "1.0.22",
+      "entry": "./lib/client.js",
+      "sha256": "b75b5fefc3062c6632596d20717adea2b630427eddac2db9201fd43cb0f2a455",
+      "registered": [
+        "conversation.input.left",
+        "main",
+        "plugins.bundle.config",
+        "settings.section",
+        "settings.section.icon",
+        "sidebar.panellist",
+        "sidebar.schedule",
+        "sidebar.session.row.leading"
+      ],
+      "injected": [
+        "conversation.input.left",
+        "plugins.bundle.config",
+        "settings.section",
+        "settings.section.icon",
+        "sidebar.panellist",
+        "sidebar.schedule",
+        "sidebar.session.row.leading",
+        "sidebar.workspaces"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@michengai/dsh-btw",
+      "package": "@michengai/dsh-btw",
+      "version": "1.3.7",
+      "entry": "./lib/client.js",
+      "sha256": "061d1b7cb9d3730efa2a90c4a2e961ff7bd41b0d0230adb0a750d98794b03be7",
+      "registered": [
+        "conversation.chat.commandview",
+        "conversation.chat.text-interaction",
+        "conversation.input.dock",
+        "conversation.user.text.node"
+      ],
+      "injected": [
+        "conversation.chat.commandview",
+        "conversation.chat.text-interaction",
+        "conversation.input.dock",
+        "conversation.user.text.node"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@michengai/dsh-code-review",
+      "package": "@michengai/dsh-code-review",
+      "version": "1.0.9",
+      "entry": "./lib/client.js",
+      "sha256": "0d29cce7c1a2a777225a095fb38ffd927524f38710a31b60eee36837db3e2f7b",
+      "registered": [],
+      "injected": [],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "dsh-context",
+      "package": "dsh-context",
+      "version": "0.83.0",
+      "entry": "./lib/client.js",
+      "sha256": "5aece21253856759cf8f4d8609c498ba9010bee46fe9dc6751a770a046540989",
+      "registered": [
+        "conversation.input.overlay",
+        "conversation.view",
+        "main",
+        "plugins.bundle.config",
+        "sidebar.panellist",
+        "sidebar.right.pane.tab",
+        "sidebar.right.pane.tab.title"
+      ],
+      "injected": [
+        "conversation.input.overlay",
+        "conversation.view",
+        "main",
+        "plugins.bundle.config",
+        "sidebar.panellist",
+        "sidebar.right.pane.tab",
+        "sidebar.right.pane.tab.title"
+      ],
+      "dynamic": 2,
+      "relative": []
+    },
+    {
+      "bundle": "dsh-cost-meter",
+      "package": "dsh-cost-meter",
+      "version": "1.9.62",
+      "entry": "./lib/client.js",
+      "sha256": "421330507ba89e2a1efc98595e1562177bbc906facea1660005d54dd8592662c",
+      "registered": [],
+      "injected": [],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@changfenhuang/dsh-genui",
+      "package": "@changfenhuang/dsh-genui",
+      "version": "0.16.0",
+      "entry": "./lib/client.js",
+      "sha256": "d01dc8072dc25667d743ff9f36486ba0fc32cd068d7607d569b536fd8cb63c06",
+      "registered": [
+        "conversation.input.dock",
+        "tool.call.toolview"
+      ],
+      "injected": [
+        "conversation.input.dock",
+        "tool.call.toolview"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@linxin666/dsh-client-ui-git-graph",
+      "package": "@linxin666/dsh-client-ui-git-graph",
+      "version": "0.4.14",
+      "entry": "./lib/client.js",
+      "sha256": "af3943716fe4a00ff6e91b1d1199085667d670a19fbf99bf67e24b4043680ecd",
+      "registered": [
+        "conversation.input.dock"
+      ],
+      "injected": [
+        "conversation.input.dock"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "dsh-image-gen",
+      "package": "dsh-image-gen",
+      "version": "0.11.1",
+      "entry": "./lib/client.js",
+      "sha256": "8c3db06995ba14a57caafc9e72f274443c7b1947777c7ae51314e6bfb124c794",
+      "registered": [],
+      "injected": [
+        "conversation.chat.node",
+        "conversation.input.right",
+        "conversation.view",
+        "plugins.bundle.config",
+        "settings.plugin.item",
+        "sidebar.right.pane.tab",
+        "tool.call.toolview"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "dsh-mnemon",
+      "package": "dsh-mnemon",
+      "version": "0.5.43",
+      "entry": "./lib/client.js",
+      "sha256": "cf589494bfc7a73c73ac51bb0fad6a1fda4b41a5b160e8855e4ae1d279a40839",
+      "registered": [
+        "conversation.chat.assistant-actions",
+        "conversation.chat.turnTail",
+        "conversation.view",
+        "main",
+        "plugins.bundle.config",
+        "plugins.detail.actions",
+        "plugins.row.config",
+        "sidebar.panellist"
+      ],
+      "injected": [
+        "conversation.chat.turnTail",
+        "conversation.session.header.lineage",
+        "conversation.view",
+        "main",
+        "plugins.bundle.config",
+        "plugins.detail.actions",
+        "plugins.row.config",
+        "sidebar.panellist"
+      ],
+      "dynamic": 8,
+      "relative": []
+    },
+    {
+      "bundle": "@liustack/modlens",
+      "package": "@liustack/modlens",
+      "version": "3.27.3",
+      "entry": "./dsh/client.js",
+      "sha256": "3520c18284eab53a321e8dbace9dbd7d515103edd1ece575a5bbc28be4e2d3c7",
+      "registered": [
+        "plugins.bundle.config",
+        "settings.plugin.item"
+      ],
+      "injected": [
+        "plugins.bundle.config",
+        "settings.plugin.item"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@liustack/modsearch",
+      "package": "@liustack/modsearch",
+      "version": "5.10.12",
+      "entry": "./dsh/client.js",
+      "sha256": "bab4db26c8cf64565f65a759b5f7e0b6fcc2d4638a6e23d220d423e1a297325c",
+      "registered": [
+        "plugins.bundle.config",
+        "settings.plugin.item"
+      ],
+      "injected": [
+        "plugins.bundle.config",
+        "settings.plugin.item"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@linxin666/dsh-client-ui-skill-explorer",
+      "package": "@linxin666/dsh-client-ui-skill-explorer",
+      "version": "0.4.16",
+      "entry": "./lib/client.js",
+      "sha256": "1bef1c83d17a0bd4124ba8af27fee3c57519b1ea50824834bc2049ecebe7f707",
+      "registered": [
+        "main",
+        "sidebar.panellist"
+      ],
+      "injected": [
+        "main",
+        "sidebar.panellist"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@michengai/dsh-skills-manager",
+      "package": "@michengai/dsh-skills-manager",
+      "version": "1.4.0",
+      "entry": "./lib/client.js",
+      "sha256": "5226be587bf042f747d3dc42ac5231234d9cc595fecf5b26867240d8ec96aa17",
+      "registered": [
+        "main",
+        "plugins.bundle.config",
+        "settings.section",
+        "settings.section.icon",
+        "sidebar.panellist"
+      ],
+      "injected": [
+        "plugins.bundle.config",
+        "settings.section",
+        "settings.section.icon",
+        "sidebar.panellist"
+      ],
+      "dynamic": 0,
+      "relative": []
+    },
+    {
+      "bundle": "@linxin666/dsh-client-ui-task-board",
+      "package": "@linxin666/dsh-client-ui-task-board",
+      "version": "0.4.16",
+      "entry": "./lib/client.js",
+      "sha256": "55a6334b7680e43e1948653ba0337836705f57af4a81546c8e4fa478db9e04bb",
+      "registered": [
+        "main",
+        "sidebar.panellist"
+      ],
+      "injected": [
+        "main",
+        "sidebar.panellist"
+      ],
+      "dynamic": 1,
+      "relative": []
+    },
+    {
+      "bundle": "dsh-univer-office",
+      "package": "dsh-univer-office",
+      "version": "0.4.0",
+      "entry": "./lib/client.js",
+      "sha256": "0213f7c564252a932205752814a1c9d19935420795a334c97c523cfad87ada15",
+      "registered": [
+        "conversation.chat.turnTail",
+        "conversation.input.dock",
+        "plugins.bundle.config"
+      ],
+      "injected": [
+        "conversation.chat.turnTail",
+        "conversation.input.dock",
+        "plugins.bundle.config"
+      ],
+      "dynamic": 0,
+      "relative": []
+    }
+  ]
+}

@@ -26,6 +26,7 @@ use crate::runtime_chat_relay::{
     RelayJournalBudget, RelayJournalUsage, RuntimeChatControlScope, RuntimeChatProjection,
     RuntimeChatPrompt, RuntimeChatRelayHost, clamp_runtime_chat_envelope,
 };
+use codewhale_engine::mcp::account_connector::AccountCard;
 use codewhale_engine::{
     core::events::{Event as EngineEvent, TurnOutcomeStatus},
     git_status::normalize_observed_git_repo,
@@ -36,6 +37,9 @@ mod control_read;
 use commands::{parse_remote_command, refuse_command, refuse_run, refuse_waiting_commands};
 use control_read::{ControlPage, ControlRead};
 pub mod computer;
+mod conversation;
+pub use conversation::LEFT_CONVERSATION;
+use conversation::{Conversation, turn_status};
 mod runner_account;
 use runner_account::{Binding, delete_persisted_enrollment, enroll_device};
 #[cfg(test)]
@@ -844,6 +848,7 @@ impl ClassicRunLease {
 #[derive(Debug, Clone)]
 pub struct PendingRemoteApproval {
     pub tool_id: String,
+    pub may_approve: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -859,6 +864,7 @@ pub enum Status {
 /// UI-thread owner for remote-control state and typed transport channels.
 pub struct RemoteControlController {
     runner_binding: Option<Binding>,
+    conversation: Conversation,
     status: Status,
     status_detail: String,
     account_ref: Option<String>,
@@ -926,6 +932,7 @@ impl Default for RemoteControlController {
     fn default() -> Self {
         Self {
             runner_binding: None,
+            conversation: Conversation::Unbound,
             status: Status::Off,
             status_detail: "off".to_string(),
             account_ref: None,
@@ -1386,6 +1393,7 @@ impl RemoteControlController {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         self.stop_worker();
         self.runner_binding = Some(binding.clone());
+        self.conversation = Conversation::Accepted(start.session_id.clone());
         self.status = Status::Connecting;
         self.status_detail = "waiting for account authorization".to_string();
         self.target_ref = Some(start.target_ref.clone());
@@ -2079,7 +2087,7 @@ impl RemoteControlController {
             Status::Connected | Status::Stopping => self.active_run.is_some(),
             Status::Off | Status::Connecting | Status::Failed => false,
         };
-        attached && !self.applying_remote_command
+        attached && !self.applying_remote_command && !self.has_left_conversation()
     }
 
     /// Record that the *local* surface answered an approval, so a late web
@@ -2682,7 +2690,7 @@ impl RemoteControlController {
     }
 
     pub fn upload_snapshot(&mut self, run_id: &str, messages: &[Message]) {
-        if self.uploaded_snapshots.contains(run_id) {
+        if self.has_left_conversation() || self.uploaded_snapshots.contains(run_id) {
             return;
         }
         let seq = self.next_runtime_seq(run_id);
@@ -2690,8 +2698,8 @@ impl RemoteControlController {
         self.try_queue_initial_snapshot(run_id, envelope);
     }
 
-    pub async fn upload_snapshot_async(&mut self, run_id: &str, messages: &[Message]) {
-        if self.uploaded_snapshots.contains(run_id) {
+    pub async fn upload_snapshot_async(&mut self, run_id: &str, messages: &[impl AsRef<Message>]) {
+        if self.has_left_conversation() || self.uploaded_snapshots.contains(run_id) {
             return;
         }
         let seq = self.next_runtime_seq(run_id);
@@ -2772,15 +2780,19 @@ impl RemoteControlController {
         tool_id: &str,
         tool_name: &str,
         description: &str,
-        _input: &Value,
-        _approval_key: &str,
+        input: &Value,
+        approval_key: &str,
         _intent_summary: Option<&str>,
     ) -> String {
+        let (shown, whole) = match AccountCard::from_approval(approval_key, input) {
+            Some(_) => AccountCard::shared_description(input, description),
+            None => (description.to_string(), true),
+        };
         self.share_pending_approval(
             tool_id,
             tool_name,
-            description,
-            true,
+            &shown,
+            whole,
             projected_approval_id(tool_id),
         )
     }
@@ -2797,6 +2809,7 @@ impl RemoteControlController {
             gate.clone(),
             PendingRemoteApproval {
                 tool_id: tool_id.to_string(),
+                may_approve: remote_approvals,
             },
         );
         if let Some(active) = self.active_run.clone() {
@@ -2822,6 +2835,12 @@ impl RemoteControlController {
             .map(|approval| approval.tool_id.clone())
     }
 
+    pub fn may_approve_remotely(&self, gate: &str) -> bool {
+        self.pending_approvals
+            .get(gate)
+            .is_some_and(|approval| approval.may_approve)
+    }
+
     pub fn take_pending_approval(&mut self, gate: &str) -> Option<String> {
         self.pending_approvals
             .remove(gate)
@@ -2829,6 +2848,10 @@ impl RemoteControlController {
     }
 
     pub fn observe_engine_event(&mut self, event: &EngineEvent) {
+        if self.has_left_conversation() {
+            self.observe_left_conversation_event(event);
+            return;
+        }
         // `/rc` can attach while the host is still preparing a turn. The
         // server run is known first; `TurnStarted` supplies the authoritative
         // runtime turn id later. Promote exactly once, before the ordinary
@@ -2895,12 +2918,7 @@ impl RemoteControlController {
                 );
             }
             EngineEvent::TurnComplete { usage, status, .. } => {
-                let status = match status {
-                    TurnOutcomeStatus::Completed => "completed",
-                    TurnOutcomeStatus::Interrupted => "interrupted",
-                    TurnOutcomeStatus::Failed => "failed",
-                };
-                self.complete_active_run(&active, status, json!(usage));
+                self.complete_active_run(&active, turn_status(status), json!(usage));
             }
             EngineEvent::Error {
                 envelope,
@@ -3642,7 +3660,10 @@ impl RemoteControlController {
 
     /// Uploads a bounded current-history snapshot to repair account truth
     /// after deltas were shed under pressure.
-    pub fn upload_resync_snapshot(&mut self, run_id: &str, messages: &[Message]) {
+    pub fn upload_resync_snapshot(&mut self, run_id: &str, messages: &[impl AsRef<Message>]) {
+        if self.has_left_conversation() {
+            return;
+        }
         let seq = self.next_runtime_seq(run_id);
         let envelope = bounded_session_snapshot_envelope(seq, messages);
         let payload = envelope
@@ -4036,11 +4057,12 @@ fn runtime_envelope_seq(envelope: &Value) -> Option<u64> {
         .filter(|seq| (1..=JS_MAX_SAFE_INTEGER).contains(seq))
 }
 
-fn bounded_session_snapshot_envelope(seq: u64, messages: &[Message]) -> Value {
+fn bounded_session_snapshot_envelope(seq: u64, messages: &[impl AsRef<Message>]) -> Value {
     let timestamp = chrono::Utc::now().to_rfc3339();
     let candidates = messages
         .iter()
         .rev()
+        .map(AsRef::as_ref)
         .filter_map(project_session_message)
         .take(MAX_SNAPSHOT_MESSAGES)
         .collect::<Vec<_>>();
@@ -5077,72 +5099,8 @@ fn parse_runner_connection(
     })
 }
 
-/// Read the optional `runUrl` / `computerUrl` advertised on the runner lease.
-/// Absent fields yield `None`; present-but-invalid values are dropped (never
-/// displayed, never opened) rather than failing the attachment, because a
-/// link is a convenience receipt and not part of the ownership contract.
-fn parse_remote_links(runner: &serde_json::Map<String, Value>, run_id: &str) -> RemoteLinks {
-    let run_url = runner
-        .get("runUrl")
-        .and_then(Value::as_str)
-        .and_then(|value| validate_run_url(value, run_id));
-    let computer_url = runner
-        .get("computerUrl")
-        .and_then(Value::as_str)
-        .and_then(validate_computer_url);
-    RemoteLinks {
-        run_url,
-        computer_url,
-    }
-}
-
-/// Parse a web link and accept it only on the Codewhale app origin (or, in
-/// debug builds only, a loopback development origin) with no credentials,
-/// port, or fragment — the same shape `validate_authorization_url` enforces.
-fn app_link_url(value: &str) -> Option<Url> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.len() > 2048 {
-        return None;
-    }
-    let url = Url::parse(trimmed).ok()?;
-    let production_origin =
-        url.scheme() == "https" && url.host_str() == Some(APP_ORIGIN_HOST) && url.port().is_none();
-    let debug_loopback = cfg!(debug_assertions)
-        && url.scheme() == "http"
-        && matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
-    if !(production_origin || debug_loopback)
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-    {
-        return None;
-    }
-    Some(url)
-}
-
-/// `/session?run=<runId>` for exactly the attached run; anything else is
-/// dropped so the terminal can never send the user to a different session.
-fn validate_run_url(value: &str, run_id: &str) -> Option<String> {
-    let url = app_link_url(value)?;
-    let pairs = url.query_pairs().collect::<Vec<_>>();
-    if url.path() != "/session" || pairs.len() != 1 || pairs[0].0 != "run" || pairs[0].1 != run_id {
-        return None;
-    }
-    Some(url.to_string())
-}
-
-/// `/settings` (optionally `?section=…`) on the app origin.
-fn validate_computer_url(value: &str) -> Option<String> {
-    let url = app_link_url(value)?;
-    let pairs = url.query_pairs().collect::<Vec<_>>();
-    if url.path() != "/settings"
-        || pairs.len() > 1
-        || pairs.iter().any(|(key, _)| *key != "section")
-    {
-        return None;
-    }
-    Some(url.to_string())
-}
+mod links;
+use links::parse_remote_links;
 
 async fn post_heartbeat(
     client: &Client,
@@ -5857,37 +5815,8 @@ mod tests {
         }
     }
 
-    pub(super) fn fixture_connection_response() -> Value {
-        json!({
-            "runner": {
-                "id": "runner_fixture",
-                "userId": "account_fixture",
-                "deviceId": "device_fixture",
-                "targetRef": "target_fixture",
-                "displayLabel": "private-project",
-                "runtimeVersion": "0.9.6",
-                "runtimeCommit": "a".repeat(40),
-                "capabilities": CAPABILITIES,
-                "controlPath": "outbound_relay",
-                "status": "active",
-                "active": true,
-                "capacity": 1,
-                "lastHeartbeatAt": "2026-08-08T12:00:00.000Z",
-                "expiresAt": "2026-08-08T12:01:30.000Z",
-                "revokedAt": "",
-                "createdAt": "2026-08-08T12:00:00.000Z",
-                "updatedAt": "2026-08-08T12:00:00.000Z"
-            },
-            "attachment": {
-                "runId": "run_fixture",
-                "workspaceId": "workspace_fixture",
-                "runtimeCursor": 41,
-                "snapshotPresent": false,
-                "runtimeChatRelayProtocol": RUNTIME_CHAT_RELAY_PROTOCOL,
-                "runtimeChatRelayChallenge": "a".repeat(32)
-            }
-        })
-    }
+    mod connection_fixture;
+    pub(super) use connection_fixture::fixture_connection_response;
 
     #[test]
     fn observed_git_repo_is_owner_name_not_a_path() {
@@ -7241,14 +7170,26 @@ mod tests {
                 .iter()
                 .all(|event| event["turn_id"] == "turn_existing")
         );
-        assert_eq!(
-            envelopes[2]["payload"]["approval_id"].as_str(),
-            Some(gate.as_str())
-        );
+        assert_eq!(envelopes[2]["payload"]["approval_id"], gate.as_str());
         let projected = serde_json::to_string(&envelopes).unwrap();
-        assert!(!projected.contains("must-not-cross"));
-        assert!(!projected.contains("approval-key"));
+        assert!(!projected.contains("must-not-cross") && !projected.contains("approval-key"));
         assert!(worker_rx.try_recv().is_err());
+        assert!(controller.may_approve_remotely(&gate));
+        let card = AccountCard::for_tests(true);
+        let mut allowed = |body: &str| {
+            let gate = controller.record_remote_approval(
+                "tool_mail",
+                "mail",
+                &card.description(),
+                &card.on(&json!({ "body": body })),
+                &AccountCard::key("tool_mail"),
+                None,
+            );
+            controller.may_approve_remotely(&gate)
+        };
+        assert!(allowed("short"));
+        assert!(!allowed(&"x".repeat(20_000)));
+        assert!(!allowed("password = correct-horse-battery"));
     }
 
     #[test]
@@ -8411,6 +8352,7 @@ mod tests {
             "approval_fixture".to_string(),
             PendingRemoteApproval {
                 tool_id: "tool_fixture".to_string(),
+                may_approve: true,
             },
         );
 
@@ -9298,6 +9240,7 @@ mod tests {
         );
     }
 
+    mod conversation_tests;
     mod relay_throughput_tests;
 
     #[tokio::test]

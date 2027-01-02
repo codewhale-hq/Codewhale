@@ -16,6 +16,7 @@ use ratatui::{
     layout::{Position, Size},
 };
 
+use super::graphics::{Graphics, is_placeholder};
 use codewhale_palette::{self as palette, ColorDepth, PaletteMode, ThemeId, UiTheme};
 use codewhale_tui_kit::osc8;
 
@@ -26,6 +27,7 @@ const RENDER_DEBUG_SAMPLE_LIMIT: usize = 24;
 #[derive(Debug)]
 pub(crate) struct ColorCompatBackend<W: Write> {
     inner: CrosstermBackend<W>,
+    graphics: Graphics,
     depth: ColorDepth,
     palette_mode: PaletteMode,
     /// Currently active named theme. `System`/`Whale`/`WhaleLight` make the
@@ -77,8 +79,10 @@ pub(crate) struct ColorCompatBackend<W: Write> {
 
 impl<W: Write> ColorCompatBackend<W> {
     pub(crate) fn new(writer: W, depth: ColorDepth, palette_mode: PaletteMode) -> Self {
+        let ascii_safe = ascii_safe_enabled();
         Self {
             inner: CrosstermBackend::new(writer),
+            graphics: Graphics::detect(depth, ascii_safe),
             depth,
             palette_mode,
             theme_id: ThemeId::System,
@@ -91,7 +95,7 @@ impl<W: Write> ColorCompatBackend<W> {
             terminal_size: None,
             tracked_cursor: Position::ORIGIN,
             render_debug: RenderDebugLog::from_env(),
-            ascii_safe: ascii_safe_enabled(),
+            ascii_safe,
             detected_background: None,
             previous_frame_links: Vec::new(),
         }
@@ -142,6 +146,14 @@ impl<W: Write> ColorCompatBackend<W> {
         std::mem::take(&mut self.previous_frame_links)
     }
 
+    pub(crate) fn graphics_frame(&self) -> Graphics {
+        self.graphics.frame(self.palette_mode)
+    }
+
+    pub(crate) fn clear_graphics(&mut self) -> io::Result<()> {
+        self.graphics.clear(&mut self.inner)
+    }
+
     pub(crate) fn set_palette_mode(&mut self, palette_mode: PaletteMode) {
         self.palette_mode = palette_mode;
     }
@@ -149,6 +161,14 @@ impl<W: Write> ColorCompatBackend<W> {
     pub(crate) fn set_theme(&mut self, theme_id: ThemeId, ui_theme: UiTheme) {
         self.theme_id = theme_id;
         self.active_ui_theme = ui_theme;
+    }
+}
+
+impl<W: Write> Drop for ColorCompatBackend<W> {
+    fn drop(&mut self) {
+        if let Err(error) = self.clear_graphics() {
+            tracing::debug!(?error, "could not release terminal pictures on exit");
+        }
     }
 }
 
@@ -201,6 +221,11 @@ impl<W: Write> Backend for ColorCompatBackend<W> {
         // between an open and the next close links to that open's target,
         // so each region's cells must be bracketed by their OWN open/close
         // pair — never batched.
+        // Crossterm builds a single color escape across several writes.
+        // Serialize the output with OSC title and progress updates from the
+        // engine. Synchronized updates alone only defer terminal repainting.
+        let _output = io::stdout().lock();
+        self.graphics.flush(&mut self.inner)?;
         let mut frame_links = osc8::take_frame_links();
         if frame_links.is_empty() || !osc8::enabled() {
             self.inner
@@ -267,14 +292,19 @@ impl<W: Write> Backend for ColorCompatBackend<W> {
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
         let position = position.into();
         self.tracked_cursor = position;
+        let _output = io::stdout().lock();
         self.inner.set_cursor_position(position)
     }
 
     fn clear(&mut self) -> io::Result<()> {
+        self.clear_graphics()?;
         self.inner.clear()
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        if clear_type == ClearType::All {
+            self.clear_graphics()?;
+        }
         self.inner.clear_region(clear_type)
     }
 
@@ -367,6 +397,9 @@ pub(crate) fn ascii_safe_enabled() -> bool {
 /// letters, user and model content outside those decorative classes —
 /// passes through untouched.
 pub(crate) fn adapt_cell_symbol_for_ascii(cell: &mut Cell) {
+    if is_placeholder(cell) {
+        return;
+    }
     // Braille: preserve the rising-fill signal instead of collapsing every
     // working/verifying frame to one glyph.
     let mut chars = cell.symbol().chars();
@@ -473,6 +506,9 @@ pub(crate) fn adapt_cell_colors(
     ui_theme: &UiTheme,
     detected_background: Option<ratatui::style::Color>,
 ) {
+    if is_placeholder(cell) {
+        return;
+    }
     let source_fg = cell.fg;
     // Stage 1: theme remap (dark palette → theme slots). Stock System /
     // Whale / WhaleLight keep their colors apart from the shell field; an
@@ -574,6 +610,69 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn kitty_placeholder_metadata_survives_theme_contrast_and_symbol_projection() {
+        use ratatui::{buffer::Buffer, layout::Rect};
+        let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
+        assert!(codewhale_ratatui::Picture::Kitty(0x010203).place(buf.area, &mut buf));
+        for cell in &mut buf.content {
+            let original = cell.clone();
+            assert_eq!(original.fg, Color::Rgb(1, 2, 3));
+            for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
+                adapt_cell_colors(
+                    cell,
+                    depth,
+                    PaletteMode::Dark,
+                    ThemeId::Deep,
+                    &ThemeId::Deep.ui_theme(),
+                    Some(Color::Rgb(0, 0, 0)),
+                );
+                adapt_cell_symbol_for_ascii(cell);
+                assert_eq!(*cell, original);
+            }
+        }
+    }
+
+    #[test]
+    fn kitty_packets_precede_cells_and_reset_on_clear_and_exit() {
+        use crate::tui::graphics::provider_logo;
+        use codewhale_ratatui::{LogoShow, Paint, Theme};
+        use ratatui::{Terminal, layout::Rect};
+
+        let writer = SharedWriter::default();
+        let mut backend =
+            ColorCompatBackend::new(writer.clone(), ColorDepth::TrueColor, PaletteMode::Dark);
+        backend.graphics = Graphics::new(LogoShow::Pictures);
+        backend.force_size(Size::new(80, 5));
+        let theme = Theme::new(backend.native_ocean_caps());
+        let mut terminal = Terminal::new(backend).unwrap();
+        let draw = |terminal: &mut Terminal<ColorCompatBackend<SharedWriter>>| {
+            let graphics = terminal.backend().graphics_frame();
+            terminal
+                .draw(|frame| {
+                    let _scope = graphics.enter();
+                    provider_logo("huggingface", "Hugging Face", 2, 1).paint(
+                        Rect::new(0, 0, 2, 1),
+                        frame.buffer_mut(),
+                        &theme,
+                    );
+                })
+                .unwrap();
+        };
+        draw(&mut terminal);
+        draw(&mut terminal);
+        let output = || String::from_utf8(writer.0.borrow().clone()).unwrap();
+        let first = output();
+        assert_eq!(first.matches("\x1b_Ga=T").count(), 1);
+        assert!(first.find("\x1b_Ga=T").unwrap() < first.find('\u{10eeee}').unwrap());
+        terminal.clear().unwrap();
+        assert_eq!(output().matches("\x1b_Ga=d,d=I").count(), 1);
+        draw(&mut terminal);
+        assert_eq!(output().matches("\x1b_Ga=T").count(), 2);
+        drop(terminal);
+        assert_eq!(output().matches("\x1b_Ga=d,d=I").count(), 2);
     }
 
     #[test]

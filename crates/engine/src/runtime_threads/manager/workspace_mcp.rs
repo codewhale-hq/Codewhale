@@ -1,9 +1,6 @@
 use super::*;
+use crate::mcp::account_connector::{AccountConnector, AccountGrants, SERVER};
 use codewhale_runtime::credentials::context::McpAccountConnector;
-
-mod account;
-use crate::mcp::account_connector::SERVER;
-use account::WorkspaceConnector;
 
 static NEXT_GRANT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -49,12 +46,18 @@ struct WorkspaceMcpBearer {
 }
 
 pub(super) struct WorkspaceMcpAuth {
-    account: WorkspaceConnector,
+    account: AccountConnector,
     workspace: PathBuf,
     plugins: parking_lot::Mutex<PluginGrants>,
     config: std::sync::Weak<parking_lot::RwLock<Config>>,
     base: Arc<dyn codewhale_runtime::credentials::AuthContext>,
     bearers: parking_lot::RwLock<HashMap<String, WorkspaceMcpBearer>>,
+}
+
+#[derive(Default)]
+pub(super) struct WorkspaceMcpAuths {
+    contexts: parking_lot::Mutex<HashMap<PathBuf, Arc<WorkspaceMcpAuth>>>,
+    grants: AccountGrants,
 }
 
 impl WorkspaceMcpAuth {
@@ -150,11 +153,17 @@ impl RuntimeThreadManager {
 
     pub(super) fn workspace_mcp_auth(&self, workspace: &Path) -> Arc<WorkspaceMcpAuth> {
         self.workspace_mcp_auth
+            .contexts
             .lock()
             .entry(workspace.to_path_buf())
             .or_insert_with(|| {
                 Arc::new(WorkspaceMcpAuth {
-                    account: WorkspaceConnector::new(workspace, self),
+                    account: AccountConnector::for_runtime(
+                        &self.config,
+                        self.workspace_mcp_auth.grants.clone(),
+                        workspace,
+                        self.mcp_runtime_servers(workspace),
+                    ),
                     workspace: workspace.to_owned(),
                     plugins: Default::default(),
                     config: Arc::downgrade(&self.config),
@@ -179,14 +188,14 @@ impl RuntimeThreadManager {
         if next.runtime_chat_isolated {
             self.clear_all_workspace_mcp_bearers();
         } else if old.account_profile != next.account_profile || next.session_provider_keys_only {
-            for context in self.workspace_mcp_auth.lock().values() {
+            for context in self.workspace_mcp_auth.contexts.lock().values() {
                 *context.plugins.lock() = PluginGrants::default();
             }
         }
     }
 
     pub fn clear_workspace_plugin_bearers(&self, workspace: &Path) {
-        if let Some(context) = self.workspace_mcp_auth.lock().get(workspace) {
+        if let Some(context) = self.workspace_mcp_auth.contexts.lock().get(workspace) {
             *context.plugins.lock() = PluginGrants::default();
         }
     }
@@ -199,7 +208,13 @@ impl RuntimeThreadManager {
         binding: &str,
         lease: &str,
     ) -> bool {
-        let Some(context) = self.workspace_mcp_auth.lock().get(workspace).cloned() else {
+        let Some(context) = self
+            .workspace_mcp_auth
+            .contexts
+            .lock()
+            .get(workspace)
+            .cloned()
+        else {
             return false;
         };
         let mut plugins = context.plugins.lock();
@@ -265,7 +280,8 @@ impl RuntimeThreadManager {
     }
 
     pub(super) fn clear_all_workspace_mcp_bearers(&self) {
-        for context in self.workspace_mcp_auth.lock().values() {
+        self.workspace_mcp_auth.grants.clear();
+        for context in self.workspace_mcp_auth.contexts.lock().values() {
             context.account.clear();
             context.bearers.write().clear();
             *context.plugins.lock() = PluginGrants::default();
@@ -273,9 +289,9 @@ impl RuntimeThreadManager {
     }
 
     pub fn clear_global_mcp_bearers(&self, server: &str) {
-        for context in self.workspace_mcp_auth.lock().values() {
+        for context in self.workspace_mcp_auth.contexts.lock().values() {
             if server == SERVER {
-                context.account.clear();
+                context.account.pause();
             }
             context.bearers.write().remove(server);
         }
@@ -292,7 +308,7 @@ impl RuntimeThreadManager {
         let config = self.config.read();
         let allowed = !self.host_profile.is_acp() && !config.runtime_chat_isolated;
         let Some(token) = token else {
-            if let Some(context) = self.workspace_mcp_auth.lock().get(workspace) {
+            if let Some(context) = self.workspace_mcp_auth.contexts.lock().get(workspace) {
                 if server == SERVER {
                     context.account.clear();
                 }
@@ -317,6 +333,10 @@ impl RuntimeThreadManager {
             },
         );
         true
+    }
+
+    pub fn account_grants(&self) -> &AccountGrants {
+        &self.workspace_mcp_auth.grants
     }
 
     pub fn mcp_auth_context(&self) -> Arc<dyn codewhale_runtime::credentials::AuthContext> {

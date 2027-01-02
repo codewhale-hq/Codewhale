@@ -11,12 +11,12 @@ use codewhale_execpolicy::ApprovalMode;
 use codewhale_paths::{codewhale_home_override, user_home};
 use codewhale_plugins::activation::{PolicyScope, extension_host_policy_enabled};
 use codewhale_plugins::agent_plugin::resolve_manifest_path;
-#[cfg(any(test, feature = "test-support"))]
-use codewhale_plugins::host_services::TestOffer;
 use codewhale_plugins::host_services::{
-    AgentApproval, AgentPosture, HostService, HostServiceLine, HostServiceReview, PersonVia,
-    PluginApprover, PluginCohort, ReviewPeer, cohort_of, offered,
+    AgentApproval, AgentPosture, HostServiceLine, HostServiceReview, PersonVia, PluginApprover,
+    PluginCohort, offered,
 };
+#[cfg(any(test, feature = "test-support"))]
+use codewhale_plugins::host_services::{HostService, TestOffer};
 use codewhale_plugins::install::{
     DEFAULT_MAX_SIZE_BYTES, PluginInstallSource, clean_dir_is_strictly_inside, dsh,
     has_regular_install_marker, installed_by_the_agent, path_is_within,
@@ -51,6 +51,7 @@ pub const MAX_REGISTRY_BYTES: usize = 512;
 pub const MAX_APPROVED_BUILDS: usize = 16;
 pub const MAX_TEXT_BYTES: usize = 256;
 pub const MAX_DIAGNOSTIC_BYTES: usize = 2048;
+const MAX_HOOK_LINE_BYTES: usize = 48 * 1024;
 pub const MAX_WARNING_ENTRIES: usize = 12;
 pub const MAX_PREVIEW_TREE_BYTES: u64 = DEFAULT_MAX_SIZE_BYTES;
 pub const MAX_PREVIEW_TREE_ENTRIES: usize = 4_096;
@@ -961,6 +962,26 @@ fn format_capabilities_summary(inv: &PluginInventory) -> Vec<String> {
     parts
 }
 
+fn hook_review_lines(hooks: &[codewhale_plugins::hook_review::ReviewedHook]) -> Vec<String> {
+    let mut truncated = false;
+    let mut lines = hooks
+        .iter()
+        .map(|hook| {
+            sanitize_inline(
+                &format!("Hook on {hook}"),
+                MAX_HOOK_LINE_BYTES,
+                &mut truncated,
+            )
+        })
+        .collect::<Vec<_>>();
+    if truncated {
+        lines.push(
+            "A hook command is too long for this card. Read it with /plugin show".to_string(),
+        );
+    }
+    lines
+}
+
 fn build_auto_review_summary(
     action: &str,
     name: &str,
@@ -1432,14 +1453,22 @@ fn spawn_blocking_policy_job(
                 .map(|p| sanitize_inline(p, MAX_TEXT_BYTES, &mut truncated));
 
             let mut warnings = Vec::new();
-            for w in validated.warnings.into_iter().chain(extra_warnings) {
-                if warnings.len() >= MAX_WARNING_ENTRIES {
-                    break;
-                }
+            for w in validated
+                .review_warnings()
+                .into_iter()
+                .chain(extra_warnings)
+            {
                 let cleaned = scrub_warning(&w, &scrub);
                 if !cleaned.is_empty() && !warnings.contains(&cleaned) {
                     warnings.push(cleaned);
                 }
+            }
+            if warnings.len() > MAX_WARNING_ENTRIES {
+                let unlisted = warnings.len() - (MAX_WARNING_ENTRIES - 1);
+                warnings.truncate(MAX_WARNING_ENTRIES - 1);
+                warnings.push(format!(
+                    "{unlisted} more notes are in /plugin show {safe_name} details"
+                ));
             }
             if parsed.registry_ignored && warnings.len() < MAX_WARNING_ENTRIES {
                 warnings.push(
@@ -1449,8 +1478,6 @@ fn spawn_blocking_policy_job(
             }
 
             let person_review = host_service_review_from_inventory(
-                &fresh,
-                "",
                 &raw_name,
                 &validated.content_hash,
                 &validated.capability_hash,
@@ -1458,13 +1485,12 @@ fn spawn_blocking_policy_job(
                 &PluginCohort::Reviewed,
             );
             let person_review_lines = person_review.text();
+            let hook_lines = hook_review_lines(&validated.reviewed_hooks);
 
             let (agent_review_lines, auto_review_summary) = if in_agent_scope {
                 let ws = canon_ws.as_deref().unwrap_or_else(|| fresh.workspace());
                 let agent_cohort = PluginCohort::agent(ws);
                 let agent_review = host_service_review_from_inventory(
-                    &fresh,
-                    "",
                     &raw_name,
                     &validated.content_hash,
                     &validated.capability_hash,
@@ -1472,7 +1498,7 @@ fn spawn_blocking_policy_job(
                     &agent_cohort,
                 );
                 let agent_lines = agent_review.text();
-                let summary = build_auto_review_summary(
+                let mut summary = build_auto_review_summary(
                     "install",
                     &safe_name,
                     &parsed.target,
@@ -1487,6 +1513,9 @@ fn spawn_blocking_policy_job(
                     &agent_lines,
                     &warnings,
                 );
+                if !hook_lines.is_empty() {
+                    summary.capabilities["hook_commands"] = json!(hook_lines);
+                }
                 (agent_lines, Some(summary))
             } else {
                 (Vec::new(), None)
@@ -1509,7 +1538,7 @@ fn spawn_blocking_policy_job(
                 in_agent_scope,
                 outside_scope_reason.as_deref(),
                 &validated.inventory,
-                &person_review_lines,
+                &[hook_lines, person_review_lines.clone()].concat(),
                 &warnings,
             );
             let expected_gate_target =
@@ -1704,6 +1733,7 @@ fn spawn_blocking_policy_job(
                     (Vec::new(), None, Vec::new(), None)
                 };
 
+            let hook_lines = hook_review_lines(&plugin.reviewed_hooks);
             let card_description = format_toggle_card(
                 enabled,
                 &safe_name,
@@ -1715,7 +1745,7 @@ fn spawn_blocking_policy_job(
                 in_agent_scope,
                 outside_scope_reason.as_deref(),
                 &plugin.inventory,
-                &person_review_lines,
+                &[hook_lines.clone(), person_review_lines.clone()].concat(),
             );
 
             let auto_review_summary = if in_agent_scope {
@@ -1724,7 +1754,7 @@ fn spawn_blocking_policy_job(
                 } else {
                     &[][..]
                 };
-                Some(build_auto_review_summary(
+                let mut summary = build_auto_review_summary(
                     if enabled { "enable" } else { "disable" },
                     &safe_name,
                     &parsed.target,
@@ -1738,7 +1768,11 @@ fn spawn_blocking_policy_job(
                     &plugin.inventory,
                     lines,
                     &[],
-                ))
+                );
+                if !hook_lines.is_empty() {
+                    summary.capabilities["hook_commands"] = json!(hook_lines);
+                }
+                Some(summary)
             } else {
                 None
             };
@@ -2174,56 +2208,23 @@ fn scrub_path_error(
     scrub_message(raw, &scrub)
 }
 
-/// Build a [`HostServiceReview`] for an uninstalled bundle using the current discovered peer plugins.
+/// The [`HostServiceReview`] of a bundle that is not installed yet.
 #[must_use]
 pub fn host_service_review_from_inventory(
-    registry: &PluginRegistry,
     plugin_id: &str,
-    plugin_name: &str,
     content_hash: &str,
     capability_hash: &str,
     inventory: &PluginInventory,
     cohort: &PluginCohort,
 ) -> HostServiceReview {
-    let mut peers: Vec<&LoadedPlugin> = registry
-        .list()
-        .into_iter()
-        .filter(|peer| peer.id.as_str() != plugin_id && peer.name() != plugin_name)
-        .collect();
-    peers.sort_by(|left, right| left.id.cmp(&right.id));
-
-    let collect_peers = |holds: bool, service: HostService| -> Vec<ReviewPeer> {
-        peers
-            .iter()
-            .filter(|peer| peer.trusted())
-            .filter(|peer| cohort_of(peer.approved_by.as_ref()) == *cohort)
-            .filter(|peer| {
-                if holds {
-                    peer.host_services.contains(&service)
-                } else {
-                    peer.enabled
-                        && peer.inventory.native > 0
-                        && !peer.host_services.contains(&service)
-                }
-            })
-            .map(|peer| ReviewPeer {
-                id: peer.id.as_str().to_string(),
-                name: peer.name().to_string(),
-            })
-            .collect()
-    };
-
     let lines = inventory
         .host_services
         .iter()
         .map(|service| HostServiceLine {
             service: *service,
             offered: offered(*service),
-            shared_with: collect_peers(true, *service),
-            withheld_by: collect_peers(false, *service),
         })
         .collect();
-
     HostServiceReview::new(plugin_id, content_hash, capability_hash, cohort, lines)
 }
 

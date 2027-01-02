@@ -159,6 +159,43 @@ pub fn rgb_to_ansi256(r: u8, g: u8, b: u8) -> u8 {
     }
 }
 
+/// The same for a ground: something to put words on, never something to look
+/// at. The 256 colors have no quiet navy, and the nearest one is a bold blue. A
+/// grey that is as light says what a ground is for, so where the nearest color
+/// is much stronger or lighter than what was asked for, it is that grey.
+#[must_use]
+pub fn ground_to_ansi256(r: u8, g: u8, b: u8) -> u8 {
+    let near = rgb_to_ansi256(r, g, b);
+    let asked = Color::Rgb(r, g, b);
+    let Some((nr, ng, nb)) = indexed_rgb(near) else {
+        return near;
+    };
+    let strength = |r, g, b| {
+        let (_, a, b) = rgb_to_oklab(r, g, b);
+        a.hypot(b)
+    };
+    let (Some(is), Some(was)) = (
+        relative_luminance(Color::Rgb(nr, ng, nb)),
+        relative_luminance(asked),
+    ) else {
+        return near;
+    };
+    let bold = strength(nr, ng, nb) > 1.4 * strength(r, g, b).max(0.02) || is > 1.6 * was + 0.01;
+    if !bold {
+        return near;
+    }
+    (232..=255)
+        .min_by(|a, b| {
+            let off = |index| {
+                indexed_rgb(index)
+                    .and_then(|(r, g, b)| relative_luminance(Color::Rgb(r, g, b)))
+                    .map_or(f32::MAX, |light| (light.sqrt() - was.sqrt()).abs())
+            };
+            off(*a).total_cmp(&off(*b))
+        })
+        .unwrap_or(near)
+}
+
 /// The RGB an xterm 256-color index renders as. Only 16..=255 are fixed by
 /// the specification; 0..=15 belong to the user's profile.
 #[must_use]
@@ -295,7 +332,7 @@ pub fn tint_keeping_luminance(hex: u32, toward: u32, amount: f64) -> u32 {
     (r << 16) | (g << 8) | b
 }
 
-fn srgb_to_linear(value: u8) -> f32 {
+pub(crate) fn srgb_to_linear(value: u8) -> f32 {
     let c = f32::from(value) / 255.0;
     if c <= 0.040_45 {
         c / 12.92
@@ -304,7 +341,7 @@ fn srgb_to_linear(value: u8) -> f32 {
     }
 }
 
-fn linear_to_srgb(value: f32) -> u8 {
+pub(crate) fn linear_to_srgb(value: f32) -> u8 {
     let v = value.clamp(0.0, 1.0);
     let s = if v <= 0.003_130_8 {
         v * 12.92
@@ -314,7 +351,7 @@ fn linear_to_srgb(value: f32) -> u8 {
     (s * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-fn rgb_to_oklab(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+pub(crate) fn rgb_to_oklab(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     let r = srgb_to_linear(r);
     let g = srgb_to_linear(g);
     let b = srgb_to_linear(b);
@@ -328,7 +365,7 @@ fn rgb_to_oklab(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
     )
 }
 
-fn oklab_to_rgb(l_in: f32, a_in: f32, b_in: f32) -> (u8, u8, u8) {
+pub(crate) fn oklab_to_rgb(l_in: f32, a_in: f32, b_in: f32) -> (u8, u8, u8) {
     let l_ = l_in + 0.396_337_78 * a_in + 0.215_803_76 * b_in;
     let m_ = l_in - 0.105_561_346 * a_in - 0.063_854_17 * b_in;
     let s_ = l_in - 0.089_484_18 * a_in - 1.291_485_5 * b_in;
@@ -672,6 +709,15 @@ pub fn paint_translucent_shadow(
         }
     };
 
+    let bottom_y = popup_area.bottom();
+    let words_below = bottom_y < bounds.bottom()
+        && (bounds.left()..bounds.right()).any(|x| {
+            buf[(x, bottom_y)]
+                .symbol()
+                .chars()
+                .any(char::is_alphanumeric)
+        });
+
     let half_block_shadow = |buf: &mut Buffer, x: u16, y: u16, glyph: &str, strength: f32| {
         if !bounds.contains((x, y).into()) {
             return;
@@ -684,7 +730,7 @@ pub fn paint_translucent_shadow(
             return;
         };
         let is_blank = cell.symbol() == " " || cell.symbol().is_empty();
-        if !ascii && is_blank {
+        if !ascii && is_blank && !(words_below && y == bottom_y) {
             cell.set_symbol(glyph).set_fg(shaded);
         } else {
             cell.set_bg(shaded);
@@ -710,7 +756,6 @@ pub fn paint_translucent_shadow(
         }
     }
 
-    let bottom_y = popup_area.bottom();
     if bottom_y < bounds.bottom() {
         for x in popup_area.x.saturating_add(1)..popup_area.right() {
             half_block_shadow(buf, x, bottom_y, "▀", 0.48);
@@ -783,5 +828,26 @@ mod tests {
         let ratio = contrast_ratio(rgb(0xffffff), rgb(0x000000)).unwrap();
         assert!((ratio - 21.0).abs() < 0.01);
         assert_eq!(contrast_ratio(Color::Reset, rgb(0)), None);
+    }
+
+    #[test]
+    fn a_shadow_shades_a_line_of_words_without_drawing_between_them() {
+        use ratatui::style::Style;
+        let area = Rect::new(0, 0, 40, 12);
+        let popup = Rect::new(0, 0, 40, 10);
+        let mut buf = Buffer::empty(area);
+        buf.set_style(area, Style::default().bg(rgb(0x04162a)).fg(rgb(0xc0c8d0)));
+        paint_translucent_shadow(popup, area, &mut buf, ColorDepth::TrueColor, false);
+        assert_eq!(buf[(5, 10)].symbol(), "▀");
+
+        let mut buf = Buffer::empty(area);
+        buf.set_style(area, Style::default().bg(rgb(0x04162a)).fg(rgb(0xc0c8d0)));
+        buf.set_string(2, 10, "Ask before edits", Style::default());
+        paint_translucent_shadow(popup, area, &mut buf, ColorDepth::TrueColor, false);
+        let row: String = (0..40).map(|x| buf[(x, 10)].symbol()).collect();
+        assert_eq!(row.trim_end(), "  Ask before edits");
+        assert_eq!(buf[(4, 10)].bg, buf[(5, 10)].bg);
+        let contrast = contrast_ratio(buf[(2, 10)].fg, buf[(2, 10)].bg).unwrap();
+        assert!(contrast >= 4.5, "{contrast}");
     }
 }

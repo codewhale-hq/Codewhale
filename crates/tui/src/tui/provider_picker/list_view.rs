@@ -52,7 +52,7 @@ impl KeyPlace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LastRow {
     ConnectAnother,
-    ShowEvery(usize),
+    ShowEvery,
 }
 
 #[derive(Default)]
@@ -60,7 +60,8 @@ pub(super) struct ListScreen {
     tabs: RefCell<Vec<(Rect, ProviderListView)>>,
     pub(super) actions: RefCell<Vec<(Rect, KeyEvent)>>,
     keys: RefCell<Vec<(Rect, usize)>>,
-    keys_selected: Option<usize>,
+    pub(super) keys_selected: Option<usize>,
+    pub(super) shelf: RefCell<Option<shelf::DrawnShelf>>,
     hovered_key: Option<usize>,
     resting_lines: Cell<u16>,
 }
@@ -108,14 +109,14 @@ impl ProviderPickerView {
         self.stage == Stage::List && !self.onboarding_mode
     }
 
-    fn searching(&self) -> bool {
-        self.search_mode || !self.query.trim().is_empty()
+    pub(super) fn searching(&self) -> bool {
+        self.search_mode || !self.query.is_empty()
     }
 
     pub(super) fn last_row(&self) -> Option<LastRow> {
         let hidden = self.hidden_catalog_provider_count();
         if hidden > 0 {
-            Some(LastRow::ShowEvery(hidden))
+            Some(LastRow::ShowEvery)
         } else if self.everyday_list()
             && !self.searching()
             && self.view != ProviderListView::Catalog
@@ -135,7 +136,7 @@ impl ProviderPickerView {
     pub(super) fn open_last_row(&mut self) {
         match self.last_row() {
             Some(LastRow::ConnectAnother) => self.show_provider_view(ProviderListView::Catalog),
-            Some(LastRow::ShowEvery(_)) | None => self.toggle_show_all_providers(),
+            Some(LastRow::ShowEvery) | None => self.toggle_show_all_providers(),
         }
     }
 
@@ -170,16 +171,18 @@ impl ProviderPickerView {
         if row.provider == ProviderKind::Custom && !row.is_configured {
             return Some(MessageId::ModelPickerActionSetUp);
         }
-        if row.provider == ProviderKind::OpenaiCodex && !self.chatgpt_signed_in() {
-            return Some(MessageId::ProviderRowSignIn);
+        if row.provider == ProviderKind::OpenaiCodex {
+            return Some(if self.chatgpt_signed_in() {
+                MessageId::ProviderExternalActionChoose
+            } else {
+                MessageId::ProviderRowSignIn
+            });
         }
         if self.selected_identity().is_none() || !self.selected_route_allows_setup() {
             return None;
         }
         Some(if usable {
             MessageId::PickerActionModels
-        } else if self.chatgpt_signed_in() {
-            MessageId::ProviderExternalActionChoose
         } else if self.selected_credential_rejected() {
             MessageId::ProviderActionChangeKey
         } else if self.offers_subscription_choice() {
@@ -255,7 +258,7 @@ impl ProviderPickerView {
         let words = |id| sentence_case(&self.tr(id));
         let on_provider = !self.on_last_row() && self.row_visible(self.selected_idx);
         let named = on_provider && self.selected_identity().is_some();
-        let letters = !self.searching();
+        let unfiltered = !self.searching();
         let mut rows = Vec::new();
         let mut letter = |shown: bool, code: char, chord, words: String| {
             if shown {
@@ -307,7 +310,12 @@ impl ProviderPickerView {
                 MessageId::ProviderShowEvery
             }),
         );
-        letter(true, 'l', "Alt+L", words(MessageId::ProviderKeysLocal));
+        letter(
+            self.view != ProviderListView::Local,
+            'l',
+            "Alt+L",
+            words(MessageId::ProviderKeysLocal),
+        );
         letter(true, 'c', "Alt+C", words(MessageId::ProviderKeysCustom));
         let set_up = |name: &str| {
             self.tr(MessageId::ProviderKeysSetUp)
@@ -315,7 +323,7 @@ impl ProviderPickerView {
         };
         letter(true, 'i', "Alt+I", set_up("LM Studio"));
         letter(true, 'd', "Alt+D", set_up("DS4"));
-        if letters {
+        if unfiltered {
             rows.push(KeyMenuRow::new(
                 plain,
                 KeyCode::Char('/'),
@@ -324,11 +332,11 @@ impl ProviderPickerView {
             ));
         }
         if let Some(id) = crate::tui::model_picker::stale_list_words(list_status)
-            && let Some(models) = rows.first_mut().filter(|_| named && letters)
+            && let Some(models) = rows.first_mut().filter(|_| named && unfiltered)
         {
             *models = models.clone().status(self.tr(id));
         }
-        if letters && self.view == ProviderListView::Catalog {
+        if unfiltered && self.view == ProviderListView::Catalog {
             rows.push(KeyMenuRow::new(
                 plain,
                 KeyCode::Tab,
@@ -372,7 +380,7 @@ impl ProviderPickerView {
         rows
     }
 
-    fn model_count_words(&self, row: &ProviderDashboardRow) -> String {
+    pub(super) fn model_count_words(&self, row: &ProviderDashboardRow) -> String {
         match (&row.catalog_status, row.available_model_count) {
             _ if row.is_custom_placeholder() => String::new(),
             (ProviderCatalogStatus::Bundled, 1) => {
@@ -401,6 +409,7 @@ impl ProviderPickerView {
             (false, _) => (hint, String::new()),
         };
         TableRow {
+            provider_id: Some(row.provider_id.clone()),
             heading,
             cells: vec![state, self.model_count_words(row)],
             cell_tone: if row.needs_attention() {
@@ -445,12 +454,8 @@ impl ProviderPickerView {
                 name_tone: Tone::Accent,
                 ..TableRow::new(self.tr(MessageId::ProviderConnectAnother))
             }),
-            Some(LastRow::ShowEvery(more)) => rows.push(TableRow {
+            Some(LastRow::ShowEvery) => rows.push(TableRow {
                 name_tone: Tone::Accent,
-                cells: vec![
-                    self.tr(MessageId::ProviderShowEveryCount)
-                        .replace("{more}", &more.to_string()),
-                ],
                 ..TableRow::new(self.tr(MessageId::ProviderShowEvery))
             }),
             None => {}
@@ -608,12 +613,11 @@ impl ProviderPickerView {
         SetupSearch {
             typed: self.query.clone(),
             resting: if searching {
-                self.tr(MessageId::ProviderSearchPrompt)
-                    .replace("{count}", &self.rows.len().to_string())
+                self.tr(MessageId::ProviderSearchPrompt).into_owned()
             } else {
                 self.tr(MessageId::ModelPickerSearch).into_owned()
             },
-            found: if searching {
+            found: if !self.query.trim().is_empty() {
                 self.tr(MessageId::PickerMatches)
                     .replace("{count}", &self.filtered_rows().len().to_string())
             } else {
@@ -642,7 +646,10 @@ impl ProviderPickerView {
         }
     }
 
-    fn everyday_window(&self) -> (SetupWindow, Vec<KeyEvent>) {
+    fn everyday_window(
+        &self,
+        shelf: Option<&shelf::ProviderShelf>,
+    ) -> (SetupWindow, Vec<KeyEvent>) {
         if let Some(selected) = self.list_screen.keys_selected {
             let aside = if self.on_last_row() || !self.row_visible(self.selected_idx) {
                 ""
@@ -657,50 +664,77 @@ impl ProviderPickerView {
                 self.list_screen.hovered_key,
             );
         }
-        let mut window = SetupWindow::browse(self.tr(MessageId::ProviderListTitle));
-        window.search(self.list_search());
-        window.space();
-        let (table, selected, hovered) = self.list_table();
-        let hold = if self.searching() {
-            Some(self.list_screen.resting_lines.get().max(LEAST_SEARCH_LINES))
-        } else {
-            self.list_screen
-                .resting_lines
-                .set(u16::try_from(table.lines(true)).unwrap_or(u16::MAX));
-            None
+        let title = match (self.view, shelf.is_some()) {
+            (ProviderListView::Catalog, true) => MessageId::OneSeaConnectProvider,
+            (ProviderListView::Local, true) => MessageId::ConnectionSetupLocalTitle,
+            _ => MessageId::ProviderListTitle,
         };
-        window.table(SetupTable {
-            table: Rc::new(table),
-            selected: selected.unwrap_or(0),
-            hovered,
-            resting: false,
-            headers: Vec::new(),
-            hold,
-            empty: vec![
-                SetupText::new(Tone::Normal, self.tr(MessageId::ProviderNoMatchesTitle)),
-                SetupText::new(Tone::Muted, self.tr(MessageId::ProviderNoMatchesHint)),
-            ],
-        });
+        let mut window = SetupWindow::browse(self.tr(title));
+        let mut search = self.list_search();
+        if shelf.is_some() {
+            search.found.clear();
+        }
+        window.search(search);
+        window.space();
+        let hold = self
+            .searching()
+            .then(|| self.list_screen.resting_lines.get().max(LEAST_SEARCH_LINES));
+        if let Some(cards) = shelf {
+            if hold.is_none() {
+                self.list_screen.resting_lines.set(cards.height());
+            }
+            self.add_shelf(&mut window, cards, hold.unwrap_or(0));
+        } else {
+            let (table, selected, hovered) = self.list_table();
+            if hold.is_none() {
+                self.list_screen
+                    .resting_lines
+                    .set(u16::try_from(table.lines(true)).unwrap_or(u16::MAX));
+            }
+            window.table(SetupTable {
+                table: Rc::new(table),
+                selected: selected.unwrap_or(0),
+                hovered,
+                resting: false,
+                headers: Vec::new(),
+                hold,
+                empty: vec![
+                    SetupText::new(Tone::Normal, self.tr(MessageId::ProviderNoMatchesTitle)),
+                    SetupText::new(Tone::Muted, self.tr(MessageId::ProviderNoMatchesHint)),
+                ],
+            });
+        }
         window.space();
         let words = self
             .connection_check_words()
             .unwrap_or_else(|| self.selected_words());
         window.text(words.between(2, 4));
-        let (actions, keys) = self
+        let (mut actions, keys) = self
             .list_actions()
             .into_iter()
             .unzip::<_, _, Vec<_>, Vec<_>>();
+        if shelf.is_some() && self.connection_check.is_none() {
+            actions.push(ActionHint::new(
+                "↑↓←→",
+                self.tr(MessageId::PickerActionMove),
+            ));
+        }
         window.actions(actions);
         (window, keys)
     }
 
-    pub(super) fn everyday_region(&self, area: Rect) -> Rect {
-        self.everyday_window().0.region(area)
+    pub(super) fn everyday_region(&self, area: Rect, shelf: Option<&shelf::ProviderShelf>) -> Rect {
+        self.everyday_window(shelf).0.region(area)
     }
 
-    pub(super) fn render_list(&self, area: Rect, buf: &mut Buffer) {
+    pub(super) fn render_list(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        shelf: Option<shelf::ProviderShelf>,
+    ) {
         self.list_usage.show(area);
-        let (window, keys) = self.everyday_window();
+        let (window, keys) = self.everyday_window(shelf.as_ref());
         let hits = window.render(area, buf);
         *self.list_screen.actions.borrow_mut() = hits
             .actions
@@ -716,6 +750,15 @@ impl ProviderPickerView {
             .into_iter()
             .filter_map(|(rect, index)| VIEWS.get(index).map(|view| (rect, *view)))
             .collect();
+        if let (Some(cards), Some(slot)) = (shelf, hits.shelf) {
+            self.paint_shelf(
+                cards,
+                slot,
+                hits.options.first().map(|(rect, _)| *rect),
+                buf,
+            );
+            return;
+        }
         let shown = self.filtered_rows();
         let mut rows = self.list_row_hitboxes.borrow_mut();
         for (rect, index) in hits.rows {
@@ -744,12 +787,12 @@ impl ProviderPickerView {
                 KeyMenuStep::Close | KeyMenuStep::Press(_) => None,
             };
             return Some(match step {
-                KeyMenuStep::Press(key) => self.picker_key_from(key, true),
+                KeyMenuStep::Press(key) => self.picker_key(key),
                 KeyMenuStep::Stay(_) | KeyMenuStep::Close => ViewAction::None,
             });
         }
         if matches!(key.code, KeyCode::Char('?' | '？'))
-            && (!self.searching() || self.row_visible(self.selected_idx))
+            && (!self.searching() || (!self.on_last_row() && self.row_visible(self.selected_idx)))
             && !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)

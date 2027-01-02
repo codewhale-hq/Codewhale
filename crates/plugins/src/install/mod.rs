@@ -82,11 +82,14 @@ use codewhale_skill_install::install::{
 
 pub mod computer_use;
 pub mod dsh;
+mod npm_cache;
 pub(crate) mod npm_deps;
 mod place;
 mod stage;
 mod summary;
 mod tarball;
+
+pub mod author;
 
 #[cfg(test)]
 mod tests;

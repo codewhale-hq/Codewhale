@@ -9,6 +9,9 @@ site.
 - `data/agent-docs.generated.json`, the full text of every source named in
   `lib/docs-map.ts`, is not tracked. `npm run prebuild`, `npm run dev` and the
   vitest global setup derive it; never commit it.
+- Edit `lib/docs-map.ts` for current topics. Release snapshots resolve existing
+  routes through the tagged registry and read files from that tag. Run
+  `node scripts/check-release-docs.mjs` after moving or retiring sources.
 - `lib/changelog.generated.ts`, `lib/release-notes.generated.ts` and
   `lib/install-guide.generated.ts` are not tracked. `npm run prebuild`,
   `npm run dev` and the vitest global setup derive them from `CHANGELOG.md`

@@ -56,8 +56,11 @@ use super::wire::{
 };
 use super::wire::{extract_sse_data_value, flush_sse_line, push_sse_event_data, take_sse_line};
 use codewhale_config::route::RouteLimits;
-use codewhale_models::Role;
+use codewhale_models::{Role, turn_classify};
 mod cache_markers;
+mod inline_reasoning;
+use inline_reasoning::{InlineReasoningTagState, ReasoningSegment, inline_reasoning_segments};
+
 fn apply_provider_token_limit(
     body: &mut Value,
     provider: ProviderKind,
@@ -1536,12 +1539,6 @@ pub fn build_chat_wire_body_with_window_and_options(
     reasoning_options: Option<&[Value]>,
     literal_auto: bool,
 ) -> Result<ChatWireBody> {
-    let messages = PromptBuilder::for_request(request).build_for_provider_and_route(
-        provider,
-        base_url,
-        route_limits,
-        effective_window,
-    );
     let model = {
         let wire = codewhale_config::route::resolve_model_with_literal_auto(
             provider,
@@ -1555,6 +1552,14 @@ pub fn build_chat_wire_body_with_window_and_options(
         );
         codewhale_models::effective_muse_wire_id(&wire).to_string()
     };
+    let keep_ttl = cache_markers::openrouter_anthropic_cache_route(base_url, &model);
+    let messages = PromptBuilder::for_request(request).build_for_provider_and_route(
+        provider,
+        base_url,
+        route_limits,
+        effective_window,
+        keep_ttl,
+    );
     validate_google_thought_signature_replay(base_url, &model, &messages)?;
     let mut body = if stream {
         json!({
@@ -1633,11 +1638,10 @@ pub fn build_chat_wire_body_with_window_and_options(
                     parameters,
                     strict,
                     constraint_note,
-                } => chat_tools.push(tool_to_chat_projected(
-                    tool,
-                    parameters,
-                    strict,
-                    constraint_note,
+                } => chat_tools.push(cache_markers::with_lifetime(
+                    tool_to_chat_projected(tool, parameters, strict, constraint_note),
+                    tool.cache_control.as_ref(),
+                    keep_ttl,
                 )),
                 ToolSchemaProjection::Omitted { .. } => {
                     let name = to_api_tool_name(&tool.name);
@@ -2056,11 +2060,16 @@ impl CodewhaleClient {
                                 &mut inline_reasoning_tags,
                                 reasoning_stream_style,
                             ) {
-                                SseDataFrame::Done => {
+                                Err(error) => {
+                                    release_stream_buffer(byte_buf);
+                                    yield Err(error);
+                                    return;
+                                }
+                                Ok(SseDataFrame::Done) => {
                                     saw_done = true;
                                     break 'stream;
                                 }
-                                SseDataFrame::Events(events) => {
+                                Ok(SseDataFrame::Events(events)) => {
                                     for mut event in events {
                                         saw_finish_reason |= matches!(
                                             &event,
@@ -2158,8 +2167,13 @@ impl CodewhaleClient {
                         &mut inline_reasoning_tags,
                         reasoning_stream_style,
                     ) {
-                        SseDataFrame::Done => saw_done = true,
-                        SseDataFrame::Events(events) => {
+                        Err(error) => {
+                            release_stream_buffer(byte_buf);
+                            yield Err(error);
+                            return;
+                        }
+                        Ok(SseDataFrame::Done) => saw_done = true,
+                        Ok(SseDataFrame::Events(events)) => {
                             for mut event in events {
                                 saw_finish_reason |= matches!(
                                     &event,
@@ -2221,6 +2235,7 @@ pub(super) fn build_chat_messages(
         tool_result_sent_char_budget(model),
         ReasoningReplayMode::from_require(should_replay_reasoning_content(model, None)),
         false,
+        false,
     )
 }
 
@@ -2249,7 +2264,13 @@ pub(super) fn build_chat_messages_for_request_and_provider_and_route(
     provider: ProviderKind,
     base_url: &str,
 ) -> Vec<Value> {
-    PromptBuilder::for_request(request).build_for_provider_and_route(provider, base_url, None, None)
+    PromptBuilder::for_request(request).build_for_provider_and_route(
+        provider,
+        base_url,
+        None,
+        None,
+        cache_markers::openrouter_anthropic_cache_route(base_url, &request.model),
+    )
 }
 
 pub fn inspect_prompt_for_request(request: &MessageRequest) -> PromptInspection {
@@ -2290,6 +2311,7 @@ impl<'a> PromptBuilder<'a> {
                 self.reasoning_effort,
             )),
             false,
+            false,
         )
     }
 
@@ -2299,6 +2321,7 @@ impl<'a> PromptBuilder<'a> {
         base_url: &str,
         route_limits: Option<RouteLimits>,
         effective_window: Option<u32>,
+        keep_ttl: bool,
     ) -> Vec<Value> {
         let mut messages = build_chat_messages_with_reasoning(
             self.system,
@@ -2314,6 +2337,7 @@ impl<'a> PromptBuilder<'a> {
             ))),
             reasoning_replay_mode_for_route(provider, base_url, self.model, self.reasoning_effort),
             false,
+            keep_ttl,
         );
         dump_system_prompt_if_requested(&messages);
         if provider == ProviderKind::Arcee {
@@ -2365,6 +2389,7 @@ impl<'a> PromptBuilder<'a> {
                 self.reasoning_effort,
             )),
             true,
+            false,
         );
         inspect_wire_request(self.tools, &messages)
     }
@@ -3200,6 +3225,7 @@ fn build_chat_messages_with_reasoning(
     tool_result_budget: usize,
     reasoning_replay: ReasoningReplayMode,
     include_tool_budget_metadata: bool,
+    keep_ttl: bool,
 ) -> Vec<Value> {
     let mut out = Vec::new();
     let mut pending_tool_calls: HashMap<String, PendingToolCallInfo> = HashMap::new();
@@ -3210,13 +3236,8 @@ fn build_chat_messages_with_reasoning(
     let mut seen_tool_results: HashMap<String, SeenToolResult> = HashMap::new();
     let mut last_full_turn_meta: Option<LastFullTurnMeta> = None;
 
-    if let Some(instructions) = system_to_instructions(system.cloned())
-        && !instructions.trim().is_empty()
-    {
-        out.push(json!({
-            "role": "system",
-            "content": instructions,
-        }));
+    if let Some(message) = cache_markers::system_message(system, keep_ttl) {
+        out.push(message);
     }
 
     // Persisted compaction keeps its summary after the bounded last round.
@@ -3231,7 +3252,7 @@ fn build_chat_messages_with_reasoning(
         .rev()
         .find_map(|(index, message)| {
             (index > 0
-                && codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(message)
+                && turn_classify::is_wire_compaction_checkpoint_message(message)
                 && messages[index - 1]
                     .content
                     .iter()
@@ -3242,8 +3263,8 @@ fn build_chat_messages_with_reasoning(
         messages[..summary_index]
             .iter()
             .rposition(|message| {
-                codewhale_models::turn_classify::classify_user_turn_prompt(message)
-                    != codewhale_models::turn_classify::UserTurnPromptKind::NotPrompt
+                turn_classify::classify_user_turn_prompt(message)
+                    != turn_classify::UserTurnPromptKind::NotPrompt
             })
             .or_else(|| {
                 messages[..summary_index]
@@ -3471,62 +3492,43 @@ fn build_chat_messages_with_reasoning(
                     "content": content,
                 }));
             }
-        } else if placement == RolePlacement::User {
-            let content = text_parts.join("\n");
-            let has_text = !content.trim().is_empty();
-            let has_images = !image_parts.is_empty();
-            let has_files = !file_parts.is_empty();
-            if has_text || has_images || has_files {
-                let wire_content = if has_images || has_files {
-                    let mut parts = Vec::new();
-                    if has_text {
-                        parts.push(json!({
-                            "type": "text",
-                            "text": content,
-                        }));
-                    }
-                    parts.extend(image_parts);
-                    parts.extend(file_parts);
-                    json!(parts)
-                } else {
-                    json!(content)
-                };
-                let mut msg = json!({
-                    "role": "user",
-                    "content": wire_content,
-                });
-                if include_tool_budget_metadata && let Some(turn_meta) = &turn_meta_budget {
-                    msg["_turn_meta_budget"] = turn_meta_budget_json(turn_meta);
-                }
-                if summary_target.is_some()
-                    && summary_index.is_some_and(|checkpoint| message_index == checkpoint + 1)
-                    && pending_tool_calls.is_empty()
-                    && out.last().is_some_and(|entry| entry["role"] == "tool")
+        } else if placement == RolePlacement::User
+            && let Some(wire_content) =
+                cache_markers::user_content(message, &text_parts, image_parts, file_parts, keep_ttl)
+        {
+            let mut msg = json!({
+                "role": "user",
+                "content": wire_content,
+            });
+            if include_tool_budget_metadata && let Some(turn_meta) = &turn_meta_budget {
+                msg["_turn_meta_budget"] = turn_meta_budget_json(turn_meta);
+            }
+            if summary_target.is_some()
+                && summary_index.is_some_and(|checkpoint| message_index == checkpoint + 1)
+                && pending_tool_calls.is_empty()
+                && out.last().is_some_and(|entry| entry["role"] == "tool")
+            {
+                out.push(json!({"role": "assistant", "content": " "}));
+            }
+            if (Some(message_index) == summary_index
+                || Some(message_index) == summary_target
+                || turn_classify::is_wire_compaction_checkpoint_message(message)
+                || turn_classify::is_agent_topology_checkpoint(message)
+                || turn_classify::is_restored_agent_topology_checkpoint(message))
+                && let Some(previous) = out.last_mut()
+                && previous.get("role").and_then(Value::as_str) == Some("user")
+            {
+                let previous_content = previous["content"].take();
+                let current_content = msg["content"].take();
+                previous["content"] =
+                    merge_adjacent_user_content(previous_content, current_content);
+                if previous.get("_turn_meta_budget").is_none()
+                    && let Some(meta) = msg.get("_turn_meta_budget")
                 {
-                    out.push(json!({"role": "assistant", "content": " "}));
+                    previous["_turn_meta_budget"] = meta.clone();
                 }
-                if (Some(message_index) == summary_index
-                    || Some(message_index) == summary_target
-                    || codewhale_models::turn_classify::is_wire_compaction_checkpoint_message(
-                        message,
-                    )
-                    || crate::runtime_handoff::is_agent_topology_checkpoint(message)
-                    || crate::runtime_handoff::is_restored_agent_topology_checkpoint(message))
-                    && let Some(previous) = out.last_mut()
-                    && previous.get("role").and_then(Value::as_str) == Some("user")
-                {
-                    let previous_content = previous["content"].take();
-                    let current_content = msg["content"].take();
-                    previous["content"] =
-                        merge_adjacent_user_content(previous_content, current_content);
-                    if previous.get("_turn_meta_budget").is_none()
-                        && let Some(meta) = msg.get("_turn_meta_budget")
-                    {
-                        previous["_turn_meta_budget"] = meta.clone();
-                    }
-                } else {
-                    out.push(msg);
-                }
+            } else {
+                out.push(msg);
             }
         }
 
@@ -4688,105 +4690,6 @@ fn parse_chat_message_for_route(
     })
 }
 
-#[derive(Debug, Default)]
-struct InlineReasoningTagState {
-    inside_think: bool,
-    pending: String,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ReasoningSegment {
-    Text(String),
-    Thinking(String),
-}
-
-fn inline_reasoning_segments(
-    content: &str,
-    state: &mut InlineReasoningTagState,
-    flush: bool,
-) -> Vec<ReasoningSegment> {
-    state.pending.push_str(content);
-    let mut segments = Vec::new();
-
-    loop {
-        if state.pending.is_empty() {
-            break;
-        }
-
-        if state.inside_think {
-            if let Some(close_at) = state.pending.find("</think>") {
-                push_reasoning_segment(
-                    &mut segments,
-                    ReasoningSegment::Thinking(state.pending[..close_at].to_string()),
-                );
-                state.pending.drain(..close_at + "</think>".len());
-                state.inside_think = false;
-                continue;
-            }
-
-            let hold_len = if flush {
-                0
-            } else {
-                trailing_tag_prefix_len(&state.pending, "</think>")
-            };
-            let emit_len = state.pending.len().saturating_sub(hold_len);
-            if emit_len > 0 {
-                push_reasoning_segment(
-                    &mut segments,
-                    ReasoningSegment::Thinking(state.pending[..emit_len].to_string()),
-                );
-                state.pending.drain(..emit_len);
-            }
-            break;
-        }
-
-        if let Some(open_at) = state.pending.find("<think>") {
-            push_reasoning_segment(
-                &mut segments,
-                ReasoningSegment::Text(state.pending[..open_at].to_string()),
-            );
-            state.pending.drain(..open_at + "<think>".len());
-            state.inside_think = true;
-            continue;
-        }
-
-        let hold_len = if flush {
-            0
-        } else {
-            trailing_tag_prefix_len(&state.pending, "<think>")
-        };
-        let emit_len = state.pending.len().saturating_sub(hold_len);
-        if emit_len > 0 {
-            push_reasoning_segment(
-                &mut segments,
-                ReasoningSegment::Text(state.pending[..emit_len].to_string()),
-            );
-            state.pending.drain(..emit_len);
-        }
-        break;
-    }
-
-    segments
-}
-
-fn trailing_tag_prefix_len(content: &str, tag: &str) -> usize {
-    let max_len = tag.len().min(content.len());
-    for len in (1..=max_len).rev() {
-        let start = content.len() - len;
-        if content.is_char_boundary(start) && tag.starts_with(&content[start..]) {
-            return len;
-        }
-    }
-    0
-}
-
-fn push_reasoning_segment(segments: &mut Vec<ReasoningSegment>, segment: ReasoningSegment) {
-    match &segment {
-        ReasoningSegment::Text(text) | ReasoningSegment::Thinking(text) if text.is_empty() => {}
-        _ => segments.push(segment),
-    }
-}
-
 fn push_text_delta(
     events: &mut Vec<StreamEvent>,
     content_index: &mut u32,
@@ -4988,26 +4891,30 @@ fn parse_sse_data_frame(
     reasoning_detail_buffers: &mut std::collections::HashMap<u32, String>,
     inline_reasoning_tags: &mut InlineReasoningTagState,
     reasoning_stream_style: ReasoningStreamStyle,
-) -> SseDataFrame {
-    if data.trim() == "[DONE]" {
-        return SseDataFrame::Done;
+) -> Result<SseDataFrame> {
+    match data.trim() {
+        "[DONE]" => return Ok(SseDataFrame::Done),
+        "" => return Ok(SseDataFrame::Events(Vec::new())),
+        _ => {}
     }
-    let events = serde_json::from_str::<Value>(data).map_or_else(
-        |_| Vec::new(),
-        |chunk_json| {
-            parse_sse_chunk_with_reasoning_style(
-                &chunk_json,
-                content_index,
-                text_started,
-                thinking_started,
-                tool_indices,
-                reasoning_detail_buffers,
-                inline_reasoning_tags,
-                reasoning_stream_style,
-            )
-        },
+    // A corrupt frame can hide part of the answer or a tool call. It must
+    // terminate the stream before a later [DONE] can certify a partial reply.
+    let chunk = serde_json::from_str::<Value>(data).map_err(|_| {
+        crate::llm_client::LlmError::ParseError(
+            "Invalid JSON in a Chat Completions stream event".to_string(),
+        )
+    })?;
+    let events = parse_sse_chunk_with_reasoning_style(
+        &chunk,
+        content_index,
+        text_started,
+        thinking_started,
+        tool_indices,
+        reasoning_detail_buffers,
+        inline_reasoning_tags,
+        reasoning_stream_style,
     );
-    SseDataFrame::Events(events)
+    Ok(SseDataFrame::Events(events))
 }
 
 /// Parse a single SSE chunk from the Chat Completions streaming API into
@@ -8150,8 +8057,9 @@ mod image_block_wire_tests {
         ChatWireBody, ProviderKind, build_chat_messages, build_chat_wire_body, from_api_tool_name,
         map_tool_choice_for_chat, to_api_tool_name,
     };
-    use codewhale_models::Role;
-    use codewhale_models::{ContentBlock, ImageUrlContent, Message, MessageRequest, Tool};
+    use codewhale_models::{
+        ContentBlock, ImageUrlContent, Message, MessageRequest, Role, Tool, turn_classify,
+    };
     use serde_json::{Value, json};
 
     const DATA_URL: &str = "data:image/png;base64,QUJD";
@@ -8317,8 +8225,8 @@ mod image_block_wire_tests {
     fn quoted_compaction_marker_does_not_reorder_user_wire_messages() {
         // The current marker, and the legacy one older sessions still carry.
         for marker in [
-            codewhale_models::turn_classify::COMPACTION_SUMMARY_MARKER,
-            codewhale_models::turn_classify::LEGACY_V2_COMPACTION_SUMMARY_MARKER,
+            turn_classify::COMPACTION_SUMMARY_MARKER,
+            turn_classify::LEGACY_V2_COMPACTION_SUMMARY_MARKER,
         ] {
             let quote = format!("Please explain: {marker}");
             let messages: Vec<Message> = serde_json::from_value(serde_json::json!([

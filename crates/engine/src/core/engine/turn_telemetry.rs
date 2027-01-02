@@ -106,6 +106,18 @@ fn offers_code_mode(name: &str) -> bool {
     )
 }
 
+pub(super) fn stream_failure_class(
+    cause: &crate::llm_error_envelope::ProviderFailureCause,
+) -> Option<FailureClass> {
+    use codewhale_error_taxonomy::ErrorCategory;
+    match cause.category {
+        ErrorCategory::Network => Some(FailureClass::Network),
+        ErrorCategory::Authentication | ErrorCategory::Authorization => Some(FailureClass::Auth),
+        ErrorCategory::RateLimit => Some(FailureClass::Provider),
+        _ => None,
+    }
+}
+
 fn local_failure_class(
     status: TurnOutcomeStatus,
     source: Option<TurnErrorSource>,

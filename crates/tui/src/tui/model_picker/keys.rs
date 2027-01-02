@@ -59,11 +59,21 @@ impl ModelPickerView {
         }
         if session && self.model_row_count() > 0 && !is_agent {
             let what = words(MessageId::ModelPickerKeysStartup);
+            let now = self.saved_preference_words();
             if searching {
-                push(alt, KeyCode::Char('d'), "Alt+D", what, String::new());
+                push(alt, KeyCode::Char('d'), "Alt+D", what, now);
             } else {
-                push(shift, KeyCode::Char('D'), "Shift+D", what, String::new());
+                push(shift, KeyCode::Char('D'), "Shift+D", what, now);
             }
+        }
+        if self.can_compare() {
+            push(
+                ctrl,
+                KeyCode::Char('g'),
+                "Ctrl+G",
+                words(MessageId::AskSeveral),
+                String::new(),
+            );
         }
         if session && route.is_some() {
             let what = words(MessageId::ModelPickerKeysFleet);
@@ -82,7 +92,7 @@ impl ModelPickerView {
                 push(shift, KeyCode::Char('W'), "Shift+W", what, now);
             }
         }
-        if !searching {
+        if !searching && !self.agents_only {
             let what = words(MessageId::ModelPickerKeysProvider);
             let now = self
                 .provider_filter
@@ -91,28 +101,15 @@ impl ModelPickerView {
                 .unwrap_or_default();
             push(shift, KeyCode::Char('T'), "Shift+T", what, now);
         }
-        if self.focus == super::Pane::Model {
-            for (code, chord, link) in [
-                (KeyCode::Left, "←", super::RowLink::Provider),
-                (KeyCode::Right, "→", super::RowLink::Maker),
-            ] {
-                if let Some(label) = self.row_link_label(link) {
-                    push(
-                        KeyModifiers::NONE,
-                        code,
-                        chord,
-                        label,
-                        format!("Enter · {}", words(MessageId::LaunchHintOpen)),
-                    );
-                }
-            }
-        }
         let what = words(MessageId::ModelPickerKeysSort);
         push(ctrl, KeyCode::Char('s'), "Ctrl+S", what, String::new());
-        if !searching {
+        if !searching && !self.agents_only {
             let what = words(MessageId::ModelPickerKeysView)
                 .replace("{name}", &self.view_words(self.next_view()));
             push(shift, KeyCode::Char('A'), "Shift+A", what, String::new());
+        }
+        if self.agents_only {
+            return rows;
         }
         let what = words(MessageId::ModelPickerKeysRefresh);
         let status = if self.checking_list {

@@ -85,8 +85,8 @@ async fn interactive_thinking_only_drop_preserves_nothing_and_never_claims_it_di
 
     assert_eq!(
         model.calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "thinking-only drop must not replay an admitted request"
+        2,
+        "thinking-only drop is asked again once"
     );
     let status = events
         .iter()
@@ -95,14 +95,23 @@ async fn interactive_thinking_only_drop_preserves_nothing_and_never_claims_it_di
             _ => None,
         })
         .expect("terminal TurnComplete");
-    assert_eq!(status, TurnOutcomeStatus::Failed);
+    assert_eq!(status, TurnOutcomeStatus::Completed);
 
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::Status { message }
+                if message.starts_with("Retry attempt: stream-partial-output 1/")
+                    && message.contains("no answer had arrived; asking for the step again")
+        )),
+        "the first retry must be visible without claiming hidden reasoning was preserved"
+    );
     assert!(
         !events.iter().any(|event| matches!(
             event,
-            Event::Status { message } if message.starts_with("Retry attempt: stream-resume 1/")
+            Event::Status { message } if message.contains("partial output was kept")
         )),
-        "the first retry must be visible without claiming hidden reasoning was preserved"
+        "a thinking-only drop never claims partial output was kept"
     );
 
     // The persisted conversation keeps the operator's turn and exactly one
@@ -136,7 +145,7 @@ async fn interactive_thinking_only_drop_preserves_nothing_and_never_claims_it_di
             .iter()
             .filter(|message| message.role == "assistant")
             .count(),
-        0,
+        1,
         "exactly one authoritative assistant answer after recovery: {transcript:?}"
     );
     let transcript_text = transcript
@@ -160,7 +169,7 @@ async fn interactive_thinking_only_drop_preserves_nothing_and_never_claims_it_di
         transcript_text
             .matches("the one authoritative answer")
             .count(),
-        0,
+        1,
         "the recovered answer must be persisted exactly once: {transcript_text}"
     );
 }
@@ -560,13 +569,14 @@ async fn reasoning_only_forever_is_bounded_then_fails() {
 
 #[tokio::test]
 async fn headless_turn_fails_with_real_error_after_network_drop_budget_exhausted() {
-    let (model, events) =
-        run_headless_turn_with_flaky_network(1 + super::DEFAULT_STREAM_MAX_RESUMES as usize).await;
+    let partial_budget =
+        codewhale_runtime::turn_budget::DEFAULT_STREAM_PARTIAL_OUTPUT_RETRIES as usize;
+    let (model, events) = run_headless_turn_with_flaky_network(1 + partial_budget).await;
 
     assert_eq!(
         model.calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "initial attempt plus the bounded resume budget, then the turn fails"
+        1 + partial_budget,
+        "initial attempt plus the partial-output budget, then the turn fails"
     );
     let (status, error) = events
         .iter()
@@ -598,16 +608,16 @@ async fn headless_turn_fails_with_real_error_after_network_drop_budget_exhausted
         .count();
     assert_eq!(
         error_events, 1,
-        "only the final, budget-exhausted attempt may emit an error event: {events:?}"
+        "only the exhausted attempt surfaces a terminal error: {events:?}"
     );
     assert_eq!(
         events
             .iter()
             .filter(|event| matches!(event,
-                Event::Status { message } if message.starts_with("Retry attempt: stream-resume ")
+                Event::Status { message } if message.starts_with("Retry attempt: stream-partial-output ")
             ))
             .count(),
-        0,
+        partial_budget,
         "every admitted resume must have its own numbered progress receipt"
     );
 }
@@ -1155,6 +1165,7 @@ fn engine_handle_try_send_does_not_block_when_op_channel_is_full() {
     // Construct a minimal EngineHandle with the tiny channel.
     let cancel_token = CancellationToken::new();
     let handle = EngineHandle {
+        account_connectors: Default::default(),
         run_completion: None,
         mcp_auth_context: crate::mcp::process_mcp_auth_context(),
         goal_state: new_shared_goal_state(),
@@ -3494,7 +3505,15 @@ async fn mcp_tool_search_failed_connection_is_bounded_without_guessed_tools() {
     .await
     .expect("existing five-second bound")
     .unwrap();
-    assert!(engine.mcp_connection_errors.contains_key("failed"));
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !engine.mcp_connection_errors.contains_key("failed") {
+            engine
+                .wait_for_named_mcp_boot(&["failed".to_string()], Duration::from_secs(30), None)
+                .await;
+        }
+    })
+    .await
+    .expect("the failed connection is reported once its attempt ends");
     assert!(
         !catalog
             .iter()

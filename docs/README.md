@@ -16,7 +16,7 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 - [Configuration](CONFIGURATION.md) and [HTTP rate-limit retries](rate-limit-retries.md)
 - [Providers and local models](PROVIDERS.md), [models and providers](MODELS_AND_PROVIDERS.md),
   [local model reasoning controls](LOCAL_MODEL_REASONING.md),
-  [Mistral Vibe Code](MISTRAL_VIBE.md), and the [Model Lab roadmap](MODEL_LAB.md)
+  and [Mistral Vibe Code](MISTRAL_VIBE.md)
 - Platform notes: [Docker](DOCKER.md), [Termux / Android](TERMUX.md),
   [HarmonyOS](HarmonyOS.md), [environment caveats](ENVIRONMENTS.md),
   [classroom and lab installs](CLASSROOM_INSTALL.md)
@@ -43,7 +43,8 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 - [Hooks](HOOKS.md)
 - [Installing plugins](PLUGINS.md), [writing a plugin](PLUGIN_AUTHORING.md),
   [plugin bundles](PLUGIN_BUNDLES.md), [plugin-defined AI providers and OAuth](PLUGIN_PROVIDERS.md),
-  [the first-party marketplace](PLUGIN_MARKETPLACE.md), and [Claude plugin compatibility](CLAUDE_PLUGIN_COMPAT.md)
+  [the first-party marketplace](PLUGIN_MARKETPLACE.md), [organization plugin allowlists](MANAGED_PLUGIN_POLICY.md),
+  and [Claude plugin compatibility](CLAUDE_PLUGIN_COMPAT.md)
 - [Writing a plugin tool](EXTENSIONS.md) (experimental `extension_host`)
 - [LSP: PHP and custom language servers](LSP_PHP_CUSTOM.md)
 - [Runtime API and integration contract](RUNTIME_API.md) and [Native Runtime attachment](NATIVE_RUNTIME.md)
@@ -72,13 +73,15 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 - [Runtime HTTP route inventory](RUNTIME_ROUTES.md) and [exact route inventory](ROUTE_INVENTORY.md)
 - [Prompt-cache stability](CACHE.md)
 - [Workroom architecture](architecture/WORKROOM_ARCHITECTURE.md)
-- Design notes: [`architecture/`](architecture), [`design/`](design),
-  and [`rfcs/`](rfcs)
+- [Command dispatch](architecture/command-dispatch.md) and [delegation](architecture/delegated-coordination.md)
+- [Runtime and terminal boundaries](design/TUI_DECONSTRUCTION.md) and [extension host](EXTENSIONS.md)
 
 ## Contributing and operating
 
 - [Roadmap](ROADMAP.md): long-term goals, releases and where to help
 - [Contribution guide](../CONTRIBUTING.md) and [agent ethos](AGENT_ETHOS.md)
+- [Website design](design/DESIGN.md), [web voice](design/WEB_VOICE.md),
+  [status bar colors](design/STATUS_BAR_COLOR_GRAMMAR.md) and [whale companion](design/DOT_WHALE_PET.md)
 - [Voice and terminal charter](VOICE.md), [motion contract](MOTION_CONTRACT.md),
   and [settings picker framework](design/SETTINGS_PICKER_FRAMEWORK.md)
 - [Issue triage](ISSUE_TRIAGE.md)
@@ -97,13 +100,8 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 - [Feature registry](features.toml): every user feature with its status, first
   release, docs page and owning code, checked against the code by a test
 - [Contributors](CONTRIBUTORS.md)
-- [Changelog archive](CHANGELOG_ARCHIVE.md) and the
-  [lifecycle outbox changelog](design/changelog-lifecycle-outbox.md)
-- [Rebrand: DeepSeek TUI to Codewhale](REBRAND.md) and
+- [Changelog archive](CHANGELOG_ARCHIVE.md)
+- [Migrating from DeepSeek TUI](REBRAND.md) and
   [legacy `.deepseek/` paths](LEGACY_PATHS.md)
 - Third-party notices for [adapted designs](THIRD_PARTY_NOTICES.md) and
   [vendored sources](../THIRD_PARTY_NOTICES.md)
-- Historical plans: [TUI modularization](architecture/TUI_MODULARIZATION.md),
-  [post-0.9.1 seams](design/POST_0_9_1_SEAMS.md),
-  [runtime simplification](RUNTIME_SIMPLIFICATION_DESIGN.md),
-  [tool lifecycle (v0.8.53)](TOOL_LIFECYCLE.md)

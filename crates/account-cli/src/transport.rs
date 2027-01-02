@@ -130,10 +130,20 @@ impl ReqwestTransport {
         request: reqwest::blocking::Request,
         max_response_bytes: u64,
     ) -> Result<CloudResponse> {
+        let plugin_policy = *request.method() == reqwest::Method::GET
+            && request.url().path().starts_with("/api/organizations/")
+            && request.url().path().ends_with("/plugin-policy");
         let response = self.client.execute(request).map_err(|source| {
             CloudTransportError::new("could not reach the Codewhale service", source)
         })?;
         let status = response.status().as_u16();
+        if plugin_policy && status != 200 {
+            return Ok(CloudResponse {
+                status,
+                body: Vec::new(),
+                retry_after: None,
+            });
+        }
         let retry_after = response
             .headers()
             .get(reqwest::header::RETRY_AFTER)

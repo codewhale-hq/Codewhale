@@ -1,5 +1,5 @@
 import { isJson } from '../json.ts'
-import { assertSupportedJsonSchema, validateJsonSchemaValue } from './dsh-tools-compat.js'
+import { assertSupportedJsonSchema, validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
 import catalogData from './inspect-catalog.json' with { type: 'json' }
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
@@ -52,7 +52,7 @@ interface Provider {
 const catalog = catalogData as any
 const EMPTY_INPUT: JsonValue = { type: 'object', properties: {}, additionalProperties: false }
 const ANY_OUTPUT: JsonValue = { description: 'JSON data owned by this inspect provider.' }
-const NO_CLIENT = 'No client is connected. Plugin screens are drawn by the desktop app; in a terminal nothing is drawn, so every slot reports drawn: false.'
+const NO_CLIENT = 'No client is connected. The desktop and web apps have panel renderers. A terminal draws no panels.'
 
 const exactInput = (field: string, description: string): JsonValue => ({
   type: 'object',
@@ -177,16 +177,17 @@ function slotsProvider(sources: InspectSources): Provider {
   return {
     platform: 'client', id: 'Slots',
     description: 'The DSH slot names this host accepts, the seat each maps to, and whether the connected client draws that seat.',
-    methods: [method('listSubTree', 'Return every slot with its seat and drawn state; with root, also that slot selected. Slots are static names here, not a live tree, and their props are not described by this host: a plugin registers on a slot, the Engine serves it on the mapped seat, and the client draws only the seats it places.', SUBTREE_INPUT)],
+    methods: [method('listSubTree', 'List slot names, cardinality, scope and replacement risk. Each mapped seat names the clients with a renderer. Only seats reported by a connected client count as drawn. Set root to select a slot.', SUBTREE_INPUT)],
     run(_name, input) {
       const state = sources.client?.() ?? { connected: false }
-      const drawn = new Set(state.connected ? state.drawnSeats ?? catalog.client.seats.filter((s: any) => s.drawn).map((s: any) => s.seat) : [])
+      const drawn = new Set(state.connected ? state.drawnSeats ?? [] : [])
       const slots = catalog.client.slots.map((s: any) => ({
         type: 'slot', name: s.slot, seat: s.seat, supported: s.supported,
         drawn: s.supported && drawn.has(s.seat),
+        ...(s.kind ? { kind: s.kind, scope: s.scope, replaceRisk: s.replaceRisk } : s.external ? { external: true } : { earlier: true }),
         ...s.reason ? { reason: s.reason } : {},
       }))
-      const seats = catalog.client.seats.map((s: any) => ({ seat: s.seat, drawn: drawn.has(s.seat), where: s.where }))
+      const seats = catalog.client.seats.map((s: any) => ({ seat: s.seat, drawn: drawn.has(s.seat), where: s.where, surfaces: s.surfaces }))
       const out: Record<string, JsonValue> = {
         client: state.connected ? { connected: true } : { connected: false, message: NO_CLIENT },
         seats, trees: slots, referencedTypes: [],
@@ -233,7 +234,7 @@ export function createCordisInspect(sources: InspectSources = {}): CordisInspect
       if (!provider) throw new Error(`${label(platform)} Cordis inspect provider "${providerId}" is not registered`)
       const found = provider.methods.find((m) => m.name === methodName)
       if (!found) throw new Error(`Cordis inspect provider "${provider.id}" has no method "${methodName}"`)
-      const violations = validateJsonSchemaValue(found.inputSchema, input ?? {}, 'input') as string[]
+      const violations = validateJsonSchemaValue(found.inputSchema as Parameters<typeof validateJsonSchemaValue>[0], input ?? {}, 'input')
       if (violations.length > 0) throw new Error(`${label(platform)} Cordis inspect ${provider.id}.${found.name} rejected input: ${violations.join('; ')}`)
       signal.throwIfAborted()
       const data = await provider.run(methodName, (input ?? {}) as Record<string, JsonValue>, agent, signal)

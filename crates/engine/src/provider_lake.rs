@@ -30,7 +30,9 @@ use codewhale_runtime::config::{
 };
 
 mod bundled;
+mod roster;
 use bundled::bundled_snapshot;
+pub(crate) use roster::authoritative_models;
 
 /// A catalog layer whose rows are reference-counted so the merged view can
 /// share them instead of deep-cloning every offering.
@@ -267,7 +269,7 @@ fn provider_parse_memo() -> impl FnMut(&str) -> bool {
 }
 
 /// Canonicalize one OpenCode Go row onto its documented protocol roster.
-/// `None` means the row is not on that roster and must be dropped.
+/// `None` means the row is retired or not on that roster and must be dropped.
 fn canonicalize_opencode_go_row(offering: &mut CatalogOffering) -> Option<()> {
     if matches!(
         offering.source,
@@ -276,10 +278,13 @@ fn canonicalize_opencode_go_row(offering: &mut CatalogOffering) -> Option<()> {
     {
         return Some(());
     }
+    if offering.status.as_deref() == Some("deprecated") {
+        return None;
+    }
     let canonical = opencode_go_model_id(&offering.wire_model_id)?;
-    let endpoint_key = codewhale_config::opencode_go_endpoint_key(canonical)?;
+    let endpoint_key = codewhale_config::opencode_go_endpoint_key(&canonical)?;
     offering.provider = ProviderKind::OpencodeGo.as_str().to_string();
-    offering.wire_model_id = canonical.to_string();
+    offering.wire_model_id = canonical;
     offering.endpoint_key = endpoint_key.to_string();
     Some(())
 }
@@ -293,6 +298,9 @@ fn canonicalize_opencode_go_row(offering: &mut CatalogOffering) -> Option<()> {
 /// TelecomJS rows merged earlier.
 pub fn set_live_snapshot(snapshot: CatalogSnapshot, source: LiveSource) {
     if let Ok(mut guard) = LIVE_SNAPSHOT.write() {
+        if matches!(source, LiveSource::ModelsDev) {
+            roster::publish_opencode_go(&snapshot);
+        }
         let snapshot = apply_provider_model_cutlines(snapshot);
         let changed = match source {
             LiveSource::ModelsDev => {
@@ -386,6 +394,7 @@ pub fn clear_live_snapshot() {
     if let Ok(mut guard) = LIVE_SNAPSHOT.write() {
         guard.models_dev = None;
         guard.per_provider.clear();
+        codewhale_config::publish_opencode_go_roster([]);
         LIVE_GENERATION.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -1658,20 +1667,7 @@ pub fn catalog_models_for_route(
         .ok()
         .flatten()
         .filter(|entry| entry.fetched_at > 0);
-    let cached_is_authoritative = cached.as_ref().is_some_and(|entry| {
-        crate::provider_catalog_live::cached_roster_is_authoritative(provider, base_url, entry)
-    });
-    if let Some(entry) = cached.as_ref().filter(|_| cached_is_authoritative) {
-        let mut models = Vec::with_capacity(entry.offerings.len());
-        for row in &entry.offerings {
-            if provider == ProviderKind::OpencodeGo
-                && row.model_type.is_some()
-                && (row.model_type.as_deref() != Some("chat") || row.endpoint_key == "unproven")
-            {
-                continue;
-            }
-            push_unique_model(&mut models, &row.wire_model_id);
-        }
+    if let Some(mut models) = authoritative_models(provider, base_url, cached.as_ref()) {
         // Appended, never interleaved: the roster keeps its own order and its
         // own authority, and an explicitly attested unlisted id is offered
         // after it. This is the same list the picker, metadata lookups and the

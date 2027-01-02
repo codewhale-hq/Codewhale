@@ -480,6 +480,8 @@ async fn plugin_services_are_can_use_or_not_offered() -> Result<()> {
         .error_for_status()?
         .json()
         .await?;
+    assert_eq!(before["review"]["host_services"]["selectable"], true);
+    assert_eq!(before["native_isolation"], "per-plugin-sandbox-required");
     let before_services = before["host_services"]
         .as_array()
         .expect("host_services array before trust");
@@ -552,13 +554,70 @@ async fn plugin_services_are_can_use_or_not_offered() -> Result<()> {
     }
     let ws_with_peer = find_service(svc_services, "workspace");
     assert_eq!(ws_with_peer["state"], "can_use");
-    let withheld_by = ws_with_peer["withheld_by"]
-        .as_array()
-        .expect("withheld_by present when peer lacks grant");
     assert!(
-        withheld_by.iter().any(|peer| peer["name"] == "peer"),
-        "{withheld_by:?}"
+        ws_with_peer.get("withheld_by").is_none(),
+        "another plugin's review does not switch a service off: {ws_with_peer}"
     );
+
+    let review: serde_json::Value = client
+        .get(format!("{base}/{name}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    client
+        .post(format!("{base}/{name}/trust"))
+        .json(&serde_json::json!({
+            "token": review["review"]["token"],
+            "host_services_token": review["review"]["host_services"]["token"],
+            "host_services": ["attachments"],
+        }))
+        .send()
+        .await?
+        .error_for_status()?;
+    let chosen: serde_json::Value = client
+        .get(format!("{base}/{name}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let services = chosen["host_services"].as_array().expect("host_services");
+    assert_eq!(find_service(services, "attachments")["state"], "can_use");
+    assert_eq!(find_service(services, "workspace")["state"], "not_offered");
+
+    for invalid in [serde_json::Value::Null, serde_json::json!(["unknown"])] {
+        let refused = client
+            .post(format!("{base}/{name}/trust"))
+            .json(&serde_json::json!({
+                "token": chosen["review"]["token"],
+                "host_services_token": chosen["review"]["host_services"]["token"],
+                "host_services": invalid,
+            }))
+            .send()
+            .await?;
+        assert!(refused.status().is_client_error());
+    }
+    client
+        .post(format!("{base}/{name}/trust"))
+        .json(&serde_json::json!({
+            "token": chosen["review"]["token"],
+            "host_services_token": chosen["review"]["host_services"]["token"],
+        }))
+        .send()
+        .await?
+        .error_for_status()?;
+    let renewed: serde_json::Value = client
+        .get(format!("{base}/{name}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let services = renewed["host_services"].as_array().expect("host_services");
+    assert_eq!(find_service(services, "attachments")["state"], "can_use");
+    assert_eq!(find_service(services, "workspace")["state"], "not_offered");
 
     handle.abort();
     Ok(())
