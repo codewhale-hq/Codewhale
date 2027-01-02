@@ -340,23 +340,46 @@ for (const [platform, target] of nightlyPlatforms) {
   assert.ok(artifacts.includes(`            target: ${target}\n            platform: ${platform}\n`), `${platform} nightlies must use the stable release target`);
 }
 const nightlyTriggers = nightly.match(/^on:\n([\s\S]*?)^\S/m)[1];
-assert.deepEqual([...nightlyTriggers.matchAll(/^  (\w+):/gm)].map((m) => m[1]), ["workflow_dispatch"], "the nightly schedule stays off until Hunter approves it");
-assert.match(nightly, /^#   schedule:\n#     - cron: '0 6 \* \* \*'$/m, "the disabled schedule stays documented");
-assert.match(nightly, /github\.event_name == 'workflow_dispatch' \|\| github\.repository == 'codewhale-hq\/Codewhale'/);
+assert.deepEqual([...nightlyTriggers.matchAll(/^  (\w+):/gm)].map((m) => m[1]), ["schedule", "workflow_dispatch"]);
+assert.match(nightlyTriggers, /^    - cron: '0 6 \* \* \*'$/m);
+const nightlyStarts = (event_name, repository, NIGHTLY_SCHEDULE) =>
+  evaluate(jobIf(nightly, "plan"), { github: { event_name, repository }, vars: { NIGHTLY_SCHEDULE } });
+assert.equal(nightlyStarts("schedule", "codewhale-hq/Codewhale", undefined), false, "the schedule is off until the variable turns it on");
+assert.equal(nightlyStarts("schedule", "someone/fork", "enabled"), false);
+assert.equal(nightlyStarts("schedule", "codewhale-hq/Codewhale", "enabled"), true);
+assert.equal(nightlyStarts("workflow_dispatch", "someone/fork", undefined), true);
 assert.match(nightly, /^permissions:\n  contents: read\n\n/m);
 assert.match(nightly, /^concurrency:\n  group: nightly-\$\{\{ github\.sha \}\}\n  cancel-in-progress: false\n/m);
-assert.doesNotMatch(nightly, /:\s*write\b|secrets\.|\bgh release\b|git push|git tag|npm publish|cargo publish|docker push|sign-release-manifest/, "the nightly build publishes, tags and signs nothing");
+const nightlyPublish = jobBlock(nightly, "publish");
+assert.doesNotMatch(nightly.replace(nightlyPublish, ""), /:\s*write\b|\bgh release\b/, "only the publish job can write or touch releases");
+assert.doesNotMatch(nightly, /secrets\.|git push|git tag|npm publish|cargo publish|docker push|sign-release-manifest/, "nightlies use no secret and no stable channel");
+assert.deepEqual(nightlyPublish.match(/^\s+[a-z-]+: write$/gm).map((line) => line.trim()), ["contents: write"]);
+assert.match(nightlyPublish, /^    needs: \[plan, assemble, acceptance\]$/m);
+assert.equal(jobIf(nightly, "publish"), "needs.plan.outputs.channel == 'publish' && github.ref == 'refs/heads/main'");
+assert.match(nightlyPublish, /nightly\.py publish-plan --dir nightly --accepted "\$\{RUN_URL\}" \\\n\s+--allow-unsigned --command-file publish\.sh/);
+assert.match(nightlyPublish, /nightly\.py prune --releases releases\.json --keep 14 > prune\.sh/);
+const channel = nightly.match(/^          NIGHTLY_CHANNEL: \$\{\{ (.*) \}\}$/m)[1];
+const channelFor = ({ event_name = "schedule", ref = "refs/heads/main", repository = "codewhale-hq/Codewhale", variable = "unsigned", publish = false }) =>
+  vm.runInNewContext(channel, { github: { event_name, ref, repository }, vars: { NIGHTLY_PUBLISH: variable }, inputs: { publish } });
+assert.equal(channelFor({}), "publish");
+assert.equal(channelFor({ event_name: "workflow_dispatch", publish: true }), "publish");
+for (const off of [{ variable: "" }, { variable: "enabled" }, { ref: "refs/heads/ci/x" }, { repository: "someone/fork" }, { event_name: "workflow_dispatch" }]) {
+  assert.equal(channelFor(off), "artifact", JSON.stringify(off));
+}
 assert.equal(
   (nightly.match(/uses: actions\/checkout@/g) || []).length,
   (nightly.match(/persist-credentials: false/g) || []).length,
   "every nightly checkout must drop its credentials",
 );
 assert.match(nightly, /cargo build --release --locked --target \$\{\{ matrix\.target \}\} -p codewhale-cli/);
-assert.match(nightlyBuild, /^      CODEWHALE_BUILD_SHA: \$\{\{ github\.sha \}\}\n      CODEWHALE_NIGHTLY_VERSION: \$\{\{ needs\.plan\.outputs\.version \}\}$/m);
+assert.match(nightlyBuild, /^      CODEWHALE_BUILD_SHA: \$\{\{ needs\.plan\.outputs\.sha \}\}\n      CODEWHALE_NIGHTLY_VERSION: \$\{\{ needs\.plan\.outputs\.version \}\}$/m);
+for (const job of ["build", "assemble", "acceptance"]) {
+  assert.match(jobBlock(nightly, job), /^          ref: \$\{\{ needs\.plan\.outputs\.sha \}\}$/m, `${job} must check out the chosen commit`);
+}
 assert.match(read("crates/build-support/src/lib.rs"), /NIGHTLY_VERSION_ENV: &str = "CODEWHALE_NIGHTLY_VERSION"/);
 assert.match(read("crates/release/src/install.rs"), /option_env!\("CODEWHALE_NIGHTLY_VERSION"\)/);
 assert.equal(jobIf(nightly, "build"), "needs.plan.outputs.build == 'true'");
-assert.match(namedStep(nightly, "Decide whether this commit needs a nightly"), /nightly-decide\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{GITHUB_SHA\}"/);
+assert.match(namedStep(nightly, "Choose the commit that needs a nightly"), /nightly-decide\.sh "\$\{GITHUB_REPOSITORY\}" "\$\{GITHUB_SHA\}"/);
 const nightlyMusl = namedStep(nightly, "Install the Linux musl toolchain");
 assert.match(nightlyMusl, /if: endsWith\(matrix\.target, '-unknown-linux-musl'\)/);
 assert.match(nightlyMusl, /apt-get install -y binutils musl-tools/);
@@ -364,7 +387,7 @@ assert.match(namedStep(nightly, "Verify static Linux binary"), /readelf -l "\$\{
 const nightlyIdentity = namedStep(nightly, "Check the build identity on matching native runners");
 assert.match(nightlyIdentity, /startsWith\(matrix\.target, 'x86_64-'\).*runner\.arch == 'X64'/s);
 assert.match(nightlyIdentity, /startsWith\(matrix\.target, 'aarch64-'\).*runner\.arch == 'ARM64'/s);
-assert.match(nightlyIdentity, /codewhale \$\{CODEWHALE_NIGHTLY_VERSION\} \(\$\{GITHUB_SHA::12\}\)/);
+assert.match(nightlyIdentity, /codewhale \$\{CODEWHALE_NIGHTLY_VERSION\} \(\$\{CODEWHALE_BUILD_SHA::12\}\)/);
 assert.match(namedStep(nightly, "Require every platform"), /if \[\[ "\$\{BUILD_RESULT\}" != "success" \]\]; then[\s\S]*Re-run failed jobs[\s\S]*exit 1/);
 assert.match(jobBlock(nightly, "acceptance"), /^        os: \[ubuntu-latest, macos-latest, windows-latest\]$/m);
 assert.match(jobBlock(nightly, "assemble"), /retention-days: 14/);
@@ -1679,5 +1702,5 @@ assert.match(
 );
 
 console.log(
-  "Workflow contracts OK: 6-target dispatch-only nightly and exact-head 8-target/38-asset release candidate.",
+  "Workflow contracts OK: 6-target switched-off-by-default nightly and exact-head 8-target/38-asset release candidate.",
 );

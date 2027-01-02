@@ -1,31 +1,36 @@
 name: Nightly
 
-# Builds the nightly channel's file set for one exact commit: six binaries with
-# their own version, a changelog, installers, a manifest and checksums. The set
-# is an Actions artifact. This workflow has read-only access and publishes,
-# tags and signs nothing. docs/CI_AND_RELEASES.md describes the channel.
+# Builds the nightly channel's file set for one commit of main: six binaries
+# with their own version, a changelog, installers, a manifest and checksums.
+# docs/CI_AND_RELEASES.md describes the channel.
 #
-# DISABLED SCHEDULE, needs Hunter's approval. To turn the daily build on, add
-# this to `on:` in a reviewed commit and update the contract test that forbids it:
-#
-#   schedule:
-#     - cron: '0 6 * * *'
-#
+# Both switches are repository variables and both are off until a maintainer
+# sets them:
+#   NIGHTLY_SCHEDULE=enabled  the 06:00 UTC run does its work instead of skipping
+#   NIGHTLY_PUBLISH=unsigned  the set also becomes an unsigned GitHub prerelease
+# Only the publish job can write, and it writes nightly-* releases and tags.
 on:
+  schedule:
+    - cron: '0 6 * * *'
   workflow_dispatch:
     inputs:
+      publish:
+        description: Publish the set as a prerelease. Needs the NIGHTLY_PUBLISH variable and a run on main
+        required: false
+        default: false
+        type: boolean
       plan_only:
         description: Dry run. Decide, and write the version and changelog, without compiling anything
         required: false
         default: false
         type: boolean
       rebuild:
-        description: Build even though this commit already has a downloadable nightly set
+        description: Build even though this commit already has a nightly
         required: false
         default: false
         type: boolean
       unqualified:
-        description: Build a commit without a green full CI run. The manifest says so and the set can never be published
+        description: Build this ref's own commit without a green full CI run. The manifest says so and the set can never be published
         required: false
         default: false
         type: boolean
@@ -45,7 +50,7 @@ env:
 jobs:
   plan:
     name: Plan the nightly
-    if: github.event_name == 'workflow_dispatch' || github.repository == 'codewhale-hq/Codewhale'
+    if: github.event_name == 'workflow_dispatch' || (github.repository == 'codewhale-hq/Codewhale' && vars.NIGHTLY_SCHEDULE == 'enabled')
     timeout-minutes: 10
     runs-on: ubuntu-24.04
     permissions:
@@ -54,6 +59,8 @@ jobs:
     outputs:
       build: ${{ steps.decide.outputs.decision == 'build' && !inputs.plan_only }}
       qualification: ${{ steps.decide.outputs.qualification }}
+      sha: ${{ steps.decide.outputs.sha }}
+      channel: ${{ steps.decide.outputs.channel }}
       version: ${{ steps.identity.outputs.version }}
       set: ${{ steps.identity.outputs.set }}
     steps:
@@ -61,29 +68,39 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Decide whether this commit needs a nightly
+      - name: Choose the commit that needs a nightly
         id: decide
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_REBUILD: ${{ inputs.rebuild }}
           NIGHTLY_UNQUALIFIED: ${{ inputs.unqualified }}
+          NIGHTLY_SEARCH: ${{ github.ref == 'refs/heads/main' && !inputs.unqualified && '40' || '1' }}
+          NIGHTLY_CHANNEL: ${{ github.repository == 'codewhale-hq/Codewhale' && github.ref == 'refs/heads/main' && vars.NIGHTLY_PUBLISH == 'unsigned' && (github.event_name == 'schedule' || inputs.publish) && 'publish' || 'artifact' }}
+          PUBLISH_ASKED: ${{ inputs.publish }}
         run: |
           set -euo pipefail
+          if [[ "${PUBLISH_ASKED}" == "true" && "${NIGHTLY_CHANNEL}" != "publish" ]]; then
+            echo "::error::Publishing needs a run on main and the repository variable NIGHTLY_PUBLISH=unsigned."
+            exit 1
+          fi
+          echo "channel=${NIGHTLY_CHANNEL}" >> "${GITHUB_OUTPUT}"
           bash scripts/release/nightly-decide.sh "${GITHUB_REPOSITORY}" "${GITHUB_SHA}" | tee -a "${GITHUB_OUTPUT}"
       - name: Write the nightly identity and changelog
         id: identity
         env:
           DECISION: ${{ steps.decide.outputs.decision }}
           REASON: ${{ steps.decide.outputs.reason }}
+          NIGHTLY_SHA: ${{ steps.decide.outputs.sha }}
         run: |
           set -euo pipefail
-          python3 scripts/release/nightly.py plan --sha "${GITHUB_SHA}" --output "${RUNNER_TEMP}/plan.json"
+          git checkout --quiet --detach "${NIGHTLY_SHA}"
+          python3 scripts/release/nightly.py plan --sha "${NIGHTLY_SHA}" --output "${RUNNER_TEMP}/plan.json"
           python3 scripts/release/nightly.py changelog --plan "${RUNNER_TEMP}/plan.json" --output "${RUNNER_TEMP}/nightly"
           mv "${RUNNER_TEMP}/plan.json" "${RUNNER_TEMP}/nightly/plan.json"
           version="$(jq -er .version "${RUNNER_TEMP}/nightly/plan.json")"
           {
             echo "version=${version}"
-            echo "set=codewhale-nightly-${version}-${GITHUB_SHA::12}"
+            echo "set=codewhale-nightly-${version}-${NIGHTLY_SHA::12}"
           } >> "${GITHUB_OUTPUT}"
           {
             echo "## Nightly ${version}"
@@ -142,11 +159,12 @@ jobs:
             artifact: codewhale-windows-arm64.exe
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     env:
-      CODEWHALE_BUILD_SHA: ${{ github.sha }}
+      CODEWHALE_BUILD_SHA: ${{ needs.plan.outputs.sha }}
       CODEWHALE_NIGHTLY_VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-07-18
         with:
@@ -229,7 +247,7 @@ jobs:
         run: |
           set -euo pipefail
           reported="$("target/${{ matrix.target }}/release/${{ matrix.binary }}" --version | tr -d '\r')"
-          expected="codewhale ${CODEWHALE_NIGHTLY_VERSION} (${GITHUB_SHA::12})"
+          expected="codewhale ${CODEWHALE_NIGHTLY_VERSION} (${CODEWHALE_BUILD_SHA::12})"
           echo "${reported}"
           if [[ "${reported}" != "${expected}" ]]; then
             echo "::error::${{ matrix.platform }} reports '${reported}', expected '${expected}'." >&2
@@ -277,6 +295,7 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -290,10 +309,11 @@ jobs:
       - name: Write the manifest and checksums, then verify the set
         env:
           QUALIFICATION: ${{ needs.plan.outputs.qualification }}
+          NIGHTLY_SHA: ${{ needs.plan.outputs.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          test "$(jq -er .commit plan/plan.json)" = "${GITHUB_SHA}"
+          test "$(jq -er .commit plan/plan.json)" = "${NIGHTLY_SHA}"
           cp plan/NIGHTLY.md plan/changes.json scripts/release/install-nightly.sh scripts/release/install-nightly.ps1 nightly/
           python3 scripts/release/nightly.py manifest --plan plan/plan.json --dir nightly \
             --qualification "${QUALIFICATION}" --run "${RUN_URL}"
@@ -320,6 +340,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -361,13 +382,62 @@ jobs:
         with:
           name: ${{ needs.plan.outputs.set }}
           path: nightly
-      - name: Print what a maintainer would run after approval
+      - name: Print the command that would publish this set
         env:
+          NIGHTLY_CHANNEL: ${{ needs.plan.outputs.channel }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          approved=()
+          if [[ "${NIGHTLY_CHANNEL}" == "publish" ]]; then approved=(--allow-unsigned); fi
           status=0
-          python3 scripts/release/nightly.py publish-plan --dir nightly --accepted "${RUN_URL}" > plan.txt || status=$?
+          python3 scripts/release/nightly.py publish-plan --dir nightly --accepted "${RUN_URL}" "${approved[@]}" > plan.txt || status=$?
           cat plan.txt >> "${GITHUB_STEP_SUMMARY}"
           cat plan.txt
           if [[ "${status}" -ne 0 ]] && ! grep -q '^BLOCKED: ' plan.txt; then exit "${status}"; fi
+
+  publish:
+    name: Publish the nightly prerelease
+    needs: [plan, assemble, acceptance]
+    if: needs.plan.outputs.channel == 'publish' && github.ref == 'refs/heads/main'
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: nightly-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.plan.outputs.set }}
+          path: nightly
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_SHA: ${{ needs.plan.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          test "$(jq -er .commit nightly/nightly.json)" = "${NIGHTLY_SHA}"
+          tag="$(jq -er .tag nightly/nightly.json)"
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" >/dev/null 2>&1; then
+            echo "${tag} is already published; its files are not replaced." | tee -a "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          python3 scripts/release/nightly.py publish-plan --dir nightly --accepted "${RUN_URL}" \
+            --allow-unsigned --command-file publish.sh
+          bash -euo pipefail publish.sh
+          echo "Published ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${tag}" | tee -a "${GITHUB_STEP_SUMMARY}"
+      - name: Delete nightlies beyond the newest 14
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release list --repo "${GITHUB_REPOSITORY}" --limit 200 --json tagName,isPrerelease,isDraft,createdAt > releases.json
+          python3 scripts/release/nightly.py prune --releases releases.json --keep 14 > prune.sh
+          tee -a "${GITHUB_STEP_SUMMARY}" < prune.sh
+          bash -euo pipefail prune.sh
