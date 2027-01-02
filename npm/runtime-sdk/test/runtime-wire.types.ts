@@ -2,7 +2,8 @@ import type {
   RuntimeImageInput, RuntimeEventEnvelope, RuntimeCapabilities,
   RuntimeExperimentalCapabilities, DynamicToolSpec, DynamicToolSpecOutput,
   DynamicToolItemStatus, DynamicToolCallParams, DynamicToolCallResult,
-  DynamicToolCallContent, TurnEnvironmentParams,
+  DynamicToolCallContent, TurnEnvironmentParams, FleetTaskWorkerProfile,
+  FleetRunCreateSpec, FleetRunDetail,
 } from "../index.js";
 import { createRuntimeClient } from "../index.js";
 import type { Json } from "../generated/runtime.js";
@@ -33,3 +34,21 @@ void optionalMembers;
 
 const settlement: Promise<void> = createRuntimeClient().deliverDynamicToolResult(request, result, { signal: new AbortController().signal });
 void settlement;
+
+const worker: FleetTaskWorkerProfile = { agent_profile: "reviewer", expected_revision: "rev-1", provider: "openai", model: "example" };
+const provider: string | null | undefined = worker.provider;
+const mission: FleetRunCreateSpec = {
+  target: "this_computer", coordinator_thread_id: "thread-1",
+  roles: [{ name: "reviewer", agent_profile: "reviewer", expected_revision: "rev-1" }],
+  workflow: { id: "review", kind: "parallel", tasks: [{ id: "task", name: "Review", instructions: "Review.", worker }] },
+};
+const legacyMission: FleetRunCreateSpec = {
+  target: "this_computer", roles: [{ name: "reviewer" }],
+  workflow: { id: "review", kind: "parallel", tasks: [{ id: "task", name: "Review", instructions: "Review." }] },
+};
+const nullableWorker: FleetTaskWorkerProfile = { provider: null, expected_revision: null };
+const nullableMission: FleetRunCreateSpec = { ...legacyMission, coordinator_thread_id: null, roles: [{ name: "reviewer", expected_revision: null }] };
+declare const detail: FleetRunDetail;
+const returnedProvider: string | null | undefined = detail.task_specs[0].worker?.provider;
+const coordinator: string | null | undefined = detail.coordinator_thread_id;
+void [provider, mission, legacyMission, nullableWorker, nullableMission, returnedProvider, coordinator];
