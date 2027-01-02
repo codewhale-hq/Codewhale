@@ -52,6 +52,7 @@ interface SyncMessage {
   activeThreadId?: string;
   model?: string;
   streaming: boolean;
+  streamingTurnId?: string;
   /** Interrupt asked for, turn not ended yet: keep Stop/Steer on screen. */
   interrupting: boolean;
   chips: ContextChip[];
@@ -65,7 +66,8 @@ type OutboundMessage =
   | { type: "delta"; itemId: string; text: string }
   | { type: "focusComposer" }
   /** Tells the composer whether the send was accepted; it only clears on `ok`. */
-  | { type: "composerResult"; ok: boolean };
+  | { type: "composerResult"; ok: boolean }
+  | { type: "steerResult"; threadId: string; turnId: string; text: string; ok: boolean };
 
 export class ChatView implements vscode.WebviewViewProvider {
   public static readonly viewType = "codewhale.chat";
@@ -254,7 +256,7 @@ export class ChatView implements vscode.WebviewViewProvider {
         await this.sendPrompt(String(message.text ?? ""));
         break;
       case "steer":
-        await this.steer(String(message.text ?? ""));
+        await this.steer(String(message.threadId ?? ""), String(message.turnId ?? ""), String(message.text ?? ""));
         break;
       case "interrupt":
         await this.interrupt();
@@ -337,14 +339,18 @@ export class ChatView implements vscode.WebviewViewProvider {
     }
   }
 
-  private async steer(text: string): Promise<void> {
-    if (!this.activeThreadId || !this.streamingTurnId) {
-      return;
-    }
+  private async steer(threadId: string, turnId: string, text: string): Promise<void> {
     try {
-      await steerTurn(await this.configProvider(), this.activeThreadId, this.streamingTurnId, text.trim());
-      this.addLocalUserMessage(`[steer] ${text.trim()}`);
+      if (!threadId || !turnId || this.activeThreadId !== threadId || this.streamingTurnId !== turnId) {
+        throw new Error("The turn is no longer running.");
+      }
+      await steerTurn(await this.configProvider(), threadId, turnId, text.trim());
+      if (this.activeThreadId === threadId) {
+        this.addLocalUserMessage(`[steer] ${text.trim()}`);
+      }
+      this.post({ type: "steerResult", threadId, turnId, text, ok: true });
     } catch (error) {
+      this.post({ type: "steerResult", threadId, turnId, text, ok: false });
       this.handleError("Steer failed", error);
     }
   }
@@ -678,6 +684,7 @@ export class ChatView implements vscode.WebviewViewProvider {
       activeThreadId: this.activeThreadId,
       model: this.activeDetail?.thread.model ?? this.threads.find((t) => t.id === this.activeThreadId)?.model,
       streaming: this.streamingTurnId !== undefined,
+      streamingTurnId: this.streamingTurnId,
       interrupting: this.interruptRequested,
       chips: this.chips,
       approvals: this.activeDetail?.pendingApprovals ?? [],
@@ -1082,12 +1089,39 @@ function chatScript(): string {
       sentText = "";
       promptBox.focus();
     }
+    const steerBox = document.getElementById("steer-input");
+    const steerDrafts = new Map();
+    const pendingSteers = new Map();
+    steerBox.addEventListener("input", () => {
+      if (state.activeThreadId) { steerDrafts.set(state.activeThreadId, steerBox.value); }
+    });
     function sendSteer() {
-      const box = document.getElementById("steer-input");
-      const text = box.value.trim();
-      if (!text) { return; }
-      box.value = "";
-      vscode.postMessage({ command: "steer", text });
+      const threadId = state.activeThreadId;
+      const turnId = state.streamingTurnId;
+      const text = steerBox.value;
+      if (!threadId || !turnId || !text.trim() || pendingSteers.has(threadId)) { return; }
+      pendingSteers.set(threadId, { turnId, text });
+      steerBox.setAttribute("aria-busy", "true");
+      vscode.postMessage({ command: "steer", threadId, turnId, text });
+    }
+    function steerResult(msg) {
+      const pending = pendingSteers.get(msg.threadId);
+      if (!pending || pending.turnId !== msg.turnId || pending.text !== msg.text) { return; }
+      pendingSteers.delete(msg.threadId);
+      if (msg.ok && steerDrafts.get(msg.threadId) === msg.text) { steerDrafts.set(msg.threadId, ""); }
+      if (state.activeThreadId === msg.threadId) {
+        steerBox.value = steerDrafts.get(msg.threadId) || "";
+        steerBox.removeAttribute("aria-busy");
+        renderSteer();
+      }
+    }
+    function renderSteer() {
+      const threadId = state.activeThreadId;
+      const running = !!state.streaming;
+      document.getElementById("steer-box").classList.toggle("hidden", !running && !steerBox.value && !pendingSteers.has(threadId));
+      document.getElementById("btn-steer").classList.toggle("hidden", !running);
+      if (pendingSteers.has(threadId)) { steerBox.setAttribute("aria-busy", "true"); }
+      else { steerBox.removeAttribute("aria-busy"); }
     }
 
     window.addEventListener("message", (event) => {
@@ -1096,10 +1130,14 @@ function chatScript(): string {
       else if (msg.type === "delta") { appendDelta(msg.itemId, msg.text); }
       else if (msg.type === "focusComposer") { promptBox.focus(); }
       else if (msg.type === "composerResult") { composerResult(msg.ok === true); }
+      else if (msg.type === "steerResult") { steerResult(msg); }
     });
     vscode.postMessage({ command: "ready" });
 
     function renderSync(msg) {
+      if (state.activeThreadId !== msg.activeThreadId) {
+        steerBox.value = steerDrafts.get(msg.activeThreadId) || "";
+      }
       state = msg;
       renderConnection(msg);
       renderThreads(msg);
@@ -1107,7 +1145,7 @@ function chatScript(): string {
       renderAttention(msg);
       renderItems(msg.items || []);
       const running = !!msg.streaming;
-      document.getElementById("steer-box").classList.toggle("hidden", !running);
+      renderSteer();
       const stop = document.getElementById("btn-interrupt");
       stop.classList.toggle("hidden", !running);
       stop.textContent = msg.interrupting ? "Stopping…" : "Stop";
