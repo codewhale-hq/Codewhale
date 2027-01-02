@@ -576,7 +576,7 @@ in it, the id to that provider's `models` list. A vendor without a seed provider
 - Treating Models.dev as the only truth for OAuth-scoped routes (Codex
   roster remains special-cased)
 
-Nightly (`/.github/workflows/nightly.yml`) builds release artifacts only; it
+Nightly (`/.github/workflows/nightly.yml`) builds the nightly channel only; it
 does not refresh catalogs.
 
 ---

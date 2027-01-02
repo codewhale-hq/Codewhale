@@ -70,7 +70,7 @@ def write_tool_facts(metrics: dict, root: Path) -> None:
     schemas = inputs["schemas"]
     defaults = inputs["schemaDefaults"]
     expected = set(metrics["modes"]["act"]["active"]["tool_names"]) | {
-        "get_goal", "update_goal", "task_shell_wait", "tool_search"
+        "get_goal", "update_goal", "task_shell_wait", "tool_search", "execute_tools"
     }
     if set(schemas) != expected:
         raise ValueError("incomplete runtime schema measurement")

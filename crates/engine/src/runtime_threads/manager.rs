@@ -1,3 +1,5 @@
+pub(super) use self::session_features::SessionFeatures;
+use self::session_features::has_live_children;
 use super::*;
 use codewhale_app_server_protocol::runtime::watch_event::WatchEventReceipt;
 
@@ -13,6 +15,7 @@ mod permission_rules;
 mod refused_turn;
 mod session_coordination;
 mod session_cost;
+mod session_features;
 #[cfg(test)]
 mod session_key_admission;
 mod session_role;
@@ -332,7 +335,6 @@ impl RuntimeThreadManager {
 /// not fatal to the turn.
 pub(super) fn fire_runtime_tool_completion_hooks(
     hooks: &crate::hooks::HookExecutor,
-    thread_id: &str,
     turn_id: &str,
     id: &str,
     name: &str,
@@ -346,21 +348,22 @@ pub(super) fn fire_runtime_tool_completion_hooks(
     if !wants_after && !wants_error {
         return;
     }
+    let session_id = hooks.session_id();
     let context = HookContext::new()
         .with_caller(crate::hooks::HookCaller {
             workspace: hooks.default_working_dir().to_path_buf(),
             plugins: crate::extension_host::caller_view(
                 hooks.default_working_dir(),
-                Some(thread_id),
+                Some(session_id),
                 None,
             ),
-            session_id: Some(thread_id.into()),
+            session_id: Some(session_id.into()),
             agent_id: None,
             origin_turn_id: Some(turn_id.into()),
             origin_call_id: Some(id.into()),
         })
         .with_workspace(hooks.default_working_dir().to_path_buf())
-        .with_session_id(thread_id)
+        .with_session_id(session_id)
         .with_tool_name(name)
         .with_tool_call_id(id)
         .with_tool_outcome(result);
@@ -375,12 +378,12 @@ pub(super) fn fire_runtime_tool_completion_hooks(
         context.clone().with_error(&message)
     });
     if wants_after && let Err(error) = hooks.submit_observer(HookEvent::ToolCallAfter, context) {
-        tracing::warn!(target: "hooks", %error, thread_id, "tool_call_after hook was not submitted");
+        tracing::warn!(target: "hooks", %error, thread_id = session_id, "tool_call_after hook was not submitted");
     }
     if let Some(error_context) = error_context
         && let Err(error) = hooks.submit_observer(HookEvent::OnError, error_context)
     {
-        tracing::warn!(target: "hooks", %error, thread_id, "on_error hook was not submitted");
+        tracing::warn!(target: "hooks", %error, thread_id = session_id, "on_error hook was not submitted");
     }
 }
 
@@ -3135,7 +3138,7 @@ pub(super) struct ActiveThreadState {
     /// Real engines client-preflight before an in-progress record is written.
     /// Explicitly injected test engines own their client seam.
     pub(super) client_preflight_required: bool,
-    pub(super) plugin_creator_enabled: bool,
+    pub(super) features: SessionFeatures,
 }
 
 #[derive(Debug, Clone)]
@@ -4255,7 +4258,6 @@ pub(super) struct DynamicToolSettlementAck {
 }
 
 impl RuntimeThreadManager {
-    /// Helper to read the current config under RwLock.
     /// The hook executor for one workspace: global hooks from `config`,
     /// reviewed plugin hooks, then trusted and approved project hooks — the
     /// set the TUI and `exec --hooks` build. It shares this process's observer
@@ -4279,6 +4281,17 @@ impl RuntimeThreadManager {
                 )
             })
             .rebind(hooks, workspace.to_path_buf())
+    }
+
+    pub fn hook_executor_for_thread(
+        &self,
+        config: &Config,
+        workspace: &Path,
+        plugins: Option<&codewhale_plugins::PluginRegistry>,
+        thread_id: &str,
+    ) -> crate::hooks::HookExecutor {
+        self.hook_executor_for_workspace(config, workspace, plugins)
+            .with_session_id(thread_id)
     }
 
     pub fn read_config(&self) -> parking_lot::RwLockReadGuard<'_, Config> {
@@ -4467,20 +4480,13 @@ impl RuntimeThreadManager {
         }
         crate::tools::workflow::set_session_workflow_config(&self.workspace, workflow_table);
 
-        let new_plugin_creator_enabled = self
-            .read_config()
-            .features()
-            .enabled(codewhale_runtime::features::Feature::PluginCreator);
-        let stale_creator_engines: Vec<(String, EngineHandle)> = {
+        let features = SessionFeatures::of(&self.read_config());
+        let stale_engines: Vec<(String, EngineHandle)> = {
             let mut active = self.active.lock().await;
             let stale_ids: Vec<String> = active
                 .engines
                 .iter()
-                .filter_map(|(id, state)| {
-                    (state.active_turn.is_none()
-                        && state.plugin_creator_enabled != new_plugin_creator_enabled)
-                        .then_some(id.clone())
-                })
+                .filter_map(|(id, state)| features.outdated(id, state).then_some(id.clone()))
                 .collect();
             let mut removed = Vec::with_capacity(stale_ids.len());
             for id in stale_ids {
@@ -4491,11 +4497,11 @@ impl RuntimeThreadManager {
             }
             removed
         };
-        let evicted_creator_threads: HashSet<&str> = stale_creator_engines
+        let evicted_threads: HashSet<&str> = stale_engines
             .iter()
             .map(|(thread_id, _)| thread_id.as_str())
             .collect();
-        for (thread_id, engine) in &stale_creator_engines {
+        for (thread_id, engine) in &stale_engines {
             self.auto_review_blocks.lock().remove(thread_id);
             let _ = engine.send(Op::Shutdown).await;
         }
@@ -4503,7 +4509,7 @@ impl RuntimeThreadManager {
         let settings = codewhale_runtime::settings::Settings::load().unwrap_or_default();
         let stream_chunk_timeout_secs = self.read_config().stream_chunk_timeout_secs();
         for (thread_id, engine, route, active_turn_id) in validated {
-            if evicted_creator_threads.contains(thread_id.as_str()) {
+            if evicted_threads.contains(thread_id.as_str()) {
                 continue;
             }
             let provider = route.identity.provider;
@@ -7738,13 +7744,13 @@ impl RuntimeThreadManager {
         let _emit_order = self.event_emit.lock().await;
         let store = self.store.clone();
         let thread_id = turn.thread_id.clone();
-        let expected = RuntimeEventMatch::TurnCompleted {
-            turn_id: turn.id.clone(),
-        };
-        let already_emitted =
-            tokio::task::spawn_blocking(move || store.contains_event(&thread_id, &expected))
-                .await
-                .context("Runtime turn-completion dedupe scan failed")??;
+        let turn_id = turn.id.clone();
+        let turn_created_at = (!recovered).then_some(turn.created_at);
+        let already_emitted = tokio::task::spawn_blocking(move || {
+            store.contains_turn_completed(&thread_id, &turn_id, turn_created_at)
+        })
+        .await
+        .context("Runtime turn-completion dedupe scan failed")??;
         if already_emitted {
             return Ok(false);
         }
@@ -9032,8 +9038,7 @@ impl RuntimeThreadManager {
     /// one forced `get_thread_detail` (itself a full turns+items directory
     /// walk) on every thread, including non-matches.
     pub fn thread_matches_summary_search(&self, thread: &ThreadRecord, search: &str) -> bool {
-        if thread.id.to_ascii_lowercase().contains(search)
-            || thread.model.to_ascii_lowercase().contains(search)
+        if thread.id.to_lowercase().contains(search) || thread.model.to_lowercase().contains(search)
         {
             return true;
         }
@@ -9043,13 +9048,13 @@ impl RuntimeThreadManager {
             .map(str::trim)
             .filter(|title| !title.is_empty())
         {
-            return title.to_ascii_lowercase().contains(search);
+            return title.to_lowercase().contains(search);
         }
         thread
             .latest_turn_id
             .as_deref()
             .and_then(|turn_id| self.store.load_turn(turn_id).ok())
-            .is_some_and(|turn| turn.input_summary.to_ascii_lowercase().contains(search))
+            .is_some_and(|turn| turn.input_summary.to_lowercase().contains(search))
     }
 
     /// Aggregate token + cost usage across all threads/turns inside the time
@@ -16212,22 +16217,13 @@ source_usage_records: Default::default(),
         Ok(RuntimeEventReplay { base_seq, batches })
     }
 
-    async fn cached_or_evict_stale_creator_engine(
-        &self,
-        thread_id: &str,
-    ) -> Result<Option<EngineHandle>> {
-        let plugin_creator_enabled = self
-            .read_config()
-            .features()
-            .enabled(codewhale_runtime::features::Feature::PluginCreator);
+    async fn cached_or_evict_stale_engine(&self, thread_id: &str) -> Result<Option<EngineHandle>> {
+        let features = SessionFeatures::of(&self.read_config());
         let stale_engine = {
             let mut active = self.active.lock().await;
             self.ensure_accepting_execution()?;
             let stale = match active.engines.get(thread_id) {
-                Some(state) => {
-                    state.active_turn.is_none()
-                        && state.plugin_creator_enabled != plugin_creator_enabled
-                }
+                Some(state) => features.outdated(thread_id, state),
                 None => false,
             };
             if stale {
@@ -16263,10 +16259,7 @@ source_usage_records: Default::default(),
                 executor.agent_id
             );
         }
-        if let Some(engine) = self
-            .cached_or_evict_stale_creator_engine(&thread_hint.id)
-            .await?
-        {
+        if let Some(engine) = self.cached_or_evict_stale_engine(&thread_hint.id).await? {
             return Ok(engine);
         }
 
@@ -16275,10 +16268,7 @@ source_usage_records: Default::default(),
         let _engine_load = self.engine_load.lock().await;
         self.ensure_accepting_execution()?;
         loop {
-            if let Some(engine) = self
-                .cached_or_evict_stale_creator_engine(&thread_hint.id)
-                .await?
-            {
+            if let Some(engine) = self.cached_or_evict_stale_engine(&thread_hint.id).await? {
                 return Ok(engine);
             }
             let thread = {
@@ -16342,10 +16332,11 @@ source_usage_records: Default::default(),
             // Hooks fire on Runtime API threads as they do in the TUI and
             // `exec --hooks` (B4): the same global, reviewed-plugin and
             // trusted-project set, for this thread's workspace.
-            let thread_hooks = Arc::new(self.hook_executor_for_workspace(
+            let thread_hooks = Arc::new(self.hook_executor_for_thread(
                 &cfg,
                 &thread.workspace,
                 thread_plugin_registry.as_deref(),
+                &thread.id,
             ));
             // Rehydrate the persisted thread goal into the engine so the
             // goal loop, prompt surface, and `update_goal` tool operate on
@@ -16404,8 +16395,7 @@ source_usage_records: Default::default(),
                 manager
             };
             let features = cfg.features();
-            let plugin_creator_enabled =
-                features.enabled(codewhale_runtime::features::Feature::PluginCreator);
+            let session_features = SessionFeatures::of(&cfg);
             let assignment = self.native_assignment(&thread).await?;
             let engine_cfg = EngineConfig {
                 user_input_responder: true,
@@ -16758,7 +16748,7 @@ source_usage_records: Default::default(),
                     route_model,
                     hook_executor: Some(Arc::clone(&thread_hooks)),
                     client_preflight_required: true,
-                    plugin_creator_enabled,
+                    features: session_features,
                 },
             );
             touch_lru(&mut active.lru, &thread.id);
@@ -18589,7 +18579,6 @@ source_usage_records: Default::default(),
                             });
                         fire_runtime_tool_completion_hooks(
                             hooks,
-                            &thread_id,
                             &turn_id,
                             &id,
                             &name,
@@ -20957,9 +20946,7 @@ source_usage_records: Default::default(),
                 route_model: route.model,
                 hook_executor: None,
                 client_preflight_required: false,
-                plugin_creator_enabled: config
-                    .features()
-                    .enabled(codewhale_runtime::features::Feature::PluginCreator),
+                features: SessionFeatures::of(&config),
             },
         );
         touch_lru(&mut active.lru, thread_id);
@@ -21254,10 +21241,7 @@ pub(super) fn enforce_lru_capacity(
         .engines
         .iter()
         .filter_map(|(thread_id, state)| {
-            let manager = state.engine.subagent_manager();
-            let live_children = manager.try_read().map_or(true, |manager| {
-                manager.live_count_for_session(thread_id) > 0
-            });
+            let live_children = has_live_children(thread_id, state);
             if state.active_turn.is_some() || live_children || pending_commands.contains(thread_id)
             {
                 Some(thread_id.clone())

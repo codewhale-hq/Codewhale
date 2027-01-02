@@ -546,6 +546,18 @@ pub fn host_denied_read_paths(
     (paths, exceptions)
 }
 
+fn check_host_credential_layout(home: &Path, auth_file: &Path) -> Result<(), String> {
+    if cfg!(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    )) && auth_file.parent().is_some_and(|dir| {
+        !dir.as_os_str().is_empty() && home.join("extension-host").starts_with(dir)
+    }) {
+        return Err("The ChatGPT credential directory also contains the Codewhale extension host. The sandbox cannot read that directory. Set OPENAI_CODEX_AUTH_FILE or CODEX_HOME to use a separate credential directory, then restart Codewhale.".into());
+    }
+    Ok(())
+}
+
 /// Plan the host launch for `tier`: the runtime's flags, the bundle, then the
 /// tier (`--tier=plugin|builtin`, which the host reads from its own argv).
 /// Blocking (creates the tier's data dir, canonicalizes the deny-list, and on
@@ -559,6 +571,7 @@ pub fn plan_launch(
     snapshot_state_paths: &[PathBuf],
 ) -> Result<HostLaunch, String> {
     let tier = cohort.tier();
+    check_host_credential_layout(home, &codewhale_runtime::oauth::auth_file_path())?;
     let data = host_cohort_data_dir(home, cohort)?;
     if tier == HostTier::Plugin {
         host_cohort_data_dir(home, HostCohort::Builtin)?;
@@ -634,6 +647,7 @@ pub fn planned_sandbox(
     home: &Path,
 ) -> Result<HostSandbox, String> {
     let tier = cohort.tier();
+    check_host_credential_layout(home, &codewhale_runtime::oauth::auth_file_path())?;
     let data = cohort_data_dir(home, cohort);
     let mut required = vec![data.clone()];
     if tier == HostTier::Plugin {
@@ -1940,10 +1954,6 @@ impl HostProcess {
         let (exited_tx, exited_rx) = tokio::sync::watch::channel(false);
         let (hello_tx, hello_rx) = oneshot::channel();
         let (ready_tx, ready_rx) = oneshot::channel();
-        let handshake = Arc::new(Mutex::new(Handshake {
-            hello: Some(hello_tx),
-            ready: Some(ready_tx),
-        }));
 
         // Writer: the only task that touches stdin. Dropping every sender
         // closes stdin, which the host treats as "core is gone".
@@ -1989,7 +1999,10 @@ impl HostProcess {
                 inbound: Arc::clone(&inbound),
                 outbound: outbound.clone(),
                 events: Arc::clone(&events),
-                handshake: Arc::clone(&handshake),
+                handshake: Mutex::new(Handshake {
+                    hello: Some(hello_tx),
+                    ready: Some(ready_tx),
+                }),
             };
             let tier = launch.tier;
             let kill_tx = kill_tx.clone();
@@ -2499,7 +2512,7 @@ struct Reader {
     inbound: Arc<InboundRequests>,
     outbound: mpsc::Sender<Vec<u8>>,
     events: Arc<dyn HostEvents>,
-    handshake: Arc<Mutex<Handshake>>,
+    handshake: Mutex<Handshake>,
 }
 
 impl Reader {
@@ -3112,6 +3125,62 @@ mod tests {
         fn exited(&self, _: u64, _: String, _: String) {}
     }
 
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
+    #[test]
+    fn host_credential_layout_requires_a_disjoint_auth_parent() {
+        let home = Path::new("/test/.codewhale");
+        for path in [
+            "/test/custom.json",
+            "/test/.codewhale/custom.json",
+            "/test/.codewhale/extension-host/auth.json",
+        ] {
+            let reason = check_host_credential_layout(home, Path::new(path)).unwrap_err();
+            assert!(reason.contains("OPENAI_CODEX_AUTH_FILE"));
+            assert!(!reason.contains(path));
+        }
+        for path in [
+            "/test/.codex/auth.json",
+            "/test/.codewhale/credentials/chatgpt.json",
+            "/test/.code/auth.json",
+        ] {
+            check_host_credential_layout(home, Path::new(path)).unwrap();
+        }
+    }
+
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
+    #[tokio::test]
+    async fn host_exit_before_hello_closes_the_handshake_immediately() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = HostRuntime {
+            path: PathBuf::from("/bin/sh"),
+            ..node()
+        };
+        let launch = host_launch(
+            &HostCohort::Builtin,
+            &runtime,
+            vec!["-c".into(), "exit 9".into()],
+            temp.path().to_path_buf(),
+            HOST_MEMORY_CAP,
+            Err("fixture".into()),
+        )
+        .unwrap();
+        let reason = tokio::time::timeout(
+            Duration::from_secs(5),
+            HostProcess::spawn(1, &launch, DEMO_DIGEST, Arc::new(Plain)),
+        )
+        .await
+        .expect("host exit must finish before the handshake deadline")
+        .err()
+        .expect("the fixture exited without hello");
+        assert!(reason.contains("host exited before host/hello"), "{reason}");
+    }
+
     struct Rig {
         reader: Reader,
         frames: mpsc::Receiver<Vec<u8>>,
@@ -3126,7 +3195,7 @@ mod tests {
                 inbound: Arc::default(),
                 outbound,
                 events,
-                handshake: Arc::default(),
+                handshake: Mutex::default(),
             },
             frames,
         }

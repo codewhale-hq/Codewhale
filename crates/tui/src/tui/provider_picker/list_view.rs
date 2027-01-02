@@ -93,6 +93,10 @@ fn plain_key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
+fn alt_key(ch: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(ch), KeyModifiers::ALT)
+}
+
 pub(super) fn at<T: Copy>(hits: &RefCell<Vec<(Rect, T)>>, position: Position) -> Option<T> {
     hits.borrow()
         .iter()
@@ -166,7 +170,7 @@ impl ProviderPickerView {
         if row.provider == ProviderKind::Custom && !row.is_configured {
             return Some(MessageId::ModelPickerActionSetUp);
         }
-        if row.provider == ProviderKind::OpenaiCodex && !self.selected_has_key() {
+        if row.provider == ProviderKind::OpenaiCodex && !self.chatgpt_signed_in() {
             return Some(MessageId::ProviderRowSignIn);
         }
         if self.selected_identity().is_none() || !self.selected_route_allows_setup() {
@@ -174,6 +178,8 @@ impl ProviderPickerView {
         }
         Some(if usable {
             MessageId::PickerActionModels
+        } else if self.chatgpt_signed_in() {
+            MessageId::ProviderExternalActionChoose
         } else if self.selected_credential_rejected() {
             MessageId::ProviderActionChangeKey
         } else if self.offers_subscription_choice() {
@@ -191,7 +197,13 @@ impl ProviderPickerView {
         }
         let mut actions = Vec::new();
         let mut push = |key: &'static str, words, event| {
-            actions.push((ActionHint::new(key, self.tr(words)), event));
+            actions.push((
+                ActionHint::new(
+                    crate::tui::shell_key_routing::display_chord(key),
+                    self.tr(words),
+                ),
+                event,
+            ));
         };
         if let Some(words) = self.list_enter_words() {
             push("Enter", words, plain_key(KeyCode::Enter));
@@ -204,25 +216,23 @@ impl ProviderPickerView {
                 KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
             );
         } else if on_provider
-            && !self.searching()
             && self.selected_identity().is_some()
             && self.list_enter_words() != Some(MessageId::PickerActionModels)
         {
-            push(
-                "M",
-                MessageId::PickerActionModels,
-                plain_key(KeyCode::Char('M')),
-            );
+            push("Alt+M", MessageId::PickerActionModels, alt_key('m'));
         }
-        if on_provider
-            && !self.searching()
-            && self.rows[self.selected_idx].credential_state == CredentialState::Saved
-        {
-            push(
-                "R",
-                MessageId::ProviderActionChangeKey,
-                plain_key(KeyCode::Char('R')),
-            );
+        if on_provider {
+            if self.chatgpt_signed_in() {
+                push(
+                    "Alt+R",
+                    MessageId::ProviderActionSwitchAccount,
+                    alt_key('r'),
+                );
+            } else if self.selected_provider() != ProviderKind::OpenaiCodex
+                && self.rows[self.selected_idx].credential_state == CredentialState::Saved
+            {
+                push("Alt+R", MessageId::ProviderActionChangeKey, alt_key('r'));
+            }
         }
         if on_provider || !self.searching() {
             push(
@@ -248,60 +258,71 @@ impl ProviderPickerView {
         let letters = !self.searching();
         let mut rows = Vec::new();
         let mut letter = |shown: bool, code: char, chord, words: String| {
-            if shown && (letters || matches!(code, 'm' | 'r' | 'e' | 'x')) {
+            if shown {
                 rows.push(KeyMenuRow::new(
-                    plain,
-                    KeyCode::Char(code.to_ascii_uppercase()),
+                    KeyModifiers::ALT,
+                    KeyCode::Char(code),
                     chord,
                     words,
                 ));
             }
         };
         let list_status = codewhale_engine::models_dev_live::status().freshness;
-        letter(named, 'm', "M", words(MessageId::ProviderKeysModels));
+        letter(named, 'm', "Alt+M", words(MessageId::ProviderKeysModels));
         letter(
             on_provider && !self.rows[self.selected_idx].is_custom_placeholder(),
             'r',
-            "R",
-            words(MessageId::ProviderKeysKey),
-        );
-        letter(
-            on_provider && provider_supports_external_consent(self.selected_provider()),
-            'e',
-            "E",
-            words(if self.selected_provider() == ProviderKind::OpenaiCodex {
+            "Alt+R",
+            words(if self.chatgpt_signed_in() {
+                MessageId::ProviderActionSwitchAccount
+            } else if self.selected_provider() == ProviderKind::OpenaiCodex {
                 MessageId::ProviderRowSignIn
             } else {
-                MessageId::ProviderExternalActionChoices
+                MessageId::ProviderKeysKey
             }),
+        );
+        letter(
+            on_provider
+                && self.selected_provider() != ProviderKind::OpenaiCodex
+                && provider_supports_external_consent(self.selected_provider()),
+            'e',
+            "Alt+E",
+            words(MessageId::ProviderExternalActionChoices),
         );
         letter(
             on_provider
                 && self.rows[self.selected_idx].credential_state
                     == CredentialState::ExternalConsent,
             'x',
-            "X",
+            "Alt+X",
             words(MessageId::ProviderExternalActionRevoke),
         );
         letter(
             true,
             'a',
-            "A",
+            "Alt+A",
             words(if self.view == ProviderListView::Catalog {
                 MessageId::ProviderKeysConnected
             } else {
                 MessageId::ProviderShowEvery
             }),
         );
-        letter(true, 'l', "L", words(MessageId::ProviderKeysLocal));
-        letter(true, 'c', "C", words(MessageId::ProviderKeysCustom));
+        letter(true, 'l', "Alt+L", words(MessageId::ProviderKeysLocal));
+        letter(true, 'c', "Alt+C", words(MessageId::ProviderKeysCustom));
         let set_up = |name: &str| {
             self.tr(MessageId::ProviderKeysSetUp)
                 .replace("{name}", name)
         };
-        letter(true, 'i', "I", set_up("LM Studio"));
-        letter(true, 'd', "D", set_up("DS4"));
-        letter(true, '/', "/", words(MessageId::SessionsActionSearch));
+        letter(true, 'i', "Alt+I", set_up("LM Studio"));
+        letter(true, 'd', "Alt+D", set_up("DS4"));
+        if letters {
+            rows.push(KeyMenuRow::new(
+                plain,
+                KeyCode::Char('/'),
+                "/",
+                words(MessageId::SessionsActionSearch),
+            ));
+        }
         if let Some(id) = crate::tui::model_picker::stale_list_words(list_status)
             && let Some(models) = rows.first_mut().filter(|_| named && letters)
         {
@@ -534,7 +555,10 @@ impl ProviderPickerView {
                 Tone::Error,
                 [
                     named(MessageId::ProviderWordsRefused),
-                    press(MessageId::ProviderWordsChangeKey, "R"),
+                    press(
+                        MessageId::ProviderWordsChangeKey,
+                        &crate::tui::shell_key_routing::display_chord("Alt+R"),
+                    ),
                 ],
             ),
             ResolvedProviderReadiness::SavedLastCheckFailed { message, .. } => (

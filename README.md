@@ -37,6 +37,8 @@ curl -fsSL https://codewhale.net/install.sh | sh
 - **View conversations and workers** — `F6` · `/view`
 - **Save a worker’s model to its role** — `/fleet workers` → `S`
 - **Review compaction costs and tool failures** — `codewhale stats`
+- **Turn Computer Use on or off** — `/plugin` → **Computer Use**
+- **Switch ChatGPT accounts** — `/connect openai-codex`
 
 [Upgrade notes and known issues](CHANGELOG.md#0106---2026-12-28) · `/change`
 
@@ -122,11 +124,14 @@ waiting for you. Use `/help` for other commands and keybindings.
   an agent proposes, even in Full Access.
 - **MCP, skills, hooks, and plugins:** Attach [MCP servers](docs/MCP.md),
   [skills](docs/SKILLS.md), [plugins](docs/PLUGINS.md), and lifecycle
-  [hooks](docs/HOOKS.md). CodeMode (`execute_tools`) is on by
-  default and batches calls under your normal approval rules. Optional
+  [hooks](docs/HOOKS.md). By default, `tool_search` loads deferred MCP tool
+  schemas for direct calls. Use `execute_tools` for optional batching under
+  the same approval rules.
   [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin)
-  (macOS and Windows x64 preview) stays off
-  until explicitly reviewed and enabled.
+  (macOS and Windows x64 preview) starts off. Open `/plugin` and select
+  **Computer Use** to install the latest stable plugin, review its access
+  and turn it on. Use the same switch to stop it.
+  [Setup and updates](docs/PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 - **Drop-in compatibility:** Reads `AGENTS.md` automatically. Opt into
   `CLAUDE.md`, `.cursorrules`, or `.github/copilot-instructions.md` via
   `project_instruction_imports` in [config.example.toml](config.example.toml).

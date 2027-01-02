@@ -1400,7 +1400,16 @@ pub(super) async fn post_mission_mail(
         .runtime_threads
         .queue_mission_agent_mail(&state.workspace, &run_id, &source, &destination, request)
         .await
-        .map_err(map_agent_mail_err)?;
+        .map_err(|error| {
+            let message = error.to_string();
+            if message == "Agent Mail review request already has a reply"
+                || message == "Agent Mail review request is closed or expired"
+            {
+                ApiError::conflict(message)
+            } else {
+                map_agent_mail_err(error)
+            }
+        })?;
     finish_agent_mail_send(&state, response).await
 }
 

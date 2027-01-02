@@ -157,7 +157,7 @@ impl ToolSpec for RunTestsTool {
         input.get("background").and_then(Value::as_bool) == Some(true)
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(RunTestsTool, self, input, context, {
         crate::tools::execution_envelope::enforce_tool_denial(context, self.name(), &input)?;
         let all_features = optional_bool(&input, "all_features", false)?;
         let extra_args = optional_str(&input, "args")?
@@ -275,7 +275,7 @@ impl ToolSpec for RunTestsTool {
                 )
             }
         }
-    }
+    });
 }
 
 fn finish_completed_tests(

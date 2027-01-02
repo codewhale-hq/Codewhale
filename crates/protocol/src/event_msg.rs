@@ -677,8 +677,8 @@ pub enum EventMsg {
         agent_id: String,
         outcome: SubAgentFollowUpOutcome,
     },
-    /// Sub-agent listing. `agents` are `SubAgentResult`s and `coordination`
-    /// is the `CoordinationDetailProjection`, both serialized.
+    /// Sub-agent listing. `agents` are `SubAgentResult`s with checkpoint metadata
+    /// but no transcript bodies, and `coordination` is the serialized `CoordinationDetailProjection`.
     AgentList {
         thread_id: ThreadId,
         session_id: SessionId,

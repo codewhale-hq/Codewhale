@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Hermetic tests for migration gates and manual workspace qualification.
 
-Verifies `.github/workflows/ci.yml` keeps both migration checker commands
-(self-tests then live scan) beside the command-contract boundary step, and that
-the boundary step itself remains intact. Exercise the GH6698 workflow shell with a fake Cargo and the real
+Verifies that the fast gates keep the command-boundary and migration checkers
+(self-tests, then live scans), that ci.yml runs them before its long jobs, and
+that the smokes reuse the executable the suite built. Exercise the GH6698 workflow shell with a fake Cargo and the real
 HOME-isolation wrapper so these wiring tests never compile or run Rust.
 """
 
@@ -40,22 +40,11 @@ def load_ci() -> str:
     return CI_PATH.read_text(encoding="utf-8")
 
 
-def boundary_step_block(ci: str) -> str:
-    """Extract the 'Check command-contract prototype boundary' step block."""
-    marker = "Check command-contract prototype boundary"
-    start = ci.index(marker)
-    step_start = ci.rindex("- name:", 0, start)
-    # The step ends at the next "- name:" after the marker.
-    next_step = ci.index("- name:", start + len(marker))
-    return ci[step_start:next_step]
-
-
-def migration_step_block(ci: str) -> str:
-    marker = "Check command migration manifest"
-    start = ci.index(marker)
-    step_start = ci.rindex("- name:", 0, start)
-    next_step = ci.index("- name:", start + len(marker))
-    return ci[step_start:next_step]
+def fast_gate(name: str) -> list[str]:
+    listing = subprocess.check_output(
+        [sys.executable, "-B", str(ROOT / "scripts/ci/fast-gates.py"), "--only", name, "--list"], text=True
+    )
+    return [" ".join(command) for command in json.loads(listing)[0]["commands"]]
 
 
 def named_step(ci: str, name: str) -> str:
@@ -188,51 +177,65 @@ os.execv({shutil.which('rm')!r}, ['rm', *sys.argv[1:]])
 
 
 class CiWiringTests(unittest.TestCase):
-    def test_boundary_step_still_present(self) -> None:
-        ci = load_ci()
-        self.assertIn("Check command-contract prototype boundary", ci)
-        block = boundary_step_block(ci)
-        self.assertIn("test_check_command_crate_boundaries.py", block)
-        self.assertIn("check-command-crate-boundaries.py", block)
+    def test_uploads_allow_retries_or_include_the_attempt(self) -> None:
+        for workflow in ("ci.yml", "ci-test-suite.yml", "nightly.yml"):
+            text = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
+            uploads = re.findall(r"uses: actions/upload-artifact@[^\n]+\n        with:\n((?:          .+\n)+)", text)
+            self.assertGreater(len(uploads), 0)
+            self.assertEqual(len(uploads), text.count("uses: actions/upload-artifact@"))
+            for options in uploads:
+                if "github.run_attempt" not in options:
+                    self.assertIn("overwrite: true", options, (workflow, options))
 
-    def test_migration_self_test_present(self) -> None:
-        ci = load_ci()
-        block = migration_step_block(ci)
-        self.assertIn("test_check_command_migration_manifest.py", block)
 
-    def test_migration_live_scan_present(self) -> None:
-        ci = load_ci()
-        block = migration_step_block(ci)
-        self.assertIn("check-command-migration-manifest.py", block)
+    def test_boundary_and_migration_gates_run_their_self_test_then_the_live_scan(self) -> None:
+        self.assertEqual(fast_gate("command-boundary"), [
+            "python3 scripts/test_check_command_crate_boundaries.py",
+            "python3 scripts/check-command-crate-boundaries.py",
+        ])
+        self.assertEqual(fast_gate("command-migration"), [
+            "python3 scripts/test_check_command_migration_manifest.py",
+            "python3 scripts/check-command-migration-manifest.py",
+        ])
 
-    def test_baseline_checks_derive_their_baseline_locally(self) -> None:
+    def test_every_fast_gate_runs_unconditionally_before_the_long_jobs(self) -> None:
         ci = load_ci()
-        for block in (boundary_step_block(ci), migration_step_block(ci)):
-            self.assertNotIn("--baseline-ref", block)
-            self.assertNotIn("github.event", block)
+        gates = ci.split("  fast-gates:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("    if: needs.changes.outputs.scoped != 'true'\n", gates)
+        self.assertTrue(gates.endswith("        run: python3 scripts/ci/fast-gates.py"), gates)
+        for name in ("lint", "safety-gate", "msrv", "test", "test-ubuntu", "test-macos", "test-windows", "docs", "ohos"):
+            job = ci.split(f"\n  {name}:\n", 1)[1]
+            self.assertIn("    needs: [changes, versions, fast-gates]\n", job[:900], name)
 
-    def test_migration_commands_are_ordered_self_test_first(self) -> None:
+    def test_a_failed_gate_turns_the_required_lint_check_red_instead_of_skipping_it(self) -> None:
         ci = load_ci()
-        block = migration_step_block(ci)
-        self.assertLess(
-            block.index("test_check_command_migration_manifest.py"),
-            block.index("check-command-migration-manifest.py"),
-            "checker self-tests must run before the live migration scan",
-        )
+        job = ci.split("\n  lint:\n", 1)[1]
+        self.assertIn("    if: ${{ !cancelled() && needs.changes.outputs.scoped != 'true' }}\n", job[:400])
+        block = named_step(ci, "Require change detection, version drift and the fast gates")
+        script = textwrap.dedent(block.split("        run: |\n", 1)[1].split("      - uses:", 1)[0])
+        for results, expected in (
+            (("success", "success", "success"), 0),
+            (("success", "success", "failure"), 1),
+            (("success", "failure", "success"), 1),
+            (("failure", "skipped", "skipped"), 1),
+        ):
+            env = dict(zip(("CHANGES", "VERSIONS", "FAST_GATES"), results), PATH=os.environ["PATH"])
+            done = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, expected, (results, done.stdout))
 
-    def test_boundary_and_migration_steps_are_unconditional(self) -> None:
+    def test_smokes_reuse_the_executable_the_suite_built(self) -> None:
         ci = load_ci()
-        for block in (boundary_step_block(ci), migration_step_block(ci)):
-            self.assertNotIn("if:", block)
-
-    def test_migration_step_does_not_remove_boundary_step(self) -> None:
-        ci = load_ci()
-        # Both steps must coexist (the migration step is added beside, never
-        # replacing, the boundary step).
-        self.assertLess(
-            ci.index("Check command-contract prototype boundary"),
-            ci.index("Check command migration manifest"),
-        )
+        suite = (ROOT / ".github" / "workflows" / "ci-test-suite.yml").read_text(encoding="utf-8")
+        self.assertIn("name: native-engine-${{ inputs.os }}", suite)
+        for name, needs in (
+            ("npm-wrapper-smoke", "[changes, test-ubuntu, test-windows]"),
+            ("mobile-smoke", "[changes, test-ubuntu]"),
+            ("macos-budget", "[changes, test-macos]"),
+        ):
+            job = ci.split(f"\n  {name}:\n", 1)[1]
+            job = job[:job.index("\n\n")]
+            self.assertIn(f"    needs: {needs}\n", job)
+            self.assertNotRegex(job, r"cargo (build|run|test)")
 
     def test_main_ci_concurrency_is_keyed_by_sha(self) -> None:
         ci = load_ci()
@@ -308,7 +311,7 @@ class CiWiringTests(unittest.TestCase):
     def test_macos_budget_runs_on_every_full_dispatch(self) -> None:
         job = load_ci().split("  macos-budget:\n", 1)[1].split("    steps:\n", 1)[0]
         self.assertIn("runs-on: macos-latest", job)
-        self.assertIn("    if: needs.changes.outputs.scoped != 'true'\n", job)
+        self.assertIn("needs.changes.outputs.scoped != 'true'", job)
 
     def test_shared_process_retains_failed_first_run_and_still_runs_second_once(self) -> None:
         proof = run_shared_process_fixture("first_failure")

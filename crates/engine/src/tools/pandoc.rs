@@ -122,7 +122,7 @@ impl ToolSpec for PandocConvertTool {
         ApprovalRequirement::Suggest
     }
 
-    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+    crate::tools::spec::builtin_execute!(PandocConvertTool, self, input, context, {
         reject_primitive_unknown(
             &input,
             "pandoc_convert",
@@ -260,7 +260,7 @@ impl ToolSpec for PandocConvertTool {
             return Ok(ToolResult::success(text));
         };
         Ok(ToolResult::success(summary))
-    }
+    });
 }
 
 /// First pandoc release that understands `--sandbox`.

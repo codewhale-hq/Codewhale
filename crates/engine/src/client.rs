@@ -161,6 +161,14 @@ tokio::task_local! {
     pub(crate) static OPENCODE_CONVERSATION: String;
 }
 
+fn is_command_code_route(identity_key: &str, base_url: &str) -> bool {
+    identity_key.trim().to_ascii_lowercase().replace('_', "-") == "command-code"
+        || reqwest::Url::parse(base_url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .is_some_and(|host| host.eq_ignore_ascii_case("api.commandcode.ai"))
+}
+
 pub(crate) fn opencode_conversation_key(session: &str, child: Option<&str>) -> String {
     let key = serde_json::to_vec(&(session, child)).expect("strings serialize to JSON");
     codewhale_runtime::hashing::sha256_hex(key)
@@ -259,6 +267,7 @@ pub struct CodewhaleClient {
     claude_org: Option<Arc<claude_org::ClaudeOrgAuth>>,
     session_provider_keys_only: bool,
     automatic_opencode_session: Option<String>,
+    automatic_command_code_session: Option<String>,
     /// Exact configured credential values removed from model-bound tool
     /// results. Structural redaction handles config/JSON assignments, while
     /// this list closes the gap for bare provider tokens with no recognizable
@@ -569,6 +578,7 @@ impl Clone for CodewhaleClient {
             claude_org: self.claude_org.clone(),
             session_provider_keys_only: self.session_provider_keys_only,
             automatic_opencode_session: self.automatic_opencode_session.clone(),
+            automatic_command_code_session: self.automatic_command_code_session.clone(),
             model_bound_secret_values: Arc::clone(&self.model_bound_secret_values),
             catalog_error_secret_values: Arc::clone(&self.catalog_error_secret_values),
             model_bound_masking: self.model_bound_masking,
@@ -1990,6 +2000,14 @@ impl CodewhaleClient {
         if let Some(session) = &automatic_opencode_session {
             http_headers.insert("x-opencode-session".to_owned(), session.clone());
         }
+        let is_command_code_route =
+            is_command_code_route(admitted_identity.key.as_str(), &base_url);
+        let automatic_command_code_session = (is_command_code_route
+            && !http_headers.iter().any(|(name, value)| {
+                name.trim().eq_ignore_ascii_case("commandcode-session-id")
+                    && !value.trim().is_empty()
+            }))
+        .then(|| uuid::Uuid::new_v4().to_string());
         let auth_mode = config.auth_mode_for_provider(&admitted_identity);
         let claude_org = if api_provider == ProviderKind::Anthropic
             && api_key_source == codewhale_config::credentials::CLAUDE_ORG_KEY_SOURCE
@@ -2148,6 +2166,7 @@ impl CodewhaleClient {
             claude_org,
             session_provider_keys_only: config.session_provider_keys_only,
             automatic_opencode_session,
+            automatic_command_code_session,
             model_bound_secret_values,
             catalog_error_secret_values,
             model_bound_masking,
@@ -2645,6 +2664,13 @@ impl CodewhaleClient {
             rebound
                 .automatic_opencode_session
                 .clone_from(&self.automatic_opencode_session);
+        }
+        if rebound.automatic_command_code_session.is_some()
+            && self.automatic_command_code_session.is_some()
+        {
+            rebound
+                .automatic_command_code_session
+                .clone_from(&self.automatic_command_code_session);
         }
         rebound.route_limits = candidate_limits;
         rebound.context_window = context_window;
@@ -3214,6 +3240,19 @@ impl CodewhaleClient {
         &self.base_url
     }
 
+    pub(crate) fn image_account_scope(&self) -> Option<String> {
+        if let Some(scope) = self.resume_account_scope.as_ref() {
+            return Some(scope.clone());
+        }
+        if self.claude_org.is_some() || self.plugin_provider.is_some() {
+            return None;
+        }
+        Some(format!(
+            "key:{}",
+            codewhale_runtime::hashing::sha256_hex(&self.api_key)
+        ))
+    }
+
     /// Prepare — but do not send — the exact outbound request for `request`.
     ///
     /// This is *the* outbound seam (#1004). Production dispatch
@@ -3244,6 +3283,7 @@ impl CodewhaleClient {
             self.api_provider.as_str(),
             &self.base_url,
             &request.model,
+            self.image_account_scope().as_deref(),
         );
         let mut prepared = self.prepare_outbound_request_body(request.clone(), stream)?;
         let original_bytes = prepared.serialized_body_bytes()?;
@@ -4981,7 +5021,7 @@ impl CodewhaleClient {
     #[allow(clippy::result_large_err)]
     async fn dispatch_attempt(
         &self,
-        request: reqwest::RequestBuilder,
+        mut request: reqwest::RequestBuilder,
         operation: crate::llm_client::RetryOperation,
     ) -> std::result::Result<reqwest::Response, LlmError> {
         if self.api_provider == ProviderKind::OpencodeGo
@@ -5010,16 +5050,22 @@ impl CodewhaleClient {
                 "Go model inventory changed. Refresh and reselect the route.".into(),
             ));
         }
-        let request = if let Some(fallback) = &self.automatic_opencode_session
+        if let Some(fallback) = &self.automatic_opencode_session
             && matches!(operation, crate::llm_client::RetryOperation::Inference)
         {
             let session = OPENCODE_CONVERSATION
                 .try_with(Clone::clone)
                 .unwrap_or_else(|_| fallback.clone());
-            request.header("x-opencode-session", session)
-        } else {
-            request
-        };
+            request = request.header("x-opencode-session", session);
+        }
+        if let Some(fallback) = &self.automatic_command_code_session
+            && matches!(operation, crate::llm_client::RetryOperation::Inference)
+        {
+            let session = OPENCODE_CONVERSATION
+                .try_with(Clone::clone)
+                .unwrap_or_else(|_| fallback.clone());
+            request = request.header("CommandCode-Session-Id", session);
+        }
         let replay = self.claude_org.as_ref().and_then(|_| request.try_clone());
         let (response, sent_token) = self.dispatch_authorized(request, operation).await?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
@@ -9117,3 +9163,6 @@ mod deepseek_output_ceiling_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod command_code_route_tests;

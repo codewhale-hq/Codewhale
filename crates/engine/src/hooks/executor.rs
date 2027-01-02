@@ -1570,7 +1570,7 @@ pub struct HookExecutor {
     caller: Option<HookCaller>,
     fire_context: Option<Arc<HookContext>>,
     cancel: Option<tokio_util::sync::CancellationToken>,
-    host_manager: Arc<crate::extension_host::ExtensionHostManager>,
+    host_manager: crate::shared_service::SharedService<crate::extension_host::ExtensionHostManager>,
     engine_handle: Option<tokio::runtime::Handle>,
     native_policy: bool,
     tool_gates_only: bool,
@@ -1707,7 +1707,7 @@ impl HookExecutor {
             caller: None,
             fire_context: None,
             cancel: None,
-            host_manager: crate::extension_host::manager(),
+            host_manager: crate::extension_host::manager().into(),
             engine_handle: tokio::runtime::Handle::try_current().ok(),
             native_policy: codewhale_plugins::activation::extension_host_policy_enabled(),
             tool_gates_only: false,
@@ -1735,7 +1735,7 @@ impl HookExecutor {
                 .filter(|c| c.workspace == default_working_dir),
             fire_context: None,
             cancel: self.cancel.clone(),
-            host_manager: Arc::clone(&self.host_manager),
+            host_manager: self.host_manager.clone(),
             engine_handle: self.engine_handle.clone(),
             native_policy: self.native_policy,
             tool_gates_only: self.tool_gates_only,
@@ -1744,28 +1744,23 @@ impl HookExecutor {
         }
     }
 
+    #[must_use]
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = session_id.into();
+        self
+    }
+
     /// Create a disabled `HookExecutor` (no hooks will run)
     #[cfg(any(test, feature = "test-support"))]
     pub fn disabled() -> Self {
-        Self {
-            config: HooksConfig {
+        Self::new(
+            HooksConfig {
                 enabled: false,
                 ..Default::default()
             },
-            default_working_dir: PathBuf::from("."),
-            session_id: String::new(),
-            observer_dispatcher: ObserverDispatcher::new(),
-            background_supervisor: BackgroundSupervisor::new(),
-            caller: None,
-            fire_context: None,
-            cancel: None,
-            host_manager: crate::extension_host::manager(),
-            engine_handle: tokio::runtime::Handle::try_current().ok(),
-            native_policy: codewhale_plugins::activation::extension_host_policy_enabled(),
-            tool_gates_only: false,
-            #[cfg(any(test, feature = "test-support"))]
-            lose_message_submit_executor: false,
-        }
+            PathBuf::from("."),
+        )
+        .with_session_id(String::new())
     }
 
     /// Check if hooks are enabled
@@ -2392,7 +2387,7 @@ impl HookExecutor {
         let Some(handle) = self.engine_handle.clone() else {
             return unavailable_hook(hook, "hook Engine scheduler is unavailable");
         };
-        let manager = Arc::clone(&self.host_manager);
+        let manager = self.host_manager.clone();
         manager.bind_engine_handle(handle.clone());
         let executor = self.clone();
         let owned_hook = hook.clone();

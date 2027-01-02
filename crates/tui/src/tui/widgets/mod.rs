@@ -2940,7 +2940,7 @@ impl Renderable for ElevationWidget<'_> {
             None => Line::from(vec![
                 Span::raw(tr(self.locale, MessageId::ElevationFieldTool)),
                 Span::styled(
-                    &self.request.tool_name,
+                    tool_card::tool_display_label(&self.request.tool_name),
                     Style::default()
                         .fg(palette::WHALE_ACTION)
                         .add_modifier(Modifier::BOLD),

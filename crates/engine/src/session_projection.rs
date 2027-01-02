@@ -316,7 +316,7 @@ pub fn matches_workspace_scope(session: &SessionMetadata, scope: Option<&Path>) 
 /// what "matches". An empty or whitespace-only query matches everything.
 #[must_use]
 pub fn session_matches_query(query: &str, session: &SessionMetadata) -> bool {
-    let query = query.trim().to_ascii_lowercase();
+    let query = query.trim().to_lowercase();
     if query.is_empty() {
         return true;
     }
@@ -326,7 +326,7 @@ pub fn session_matches_query(query: &str, session: &SessionMetadata) -> bool {
         session.id,
         session.workspace.display()
     )
-    .to_ascii_lowercase();
+    .to_lowercase();
     if haystack.contains(&query) {
         return true;
     }

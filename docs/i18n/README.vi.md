@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:85682fe7cee4 -->
+<!-- source: README.md sha256:bbc1cf12d5f2 -->
 <div align="center">
 
 <picture>
@@ -40,6 +40,8 @@ curl -fsSL https://codewhale.net/install.sh | sh
 - **Xem các cuộc trò chuyện và tác nhân** — `F6` · `/view`
 - **Lưu mô hình của tác nhân theo vai trò** — `/fleet workers` → `S`
 - **Xem chi phí nén ngữ cảnh và lỗi công cụ** — `codewhale stats`
+- **Bật hoặc tắt Computer Use** — `/plugin` → **Computer Use**
+- **Chuyển tài khoản ChatGPT** — `/connect openai-codex`
 
 [Lưu ý khi nâng cấp và các vấn đề đã biết](../../CHANGELOG.md#0106---2026-12-28) · `/change`
 
@@ -84,7 +86,7 @@ Khi được hỏi, hãy đọc kỹ thao tác. Nhấn `d` để xem chi tiết,
 - **Nhà cung cấp và mô hình cục bộ.** Anthropic, OpenAI, DeepSeek (mặc định `deepseek-flash` / V4.1 Flash; [chi tiết](../PROVIDERS.md#deepseek-v41-flash)), Google, Mistral, Moonshot, OpenRouter, xAI, các endpoint tương thích OpenAI, cùng các runtime cục bộ qua Ollama, vLLM hoặc SGLang. Dùng `/router` để thiết lập định tuyến cho `/model auto` và `/turn inspect` để xem độ trễ và chi phí. Xem [Nhà cung cấp](../PROVIDERS.md).
 - **Biên nhận và hoàn tác:** `/receipts` (hoặc `codewhale receipts --last` sau khi thoát) ghi lại các tệp đã sửa, lệnh đã chạy, lời gọi web/MCP, agent con, phê duyệt và lỗi. `/undo` kiểm tra điểm khôi phục và từ chối ghi đè các chỉnh sửa về sau. Dùng `/undo select` để chọn điểm quay lại. `/restore` có thể ghi đè các chỉnh sửa về sau và yêu cầu `/trust on` hoặc Full Access. Xem [Biên nhận](../RECEIPTS.md).
 - **Agent con, Fleet và quy trình:** Giữ mục tiêu xuyên nhiều lượt với `/goal`, giao việc cho [agent con](../SUBAGENTS.md), điều phối [Fleet](../FLEET.md) theo vai trò và mô hình, hoặc chạy [quy trình](../WORKFLOW_AUTHORING.md) lưu trong kho mã. Bạn phải xác nhận từng mục tiêu dài hạn do agent đề xuất, kể cả trong Full Access.
-- **MCP, kỹ năng, hook và plugin:** Kết nối [máy chủ MCP](../MCP.md), [kỹ năng](../SKILLS.md), [plugin](../PLUGINS.md) và [hook](../HOOKS.md) vòng đời. CodeMode (`execute_tools`) bật sẵn và gom các lời gọi theo quy tắc phê duyệt thông thường. [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) (macOS và bản xem trước cho Windows x64) luôn tắt cho đến khi bạn xem xét và bật lên.
+- **MCP, kỹ năng, hook và plugin:** Kết nối [máy chủ MCP](../MCP.md), [kỹ năng](../SKILLS.md), [plugin](../PLUGINS.md) và [hook](../HOOKS.md) vòng đời. Theo mặc định, `tool_search` tải lược đồ của các công cụ MCP khi cần để có thể gọi trực tiếp. Bạn có thể dùng `execute_tools` để gom nhiều lệnh gọi theo cùng quy tắc phê duyệt. [Computer Use](https://github.com/codewhale-hq/codewhale-cu-plugin) (macOS và bản xem trước cho Windows x64) luôn tắt cho đến khi bạn xem xét và bật lên. Mở `/plugin` để cài phiên bản ổn định mới nhất, xem xét quyền truy cập và bật hoặc tắt tiện ích. [Thiết lập và cập nhật](../PLUGIN_MARKETPLACE.md#computer-use-across-versions)
 - **Tương thích trực tiếp:** Tự động đọc `AGENTS.md`. Bật đọc `CLAUDE.md`, `.cursorrules` hoặc `.github/copilot-instructions.md` qua `project_instruction_imports` trong [config.example.toml](../../config.example.toml). Nhập cấu hình và máy chủ MCP của Claude Code bằng `/import-claude`, hoặc cài plugin Claude Code (kỹ năng, lệnh, hồ sơ agent, MCP) và plugin DeepSeek Harness (DSH) bằng `/plugin install` ([chi tiết](../CLAUDE_PLUGIN_COMPAT.md)).
 
 ## Các cách chạy

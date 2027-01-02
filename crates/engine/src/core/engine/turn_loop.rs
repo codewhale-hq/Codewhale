@@ -18,6 +18,7 @@ use crate::core::events::TurnErrorSource;
 use crate::core::ops::UserInputProvenance;
 use crate::core::turn::UnansweredUserMessage;
 use crate::llm_client::LlmError;
+use crate::mcp::names::SearchNames;
 use crate::runtime_handoff::{
     shell_completion_runtime_message, subagent_completion_runtime_message,
     subagent_failure_runtime_message, waiting_for_subagents_runtime_message,
@@ -121,6 +122,7 @@ struct AcceptedModelStep {
 
 mod continuation;
 mod inline_repl;
+mod mcp_catalog;
 mod model_step;
 mod preparation;
 mod tool_batch;
@@ -1064,77 +1066,18 @@ impl Engine {
         })
     }
 
-    /// A connection completed during inference must be discoverable in this
-    /// turn, without widening its command policy or making every MCP tool eager.
-    pub(super) async fn refresh_boot_mcp_catalog(
-        &mut self,
-        policy: &ToolSurfacePolicy,
-        catalog: &mut Vec<Tool>,
-        active: &mut std::collections::HashSet<String>,
-    ) {
-        if self.is_acp_turn() {
-            return;
-        }
-        self.drain_mcp_boot_updates().await;
-        self.refresh_current_mcp_catalog(policy, catalog, active)
-            .await;
-    }
-
-    pub(super) async fn refresh_current_mcp_catalog(
-        &mut self,
-        policy: &ToolSurfacePolicy,
-        catalog: &mut Vec<Tool>,
-        active: &mut std::collections::HashSet<String>,
-    ) -> bool {
-        if !self.config.features.enabled(Feature::Mcp) {
-            return false;
-        }
-        let Some(pool) = self.mcp_pool.as_ref() else {
-            return false;
-        };
-        let (universe, mut refreshed) = {
-            let pool = pool.lock().await;
-            let refreshed = pool.to_api_tools();
-            (pool.model_tool_names(&refreshed), refreshed)
-        };
-        // A config/authority change during handshake can remove a server;
-        // `replace_runtime_mcp_tools` owns every MCP name already in the
-        // catalog, so its previous names leave this turn's catalog too.
-        if let Some(child) = &self.child_host {
-            refreshed = child
-                .authority
-                .connected_mcp_tools_for_model(&policy.registry, refreshed);
-        }
-        refreshed.retain(|tool| policy.allows_tool(&tool.name));
-        let always_load = self.effective_tools_always_load();
-        let changed = replace_runtime_mcp_tools(
-            catalog,
-            active,
-            &universe,
-            refreshed,
-            self.current_mode,
-            &always_load,
-            self.turn_tool_surface_budget
-                .unwrap_or(crate::model_profile::ToolSurfaceBudget::Standard),
-        );
-        if changed {
-            self.session.pending_prefix_change_reason = Some("mcp-session-boot".to_string());
-        }
-        changed
-    }
-
     /// A gated MCP-focused search is explicit discovery of already configured
     /// servers, not registration of a new process or endpoint. Admission and
     /// catalogue replacement stay with the existing pool and captured policy.
     pub(super) async fn discover_mcp_for_tool_search(
         &mut self,
-        search: (&str, &Value),
+        search: (SearchNames, &Value),
         policy: &ToolSurfacePolicy,
         catalog: &mut Vec<Tool>,
         active: &mut HashSet<String>,
         withdraw: Option<&CancellationToken>,
     ) -> Result<(), ToolError> {
-        let (_name, input) = search;
+        let (surface, input) = search;
         if self.is_acp_turn()
             || self.rlm_host.is_some()
             || self.api_config.runtime_chat_isolated
@@ -1163,7 +1106,7 @@ impl Engine {
             pool.validate_native_caller(context.plugin_registry.as_deref())
                 .map_err(|error| ToolError::not_available(error.to_string()))?;
             let permitted = policy.mcp_discovery_filter();
-            pool.configured_servers_for_search(query, match_kind, |server| {
+            pool.configured_servers_for_search_in(surface, query, match_kind, |server| {
                 permitted(server)
                     // A child cannot discover past its frozen registered surface.
                     && (self.child_host.is_none() || policy.registry.names().iter()
@@ -2047,13 +1990,6 @@ impl Engine {
                 turn.latch_terminal_error_source(TurnErrorSource::Runtime);
                 return (TurnOutcomeStatus::Failed, Some(error));
             }
-            self.record_current_tool_guidance(
-                &tool_policy,
-                &progress.tool_catalog,
-                &progress.active_tool_names,
-                progress.mode,
-            )
-            .await;
             let prepared = match self
                 .prepare_model_step(
                     turn,
@@ -3700,7 +3636,7 @@ impl Engine {
         let active_before_search = active_tool_names.clone();
         let discovery = self
             .discover_mcp_for_tool_search(
-                (&plan.name, &plan.input),
+                (SearchNames::Provider, &plan.input),
                 nested_gate_env.tool_policy,
                 tool_catalog,
                 active_tool_names,
@@ -4176,6 +4112,7 @@ impl Engine {
                     let mcp_pool = mcp_pool.clone();
                     let tx_event = self.tx_event.clone();
                     let session_id = self.session.id.clone();
+                    let has_client = self.codewhale_client.is_some();
                     let provider = self.api_provider;
                     let model = self.session.model.clone();
                     let route_limits = self.active_route_limits;
@@ -4287,11 +4224,12 @@ impl Engine {
                         .await;
 
                         let result = match result {
-                            Ok(rich) => Ok(super::tool_media::project(
+                            Ok(rich) => Ok(super::tool_media::project_for_route(
                                 rich,
                                 &session_id,
                                 &plan.id,
                                 &plan.name,
+                                has_client,
                             )
                             .await),
                             Err(error) => Err(error),
@@ -5133,11 +5071,12 @@ impl Engine {
                     .await;
 
                     let result = match result {
-                        Ok(rich) => Ok(super::tool_media::project(
+                        Ok(rich) => Ok(super::tool_media::project_for_route(
                             rich,
                             &self.session.id,
                             &tool_id,
                             &tool_name,
+                            self.codewhale_client.is_some(),
                         )
                         .await),
                         Err(error) => Err(error),
@@ -5894,7 +5833,7 @@ impl Engine {
             .await;
             if let Err(error) = self
                 .discover_mcp_for_tool_search(
-                    (&plan.name, &plan.input),
+                    (SearchNames::Program, &plan.input),
                     nested_gate_env.tool_policy,
                     tool_catalog,
                     active_tool_names,
@@ -6395,18 +6334,19 @@ impl Engine {
                         .filter_map(|block| serde_json::to_value(block).ok())
                         .collect::<Vec<_>>();
                     if !content_blocks.is_empty()
-                        && crate::tools::approval_cache::computer_use_screen_capture(
-                            &outcome.name,
-                            &tool_input,
-                        )
-                        && let Some(client) = self.codewhale_client.as_ref()
+                        && crate::image_attach::requires_tool_image_scope(&outcome.name)
                     {
-                        crate::image_attach::bind_screen_images(
-                            &mut content_blocks,
-                            self.api_provider.as_str(),
-                            client.base_url(),
-                            &self.session.model,
-                        );
+                        if let Some(c) = &self.codewhale_client {
+                            crate::image_attach::bind_screen_images(
+                                &mut content_blocks,
+                                self.api_provider.as_str(),
+                                c.base_url(),
+                                &self.session.model,
+                                c.image_account_scope().as_deref(),
+                            );
+                        } else {
+                            content_blocks.clear();
+                        }
                     }
                     if let Some(model_call) = outcome.model_call {
                         self.add_session_message(Message {
@@ -6658,7 +6598,6 @@ impl Engine {
         }
         Ok(accounting_record)
     }
-
     async fn process_stream(
         &mut self,
         stream: crate::llm_client::StreamEventBox,

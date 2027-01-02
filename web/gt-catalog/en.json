@@ -1257,18 +1257,18 @@
             "note": "This section follows the main candidate's source and can include behavior newer than the latest published release."
           },
           {
-            "p": "Code mode lets the model write one short JavaScript program that calls several tools, loops, and filters results, instead of making each call as a separate step. Only the program's final value goes back to the model, which keeps long lookups compact. It is on by default — `execute_tools` is advertised from the first request — and MCP and plugin tools compose inside a program the same way built-in ones do. Turning it off does not remove code mode: `execute_tools` goes back to being deferred, and the model can still find it through `tool_search`. To turn it off for one session, or in config:"
+            "p": "By default, `tool_search` loads deferred MCP tool schemas so the model can call those tools directly. For batching or filtering, it can also find `execute_tools` and run a short Python program. Code mode is off by default. To offer `execute_tools` from the first request, enable it for one session or in your configuration."
           },
           {
-            "code": "codewhale --disable code_mode\n\n# ~/.codewhale/config.toml\n[features]\ncode_mode = false",
+            "code": "codewhale --enable code_mode\n\n# ~/.codewhale/config.toml\n[features]\ncode_mode = true",
             "lang": "Terminal / config.toml"
           },
           {
             "list": [
-              "Nested native, MCP and plugin calls pass the same gate as a direct call: allow/deny lists, ask-rules, and review still apply. A call that needs approval raises the normal approval card and pauses the program; allow resumes it, deny fails only that call. Approving the program itself grants nothing.",
-              "MCP calls run through the session's MCP pool, and plugin tools are callable inside a program just like built-in ones.",
-              "Limits per program: 4 nested calls at a time and 16 KiB returned. There is no fixed 30-second cap: a program runs on the turn's remaining wall clock, unbounded unless `[tui].turn_wall_clock_secs` is set.",
-              "Code mode works in Plan mode too: every nested call still passes Plan's read-only gates."
+              "Each nested call follows the same approval rules as a direct call. If a call needs approval, the program pauses. Denying it stops only that call.",
+              "Prefer direct calls for images and interactive prompts. Tools marked `direct_only` must be called directly.",
+              "A program can run up to four calls at once. Its return value is limited to 16 KiB, and the model also receives a receipt for the calls.",
+              "In Plan mode, every nested call must pass the same read-only checks."
             ]
           }
         ]
@@ -2152,6 +2152,9 @@
           },
           {
             "p": "In the terminal app, type `/connect` and choose a provider. Follow the prompt to sign in or save a key. Use `/model` to pick a model. In 0.10.6, search for `vibe` in the provider list or type `/connect mistral` to enter a Mistral API key or start a new session with the installed Vibe agent. Vibe handles its own sign-in."
+          },
+          {
+            "p": "In 0.10.6, run `/connect openai-codex` to sign in with ChatGPT. If you’re already signed in, you can use the current account, switch accounts, reauthorize or sign out. Codewhale asks you to confirm before signing out."
           }
         ]
       },
@@ -2794,30 +2797,30 @@
     "releases": "Published releases",
     "receipt": "Download verification details",
     "whatsNewTitle": "What's new in {version}",
-    "whatsNewScope": "These changes are for the Mac app.",
+    "whatsNewScope": "Highlights for the macOS beta, unsigned Windows x64 preview and experimental Linux builds.",
     "whatsNewItems": [
       {
-        "title": "Read web pages and Electron apps",
-        "body": "Your agent sees the page in Chrome and VS Code on its first look."
+        "title": "Check before typing",
+        "body": "An edit can require a specific field or spreadsheet cell. If the agent can’t confirm the target, it stops before typing."
       },
       {
-        "title": "Move things by dragging in more apps",
-        "body": "Your agent can now drag a piece in Chess, for example."
+        "title": "Inspect an app at launch",
+        "body": "Ask for a screenshot and the accessibility tree together when the app opens."
       },
       {
-        "title": "Reach further into long lists",
-        "body": "Your agent opens rows below the visible part of a list by name, including in System Settings."
+        "title": "Check Mac permissions",
+        "body": "Checking Screen Recording access no longer takes a screenshot. If macOS takes too long to respond, the status stays unknown."
       },
       {
-        "title": "See minimized windows",
-        "body": "Your agent can look at a minimized window and leave it minimized."
+        "title": "Work in the background on Windows",
+        "body": "Computer Use tries accessibility controls first. Some actions still use your mouse or keyboard."
       },
       {
-        "title": "Ask before more purchases",
-        "body": "Your agent also asks before pressing a purchase button named only by the text inside it."
+        "title": "Read spreadsheets on Linux",
+        "body": "Your agent can read visible cell values, the current selection and text formatting."
       }
     ],
-    "whatsNewLimits": "Dragging still doesn't work in LibreOffice, and Chrome, VS Code and similar apps need a debugging port already open for it. Purchase buttons are recognized only when their label is in English.",
+    "whatsNewLimits": "Actions in a batch share one time limit. If time runs out, check which steps ran before trying again.",
     "setup": "Set up Computer Use",
     "steps": [
       {
@@ -2830,7 +2833,7 @@
       },
       {
         "title": "Connect your agent",
-        "body": "Choose the macOS or Windows MCP setup command below."
+        "body": "In the Codewhale terminal, open /plugin and turn on Computer Use (Node.js 20+). On first install, review access after Codewhale verifies the download. If there’s no switch, use direct MCP below."
       }
     ],
     "controlsTitle": "Stay in control",
@@ -2842,9 +2845,9 @@
     "demo": "See the background check",
     "source": "View on GitHub",
     "platforms": "The macOS app is notarized. The Windows 11 x64 preview is unsigned. Linux is experimental, from source or Docker. On Windows and Linux, some actions use your real mouse and keyboard.",
-    "connectTitle": "Connect Codewhale",
+    "connectTitle": "Direct MCP setup",
     "connectVersion": "Codewhale 0.10.2 includes an older Computer Use plugin. Installing the catalog entry does not upgrade it. Use the installed desktop helper directly over MCP.",
-    "connectLimit": "Direct MCP adds tools without plugin skills. Do not use it alongside an older built-in plugin; if that plugin is enabled, run /plugin disable computer-use first.",
+    "connectLimit": "Direct MCP adds tools without plugin skills. To avoid duplicate tools, run /plugin disable computer-use first if the plugin is on.",
     "connectRuntime": "Both the macOS app and the Windows preview bundle Node; no separate Node install is needed. If installed elsewhere, set APP to the actual helper directory.",
     "connectReload": "In a running terminal session, run /mcp reload and ask:",
     "connectPrompt": "Check Computer Use permissions with request_access. Do not send input.",

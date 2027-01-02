@@ -28,6 +28,9 @@ codewhale auth status --provider deepseek`,
         {
           p: "在终端应用中输入 `/connect`，选择提供商，按提示登录或保存密钥。用 `/model` 选择模型。在 0.10.6 中，在提供商列表中搜索 `vibe` 或输入 `/connect mistral`，即可选择输入 Mistral API 密钥，或用已安装的 Vibe 智能体开启新会话。Vibe 自行管理登录。",
         },
+        {
+          p: "在 0.10.6 中，输入 `/connect openai-codex` 即可使用 ChatGPT 登录。登录后再次输入该命令，可以使用当前账号、切换账号、重新授权或退出登录。退出前，Codewhale 会请你确认。",
+        },
       ],
     },
     {

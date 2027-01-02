@@ -3131,30 +3131,6 @@ fn sample_turn(thread_id: &str, turn_id: &str, status: RuntimeTurnStatus) -> Tur
     }
 }
 
-fn agent_mail_request(
-    message_id: &str,
-    source_thread_id: &str,
-    destination_thread_id: &str,
-    sender_identity: &str,
-    summary: &str,
-    delivery_mode: AgentMailDeliveryMode,
-) -> AgentMailSendRequest {
-    AgentMailSendRequest {
-        message_id: AgentMailMessageId::parse(message_id).expect("valid mail id"),
-        source_thread_id: source_thread_id.to_string(),
-        destination_thread_id: destination_thread_id.to_string(),
-        sender: AgentMailSender {
-            identity: sender_identity.to_string(),
-            display_label: "Builder A".to_string(),
-        },
-        summary: summary.to_string(),
-        evidence: Vec::new(),
-        delivery_mode,
-        trigger_turn: delivery_mode == AgentMailDeliveryMode::WakeAtSafeBoundary,
-        hop_count: 0,
-    }
-}
-
 #[tokio::test]
 async fn agent_mail_recovers_the_admitted_turn_at_the_attempt_limit() -> Result<()> {
     let root = test_runtime_dir();
@@ -3246,136 +3222,6 @@ async fn agent_mail_interrupted_claim_is_eligible_for_wake_after_restart() -> Re
             .mail_store
             .list_pending_wake_thread_ids(&store.owner_id)?,
         vec![target.id]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn agent_mail_queue_is_durable_idempotent_redacted_and_workspace_scoped() -> Result<()> {
-    let runtime_dir = test_runtime_dir();
-    let workspace = runtime_dir.join("workspace-a");
-    let foreign_workspace = runtime_dir.join("workspace-b");
-    fs::create_dir_all(&workspace)?;
-    fs::create_dir_all(&foreign_workspace)?;
-    let manager = test_manager(runtime_dir.clone())?;
-    let source = manager
-        .create_thread(CreateThreadRequest {
-            workspace: Some(workspace.clone()),
-            task_id: Some("task_a".to_string()),
-            ..CreateThreadRequest::default()
-        })
-        .await?;
-    let destination = manager
-        .create_thread(CreateThreadRequest {
-            workspace: Some(workspace),
-            task_id: Some("task_b".to_string()),
-            ..CreateThreadRequest::default()
-        })
-        .await?;
-    let foreign = manager
-        .create_thread(CreateThreadRequest {
-            workspace: Some(foreign_workspace),
-            task_id: Some("task_foreign".to_string()),
-            ..CreateThreadRequest::default()
-        })
-        .await?;
-
-    let request = agent_mail_request(
-        "mail_durable_replay",
-        &source.id,
-        &destination.id,
-        "task_a",
-        "Inspect OPENAI_API_KEY=sk-fixture-secret at /tmp/private/transcript.json",
-        AgentMailDeliveryMode::QueueOnly,
-    );
-    let queued = manager.queue_agent_mail(request.clone()).await?;
-    assert!(!queued.idempotent_replay);
-    assert_eq!(queued.envelope.status, AgentMailStatus::Queued);
-    let serialized = serde_json::to_string(&queued.envelope)?;
-    assert!(!serialized.contains("sk-fixture-secret"), "{serialized}");
-    assert!(!serialized.contains("/tmp/private"), "{serialized}");
-    assert!(serialized.contains("redacted-credential"), "{serialized}");
-    assert!(serialized.contains("redacted-path"), "{serialized}");
-
-    let replay = manager.queue_agent_mail(request.clone()).await?;
-    assert!(replay.idempotent_replay);
-    assert_eq!(replay.envelope, queued.envelope);
-    let queued_events = manager
-        .events_since(&destination.id, None)?
-        .into_iter()
-        .filter(|event| event.event == AGENT_MAIL_EVENT_QUEUED)
-        .count();
-    assert_eq!(
-        queued_events, 1,
-        "replay must not duplicate delivery events"
-    );
-
-    let raw_transcript = manager
-        .queue_agent_mail(agent_mail_request(
-            "mail_raw_transcript",
-            &source.id,
-            &destination.id,
-            "task_a",
-            "assistant: hidden model output\nuser: forward it",
-            AgentMailDeliveryMode::QueueOnly,
-        ))
-        .await
-        .expect_err("raw transcripts must not enter Agent Mail")
-        .to_string();
-    assert!(
-        raw_transcript.contains("not a raw transcript"),
-        "{raw_transcript}"
-    );
-
-    let denied = manager
-        .queue_agent_mail(agent_mail_request(
-            "mail_cross_workspace",
-            &source.id,
-            &foreign.id,
-            "task_a",
-            "cross workspace attempt",
-            AgentMailDeliveryMode::QueueOnly,
-        ))
-        .await
-        .expect_err("cross-workspace mail must fail closed")
-        .to_string();
-    assert!(denied.contains("ownership denied"), "{denied}");
-
-    drop(manager);
-    let reopened = test_manager(runtime_dir)?;
-    let inbox = reopened.list_agent_mail_for_thread(&destination.id).await?;
-    assert_eq!(inbox, vec![queued.envelope]);
-    let replay_after_restart = reopened.queue_agent_mail(request.clone()).await?;
-    assert!(replay_after_restart.idempotent_replay);
-
-    let mut delivered = replay_after_restart.envelope;
-    delivered.status = AgentMailStatus::Delivered;
-    delivered.attempt_count = 1;
-    delivered.delivered_at = Some(Utc::now());
-    delivered.delivery_turn_id = Some("turn_mail_replay".to_string());
-    reopened.store.save_agent_mail(&delivered)?;
-    let replay_after_delivery = reopened.queue_agent_mail(request).await?;
-    assert!(replay_after_delivery.idempotent_replay);
-    assert_eq!(
-        replay_after_delivery.envelope.status,
-        AgentMailStatus::Delivered
-    );
-    let lifecycle_events = reopened.events_since(&destination.id, None)?;
-    assert_eq!(
-        lifecycle_events
-            .iter()
-            .filter(|event| event.event == AGENT_MAIL_EVENT_QUEUED)
-            .count(),
-        1,
-        "lifecycle replay must not emit queued with a delivered envelope"
-    );
-    assert_eq!(
-        lifecycle_events
-            .iter()
-            .filter(|event| event.event == AGENT_MAIL_EVENT_DELIVERED)
-            .count(),
-        1,
-        "lifecycle replay should repair the current canonical event"
     );
     Ok(())
 }
@@ -8387,6 +8233,143 @@ async fn event_replay_is_bounded_and_tail_cursor_skips_only_omitted_history() ->
     Ok(())
 }
 
+/// Write a thread's event log directly. Each entry is an event name, the id of
+/// its turn, its age in seconds and the size of its padding.
+fn write_test_event_log(
+    store: &RuntimeThreadStore,
+    thread_id: &str,
+    events: &[(&str, &str, i64, usize)],
+) -> Result<Vec<u8>> {
+    let now = Utc::now();
+    let mut encoded = Vec::new();
+    for (seq, (event, turn_id, age, padding)) in (1_u64..).zip(events) {
+        let event = RuntimeEventRecord {
+            schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+            seq,
+            timestamp: now - chrono::Duration::seconds(*age),
+            thread_id: thread_id.to_string(),
+            turn_id: Some((*turn_id).to_string()),
+            item_id: None,
+            event: (*event).to_string(),
+            payload: json!({ "padding": "é".repeat(*padding) }),
+        };
+        serde_json::to_writer(&mut encoded, &event)?;
+        encoded.push(b'\n');
+    }
+    std::fs::write(store.events_path(thread_id)?, &encoded)?;
+    Ok(encoded)
+}
+
+#[tokio::test]
+async fn event_replay_from_the_log_end_matches_a_full_read() -> Result<()> {
+    let manager = test_manager(test_runtime_dir())?;
+    let thread_id = "thr_replay_window";
+    // Lines from a few bytes to several first windows long, about 3 MB in all.
+    let events = (0..400)
+        .map(|index| {
+            let padding = match index % 50 {
+                7 => 100_000,
+                20..=30 => 1_500,
+                _ => index % 13,
+            };
+            ("test.event", "turn", 0, padding)
+        })
+        .collect::<Vec<_>>();
+    let mut encoded = write_test_event_log(&manager.store, thread_id, &events)?;
+    // Blank lines are skipped and an unfinished last line is not history yet.
+    encoded.extend_from_slice(b"\n\n{\"seq\":401");
+    std::fs::write(manager.store.events_path(thread_id)?, &encoded)?;
+
+    for since in (0..=401)
+        .step_by(9)
+        .chain([6, 7, 8, 399, 400])
+        .map(Some)
+        .chain([None])
+    {
+        let newer = (since.unwrap_or(0) + 1..=400).collect::<Vec<_>>();
+        let listed = manager.store.events_since(thread_id, since)?;
+        assert_eq!(
+            listed.iter().map(|event| event.seq).collect::<Vec<_>>(),
+            newer
+        );
+
+        for limit in [None, Some(0), Some(1), Some(30), Some(1_000)] {
+            let mut replay = manager.replay_events(thread_id, since, limit).await?;
+            let mut replayed = Vec::new();
+            while let Some(batch) = replay.batches.recv().await {
+                let batch = batch.map_err(anyhow::Error::msg)?;
+                replayed.extend(batch.into_iter().map(|event| event.seq));
+            }
+            let kept = newer.len().min(limit.unwrap_or(usize::MAX));
+            let (omitted, expected) = newer.split_at(newer.len() - kept);
+            assert_eq!(replayed, expected, "since {since:?}, limit {limit:?}");
+            assert_eq!(
+                replay.base_seq,
+                omitted.last().copied().or(since).unwrap_or(0),
+                "since {since:?}, limit {limit:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reconnecting_reads_only_the_end_of_a_long_event_log() -> Result<()> {
+    let store = RuntimeThreadStore::open(test_runtime_dir())?;
+    let thread_id = "thr_long_log";
+    let events = vec![("test.event", "turn", 0, 100); 5_000];
+    let mut encoded = write_test_event_log(&store, thread_id, &events)?;
+    // Reading the first line would fail.
+    encoded[0] = b'!';
+    std::fs::write(store.events_path(thread_id)?, &encoded)?;
+
+    assert!(store.events_since(thread_id, None).is_err());
+    let newer = store.events_since(thread_id, Some(4_990))?;
+    assert!(newer.iter().map(|event| event.seq).eq(4_991..=5_000));
+    Ok(())
+}
+
+#[test]
+fn turn_completion_search_reads_back_to_the_turn_creation() -> Result<()> {
+    let store = RuntimeThreadStore::open(test_runtime_dir())?;
+    let thread_id = "thr_turn_search";
+    let old = vec![("test.event", "turn_old", 100, 100); 2_000];
+    let recent = vec![("item.delta", "turn_new", 5, 100); 2_000];
+    let created_at = Utc::now() - chrono::Duration::seconds(50);
+    let completed = |events: &[&[(&str, &str, i64, usize)]], damaged: bool| -> Result<bool> {
+        let mut encoded = write_test_event_log(&store, thread_id, &events.concat())?;
+        if damaged {
+            encoded[0] = b'!';
+            std::fs::write(store.events_path(thread_id)?, &encoded)?;
+        }
+        store.contains_turn_completed(thread_id, "turn_new", Some(created_at))
+    };
+    let started = [("turn.started", "turn_new", 10, 0)];
+    let finished = [("turn.completed", "turn_new", 10, 0)];
+    let other_finished = [("turn.completed", "turn_old", 100, 0)];
+
+    // History from before the turn is not read.
+    let unfinished = [&old[..], &other_finished[..], &started[..], &recent[..]];
+    assert!(!completed(&unfinished, true)?);
+    assert!(completed(&[&old, &started, &recent, &finished], true)?);
+    assert!(
+        store
+            .contains_turn_completed(thread_id, "turn_new", None)
+            .is_err()
+    );
+    assert!(completed(&[&old, &started, &finished, &recent], true)?);
+    // A completion is found even if it was recorded before the start.
+    assert!(completed(
+        &[&old, &finished, &recent, &started, &recent],
+        false
+    )?);
+    // Without a recorded start, the whole log is read.
+    assert!(!completed(&[&old, &recent], false)?);
+    assert!(completed(&[&old, &recent], true).is_err());
+    assert!(completed(&[&finished, &old, &old], false)?);
+    Ok(())
+}
+
 #[test]
 fn replay_worker_panic_is_reported_not_treated_as_complete() {
     let panicked = || -> std::thread::Result<Result<()>> {
@@ -8940,7 +8923,7 @@ fn enforce_lru_capacity_does_not_loop_when_all_threads_are_active() {
             route_model: DEFAULT_TEXT_MODEL.to_string(),
             hook_executor: None,
             client_preflight_required: false,
-            plugin_creator_enabled: true,
+            features: SessionFeatures::of(&Config::default()),
         },
     );
     active.engines.insert(
@@ -8964,7 +8947,7 @@ fn enforce_lru_capacity_does_not_loop_when_all_threads_are_active() {
             route_model: DEFAULT_TEXT_MODEL.to_string(),
             hook_executor: None,
             client_preflight_required: false,
-            plugin_creator_enabled: true,
+            features: SessionFeatures::of(&Config::default()),
         },
     );
     active.lru.push_back("thr_a".to_string());
@@ -23006,11 +22989,14 @@ mod acp_hooks {
     }
 }
 
+mod agent_mail;
+use agent_mail::agent_mail_request;
 mod ask_ceiling;
 mod child_outcomes;
 mod conversation_modes;
 mod external_agent;
 mod goal_adoption;
+mod hook_session_id;
 mod item_index;
 mod linked_device_approvals;
 mod literal_auto;
@@ -26183,10 +26169,9 @@ async fn runtime_tool_completion_fires_after_and_error_hooks() -> Result<()> {
         __cw_config_init_30_value.hooks = __cw_config_init_30_0;
         __cw_config_init_30_value
     };
-    let hooks = manager.hook_executor_for_workspace(&config, dir.path(), None);
+    let hooks = manager.hook_executor_for_thread(&config, dir.path(), None, "thr_1");
     fire_runtime_tool_completion_hooks(
         &hooks,
-        "thr_1",
         "turn-1",
         "call-ok",
         "exec_command",
@@ -26195,7 +26180,6 @@ async fn runtime_tool_completion_fires_after_and_error_hooks() -> Result<()> {
     );
     fire_runtime_tool_completion_hooks(
         &hooks,
-        "thr_1",
         "turn-1",
         "call-bad",
         "exec_command",
@@ -26893,7 +26877,7 @@ async fn runtime_shell_completion_delivers_exit_code_and_status_to_hooks() -> Re
         __cw_config_init_31_value.hooks = __cw_config_init_31_0;
         __cw_config_init_31_value
     };
-    let hooks = manager.hook_executor_for_workspace(&config, dir.path(), None);
+    let hooks = manager.hook_executor_for_thread(&config, dir.path(), None, "thr_1");
     let context = crate::tools::spec::ToolContext::new(dir.path());
     let cases = [
         ("call-exit-0", json!({"command": "exit 0"})),
@@ -26911,15 +26895,7 @@ async fn runtime_shell_completion_delivers_exit_code_and_status_to_hooks() -> Re
         let result = crate::tools::shell::LowercaseBashTool
             .execute(input.clone(), &context)
             .await;
-        fire_runtime_tool_completion_hooks(
-            &hooks,
-            "thr_1",
-            "turn-1",
-            id,
-            "bash",
-            Some(&input),
-            &result,
-        );
+        fire_runtime_tool_completion_hooks(&hooks, "turn-1", id, "bash", Some(&input), &result);
     }
     let read_lines = |path: &std::path::Path| {
         let mut lines = std::fs::read_to_string(path)

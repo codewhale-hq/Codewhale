@@ -1058,15 +1058,14 @@ pub enum ContextMenuAction {
     ToggleWindowPin,
 }
 
-/// What an Extensions row menu entry does to its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtensionMenuVerb {
     /// The row's own action — what Enter runs.
     Activate,
     /// Show the row's state, description and detail in a pager.
     Details,
-    /// The row's reversible on/off switch.
     Toggle,
+    Update,
     /// Remove the row. The menu already asked for confirmation.
     Remove,
 }
@@ -1083,6 +1082,7 @@ pub enum PreferenceOverride {
 
 #[derive(Debug, Clone)]
 pub enum ViewEvent {
+    ComputerUseConfirmed(crate::tui::app::ComputerUseAction),
     AccountModelSelected {
         access: codewhale_runtime::config::AccountModelAccess,
         api_base: String,
@@ -1366,6 +1366,8 @@ pub enum ViewEvent {
     ProviderPickerXaiOAuthRequested,
     /// Emitted by provider/setup UI when native ChatGPT PKCE sign-in is requested.
     ProviderPickerChatgptOAuthRequested,
+    ProviderPickerChatgptReauthRequested,
+    ProviderPickerChatgptRevokeRequested,
     ProviderPickerPluginOAuthRequested {
         provider: String,
     },
@@ -1384,13 +1386,11 @@ pub enum ViewEvent {
     ProviderPickerExternalConsentRevoked {
         provider: codewhale_config::ProviderKind,
     },
-    /// Emitted by the `/provider` picker (the `M` action) to jump straight to
-    /// the `/model` picker pre-filtered to the highlighted provider (#3083).
+    /// Emitted by the `/provider` picker to open `/model` for this provider (#3083).
     ProviderPickerOpenModels {
         identity: codewhale_runtime::config::ProviderIdentity,
     },
-    /// Emitted by `/provider` `T`: probe `/models` and refresh readiness
-    /// without treating a 2xx as model-ready (#5350).
+    /// Emitted by `/provider` `T`: probe `/models` without treating 2xx as ready (#5350).
     ProviderPickerTestConnection {
         identity: codewhale_runtime::config::ProviderIdentity,
     },
@@ -2196,19 +2196,19 @@ impl ViewStack {
     }
 
     pub(crate) fn top_pager_mut(&mut self) -> Option<&mut crate::tui::pager::PagerView> {
-        self.views
-            .last_mut()?
-            .as_any_mut()
-            .downcast_mut::<crate::tui::pager::PagerView>()
+        self.views.last_mut()?.as_any_mut().downcast_mut()
     }
 
     pub(crate) fn top_fleet_missions_mut(
         &mut self,
     ) -> Option<&mut crate::tui::views::fleet_missions::FleetMissionsView> {
-        self.views
-            .last_mut()?
-            .as_any_mut()
-            .downcast_mut::<crate::tui::views::fleet_missions::FleetMissionsView>()
+        self.views.last_mut()?.as_any_mut().downcast_mut()
+    }
+
+    pub(crate) fn top_session_picker(
+        &mut self,
+    ) -> Option<&mut crate::tui::session_picker::SessionPickerView> {
+        self.views.last_mut()?.as_any_mut().downcast_mut()
     }
 }
 

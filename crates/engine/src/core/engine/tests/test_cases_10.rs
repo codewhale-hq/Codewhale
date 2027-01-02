@@ -438,28 +438,23 @@ fn tool_catalog_surface_metrics(catalog: &[Tool]) -> serde_json::Value {
 
 fn public_tool_inputs(active: &[Tool], catalog: &[Tool]) -> Value {
     let mut tools = active.to_vec();
-    for name in ["get_goal", "update_goal", "task_shell_wait"] {
-        tools.push(
-            catalog
-                .iter()
-                .find(|tool| tool.name == name)
-                .expect("deferred tool")
-                .clone(),
-        );
+    for name in [
+        "get_goal",
+        "update_goal",
+        "task_shell_wait",
+        "tool_search",
+        "execute_tools",
+    ] {
+        if !tools.iter().any(|tool| tool.name == name) {
+            tools.push(
+                catalog
+                    .iter()
+                    .find(|tool| tool.name == name)
+                    .expect("documented tool in full catalog")
+                    .clone(),
+            );
+        }
     }
-    let mut direct = Vec::new();
-    super::tool_catalog::ensure_advanced_tooling(
-        &mut direct,
-        AppMode::Agent,
-        &HashSet::new(),
-        super::tool_catalog::ToolMode::Direct,
-    );
-    tools.push(
-        direct
-            .into_iter()
-            .find(|tool| tool.name == "tool_search")
-            .expect("direct discovery"),
-    );
     let mut schemas = json!({});
     let mut defaults = json!({});
     for tool in tools {
@@ -595,6 +590,65 @@ async fn measure_production_mode_tool_catalogs() -> serde_json::Value {
     })
 }
 
+#[tokio::test]
+async fn client_tools_load_at_once_unless_they_ask_to_wait() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut api_config = Config::default();
+    api_config.provider = Some("deepseek".to_string());
+    let api_config = api_config.with_legacy_root(Some("client-tool-loading-fixture".to_string()), None);
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            ..EngineConfig::default()
+        },
+        &api_config,
+    );
+    engine.config.features.disable(Feature::Mcp);
+    let route = TurnRouteContext {
+        provider: ProviderKind::Deepseek,
+        model: DEFAULT_TEXT_MODEL.to_string(),
+        capabilities: codewhale_config::route::RouteCapabilities::default(),
+        limits: None,
+        client: engine.codewhale_client.clone(),
+        api_config: Box::new(api_config.clone()),
+        locale_tag: engine.config.locale_tag.clone(),
+        role_models: engine.subagent_role_models(),
+        auto_model: false,
+        reasoning_effort: None,
+        reasoning_effort_auto: false,
+    };
+    let policy = crate::core::authority::TurnAuthority::from_effective_fields(
+        AppMode::Agent,
+        true,
+        false,
+        false,
+        ApprovalMode::Suggest,
+    );
+    let tool = |name: &str, defer_loading| codewhale_app_server_protocol::runtime::DynamicToolSpec {
+        namespace: None,
+        name: name.to_string(),
+        description: "A client tool".to_string(),
+        input_schema: serde_json::json!({"type": "object", "properties": {}}),
+        defer_loading,
+    };
+    let build = engine
+        .build_turn_tool_registry_and_catalog(
+            &policy,
+            &[tool("client_now", false), tool("client_later", true)],
+            None,
+            SubAgentWiring::Inert,
+            McpAccess::PassiveSnapshot,
+            &[],
+            route,
+            "",
+        )
+        .await;
+    let active = build.surface.active.clone().unwrap_or_default();
+    assert!(active.iter().any(|tool| tool.name == "client_now"));
+    assert!(!active.iter().any(|tool| tool.name == "client_later"));
+    assert!(build.surface.catalog.iter().any(|tool| tool.name == "client_later"));
+}
+
 fn metric_tool_names<'a>(
     payload: &'a serde_json::Value,
     mode: &str,
@@ -643,18 +697,18 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         for hidden in ["File", "Bash", "read_file", "write_file", "edit_file"] {
             assert!(!full.contains(hidden), "{mode} must hide {hidden}");
         }
-        // #6562: `[features] code_mode` defaults on, so Plan, Act, and Operate
-        // promote `execute_tools` into the request head in place of `tool_search`.
+        // Direct execution is the default: `tool_search` is in the request
+        // head and `execute_tools` stays deferred as an optional composer.
+        assert!(
+            full.contains("tool_search"),
+            "{mode} must include tool_search"
+        );
         assert!(
             full.contains("execute_tools"),
-            "{mode} must include execute_tools"
-        );
-        assert!(
-            !full.contains("tool_search"),
-            "{mode} offers tool_search only without execute_tools"
+            "{mode} keeps execute_tools deferred in the catalog"
         );
         let mut expected_mode_active = expected_active.clone();
-        expected_mode_active.insert("execute_tools");
+        expected_mode_active.insert("tool_search");
         if mode != "plan" {
             expected_mode_active.insert("bash");
             expected_mode_active.insert("task_shell_wait");

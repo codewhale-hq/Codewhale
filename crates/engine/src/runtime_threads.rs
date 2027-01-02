@@ -72,6 +72,8 @@ use codewhale_runtime::runtime_policy::RuntimePolicyProjection;
 pub const RUNTIME_EVENT_REPLAY_BATCH_SIZE: usize = 256;
 pub const MAX_RUNTIME_EVENT_REPLAY_TAIL: usize = 4096;
 pub const MAX_RUNTIME_TURN_OPERATION_KEY_BYTES: usize = 128;
+/// First window [`RuntimeThreadStore::find_from_log_end`] reads.
+const EVENT_LOG_TAIL_WINDOW: u64 = 64 * 1024;
 const EVENT_TRANSACTION_LOCK_TIMEOUT: Duration = Duration::from_secs(25);
 const EVENT_TRANSACTION_LOCK_POLL: Duration = Duration::from_millis(5);
 const EVENT_TRANSACTION_LOCK_FILE: &str = "events.lock";
@@ -1691,9 +1693,6 @@ enum RuntimeEventMatch {
         item_id: String,
     },
     ThreadStarted,
-    TurnCompleted {
-        turn_id: String,
-    },
     DynamicTerminal {
         turn_id: String,
         call_id: String,
@@ -4989,13 +4988,16 @@ impl RuntimeThreadStore {
         thread_id: &str,
         since_seq: Option<u64>,
     ) -> Result<Vec<RuntimeEventRecord>> {
+        let path = self.events_path(thread_id)?;
+        let Some(mut reader) = self.open_event_reader_after(thread_id, since_seq)? else {
+            return Ok(Vec::new());
+        };
         let mut out = Vec::new();
-        self.for_each_event(thread_id, |event| {
+        while let Some(event) = read_complete_event(&mut reader, &path)? {
             if since_seq.is_none_or(|since| event.seq > since) {
                 out.push(event);
             }
-            Ok(())
-        })?;
+        }
         Ok(out)
     }
 
@@ -5106,21 +5108,9 @@ impl RuntimeThreadStore {
     }
 
     fn open_event_reader(&self, thread_id: &str) -> Result<Option<RuntimeEventReader>> {
-        let path = self.events_path(thread_id)?;
-        self.with_event_transaction(EVENT_TRANSACTION_LOCK_TIMEOUT, || {
-            reject_symlinked_store_dir(&self.events_dir)?;
-            if !path.exists() {
-                return Ok(None);
-            }
-            let file = open_runtime_store_file(&path, "Runtime event replay", |options| {
-                options.read(true);
-            })?;
-            let committed_len = file
-                .metadata()
-                .with_context(|| format!("Failed to inspect {}", path.display()))?
-                .len();
-            Ok(Some(BufReader::new(file.take(committed_len))))
-        })
+        Ok(self
+            .open_event_log(thread_id)?
+            .map(|(file, committed_len)| BufReader::new(file.take(committed_len))))
     }
 
     fn contains_event(&self, thread_id: &str, expected: &RuntimeEventMatch) -> Result<bool> {
@@ -5142,10 +5132,6 @@ impl RuntimeThreadStore {
                             .and_then(|thread| thread.get("id"))
                             .and_then(Value::as_str)
                             == Some(thread_id)
-                }
-                RuntimeEventMatch::TurnCompleted { turn_id } => {
-                    event.event == "turn.completed"
-                        && event.turn_id.as_deref() == Some(turn_id.as_str())
                 }
                 RuntimeEventMatch::WorkerLifecycle {
                     turn_id,
@@ -5199,7 +5185,7 @@ impl RuntimeThreadStore {
         base_tx: &mut Option<oneshot::Sender<std::result::Result<u64, String>>>,
         batch_tx: &mpsc::Sender<std::result::Result<Vec<RuntimeEventRecord>, String>>,
     ) -> Result<()> {
-        let Some(mut reader) = self.open_event_reader(thread_id)? else {
+        let Some(mut reader) = self.open_event_reader_after(thread_id, since_seq)? else {
             if let Some(base_tx) = base_tx.take() {
                 let _ = base_tx.send(Ok(since_seq.unwrap_or(0)));
             }
@@ -5240,30 +5226,36 @@ impl RuntimeThreadStore {
         base_tx: &mut Option<oneshot::Sender<std::result::Result<u64, String>>>,
         batch_tx: &mpsc::Sender<std::result::Result<Vec<RuntimeEventRecord>, String>>,
     ) -> Result<()> {
-        let Some(mut reader) = self.open_event_reader(thread_id)? else {
+        let Some((mut file, committed_len)) = self.open_event_log(thread_id)? else {
             if let Some(base_tx) = base_tx.take() {
                 let _ = base_tx.send(Ok(since_seq.unwrap_or(0)));
             }
             return Ok(());
         };
         let path = self.events_path(thread_id)?;
-        let mut base_seq = since_seq.unwrap_or(0);
-        let mut tail = VecDeque::with_capacity(tail_limit.min(RUNTIME_EVENT_REPLAY_BATCH_SIZE));
-        while let Some(event) = read_complete_event(&mut reader, &path)? {
-            if since_seq.is_some_and(|since| event.seq <= since) {
-                continue;
-            }
-            if tail_limit == 0 {
-                base_seq = event.seq;
-                continue;
-            }
-            tail.push_back(event);
-            if tail.len() > tail_limit
-                && let Some(omitted) = tail.pop_front()
-            {
-                base_seq = omitted.seq;
-            }
-        }
+        let (base_seq, mut tail) =
+            Self::find_from_log_end(&mut file, committed_len, |reader, offset| {
+                let mut base_seq = since_seq.unwrap_or(0);
+                // Set once the window holds an event before the tail, which is
+                // what the tail starts after.
+                let mut reaches_past_tail = false;
+                let mut tail =
+                    VecDeque::with_capacity(tail_limit.min(RUNTIME_EVENT_REPLAY_BATCH_SIZE));
+                while let Some(event) = read_complete_event(reader, &path)? {
+                    if since_seq.is_some_and(|since| event.seq <= since) {
+                        reaches_past_tail = true;
+                        continue;
+                    }
+                    tail.push_back(event);
+                    if tail.len() > tail_limit
+                        && let Some(omitted) = tail.pop_front()
+                    {
+                        base_seq = omitted.seq;
+                        reaches_past_tail = true;
+                    }
+                }
+                Ok((offset == 0 || reaches_past_tail).then_some((base_seq, tail)))
+            })?;
         if base_tx
             .take()
             .is_some_and(|base_tx| base_tx.send(Ok(base_seq)).is_err())
@@ -6946,104 +6938,10 @@ fn ensure_runtime_store_dir(path: &Path) -> Result<()> {
     reject_symlinked_store_dir(path)
 }
 
-fn read_complete_event(
-    reader: &mut impl BufRead,
-    path: &Path,
-) -> Result<Option<RuntimeEventRecord>> {
-    Ok(read_complete_event_bytes(reader, path)?.map(|(event, _)| event))
-}
-
-fn read_complete_event_bytes(
-    reader: &mut impl BufRead,
-    path: &Path,
-) -> Result<Option<(RuntimeEventRecord, u64)>> {
-    let mut skipped = 0u64;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
-            return Ok(None);
-        }
-        // A concurrent append can be visible before write_all finishes. The
-        // subscribed broadcast path will deliver that event after its durable
-        // append completes, so stop at an unterminated live tail instead of
-        // misclassifying it as durable corruption. Store startup separately
-        // truncates an unterminated tail left by a dead process.
-        if !line.ends_with('\n') {
-            return Ok(None);
-        }
-        skipped += u64::try_from(line.len()).unwrap_or(u64::MAX);
-        if line.trim().is_empty() {
-            continue;
-        }
-        let event = serde_json::from_str(&line)
-            .with_context(|| format!("Failed to parse event line in {}", path.display()))?;
-        return Ok(Some((event, skipped)));
-    }
-}
-
-/// Remove only an unterminated final JSONL fragment left by a process or
-/// machine stopping before the append's newline commit marker. This includes
-/// an otherwise valid JSON object whose delimiter never reached disk: without
-/// the newline, the append did not commit. A newline-terminated bad record is
-/// not crash debris we can identify safely, so normal replay keeps rejecting
-/// it instead of silently discarding durable data.
-fn repair_torn_event_log_tail(path: &Path) -> Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-    let mut file = open_runtime_store_file(path, "Runtime event tail recovery", |options| {
-        options.read(true).write(true);
-    })?;
-    let len = file
-        .metadata()
-        .with_context(|| format!("Failed to inspect {}", path.display()))?
-        .len();
-    if len == 0 {
-        return Ok(());
-    }
-
-    file.seek(SeekFrom::End(-1))?;
-    let mut last = [0_u8; 1];
-    file.read_exact(&mut last)?;
-    if last[0] == b'\n' {
-        return Ok(());
-    }
-
-    truncate_torn_tail(&mut file, path, len).map(drop)
-}
-
-fn truncate_torn_tail(file: &mut File, path: &Path, len: u64) -> Result<u64> {
-    let mut search_end = len;
-    let mut truncate_at = 0_u64;
-    let mut buffer = [0_u8; 8 * 1024];
-    let buffer_len = u64::try_from(buffer.len()).expect("event recovery buffer fits u64");
-    while search_end > 0 {
-        let chunk_len = usize::try_from(search_end.min(buffer_len))
-            .expect("event recovery chunk length fits usize");
-        let chunk_len_u64 = u64::try_from(chunk_len).expect("event recovery chunk length fits u64");
-        let chunk_start = search_end - chunk_len_u64;
-        file.seek(SeekFrom::Start(chunk_start))?;
-        file.read_exact(&mut buffer[..chunk_len])?;
-        if let Some(index) = buffer[..chunk_len].iter().rposition(|byte| *byte == b'\n') {
-            truncate_at = chunk_start
-                + u64::try_from(index).expect("event recovery newline index fits u64")
-                + 1;
-            break;
-        }
-        search_end = chunk_start;
-    }
-
-    file.set_len(truncate_at)
-        .with_context(|| format!("Failed to truncate torn tail in {}", path.display()))?;
-    file.sync_all()
-        .with_context(|| format!("Failed to sync repaired {}", path.display()))?;
-    tracing::warn!(
-        path = %path.display(),
-        removed_bytes = len.saturating_sub(truncate_at),
-        "Recovered an unterminated Runtime event-log tail"
-    );
-    Ok(truncate_at)
-}
+mod event_tail;
+use event_tail::{
+    read_complete_event, read_complete_event_bytes, repair_torn_event_log_tail, truncate_torn_tail,
+};
 
 fn read_store_file(path: &Path) -> Result<String> {
     reject_symlinked_store_file(path)?;
@@ -7060,6 +6958,7 @@ fn remove_file_if_exists(path: &Path) -> Result<()> {
 }
 
 mod agent_mail_store;
+mod event_log_tail;
 mod event_sequence;
 use event_sequence::load_runtime_store_state;
 pub mod job_operations;

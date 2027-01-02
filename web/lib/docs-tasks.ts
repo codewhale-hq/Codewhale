@@ -270,12 +270,12 @@ export const DOC_TASKS: DocTask[] = [
     id: "code-mode",
     label: { en: "Try code mode", zh: "试用代码模式" },
     description: {
-      en: "Let the model compose several tool calls — MCP and plugin tools included — in one short program, under the same approvals as direct calls. Experimental, on by default.",
-      zh: "让模型在一段简短的程序中组合多个工具调用（包括 MCP 和插件工具），审批流程与直接调用相同。实验性功能，默认开启。",
+      en: "Batch tool calls in a short Python program under the same approval rules as direct calls. This experimental mode is off by default.",
+      zh: "用一段简短的 Python 程序批量调用工具，审批规则与直接调用相同。这项实验性功能默认关闭。",
     },
     href: "/docs/mcp",
     topicId: "mcp",
-    keywords: { en: "code_mode execute_tools javascript experimental", zh: "代码模式 实验" },
+    keywords: { en: "code_mode execute_tools python experimental", zh: "代码模式 批量调用 Python 实验" },
   },
   {
     id: "hooks",

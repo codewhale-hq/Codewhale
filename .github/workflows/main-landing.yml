@@ -8,13 +8,10 @@ name: Main landing gate
 # on `codewhale-skills`, and the blocking-calls budget went stale for a file
 # that had moved crates).
 #
-# This job is deliberately narrow. It runs the fast checks for exactly the
-# class of breakage that reaches `main` unnoticed: rustfmt, the CHANGELOG slice
-# and changes/*.md fragments,
-# README locale stamps, the dead-code/blocking-calls/swallowed-errors/file-size/
-# bare-git budgets, generated-asset drift (including the website's generated facts, agent
-# docs and feature registry), behavioural-guard receipts, and feature
-# release-note receipts. Measured at ~45 s on a warm Linux runner.
+# This job is deliberately narrow. It runs the checks that need no compiler:
+# scripts/ci/fast-gates.py (the same list ci.yml runs before its long jobs),
+# the website's generated facts, behavioural-guard receipts, and feature
+# release-note receipts.
 #
 # Since 2026-11-08 (founder) the `full-ci` job also dispatches `ci.yml` on every
 # push to main, so every gate and the three-OS suite run on each landing. Since
@@ -56,26 +53,8 @@ jobs:
         with:
           node-version: 22
 
-      - name: Format and changelog slice
-        run: |
-          set -euo pipefail
-          cargo fmt --all -- --check
-          bash scripts/sync-changelog.sh --check
-          python3 scripts/release/compile-changelog.py --check
-
-      - name: README and source budgets
-        run: |
-          set -euo pipefail
-          python3 scripts/check-readme-translations.py
-          bash scripts/check-readme-locales.sh
-          python3 scripts/test_check_dead_code_budget.py
-          python3 scripts/test_check_blocking_calls_budget.py
-          python3 scripts/check-swallowed-errors-budget.test.py
-          python3 scripts/check-dead-code-budget.py
-          python3 scripts/check-blocking-calls-budget.py
-          python3 scripts/check-swallowed-errors-budget.py
-          python3 scripts/check-file-size-budget.py
-          python3 scripts/check-bare-git.py
+      - name: Fast gates
+        run: python3 scripts/ci/fast-gates.py
 
       - name: Website generated facts and routes
         run: |

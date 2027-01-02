@@ -651,7 +651,7 @@ impl WorkspaceFile {
             }
             io::copy(reader, &mut file)?;
             if !matches!(sync, WriteSync::None) {
-                #[cfg(feature = "test-support")]
+                #[cfg(all(unix, feature = "test-support"))]
                 TEST_SYNC_COUNT.set(TEST_SYNC_COUNT.get() + 1);
                 file.sync_all()?;
             }
@@ -817,7 +817,7 @@ impl WorkspaceFile {
     }
 
     pub fn sync_parent(&self) -> io::Result<()> {
-        #[cfg(feature = "test-support")]
+        #[cfg(all(unix, feature = "test-support"))]
         TEST_SYNC_COUNT.set(TEST_SYNC_COUNT.get() + 1);
         self.directory.sync_all()
     }

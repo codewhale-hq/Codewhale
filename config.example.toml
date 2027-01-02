@@ -1010,7 +1010,10 @@ base_url = "https://api.deepseek.com/beta"
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # OpenAI Codex (ChatGPT) Provider — EXPERIMENTAL
-# Run `codex login`, then explicitly grant read-only access to that exact file:
+# Sign in with `/connect openai-codex`. Once signed in, use the same command
+# to use the current account, switch accounts, reauthorize or sign out.
+# To use an existing Codex CLI login instead, run `codex login` and grant
+# read-only access to that exact file with the following command.
 #   codewhale auth external-consent --provider openai-codex --mode read-only
 # Codewhale never refreshes or rewrites the Codex CLI file. No API key is
 # stored here. Talks to the OpenAI Responses API at /codex/responses.
@@ -1323,7 +1326,9 @@ web_search = true # enables canonical web.run plus the compatibility web_search 
 apply_patch = true
 mcp = true
 exec_policy = true
-code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it and offers tool_search
+# By default, tool_search loads deferred MCP tool schemas for direct calls.
+# Set this to true to offer execute_tools for batching from the first request.
+code_mode = false
 # vision_model = false  # enable vision model for image_analyze tool
 # plugin_creator = true # Beta, on by default. Enable the built-in `plugin_manager`
                         # tool and Creator mode host module independently of

@@ -2629,7 +2629,8 @@ Create and update requests also accept an optional `destination_thread_id`.
 When set, each run is delivered into that existing thread as a new turn
 instead of starting a new task thread; the turn item carries
 `{"input_provenance":"scheduled","task_id":...}` metadata, and the turn uses
-the thread's own model and permission posture. If the thread is busy the run
+the thread's own model and permission posture. A run that names no folder
+uses the thread's folder. If the thread is busy the run
 waits for its current turn to finish (bounded by the task wall-time budget,
 which pauses while a prompt on the run itself awaits a decision).
 A destination that no longer exists or is archived fails the run with a
@@ -4867,6 +4868,10 @@ Use the `fleet_mission_board` capability in `GET /v1/runtime/info` to select the
 `GET /v1/fleet/runs/{run_id}/board` replays addressed Agent Mail events for one mission. It accepts `after` (a sequence returned by the same board) and `limit` (1–100), and returns `run_id`, `events`, `next_after` and `has_more`. Treat each event as the current delivery record for its `envelope.message_id`. Events carry `sequence`, sender, destination, content and status in the existing mail schema. Subscribe at `/board/events` using `Last-Event-ID` to resume the stream. Both reads leave mail delivery untouched.
 
 `POST /v1/fleet/runs/{run_id}/board` accepts the Agent Mail send body. The Engine verifies both open thread addresses against the same mission and uses the source Engine thread ID as `sender.identity`, then applies the existing idempotency and safe-boundary delivery rules. Reusing a message ID for another mission is a conflict. Older runs without addressable membership remain readable but cannot address a worker until the Engine can prove its current thread. Direct inbox mail from earlier releases is not imported into a run by inference.
+
+To request one review reply, include `reply_expires_at` (a future RFC 3339 timestamp) in the board send body. The designated destination thread may send one answer on the same board with `in_reply_to` set to the request's message ID, reversing the source and destination threads. The answer must use `queue_only`, `trigger_turn: false` and omit `reply_expires_at`. Existing evidence references are supported and confer no new access. The board includes both fields when present, linking the answer to its request without starting a turn. The TUI mission board shows the request ID and the reply’s sender identity with an arrow to that ID.
+
+Both threads must still be addressable members of the mission. A canceled, terminally failed or expired request cannot accept an answer. Competing answers receive a conflict once one is stored; replaying the accepted message ID and identical body returns its existing receipt, including after restart. Canceling an accepted answer does not reopen its request. Ordinary mail omits both fields.
 
 Verification:
 

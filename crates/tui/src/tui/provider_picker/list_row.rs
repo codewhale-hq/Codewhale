@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::provider_picker::list_view::KeyPlace;
 
 impl ProviderDashboardRow {
     /// One short state per row. The details view already
@@ -19,6 +20,16 @@ impl ProviderDashboardRow {
                 "{} · {}",
                 tr(locale, MessageId::ProviderCategoryLocal),
                 self.default_route.logical_model
+            ));
+        }
+        if matches!(self.readiness, ResolvedProviderReadiness::SavedUnchecked)
+            && let KeyPlace::SignedIn(Some(account)) = &self.key_place
+            && !account.trim().is_empty()
+        {
+            return Cow::Owned(format!(
+                "{} · {}",
+                tr(locale, MessageId::ProviderRowSignedIn),
+                account.trim()
             ));
         }
         let id = match self.readiness {

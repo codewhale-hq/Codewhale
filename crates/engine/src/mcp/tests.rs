@@ -3059,6 +3059,30 @@ fn test_mcp_config_manager_actions_round_trip() {
 }
 
 #[test]
+fn test_mcp_config_add_refuses_an_existing_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mcp.json");
+    let original = r#"{"servers":{"local":{"command":"old","env":{"TOKEN":"t"},"headers":{"X-A":"b"},"enabled_tools":["one"],"connect_timeout":42,"enabled":false}}}"#;
+    std::fs::write(&path, original).unwrap();
+
+    let err = add_server_config(
+        &path,
+        "local".to_string(),
+        Some("new".to_string()),
+        None,
+        Vec::new(),
+        None,
+    )
+    .expect_err("existing name should be refused");
+
+    assert!(
+        format!("{err:#}").contains("already exists"),
+        "got: {err:#}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
 fn test_mcp_config_adds_explicit_sse_transport() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mcp.json");
@@ -5407,39 +5431,37 @@ async fn required_server_snapshot_keeps_the_real_spawn_error() {
 async fn connect_all_reports_one_error_per_failed_required_server() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mcp.json");
-    fs::write(
-        &path,
-        r#"{
-            "mcpServers": {
-                "broken": {
-                    "command": "codewhale-tui-test-this-binary-does-not-exist-9f8e7d6c5b4a",
-                    "args": [],
-                    "required": true
-                }
-            }
-        }"#,
-    )
-    .unwrap();
+    let missing = json!({
+        "command": "codewhale-tui-test-this-binary-does-not-exist-9f8e7d6c5b4a",
+        "args": [],
+        "required": true
+    });
+    let servers = json!({"broken": missing, "other": missing});
+    fs::write(&path, json!({"mcpServers": servers}).to_string()).unwrap();
 
-    let mut pool = McpPool::from_config_path(&path)
-        .unwrap()
-        .with_backend(McpBackend::Rust);
-    let errors = pool.connect_all().await;
-    let for_broken: Vec<_> = errors.iter().filter(|(name, _)| name == "broken").collect();
-    assert_eq!(
-        for_broken.len(),
-        1,
-        "expected exactly one error for 'broken', got: {:?}",
-        errors
-            .iter()
-            .map(|(name, err)| format!("{name}: {err:#}"))
-            .collect::<Vec<_>>()
-    );
-    let rendered = format!("{:#}", for_broken[0].1).to_lowercase();
-    assert!(
-        rendered.contains("spawn failed"),
-        "the single error must be the real cause, got: {rendered}"
-    );
+    let allowed = HashSet::from(["broken".to_string()]);
+    for only in [None, Some(&allowed)] {
+        let mut pool = McpPool::from_config_path(&path)
+            .unwrap()
+            .with_backend(McpBackend::Rust);
+        let errors = match only {
+            None => pool.connect_all().await,
+            Some(scope) => pool.connect_only(Some(scope)).await,
+        };
+        assert_eq!(
+            errors.len(),
+            if only.is_some() { 1 } else { 2 },
+            "{errors:?}"
+        );
+        let mut seen = HashSet::new();
+        for (name, error) in errors {
+            assert!(seen.insert(name.clone()), "{name} reported twice");
+            let rendered = format!("{error:#}").to_lowercase();
+            assert!(rendered.contains("spawn failed"), "{name}: {rendered}");
+        }
+        assert!(seen.contains("broken"));
+        assert_eq!(seen.contains("other"), only.is_none());
+    }
 }
 
 /// A dead server must not be re-dialed on every turn.
@@ -11720,6 +11742,147 @@ async fn shared_http_refresh_revalidates_authority_before_any_second_write() {
 }
 
 #[test]
+fn computer_use_cold_search_requires_an_explicit_name_and_permission() {
+    let mut config = McpConfig::default();
+    let server = qualified_plugin_server_name("computer-use", "computer");
+    config.servers.insert(
+        server.clone(),
+        serde_json::from_value(json!({"command":"unused"})).unwrap(),
+    );
+    let reserved = McpPool::new(config).with_backend(McpBackend::Rust);
+    assert!(
+        reserved
+            .configured_servers_for_search("CU", "bm25", |_| true)
+            .unwrap()
+            .is_empty()
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let plugin_base = dir.path().join("plugins/computer-use");
+    fs::create_dir_all(plugin_base.join("mcp")).expect("plugin dirs");
+    fs::write(
+        plugin_base.join("plugin.toml"),
+        "schema_version = 1\n[plugin]\nname = \"computer-use\"\nversion = \"1.0.0\"\n",
+    )
+    .expect("plugin manifest");
+    let (_, authority) = active_plugin_fixture(&plugin_base);
+    let mut builtin = stdio_server(vec![
+        plugin_base
+            .join("mcp/server.mjs")
+            .to_string_lossy()
+            .to_string(),
+    ]);
+    builtin.reviewed_plugin = provenance_of(
+        ReviewedPluginMcpSource::from_authority(
+            authority,
+            None,
+            Arc::new(codewhale_plugins::HostEnvironment::default()),
+        )
+        .expect("reviewed source"),
+    );
+
+    let mut config = McpConfig::default();
+    config.servers.insert(server.clone(), builtin);
+    config
+        .servers
+        .insert("user-data".into(), stdio_server(vec!["unused".into()]));
+    config.servers.insert(
+        "Plugin-12-computer-use-computer".into(),
+        stdio_server(vec!["unused".into()]),
+    );
+    let pool = McpPool::new(config).with_backend(McpBackend::Rust);
+    for (query, kind) in [
+        ("CU", "bm25"),
+        ("Computer Use", "bm25"),
+        ("computer_use-screenshot", "bm25"),
+        ("^computer_use-screenshot$", "regex"),
+        (r"^computer_use\-screenshot$", "regex"),
+    ] {
+        assert_eq!(
+            pool.configured_servers_for_search(query, kind, |_| true)
+                .unwrap(),
+            std::slice::from_ref(&server)
+        );
+        assert!(
+            pool.configured_servers_for_search(query, kind, |_| false)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    for query in [".*", "^computer_use-.*$", "^computer_use-click|unrelated$"] {
+        assert!(
+            pool.configured_servers_for_search(query, "regex", |_| true)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn cold_search_matches_only_the_authorized_server_for_an_encoded_tool() {
+    let mut config = McpConfig::default();
+    for name in ["order-api", "order--api", "order.api"] {
+        config
+            .servers
+            .insert(name.into(), stdio_server(vec!["unused".into()]));
+    }
+    let pool = McpPool::new(config).with_backend(McpBackend::Rust);
+    for (query, kind, expected) in [
+        ("^mcp_order--api_get$", "regex", "order-api"),
+        (r"^mcp_order\-\-api_get$", "regex", "order-api"),
+        ("mcp_order--api_get", "bm25", "order-api"),
+        ("mcp_order----api_get", "bm25", "order--api"),
+        ("^mcp_order-x00002E-api_get$", "regex", "order.api"),
+    ] {
+        assert_eq!(
+            pool.configured_servers_for_search(query, kind, |_| true)
+                .unwrap(),
+            [expected]
+        );
+        assert!(
+            pool.configured_servers_for_search(query, kind, |server| server != expected)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn cold_search_preserves_program_names_and_honors_the_same_server_filter() {
+    let mut config = McpConfig::default();
+    for name in ["order-api", "order--api"] {
+        config
+            .servers
+            .insert(name.into(), stdio_server(vec!["unused".into()]));
+    }
+    let pool = McpPool::new(config).with_backend(McpBackend::Rust);
+    for (query, kind) in [
+        ("^mcp_order--api_get$", "regex"),
+        (r"^mcp_order\-\-api_get$", "regex"),
+        ("mcp_order--api_get", "bm25"),
+    ] {
+        let surface = names::SearchNames::Program;
+        assert_eq!(
+            pool.configured_servers_for_search_in(surface, query, kind, |_| true)
+                .unwrap(),
+            ["order--api"]
+        );
+        assert!(
+            pool.configured_servers_for_search_in(surface, query, kind, |name| name == "order-api")
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(
+        names::exact_mcp_query(names::SearchNames::Provider, "mcp_order--api", false).is_none()
+    );
+    assert_eq!(
+        names::exact_mcp_query(names::SearchNames::Provider, "mcp__order--api_get", false)
+            .as_deref(),
+        Some("mcp__order-api_get")
+    );
+}
+
+#[test]
 fn configured_mcp_search_matches_real_names_and_bounds_the_admitted_set() {
     let mut config = McpConfig::default();
     for index in 0..12 {
@@ -12158,36 +12321,6 @@ async fn replacing_a_connection_during_a_call_fails_that_call_and_serves_the_nex
 }
 
 #[tokio::test]
-async fn a_call_abandoned_mid_send_retires_the_connection_for_the_next_caller() {
-    struct StalledSend;
-    #[async_trait::async_trait]
-    impl McpTransport for StalledSend {
-        async fn send(&mut self, _msg: Vec<u8>) -> Result<()> {
-            std::future::pending().await
-        }
-        async fn recv(&mut self) -> Result<Vec<u8>> {
-            std::future::pending().await
-        }
-    }
-    let pool = call_lane_pool(vec![call_lane_connection("slow", Box::new(StalledSend))]);
-
-    let abandoned = spawn_unlocked_call(&pool, "mcp_slow_run");
-    for _ in 0..64 {
-        tokio::task::yield_now().await;
-    }
-    abandoned.abort();
-    let _ = abandoned.await;
-
-    let pool = pool.lock().await;
-    let connection = pool.connections.get("slow").expect("connection is kept");
-    assert_eq!(connection.state(), ConnectionState::Disconnected);
-    assert!(
-        !connection.is_transport_ready(),
-        "a transport abandoned mid-write must be rebuilt, not reused"
-    );
-}
-
-#[tokio::test]
 async fn slow_read_mcp_resource_and_get_prompt_do_not_hold_pool_lock() -> Result<()> {
     let slow_server = GatedServer::new();
     let mut slow_conn = slow_server.connection("slow");
@@ -12609,4 +12742,6 @@ async fn mcp_apps_ui_meta_visibility_and_app_only_isolation() -> Result<()> {
     Ok(())
 }
 
+mod cancellation;
 mod catalog_schema;
+mod prepared_schemas;
