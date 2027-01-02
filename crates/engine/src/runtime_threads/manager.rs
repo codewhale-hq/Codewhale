@@ -8810,7 +8810,7 @@ impl RuntimeThreadManager {
                 }
                 self.store.remove_turn(&turn.id)?;
             }
-            remove_file_if_exists(&self.store.events_path(thread_id)?)?;
+            self.store.remove_event_log(thread_id)?;
             remove_file_if_exists(&self.store.goal_path(thread_id)?)?;
             self.store.remove_open_outcomes(thread_id)?;
             self.store.remove_seed_journal(thread_id)?;

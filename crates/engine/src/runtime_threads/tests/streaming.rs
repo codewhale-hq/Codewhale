@@ -2,6 +2,355 @@ use super::*;
 #[cfg(unix)]
 use codewhale_util::files::TEST_SYNC_COUNT;
 
+fn delta(store: &RuntimeThreadStore, id: &str) -> Result<u64> {
+    Ok(store
+        .append_event_transaction(
+            id.into(),
+            None,
+            None,
+            "item.delta".into(),
+            json!({"delta":"a"}),
+            EVENT_TRANSACTION_LOCK_TIMEOUT,
+        )?
+        .seq)
+}
+
+#[cfg(unix)]
+thread_local! {
+    static STOP: std::cell::RefCell<Option<(String, PathBuf)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(unix)]
+pub(in crate::runtime_threads) fn pause_writer(point: &str) {
+    STOP.with_borrow(|stop| {
+        if let Some((wanted, signal)) = stop
+            && wanted == point
+        {
+            let pending = signal.with_extension("pending");
+            fs::write(&pending, TEST_SYNC_COUNT.get().to_string()).unwrap();
+            fs::rename(pending, signal).unwrap();
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    });
+}
+
+#[cfg(unix)]
+pub(super) fn child(store: &RuntimeThreadStore, id: &str, signal: &Path, role: &str) -> Result<()> {
+    let first = delta(store, id)?;
+    if role == "delete-race" {
+        fs::write(signal, first.to_string())?;
+        wait_for_runtime_event_test_file(&signal.with_extension("go"), "delete");
+        TEST_SYNC_COUNT.set(0);
+        let target = fs::read_to_string(signal.with_extension("target"))?;
+        let next = delta(store, &target)?;
+        fs::write(
+            signal.with_extension("done"),
+            format!("{next} {}", TEST_SYNC_COUNT.get()),
+        )?;
+        return Ok(());
+    }
+    STOP.set(Some((role.to_owned(), signal.to_owned())));
+    TEST_SYNC_COUNT.set(0);
+    delta(store, id)?;
+    bail!("writer should have been killed")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn killed_writer_cannot_reuse_a_snapshot_or_replayed_cursor() -> Result<()> {
+    for role in ["reserved", "flushed"] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let store = RuntimeThreadStore::open(root.to_owned())?;
+        let id = "thr_stop";
+        let signal = root.join("pause");
+        let writer = spawn_runtime_event_child(role, root, id, &signal);
+        wait_for_runtime_event_test_file(&signal, "unconfirmed write");
+        assert!(!writer.kill_and_reap()?.success());
+        let before = File::open(&store.state_path)?;
+        let identity = runtime_store_file_identity(&before)?;
+        let log = store.events_path(id)?;
+        let bytes = fs::read(&log)?;
+        let first = bytes.iter().position(|&b| b == b'\n').unwrap() + 1;
+        let cursor = if role == "reserved" {
+            assert_eq!(bytes.len(), first);
+            store.current_seq().await?
+        } else {
+            let reader = RuntimeThreadStore::open(root.to_owned())?;
+            reader.events_since(id, Some(1))?[0].seq
+        };
+        assert_eq!(cursor, 2);
+        assert_ne!(
+            identity,
+            runtime_store_file_identity(&File::open(&store.state_path)?)?
+        );
+        assert_eq!(fs::read_to_string(signal)?, "0");
+        let confirmed = fs::read(&store.state_path)?;
+        fs::write(log, &bytes[..first])?;
+        fs::write(&store.state_path, confirmed)?;
+        let restarted = RuntimeThreadStore::open(root.to_owned())?;
+        assert!(delta(&restarted, id)? > cursor);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reopen_recovers_sequence_from_complete_log_tails() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().to_owned();
+    let store = RuntimeThreadStore::open(root.clone())?;
+    let state = &store.state_path;
+    let stale = fs::read(state)?;
+    delta(&store, "thr_b")?;
+    let last = store
+        .append_event(
+            "thr_a",
+            None,
+            None,
+            "large",
+            json!({"text":"x".repeat(100_000)}),
+        )
+        .await?;
+    let path = store.events_path("thr_a")?;
+    let original = fs::read(&path)?;
+    for damage in [
+        Some(stale),
+        Some(vec![]),
+        Some(vec![0; 32]),
+        Some(vec![255]),
+        Some(b"{".to_vec()),
+        None,
+    ] {
+        fs::write(
+            &path,
+            [original.as_slice(), b"\n \r\n{\"seq\":999"].concat(),
+        )?;
+        if let Some(bytes) = damage {
+            fs::write(state, bytes)?;
+        } else {
+            fs::remove_file(state)?;
+        }
+        let reopened = RuntimeThreadStore::open(root.clone())?;
+        assert_eq!(load_runtime_store_state(state)?.next_seq, last.seq + 1);
+        assert_eq!(delta(&reopened, "thr_a")?, last.seq + 1);
+    }
+    fs::create_dir(store.events_path("thr_directory")?)?;
+    assert!(RuntimeThreadStore::open(root.clone()).is_ok());
+    fs::write(state, b"{")?;
+    assert!(RuntimeThreadStore::open(root).is_err());
+    assert_eq!(fs::read(state)?, b"{");
+    Ok(())
+}
+
+#[test]
+fn unusable_state_is_not_silently_replaced() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = RuntimeThreadStore::open(dir.path().into())?;
+    let state = &store.state_path;
+    fs::write(state, b"{")?;
+    assert!(RuntimeThreadStore::open(dir.path().into()).is_err());
+    fs::write(state, serde_json::to_vec(&RuntimeStoreState::default())?)?;
+    delta(&store, "thr_valid")?;
+    for raw in [
+        r#"{"schema_version":999,"next_seq":10}"#,
+        r#"{"next_seq":"1"}"#,
+        "{}",
+        "null",
+        "[2, 1]",
+    ] {
+        fs::write(state, raw)?;
+        assert!(
+            RuntimeThreadStore::open(dir.path().into()).is_err(),
+            "{raw}"
+        );
+        assert_eq!(fs::read_to_string(state)?, raw);
+    }
+    fs::write(state, b"{")?;
+    fs::write(store.events_path("thr_broken")?, b"bad\n")?;
+    assert!(RuntimeThreadStore::open(dir.path().into()).is_err());
+    assert_eq!(fs::read(state)?, b"{");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn state_permission_errors_survive_recovery() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let store = RuntimeThreadStore::open(dir.path().into())?;
+    delta(&store, "thr_valid")?;
+    let before = fs::read(&store.state_path)?;
+    fs::set_permissions(&store.state_path, fs::Permissions::from_mode(0o000))?;
+    let Err(error) = fs::read(&store.state_path) else {
+        fs::set_permissions(&store.state_path, fs::Permissions::from_mode(0o600))?;
+        return Ok(());
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(RuntimeThreadStore::open(dir.path().into()).is_err());
+    fs::set_permissions(&store.state_path, fs::Permissions::from_mode(0o600))?;
+    assert_eq!(fs::read(&store.state_path)?, before);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_consecutive_durable_appends_skip_state_sync() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = RuntimeThreadStore::open(dir.path().into())?;
+    let other = RuntimeThreadStore::open(dir.path().into())?;
+    let id = "thr_gap";
+    delta(&store, id)?;
+    let append = |s: &RuntimeThreadStore| -> Result<usize> {
+        TEST_SYNC_COUNT.set(0);
+        delta(s, id)?;
+        Ok(TEST_SYNC_COUNT.replace(0))
+    };
+    assert_eq!(append(&store.clone())?, 1);
+    let before = File::open(&store.state_path)?;
+    assert_eq!(store.current_seq().await?, 2);
+    assert_eq!(
+        runtime_store_file_identity(&before)?,
+        runtime_store_file_identity(&File::open(&store.state_path)?)?
+    );
+    assert_eq!(append(&other)?, 3);
+    assert_eq!(append(&store)?, 3);
+    let _guard = EventAppendFaultGuard::arm(id, EventAppendTestFault::AfterSync);
+    assert!(delta(&store, id).is_err());
+    assert_eq!(append(&store)?, 3);
+    assert_eq!(append(&store)?, 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn first_log_directory_sync_failure_prevents_publication_and_retries() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = test_manager(dir.path().into())?;
+    let mut rx = manager.subscribe_events();
+    let id = "thr_new_log";
+    let _guard = EventAppendFaultGuard::arm_repeated(id, EventAppendTestFault::DirectorySync, 2);
+    for _ in 0..2 {
+        assert!(
+            manager
+                .emit_event(id, None, None, "test", json!({}))
+                .await
+                .is_err()
+        );
+        assert!(manager.store.events_since(id, None)?.is_empty());
+        assert!(rx.is_empty());
+    }
+    manager
+        .emit_event(id, None, None, "test", json!({}))
+        .await?;
+    assert_eq!(rx.try_recv()?.thread_id, id);
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn delete_when_admitted(manager: &RuntimeThreadManager, id: &str) -> Result<()> {
+    for _ in 0..100 {
+        match manager.delete_thread(id).await {
+            Err(error) if error.is::<job_operations::JobOperationsBusy>() => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            result => return result.map(drop),
+        }
+    }
+    bail!("could not acquire process-wide job operation lock")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn concurrent_writer_and_delete_share_one_sequence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let manager = test_manager(root.into())?;
+    let a = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let b = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let store = &manager.store;
+    let high = store.current_seq().await?;
+    let signal = root.join("ready");
+    let child = spawn_runtime_event_child("writer", root, &a.id, &signal);
+    wait_for_runtime_event_test_file(&signal, "concurrent writer");
+    fs::write(root.join("process-writers.start"), b"go")?;
+    delete_when_admitted(&manager, &b.id).await?;
+    child.wait_success("parallel append");
+    let events = store.events_since(&a.id, Some(high))?;
+    assert_eq!(events.len(), 8);
+    assert!(events.windows(2).all(|w| w[0].seq < w[1].seq));
+    assert_eq!(store.current_seq().await?, high + 9);
+    let log = store.events_path(&a.id)?;
+    let bytes = fs::read(&log)?;
+    let exhausted = RuntimeStoreState {
+        next_seq: u64::MAX,
+        ..Default::default()
+    };
+    write_json_atomic(&store.state_path, &exhausted)?;
+    let error = delete_when_admitted(&manager, &a.id).await.unwrap_err();
+    assert!(error.to_string().contains("sequence exhausted"));
+    assert_eq!(fs::read(log)?, bytes);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delete_invalidates_the_last_writer_even_across_processes() -> Result<()> {
+    for foreign in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let manager = test_manager(root.into())?;
+        let a = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let b = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let store = &manager.store;
+        let signal = root.join("race");
+        let writer = if foreign {
+            let child = spawn_runtime_event_child("delete-race", root, &b.id, &signal);
+            wait_for_runtime_event_test_file(&signal, "first writer");
+            Some(child)
+        } else {
+            delta(store, &b.id)?;
+            None
+        };
+        let high = store.events_since(&b.id, None)?.last().unwrap().seq;
+        assert_eq!(manager.get_thread_detail(&a.id).await?.latest_seq, high);
+        TEST_SYNC_COUNT.set(0);
+        delete_when_admitted(&manager, &b.id).await?;
+        assert_eq!(TEST_SYNC_COUNT.replace(0), 2);
+        assert!(!store.events_path(&b.id)?.exists());
+        assert_eq!(
+            load_runtime_store_state(&store.state_path)?.next_seq,
+            high + 2
+        );
+        let prior = fs::read(store.events_path(&a.id)?)?;
+        if let Some(writer) = writer {
+            fs::write(signal.with_extension("target"), &a.id)?;
+            fs::write(signal.with_extension("go"), b"go")?;
+            writer.wait_success("writer after delete");
+            assert_eq!(
+                fs::read_to_string(signal.with_extension("done"))?,
+                format!("{} 3", high + 2)
+            );
+        } else {
+            TEST_SYNC_COUNT.set(0);
+            assert_eq!(delta(store, &a.id)?, high + 2);
+            assert_eq!(TEST_SYNC_COUNT.replace(0), 3);
+        }
+        let confirmed = fs::read(&store.state_path)?;
+        fs::write(store.events_path(&a.id)?, prior)?;
+        fs::write(&store.state_path, confirmed)?;
+        assert!(delta(&RuntimeThreadStore::open(root.into())?, &a.id)? > high);
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn stream_batches_sync_only_the_replaced_files_their_parents_and_the_log() -> Result<()> {
@@ -25,7 +374,7 @@ fn stream_batches_sync_only_the_replaced_files_their_parents_and_the_log() -> Re
         )?;
         counts.push((item_syncs, TEST_SYNC_COUNT.replace(0)));
     }
-    assert_eq!(counts, [(2, 3), (2, 3)]);
+    assert_eq!(counts, [(2, 4), (2, 1)]);
     std::fs::rename(&store.items_dir, dir.path().join("old_items"))?;
     store.save_item(&item)?;
     assert_eq!(TEST_SYNC_COUNT.replace(0), 3);
@@ -46,7 +395,7 @@ fn writable_open_syncs_the_store_and_its_parent_even_on_reopen() -> Result<()> {
     RuntimeThreadStore::open(root.clone())?;
     let reopened = TEST_SYNC_COUNT.replace(0);
     RuntimeThreadStore::open_read_only(root)?;
-    assert_eq!((first, reopened, TEST_SYNC_COUNT.replace(0)), (8, 2, 0));
+    assert_eq!((first, reopened, TEST_SYNC_COUNT.replace(0)), (7, 4, 0));
     Ok(())
 }
 

@@ -41,31 +41,6 @@ pub(super) fn read_complete_event_bytes(
 /// the newline, the append did not commit. A newline-terminated bad record is
 /// not crash debris we can identify safely, so normal replay keeps rejecting
 /// it instead of silently discarding durable data.
-pub(super) fn repair_torn_event_log_tails(events_dir: &Path) -> Result<()> {
-    let events_dir = checked_existing_runtime_store_dir(events_dir)?;
-    for entry in fs::read_dir(&events_dir)
-        .with_context(|| format!("Failed to read {}", events_dir.display()))?
-    {
-        let entry = entry?;
-        let path = entry.path();
-        if path
-            .extension()
-            .is_none_or(|extension| extension != "jsonl")
-        {
-            continue;
-        }
-        if !entry
-            .file_type()
-            .with_context(|| format!("Failed to inspect {}", path.display()))?
-            .is_file()
-        {
-            continue;
-        }
-        repair_torn_event_log_tail(&path)?;
-    }
-    Ok(())
-}
-
 pub(super) fn repair_torn_event_log_tail(path: &Path) -> Result<()> {
     if !path.exists() {
         return Ok(());
@@ -88,6 +63,10 @@ pub(super) fn repair_torn_event_log_tail(path: &Path) -> Result<()> {
         return Ok(());
     }
 
+    truncate_torn_tail(&mut file, path, len).map(drop)
+}
+
+pub(super) fn truncate_torn_tail(file: &mut File, path: &Path, len: u64) -> Result<u64> {
     let mut search_end = len;
     let mut truncate_at = 0_u64;
     let mut buffer = [0_u8; 8 * 1024];
@@ -117,5 +96,5 @@ pub(super) fn repair_torn_event_log_tail(path: &Path) -> Result<()> {
         removed_bytes = len.saturating_sub(truncate_at),
         "Recovered an unterminated Runtime event-log tail"
     );
-    Ok(())
+    Ok(truncate_at)
 }
