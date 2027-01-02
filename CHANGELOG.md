@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.10.7] - 2027-01-02
 
-Codewhale 0.10.7 brings the combined terminal, Fleet, session and provider work together. This release makes context use visible in the workbar, adds archive import and compaction for saved sessions, improves Fleet collaboration and the model picker, and fixes provider model lists and interrupted replies.
+Codewhale v0.10.7 brings the combined terminal, Fleet, session and provider work together. This release makes context use visible in the workbar, adds archive import and compaction for saved sessions, improves Fleet collaboration and the model picker, and fixes provider model lists and interrupted replies.
 
 ### Added
 

@@ -99,7 +99,7 @@
       "crates/config/src/app_mode.rs",
       "crates/tui/src/tui/app.rs"
     ],
-    "scope": "0.10.6 source candidate; release provenance is tracked in latestPublishedRelease",
+    "scope": "0.10.7 source candidate; release provenance is tracked in latestPublishedRelease",
     "permissionDial": [
       "Ask",
       "Accept Edits",
@@ -335,7 +335,7 @@
       "crates/engine/src/tools/registry.rs",
       "crates/runtime/src/config/subagent_limits.rs"
     ],
-    "scope": "0.10.6 source candidate; release provenance is tracked in latestPublishedRelease"
+    "scope": "0.10.7 source candidate; release provenance is tracked in latestPublishedRelease"
   },
   "surfaces": {
     "availableInSourceCandidate": [
