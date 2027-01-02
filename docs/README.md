@@ -43,7 +43,8 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 - [Hooks](HOOKS.md)
 - [Installing plugins](PLUGINS.md), [writing a plugin](PLUGIN_AUTHORING.md),
   [plugin bundles](PLUGIN_BUNDLES.md), [plugin-defined AI providers and OAuth](PLUGIN_PROVIDERS.md),
-  [the first-party marketplace](PLUGIN_MARKETPLACE.md), and [Claude plugin compatibility](CLAUDE_PLUGIN_COMPAT.md)
+  [the first-party marketplace](PLUGIN_MARKETPLACE.md), [organization plugin allowlists](MANAGED_PLUGIN_POLICY.md),
+  and [Claude plugin compatibility](CLAUDE_PLUGIN_COMPAT.md)
 - [Writing a plugin tool](EXTENSIONS.md) (experimental `extension_host`)
 - [LSP: PHP and custom language servers](LSP_PHP_CUSTOM.md)
 - [Runtime API and integration contract](RUNTIME_API.md) and [Native Runtime attachment](NATIVE_RUNTIME.md)

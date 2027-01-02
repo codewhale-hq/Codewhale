@@ -216,7 +216,7 @@ All components use the same bundle review and existing Codewhale runtime:
 | Component | Authoring surface |
 | --- | --- |
 | Skills | `skills/<name>/SKILL.md`; [instruction and invocation contract](SKILLS.md). |
-| MCP | A sibling `mcp.json`; [bundle transport and credential rules](PLUGIN_BUNDLES.md#validation-both-formats). |
+| MCP | A sibling `mcp.json`; [bundle transport and credential rules](PLUGIN_BUNDLES.md#validation). |
 | Commands | Markdown command files; [command metadata](architecture/command-dispatch.md#user-commands). |
 | Agent profiles | Fleet TOML profiles; [Fleet authoring](FLEET.md#authoring-agent-profiles-fleet-setup). |
 | Hooks | `HooksConfig` TOML files; [events and process behavior](HOOKS.md). |
@@ -305,7 +305,7 @@ process; review its code and authority before enabling it. Skills do not grant
 permissions: repository instructions, permission rules, sandbox policy, and
 tool approval still apply. Keep credentials out of bundles and command
 arguments. Use the reviewed environment references documented in the
-[bundle validation contract](PLUGIN_BUNDLES.md#validation-both-formats) for MCP;
+[bundle validation contract](PLUGIN_BUNDLES.md#validation) for MCP;
 read the separate [hook environment contract](HOOKS.md#the-hook-process-environment)
 before adding a hook.
 
