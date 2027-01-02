@@ -483,3 +483,27 @@ fn generic_listing_omitting_tools_stays_unclaimed() {
     assert_eq!(row("explicit-off").tool_call, Some(false));
     assert_eq!(row("feature-row").tool_call, Some(true));
 }
+
+#[test]
+fn prepare_outbound_request_without_images_matches_direct_body() {
+    let client = deepseek_request_boundary_client(
+        "https://api.deepseek.com/v1",
+        "http://127.0.0.1:9".into(),
+    );
+    let request = translation_message_request(
+        "hello",
+        "deepseek-v4-pro".into(),
+        "English",
+        4096,
+    );
+    let direct = client
+        .prepare_outbound_request_body(request.clone(), false)
+        .expect("direct body prepares");
+    let prepared = client
+        .prepare_outbound_request(request, false)
+        .expect("outbound request prepares");
+    assert_eq!(prepared.body, direct.body);
+    assert_eq!(prepared.wire_model, direct.wire_model);
+    assert!(prepared.image_projection.is_none());
+    assert!(prepared.image_omission_notice.is_none());
+}

@@ -3285,13 +3285,13 @@ impl CodewhaleClient {
             &request.model,
             self.image_account_scope().as_deref(),
         );
+        let total = codewhale_models::image_window::count_request_images(&request.messages);
+        if total == 0 {
+            return self.prepare_outbound_request_body(request, stream);
+        }
         let mut prepared = self.prepare_outbound_request_body(request.clone(), stream)?;
         let original_bytes = prepared.serialized_body_bytes()?;
         if original_bytes <= prepared::REQUEST_BODY_BYTE_TRIGGER {
-            return Ok(prepared);
-        }
-        let total = codewhale_models::image_window::count_request_images(&request.messages);
-        if total == 0 {
             return Ok(prepared);
         }
         let mut candidate = request.clone();
@@ -5555,7 +5555,10 @@ impl CodewhaleClient {
         let cacheable = allow_response_cache
             && self.device_models.is_none()
             && codewhale_runtime::llm_response_cache::request_is_cacheable(&request);
-        let mut prepared = self.prepare_outbound_request(request.clone(), false)?;
+        let retry_request =
+            (codewhale_models::image_window::count_request_images(&request.messages) > 0)
+                .then(|| request.clone());
+        let mut prepared = self.prepare_outbound_request(request, false)?;
         let mut warning = prepared.tool_projection_warning();
         if let Some(warning) = &warning {
             tracing::warn!(
@@ -5567,9 +5570,13 @@ impl CodewhaleClient {
         }
         let mut response = match self.dispatch_prepared_message(&prepared, cacheable).await {
             Err(error) => {
-                let Some(retry) =
-                    self.prepare_image_elision_retry(request, false, &prepared, &error)?
-                else {
+                let retry = match retry_request {
+                    Some(request) => {
+                        self.prepare_image_elision_retry(request, false, &prepared, &error)?
+                    }
+                    None => None,
+                };
+                let Some(retry) = retry else {
                     return Err(error);
                 };
                 crate::llm_client::observe_transport_attempt();
@@ -5783,12 +5790,19 @@ impl LlmClient for CodewhaleClient {
     ) -> Result<crate::llm_client::StreamEventBox> {
         let inference = self.acquire_remote_control_inference_permit().await;
         let permit = self.acquire_provider_request_permit().await;
-        let mut prepared = self.prepare_outbound_request(request.clone(), true)?;
+        let retry_request =
+            (codewhale_models::image_window::count_request_images(&request.messages) > 0)
+                .then(|| request.clone());
+        let mut prepared = self.prepare_outbound_request(request, true)?;
         let stream = match self.dispatch_prepared_stream(&prepared).await {
             Err(error) => {
-                let Some(retry) =
-                    self.prepare_image_elision_retry(request, true, &prepared, &error)?
-                else {
+                let retry = match retry_request {
+                    Some(request) => {
+                        self.prepare_image_elision_retry(request, true, &prepared, &error)?
+                    }
+                    None => None,
+                };
+                let Some(retry) = retry else {
                     return Err(error);
                 };
                 crate::llm_client::observe_transport_attempt();
