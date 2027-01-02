@@ -553,7 +553,7 @@ The conversation keeps its current permissions, including Full Access. If a tool
 - In Feishu, sending `/interrupt` just as a reply finishes no longer leaves the chat refusing new messages because of a turn that is already over. Switching threads while the interrupt is on its way is safe too. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#7889](https://github.com/codewhale-hq/Codewhale/pull/7889)).
 - In Feishu, a reply and its approval requests still arrive when the "Started turn" message cannot be sent. Before, nothing more arrived until the bridge was restarted, and new messages were refused.
 - Enabling Fleet mode with a follow-up message during a running turn now lets sub-agents spawned later in that turn read and post on the Fleet board.
-- The built-in catalog pins Computer Use `v0.17.11` (`codewhale-plugin-marketplace` `7aa32df04105`). The plugin can check the focused field or spreadsheet cell before typing and report which steps finished before a timeout.
+- The built-in catalog pins Computer Use `v0.17.11` and the embedded `codewhale-plugin-marketplace` snapshot is now `faa6cdc06304d9c4b89816db5b394ca9eb35838a`. The plugin can check the focused field or spreadsheet cell before typing and report which steps finished before a timeout.
 - In Fleet mode, workers are now told to check the shared board before starting, post findings and blockers their peers need, and leave a final summary for the coordinator. Before, workers could use the board but were not told when to.
 - The footer keeps a short `Shift+Tab` beside the permission mode after you have used it twice, instead of hiding it.
 - Fleet can now resume after the last lines of a worker’s output, so refreshing a busy run no longer repeats the same page of activity.
